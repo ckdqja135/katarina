@@ -1,0 +1,141 @@
+//! FFmpeg·ffprobe 실행 파일 찾기와 기능 확인.
+
+use std::env;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use crate::process::command;
+
+/// 실행 파일이 있는 폴더를 직접 지정하는 환경 변수.
+pub const TOOLS_DIR_ENV: &str = "KATARINA_FFMPEG_DIR";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FfmpegTools {
+    pub ffmpeg: PathBuf,
+    pub ffprobe: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolError {
+    /// 실행 파일을 찾지 못했다.
+    NotFound { tool: &'static str },
+    /// 찾았지만 실행할 수 없다.
+    Unusable { tool: &'static str, detail: String },
+    /// 내보내기에 필요한 인코더가 이 빌드에 없다.
+    MissingEncoder { encoder: &'static str },
+}
+
+impl fmt::Display for ToolError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound { tool } => write!(f, "{tool} was not found"),
+            Self::Unusable { tool, detail } => write!(f, "{tool} could not be run: {detail}"),
+            Self::MissingEncoder { encoder } => write!(f, "this ffmpeg build has no {encoder} encoder"),
+        }
+    }
+}
+
+impl std::error::Error for ToolError {}
+
+impl FfmpegTools {
+    /// `KATARINA_FFMPEG_DIR` → `PATH` → 흔한 설치 위치 순으로 찾는다.
+    ///
+    /// Finder나 탐색기에서 실행한 앱은 셸의 `PATH`를 물려받지 않으므로
+    /// Homebrew 등의 기본 위치도 함께 본다.
+    pub fn locate() -> Result<Self, ToolError> {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Some(dir) = env::var_os(TOOLS_DIR_ENV) {
+            dirs.push(PathBuf::from(dir));
+        }
+        if let Some(path) = env::var_os("PATH") {
+            dirs.extend(env::split_paths(&path));
+        }
+        if let Some(exe_dir) = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+            dirs.push(exe_dir);
+        }
+        if cfg!(target_os = "macos") {
+            dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));
+        }
+        Self::locate_in(&dirs)
+    }
+
+    /// 주어진 폴더들에서만 찾는다.
+    pub fn locate_in(dirs: &[PathBuf]) -> Result<Self, ToolError> {
+        let find = |tool: &'static str| {
+            let file = format!("{tool}{}", env::consts::EXE_SUFFIX);
+            dirs.iter()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| dir.join(&file))
+                .find(|candidate| candidate.is_file())
+                .ok_or(ToolError::NotFound { tool })
+        };
+        Ok(Self {
+            ffmpeg: find("ffmpeg")?,
+            ffprobe: find("ffprobe")?,
+        })
+    }
+
+    /// H.264(libx264)와 AAC 인코더가 있는지 확인한다. ffmpeg를 한 번 실행한다.
+    pub fn check_encoders(&self) -> Result<(), ToolError> {
+        let unusable = |detail: String| ToolError::Unusable { tool: "ffmpeg", detail };
+        let output = command(&self.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-encoders"])
+            .stderr(Stdio::null())
+            .output()
+            .map_err(|e| unusable(e.to_string()))?;
+        if !output.status.success() {
+            return Err(unusable(format!("exit status {}", output.status)));
+        }
+        let listing = String::from_utf8_lossy(&output.stdout);
+        for encoder in ["libx264", "aac"] {
+            // 목록의 각 줄은 " V....D libx264   설명" 형태다.
+            let present = listing
+                .lines()
+                .any(|line| line.split_whitespace().nth(1) == Some(encoder));
+            if !present {
+                return Err(ToolError::MissingEncoder { encoder });
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_tools_are_reported_by_name() {
+        let empty = tempfile::tempdir().unwrap();
+        let err = FfmpegTools::locate_in(&[empty.path().to_path_buf()]).unwrap_err();
+        assert_eq!(err, ToolError::NotFound { tool: "ffmpeg" });
+        assert_eq!(
+            FfmpegTools::locate_in(&[]).unwrap_err(),
+            ToolError::NotFound { tool: "ffmpeg" }
+        );
+    }
+
+    #[test]
+    fn ffprobe_is_required_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(format!("ffmpeg{}", env::consts::EXE_SUFFIX)), b"").unwrap();
+        let err = FfmpegTools::locate_in(&[dir.path().to_path_buf()]).unwrap_err();
+        assert_eq!(err, ToolError::NotFound { tool: "ffprobe" });
+    }
+
+    #[test]
+    fn a_file_that_is_not_ffmpeg_is_unusable() {
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("ffmpeg");
+        std::fs::write(&fake, b"not a program").unwrap();
+        let tools = FfmpegTools {
+            ffmpeg: fake,
+            ffprobe: dir.path().join("ffprobe"),
+        };
+        assert!(matches!(
+            tools.check_encoders(),
+            Err(ToolError::Unusable { tool: "ffmpeg", .. })
+        ));
+    }
+}

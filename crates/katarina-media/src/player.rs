@@ -1,0 +1,1019 @@
+//! 미리보기 플레이어.
+//!
+//! UI 스레드는 [`Player`]의 메서드로 "원하는 상태"만 기록하고 바로 돌아간다.
+//! 프로세스를 띄우고, 죽이고, 종료를 기다리는 일은 전부 엔진 스레드와 작업
+//! 스레드가 한다.
+//!
+//! # 요청 번호
+//!
+//! 탐색·재생·정지·계획 교체마다 `epoch`가 1씩 오른다. 엔진은 명령 큐를
+//! 차례로 처리하지 않고 항상 가장 최신 `epoch`의 상태만 본다. 그래서
+//! 스크러빙 요청이 몰려도 중간 요청은 건너뛴다. 화면에 올리는 프레임에는
+//! 그것을 만든 `epoch`가 붙고, 이미 표시 중인 것보다 오래된 프레임은 버린다.
+//!
+//! # 재생 시계
+//!
+//! - 오디오가 있으면: 오디오 장치가 실제로 가져간 샘플 수가 기준이다
+//!   ([`SessionClock::heard`]). 영상은 그 위치의 프레임을 표시한다.
+//! - 오디오가 없거나 장치를 쓸 수 없으면: 단조 증가하는 벽시계(`Instant`)가 기준이다.
+//! - 오디오가 시퀀스 끝까지 다 나가면 마지막 프레임 구간은 벽시계로 이어 간다.
+
+use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use katarina_core::{FrameRate, RenderPlan, Segment, SeqFrame, SrcFrame};
+
+use crate::audio_out::{AudioOutput, Session, SessionClock, SimulatedAudio};
+use crate::decode::{VideoFrame, audio_command, preview_size, read_frame, video_command};
+use crate::graph::group_segments;
+use crate::process::{ProcessSlot, drain_stderr};
+use crate::tools::FfmpegTools;
+
+/// 미리보기 해상도 상한. 원본이 더 크면 비율을 유지해 이 안으로 줄인다.
+pub const MAX_PREVIEW_SIZE: (u32, u32) = (1280, 720);
+/// 재생 중 미리 디코딩해 둘 영상 분량(밀리초)과 프레임 수 한도.
+/// 1280×720 RGBA 한 장이 3.7MB이므로 큐는 최대 약 89MB다.
+const FRAME_QUEUE_MS: i64 = 400;
+const FRAME_QUEUE_RANGE: (i64, i64) = (8, 24);
+/// 오디오 링 버퍼 길이와, 재생을 시작하기 전에 채워 둘 분량(밀리초).
+const AUDIO_BUFFER_MS: u32 = 500;
+const AUDIO_PREBUFFER_MS: u32 = 100;
+/// 컷 사이 간격이 이보다 짧으면 새 프로세스를 띄우지 않고 디코딩해서 건너뛴다(밀리초).
+const PREVIEW_MAX_GAP_MS: i64 = 2000;
+/// 재생 중 엔진이 상태를 점검하는 주기.
+const TICK: Duration = Duration::from_millis(20);
+
+/// 오디오를 어디로 낼지.
+#[derive(Clone)]
+pub enum AudioBackend {
+    /// 시스템 기본 출력 장치.
+    Device,
+    /// 장치를 열지 않는다. 재생은 벽시계를 따른다.
+    Disabled,
+    #[doc(hidden)]
+    Simulated(SimulatedAudio),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AudioStatus {
+    /// 소스의 오디오가 장치로 나간다.
+    Ready,
+    /// 현재 소스에 오디오가 없다.
+    NoAudioTrack,
+    /// 오디오 장치를 쓸 수 없어 무음으로 재생한다.
+    Muted(String),
+}
+
+/// UI가 한 프레임을 그릴 때 필요한 플레이어 상태.
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    /// 현재 시퀀스 위치. 범위는 `[0, 시퀀스 길이]`.
+    pub position: SeqFrame,
+    pub playing: bool,
+    /// 표시할 프레임. 아직 디코딩되지 않았으면 직전 프레임이 남아 있다.
+    pub frame: Option<Arc<VideoFrame>>,
+    pub audio: AudioStatus,
+    /// 마지막 디코딩 오류(개발용 원문).
+    pub error: Option<String>,
+}
+
+pub struct Player {
+    shared: Arc<Shared>,
+    events: Sender<Event>,
+    engine: Option<JoinHandle<()>>,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// 새 프레임이나 상태 변화가 생겼을 때 UI를 깨운다.
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+struct State {
+    plan: Option<Arc<RenderPlan>>,
+    /// 계획이 바뀔 때마다 오른다.
+    plan_serial: u64,
+    /// 요청 번호.
+    epoch: u64,
+    transport: Transport,
+    frame: Option<Arc<VideoFrame>>,
+    /// 표시 중인 프레임을 만든 요청 번호와 계획.
+    frame_epoch: u64,
+    frame_serial: u64,
+    queue: Option<FrameQueue>,
+    device_error: Option<String>,
+    error: Option<String>,
+}
+
+/// 재생 세션이 디코딩해 둔 프레임.
+struct FrameQueue {
+    epoch: u64,
+    frames: Receiver<Arc<VideoFrame>>,
+    /// 큐에서 꺼냈지만 아직 표시할 때가 안 된 프레임.
+    next: Option<Arc<VideoFrame>>,
+}
+
+enum Transport {
+    Paused {
+        at: SeqFrame,
+    },
+    /// 재생을 요청했고, 첫 프레임과 오디오가 준비되기를 기다린다.
+    Starting {
+        from: SeqFrame,
+    },
+    Playing {
+        from: SeqFrame,
+        clock: Clock,
+        last: SeqFrame,
+    },
+}
+
+enum Clock {
+    Wall {
+        started: Instant,
+    },
+    Audio {
+        session: Arc<SessionClock>,
+        sample_rate: u32,
+    },
+}
+
+impl Clock {
+    /// 재생을 시작한 뒤 지나간 프레임 수.
+    fn elapsed_frames(&self, now: Instant, rate: FrameRate) -> i64 {
+        match self {
+            Self::Wall { started } => {
+                rate.units_to_frame(now.saturating_duration_since(*started).as_nanos() as i64, 1_000_000_000)
+            }
+            Self::Audio { session, sample_rate } => {
+                rate.units_to_frame(session.heard(now, *sample_rate) as i64, u64::from(*sample_rate))
+            }
+        }
+    }
+}
+
+impl State {
+    fn total(&self) -> i64 {
+        self.plan.as_ref().map_or(0, |p| p.total_frames)
+    }
+
+    fn position(&mut self, now: Instant) -> SeqFrame {
+        let total = self.total();
+        let rate = self.plan.as_ref().map(|p| p.output.frame_rate);
+        match &mut self.transport {
+            Transport::Paused { at } => *at,
+            Transport::Starting { from } => *from,
+            Transport::Playing { from, clock, last } => {
+                let elapsed = rate.map_or(0, |r| clock.elapsed_frames(now, r));
+                // 시계가 잠깐 뒤로 흔들려도 위치는 되돌아가지 않는다.
+                *last = SeqFrame((from.0 + elapsed).max(last.0).min(total));
+                *last
+            }
+        }
+    }
+
+    fn rolling(&self) -> bool {
+        !matches!(self.transport, Transport::Paused { .. })
+    }
+}
+
+enum Event {
+    /// 원하는 상태가 바뀌었다.
+    Wake,
+    Shutdown,
+    Still {
+        epoch: u64,
+        result: Result<Arc<VideoFrame>, String>,
+    },
+    VideoReady {
+        epoch: u64,
+    },
+    AudioReady {
+        epoch: u64,
+    },
+    Failed {
+        epoch: u64,
+        message: String,
+    },
+}
+
+impl Player {
+    /// 엔진 스레드를 띄운다. `wake`는 새 프레임이나 상태 변화가 생기면 엔진 스레드에서 불린다.
+    pub fn new(tools: FfmpegTools, audio: AudioBackend, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let shared = Arc::new(Shared {
+            state: Mutex::new(State {
+                plan: None,
+                plan_serial: 0,
+                epoch: 0,
+                transport: Transport::Paused { at: SeqFrame(0) },
+                frame: None,
+                frame_epoch: 0,
+                frame_serial: 0,
+                queue: None,
+                device_error: None,
+                error: None,
+            }),
+            wake: Box::new(wake),
+        });
+        let (events, inbox) = mpsc::channel();
+        let engine = Engine {
+            shared: shared.clone(),
+            tools,
+            backend: audio,
+            events: events.clone(),
+            inbox,
+            audio: None,
+            applied: 0,
+            still: None,
+            playback: None,
+            retired: Vec::new(),
+        };
+        let engine = thread::Builder::new()
+            .name("katarina-player".into())
+            .spawn(move || engine.run())
+            .expect("spawn player thread");
+        Self {
+            shared,
+            events,
+            engine: Some(engine),
+        }
+    }
+
+    /// 미리볼 시퀀스를 바꾼다. 재생 중이었으면 멈추고 `position`의 프레임을 보여 준다.
+    pub fn set_plan(&self, plan: Option<Arc<RenderPlan>>, position: SeqFrame) {
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            let source =
+                |p: &Option<Arc<RenderPlan>>| p.as_ref().and_then(|p| p.assets.first().map(|a| a.info.path.clone()));
+            if plan.is_none() || source(&plan) != source(&s.plan) {
+                s.frame = None;
+            }
+            s.plan = plan;
+            s.plan_serial += 1;
+            s.epoch += 1;
+            s.transport = Transport::Paused {
+                at: SeqFrame(position.0.clamp(0, s.total())),
+            };
+            s.queue = None;
+            s.error = None;
+        }
+        self.notify();
+    }
+
+    /// 현재 위치에서 재생한다. 시퀀스 끝에 있으면 처음부터 재생한다.
+    pub fn play(&self) {
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            let total = s.total();
+            let Transport::Paused { at } = s.transport else { return };
+            if total == 0 {
+                return;
+            }
+            s.transport = Transport::Starting {
+                from: if at.0 >= total { SeqFrame(0) } else { at },
+            };
+            s.epoch += 1;
+        }
+        self.notify();
+    }
+
+    pub fn pause(&self) {
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            if !s.rolling() {
+                return;
+            }
+            let at = s.position(Instant::now());
+            s.transport = Transport::Paused { at };
+            s.epoch += 1;
+            s.queue = None;
+        }
+        self.notify();
+    }
+
+    /// 위치를 옮긴다. 정지 중이면 그 프레임을 보여 주고, 재생 중이면 거기서부터 이어 재생한다.
+    pub fn seek(&self, to: SeqFrame) {
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            let total = s.total();
+            let to = SeqFrame(to.0.clamp(0, total));
+            s.transport = if s.rolling() && to.0 < total {
+                Transport::Starting { from: to }
+            } else {
+                Transport::Paused { at: to }
+            };
+            s.epoch += 1;
+            s.queue = None;
+        }
+        self.notify();
+    }
+
+    /// 현재 상태를 읽고, 재생 중이면 시계에 맞는 프레임으로 화면을 넘긴다. 기다리지 않는다.
+    pub fn poll(&self) -> Snapshot {
+        let now = Instant::now();
+        let mut ended = false;
+        let snapshot = {
+            let mut guard = self.shared.state.lock().unwrap();
+            let position = guard.position(now);
+            let s = &mut *guard;
+            if let Some(queue) = s.queue.as_mut().filter(|q| q.epoch == s.epoch) {
+                loop {
+                    if queue.next.is_none() {
+                        queue.next = queue.frames.try_recv().ok();
+                    }
+                    match queue.next.take() {
+                        Some(frame) if frame.seq_frame <= position => {
+                            s.frame = Some(frame);
+                            s.frame_epoch = s.epoch;
+                            s.frame_serial = s.plan_serial;
+                        }
+                        later => {
+                            queue.next = later;
+                            break;
+                        }
+                    }
+                }
+            }
+            if matches!(s.transport, Transport::Playing { .. }) && position.0 >= s.total() {
+                s.transport = Transport::Paused { at: position };
+                s.epoch += 1;
+                s.queue = None;
+                ended = true;
+            }
+            let has_audio = s.plan.as_ref().is_none_or(|p| p.audio().is_some());
+            Snapshot {
+                position,
+                playing: s.rolling(),
+                frame: s.frame.clone(),
+                audio: match (&s.device_error, has_audio) {
+                    (_, false) => AudioStatus::NoAudioTrack,
+                    (Some(reason), true) => AudioStatus::Muted(reason.clone()),
+                    (None, true) => AudioStatus::Ready,
+                },
+                error: s.error.clone(),
+            }
+        };
+        if ended {
+            self.notify();
+        }
+        snapshot
+    }
+
+    fn notify(&self) {
+        let _ = self.events.send(Event::Wake);
+    }
+}
+
+impl Drop for Player {
+    /// 엔진을 멈추고, 이 플레이어가 띄운 FFmpeg 프로세스를 모두 종료·회수한다.
+    fn drop(&mut self) {
+        let _ = self.events.send(Event::Shutdown);
+        if let Some(engine) = self.engine.take() {
+            let _ = engine.join();
+        }
+    }
+}
+
+struct Engine {
+    shared: Arc<Shared>,
+    tools: FfmpegTools,
+    backend: AudioBackend,
+    events: Sender<Event>,
+    inbox: Receiver<Event>,
+    audio: Option<AudioOutput>,
+    /// 이미 처리한 요청 번호.
+    applied: u64,
+    still: Option<Still>,
+    playback: Option<Playback>,
+    /// 취소한 작업 스레드. 스스로 프로세스를 회수하고 끝난다.
+    retired: Vec<JoinHandle<()>>,
+}
+
+/// 정지 화면 한 장을 디코딩하는 작업.
+struct Still {
+    epoch: u64,
+    serial: u64,
+    slot: ProcessSlot,
+    thread: JoinHandle<()>,
+}
+
+struct Worker {
+    slot: ProcessSlot,
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
+impl Worker {
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.slot.kill();
+    }
+}
+
+struct Playback {
+    epoch: u64,
+    video: Worker,
+    audio: Option<(Worker, Arc<SessionClock>, u32)>,
+    video_ready: bool,
+    audio_ready: bool,
+    /// 시계가 돌기 시작했다.
+    rolling: bool,
+    /// 벽시계로 재생 중이다(오디오가 없거나 끝났다).
+    on_wall_clock: bool,
+}
+
+enum Target {
+    Still(SeqFrame),
+    Play(SeqFrame),
+    Keep,
+}
+
+impl Engine {
+    fn run(mut self) {
+        self.open_audio();
+        loop {
+            let first = if self.playback.is_some() {
+                match self.inbox.recv_timeout(TICK) {
+                    Ok(event) => Some(event),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            } else {
+                match self.inbox.recv() {
+                    Ok(event) => Some(event),
+                    Err(_) => break,
+                }
+            };
+            let mut shutdown = false;
+            for event in first
+                .into_iter()
+                .chain(std::iter::from_fn(|| self.inbox.try_recv().ok()).collect::<Vec<_>>())
+            {
+                shutdown |= self.handle(event);
+            }
+            if shutdown {
+                break;
+            }
+            self.reconcile();
+            self.tick();
+        }
+        self.shutdown();
+    }
+
+    fn open_audio(&mut self) {
+        if self.audio.is_some() {
+            return;
+        }
+        let opened = match &self.backend {
+            AudioBackend::Device => AudioOutput::open_device(),
+            AudioBackend::Disabled => Err("audio output is disabled".to_string()),
+            AudioBackend::Simulated(config) => Ok(AudioOutput::simulated(config.clone())),
+        };
+        let error = match opened {
+            Ok(output) => {
+                self.audio = Some(output);
+                None
+            }
+            Err(reason) => {
+                log::warn!("audio output unavailable: {reason}");
+                Some(reason)
+            }
+        };
+        self.shared.state.lock().unwrap().device_error = error;
+    }
+
+    /// 이벤트를 처리한다. 종료 요청이면 `true`.
+    fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Wake => {}
+            Event::Shutdown => return true,
+            Event::Still { epoch, result } => {
+                // 취소한 작업의 결과는 `self.still`에 없으므로 무시된다.
+                if let Some(still) = self.still.take_if(|s| s.epoch == epoch) {
+                    self.retired.push(still.thread);
+                    self.publish_still(epoch, still.serial, result);
+                }
+            }
+            Event::VideoReady { epoch } => {
+                if let Some(playback) = self.playback.as_mut().filter(|p| p.epoch == epoch) {
+                    playback.video_ready = true;
+                }
+            }
+            Event::AudioReady { epoch } => {
+                if let Some(playback) = self.playback.as_mut().filter(|p| p.epoch == epoch) {
+                    playback.audio_ready = true;
+                }
+            }
+            Event::Failed { epoch, message } => {
+                if self.playback.as_ref().is_some_and(|p| p.epoch == epoch) {
+                    log::warn!("preview playback failed: {message}");
+                    self.stop_playback();
+                    {
+                        let mut s = self.shared.state.lock().unwrap();
+                        if s.epoch == epoch {
+                            let at = s.position(Instant::now());
+                            s.transport = Transport::Paused { at };
+                            s.queue = None;
+                            s.error = Some(message);
+                        }
+                    }
+                    (self.shared.wake)();
+                }
+            }
+        }
+        false
+    }
+
+    fn publish_still(&mut self, epoch: u64, serial: u64, result: Result<Arc<VideoFrame>, String>) {
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            // 계획이 바뀌었거나 이미 더 새 프레임이 표시 중이면 버린다.
+            if s.plan_serial != serial || epoch <= s.frame_epoch || s.rolling() {
+                return;
+            }
+            match result {
+                Ok(frame) => {
+                    s.frame = Some(frame);
+                    s.frame_epoch = epoch;
+                    s.frame_serial = serial;
+                    s.error = None;
+                }
+                Err(message) => {
+                    log::warn!("preview frame failed: {message}");
+                    s.error = Some(message);
+                }
+            }
+        }
+        (self.shared.wake)();
+    }
+
+    /// 가장 최신 요청에 맞게 작업을 시작하거나 취소한다.
+    fn reconcile(&mut self) {
+        let (epoch, serial, plan, target, shown) = {
+            let s = self.shared.state.lock().unwrap();
+            let target = match s.transport {
+                Transport::Paused { at } => Target::Still(SeqFrame(at.0.min(s.total() - 1).max(0))),
+                Transport::Starting { from } => Target::Play(from),
+                Transport::Playing { .. } => Target::Keep,
+            };
+            let shown = match (&target, &s.frame) {
+                (Target::Still(at), Some(frame)) => s.frame_serial == s.plan_serial && frame.seq_frame == *at,
+                _ => false,
+            };
+            (s.epoch, s.plan_serial, s.plan.clone(), target, shown)
+        };
+        if epoch == self.applied {
+            return;
+        }
+        // 계획이 바뀌었거나 재생을 시작하면, 진행 중인 정지 화면은 쓸 데가 없다.
+        if self
+            .still
+            .as_ref()
+            .is_some_and(|s| s.serial != serial || matches!(target, Target::Play(_)))
+        {
+            let still = self.still.take().expect("checked above");
+            still.slot.kill();
+            self.retired.push(still.thread);
+        }
+        match target {
+            Target::Keep => {}
+            Target::Play(from) => {
+                self.stop_playback();
+                if let Some(plan) = plan {
+                    self.start_playback(epoch, plan, from);
+                }
+            }
+            Target::Still(at) => {
+                self.stop_playback();
+                if let Some(plan) = plan.filter(|p| p.total_frames > 0 && !shown) {
+                    if self.still.is_some() {
+                        // 진행 중인 디코딩이 끝나면 다시 온다. 그때 가장 최신 위치만 처리한다.
+                        return;
+                    }
+                    self.start_still(epoch, serial, plan, at);
+                }
+            }
+        }
+        self.applied = epoch;
+    }
+
+    fn start_still(&mut self, epoch: u64, serial: u64, plan: Arc<RenderPlan>, at: SeqFrame) {
+        let slot = ProcessSlot::default();
+        let (tools, events, worker_slot) = (self.tools.clone(), self.events.clone(), slot.clone());
+        let thread = thread::spawn(move || {
+            let result = decode_still(&tools, &plan, at, &worker_slot);
+            let _ = events.send(Event::Still { epoch, result });
+        });
+        self.still = Some(Still {
+            epoch,
+            serial,
+            slot,
+            thread,
+        });
+    }
+
+    fn start_playback(&mut self, epoch: u64, plan: Arc<RenderPlan>, from: SeqFrame) {
+        let rate = plan.output.frame_rate;
+        let capacity = rate
+            .units_to_frame(FRAME_QUEUE_MS, 1000)
+            .clamp(FRAME_QUEUE_RANGE.0, FRAME_QUEUE_RANGE.1) as usize;
+        let (frames_tx, frames_rx) = mpsc::sync_channel(capacity);
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            if s.epoch != epoch {
+                return;
+            }
+            s.queue = Some(FrameQueue {
+                epoch,
+                frames: frames_rx,
+                next: None,
+            });
+        }
+
+        let video = self.spawn_worker({
+            let (tools, plan, events) = (self.tools.clone(), plan.clone(), self.events.clone());
+            move |slot, cancel| video_worker(&tools, &plan, from, frames_tx, &slot, &cancel, &events, epoch)
+        });
+
+        let mut audio = None;
+        if plan.audio().is_some() {
+            self.open_audio();
+            if let Some(output) = self.audio.as_mut() {
+                let sample_rate = output.sample_rate;
+                let (producer, consumer) = rtrb::RingBuffer::new((sample_rate * AUDIO_BUFFER_MS / 1000) as usize * 2);
+                let clock = Arc::new(SessionClock::default());
+                match output.start(Session {
+                    samples: consumer,
+                    clock: clock.clone(),
+                }) {
+                    Ok(()) => {
+                        let (tools, plan, events, worker_clock) =
+                            (self.tools.clone(), plan.clone(), self.events.clone(), clock.clone());
+                        let worker = self.spawn_worker(move |slot, cancel| {
+                            audio_worker(
+                                &tools,
+                                &plan,
+                                from,
+                                sample_rate,
+                                producer,
+                                &worker_clock,
+                                &slot,
+                                &cancel,
+                                &events,
+                                epoch,
+                            )
+                        });
+                        audio = Some((worker, clock, sample_rate));
+                    }
+                    Err(reason) => {
+                        log::warn!("audio output failed to start: {reason}");
+                        self.audio = None;
+                        self.shared.state.lock().unwrap().device_error = Some(reason);
+                    }
+                }
+            }
+        }
+
+        self.playback = Some(Playback {
+            epoch,
+            video,
+            audio_ready: audio.is_none(),
+            on_wall_clock: audio.is_none(),
+            audio,
+            video_ready: false,
+            rolling: false,
+        });
+    }
+
+    fn spawn_worker(&self, work: impl FnOnce(ProcessSlot, Arc<AtomicBool>) + Send + 'static) -> Worker {
+        let slot = ProcessSlot::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (worker_slot, worker_cancel) = (slot.clone(), cancel.clone());
+        let thread = thread::spawn(move || work(worker_slot, worker_cancel));
+        Worker { slot, cancel, thread }
+    }
+
+    fn stop_playback(&mut self) {
+        let Some(playback) = self.playback.take() else { return };
+        playback.video.cancel();
+        self.retired.push(playback.video.thread);
+        if let Some((worker, _, _)) = playback.audio {
+            worker.cancel();
+            self.retired.push(worker.thread);
+            if let Some(output) = self.audio.as_mut() {
+                output.stop();
+            }
+        }
+    }
+
+    /// 재생 시작 조건과 오디오 종료를 점검한다.
+    fn tick(&mut self) {
+        let (finished, running): (Vec<_>, Vec<_>) = self.retired.drain(..).partition(JoinHandle::is_finished);
+        self.retired = running;
+        for thread in finished {
+            let _ = thread.join();
+        }
+        if let Some(output) = self.audio.as_mut() {
+            output.collect_trash();
+        }
+
+        let device_failed = self.audio.as_ref().is_some_and(AudioOutput::failed);
+        let Some(playback) = self.playback.as_mut() else { return };
+        let now = Instant::now();
+        if !playback.rolling {
+            if !(playback.video_ready && playback.audio_ready) {
+                return;
+            }
+            // 영상 첫 프레임과 오디오가 모두 준비됐다. 시계를 돌린다.
+            {
+                let mut s = self.shared.state.lock().unwrap();
+                let Transport::Starting { from } = s.transport else {
+                    return;
+                };
+                if s.epoch != playback.epoch {
+                    return;
+                }
+                let clock = match &playback.audio {
+                    Some((_, session, sample_rate)) => {
+                        session.started.store(true, Ordering::Release);
+                        Clock::Audio {
+                            session: session.clone(),
+                            sample_rate: *sample_rate,
+                        }
+                    }
+                    None => Clock::Wall { started: now },
+                };
+                s.transport = Transport::Playing {
+                    from,
+                    clock,
+                    last: from,
+                };
+            }
+            playback.rolling = true;
+            (self.shared.wake)();
+            return;
+        }
+
+        if playback.on_wall_clock {
+            return;
+        }
+        let drained = playback.audio.as_ref().is_some_and(|(_, clock, _)| clock.drained());
+        if drained || device_failed {
+            // 오디오가 끝까지 나갔거나 장치가 사라졌다. 지금 위치에서 벽시계로 이어 간다.
+            let mut s = self.shared.state.lock().unwrap();
+            if s.epoch == playback.epoch && matches!(s.transport, Transport::Playing { .. }) {
+                let at = s.position(now);
+                s.transport = Transport::Playing {
+                    from: at,
+                    clock: Clock::Wall { started: now },
+                    last: at,
+                };
+            }
+            if device_failed {
+                s.device_error = Some("audio device stopped".to_string());
+            }
+            playback.on_wall_clock = true;
+        }
+        if device_failed {
+            self.audio = None;
+        }
+    }
+
+    fn shutdown(&mut self) {
+        self.shared.state.lock().unwrap().queue = None;
+        self.stop_playback();
+        if let Some(still) = self.still.take() {
+            still.slot.kill();
+            self.retired.push(still.thread);
+        }
+        for thread in self.retired.drain(..) {
+            let _ = thread.join();
+        }
+        self.audio = None;
+    }
+}
+
+/// 시퀀스 위치 `at`의 프레임 한 장을 디코딩한다.
+fn decode_still(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    at: SeqFrame,
+    slot: &ProcessSlot,
+) -> Result<Arc<VideoFrame>, String> {
+    let (asset, source) = plan.to_source(at).ok_or("position is outside the sequence")?;
+    let segment = Segment {
+        asset,
+        src_in: source,
+        src_out: SrcFrame(source.0 + 1),
+        seq_start: at,
+    };
+    let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    let mut command = video_command(tools, plan, &[segment], size).ok_or("unknown asset")?;
+    let mut child = command.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
+    slot.put(child);
+
+    let mut rgba = vec![0u8; size.0 as usize * size.1 as usize * 4];
+    let read = read_frame(&mut stdout, &mut rgba);
+    drop(stdout);
+    // 필요한 한 장을 받았으니 정상 종료를 기다릴 이유가 없다.
+    slot.kill();
+    slot.reap();
+    let log = stderr.join().unwrap_or_default();
+    match read {
+        Ok(true) => Ok(Arc::new(VideoFrame {
+            seq_frame: at,
+            width: size.0,
+            height: size.1,
+            rgba,
+        })),
+        _ if log.is_empty() => Err("ffmpeg produced no frame".to_string()),
+        _ => Err(log),
+    }
+}
+
+/// `from`부터 시퀀스 끝까지 프레임을 순서대로 디코딩해 큐에 넣는다.
+/// 큐가 차면 `send`에서 기다리고, 그러면 FFmpeg도 파이프에서 멈춘다.
+#[allow(clippy::too_many_arguments)]
+fn video_worker(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    from: SeqFrame,
+    frames: SyncSender<Arc<VideoFrame>>,
+    slot: &ProcessSlot,
+    cancel: &AtomicBool,
+    events: &Sender<Event>,
+    epoch: u64,
+) {
+    let rate = plan.output.frame_rate;
+    let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    let frame_bytes = size.0 as usize * size.1 as usize * 4;
+    let fail = |message: String| {
+        if !cancel.load(Ordering::Acquire) {
+            let _ = events.send(Event::Failed { epoch, message });
+        }
+    };
+    let mut announced = false;
+
+    for group in group_segments(
+        &plan.tail_from(from),
+        rate.units_to_frame(PREVIEW_MAX_GAP_MS, 1000),
+        usize::MAX,
+    ) {
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(mut command) = video_command(tools, plan, &group, size) else {
+            return fail("unknown asset".to_string());
+        };
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => return fail(format!("could not start ffmpeg: {e}")),
+        };
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
+        slot.put(child);
+        if cancel.load(Ordering::Acquire) {
+            slot.kill();
+        }
+
+        let expected: i64 = group.iter().map(Segment::frames).sum();
+        let mut delivered = 0;
+        while delivered < expected {
+            let mut rgba = vec![0u8; frame_bytes];
+            if !matches!(read_frame(&mut stdout, &mut rgba), Ok(true)) {
+                break;
+            }
+            let frame = VideoFrame {
+                seq_frame: SeqFrame(group[0].seq_start.0 + delivered),
+                width: size.0,
+                height: size.1,
+                rgba,
+            };
+            if frames.send(Arc::new(frame)).is_err() {
+                // 받는 쪽이 사라졌다: 탐색·정지·종료로 이 세션이 버려졌다.
+                slot.kill();
+                break;
+            }
+            delivered += 1;
+            if !announced {
+                announced = true;
+                let _ = events.send(Event::VideoReady { epoch });
+            }
+        }
+        drop(stdout);
+        slot.reap();
+        let log = stderr.join().unwrap_or_default();
+        if cancel.load(Ordering::Acquire) {
+            return;
+        }
+        if delivered < expected {
+            return fail(if log.is_empty() {
+                format!("ffmpeg stopped after {delivered} of {expected} frames")
+            } else {
+                log
+            });
+        }
+    }
+    if !announced {
+        let _ = events.send(Event::VideoReady { epoch });
+    }
+}
+
+/// `from`부터 시퀀스 끝까지 오디오를 디코딩해 링 버퍼에 넣는다.
+/// 버퍼가 차면 자리가 날 때까지 기다린다.
+#[allow(clippy::too_many_arguments)]
+fn audio_worker(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    from: SeqFrame,
+    sample_rate: u32,
+    mut producer: rtrb::Producer<f32>,
+    clock: &SessionClock,
+    slot: &ProcessSlot,
+    cancel: &AtomicBool,
+    events: &Sender<Event>,
+    epoch: u64,
+) {
+    let rate = plan.output.frame_rate;
+    let prebuffer = u64::from(sample_rate * AUDIO_PREBUFFER_MS / 1000);
+    let mut announced = false;
+    let mut pushed: u64 = 0;
+
+    'groups: for group in group_segments(
+        &plan.tail_from(from),
+        rate.units_to_frame(PREVIEW_MAX_GAP_MS, 1000),
+        usize::MAX,
+    ) {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let Some(mut command) = audio_command(tools, plan, &group, sample_rate) else {
+            break;
+        };
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                log::warn!("could not start ffmpeg for preview audio: {e}");
+                break;
+            }
+        };
+        let mut stdout = child.stdout.take().expect("stdout is piped");
+        let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
+        slot.put(child);
+        if cancel.load(Ordering::Acquire) {
+            slot.kill();
+        }
+
+        // 스테레오 f32 한 프레임은 8바이트다. 읽기 경계가 프레임 중간이면 남은 바이트를 다음으로 넘긴다.
+        let mut bytes = [0u8; 16 * 1024];
+        let mut held = 0;
+        loop {
+            let read = match stdout.read(&mut bytes[held..]) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
+            let whole = (held + read) / 8 * 8;
+            while producer.slots() < whole / 4 {
+                if cancel.load(Ordering::Acquire) {
+                    slot.kill();
+                    slot.reap();
+                    break 'groups;
+                }
+                thread::sleep(Duration::from_millis(4));
+            }
+            let samples = bytes[..whole]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            if let Ok(chunk) = producer.write_chunk_uninit(whole / 4) {
+                chunk.fill_from_iter(samples);
+            }
+            pushed += (whole / 8) as u64;
+            clock.pushed.store(pushed, Ordering::Release);
+            bytes.copy_within(whole..held + read, 0);
+            held = held + read - whole;
+            if !announced && pushed >= prebuffer {
+                announced = true;
+                let _ = events.send(Event::AudioReady { epoch });
+            }
+        }
+        drop(stdout);
+        slot.reap();
+        let log = stderr.join().unwrap_or_default();
+        if !log.is_empty() && !cancel.load(Ordering::Acquire) {
+            log::warn!("ffmpeg reported a problem with preview audio: {log}");
+        }
+    }
+    // 끝까지 넣었든 중간에 실패했든, 더 넣을 것이 없다. 남은 구간은 벽시계로 이어 간다.
+    clock.finished.store(true, Ordering::Release);
+    if !announced {
+        let _ = events.send(Event::AudioReady { epoch });
+    }
+}

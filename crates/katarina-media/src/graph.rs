@@ -1,0 +1,360 @@
+//! 세그먼트 목록을 FFmpeg 입력 인자와 필터 그래프로 바꾼다.
+//!
+//! 미리보기와 내보내기가 모두 이 모듈을 쓴다. 그래서 "소스의 몇 번째
+//! 프레임·샘플을 쓰는가"에 대한 규칙이 한 곳에만 있다.
+//!
+//! # 프레임과 샘플을 고르는 방법
+//!
+//! 입력은 `-copyts -start_at_zero`로 열어, 탐색 위치와 상관없이 타임스탬프가
+//! 컨테이너 시작 기준의 절대 시각이 되게 한다.
+//!
+//! - 영상: `fps` 필터로 고정 격자에 올리면 출력 PTS가 곧 소스 프레임 번호가
+//!   된다. `trim=start_pts=in:end_pts=out`이 `[in, out)`을 정확히 고른다.
+//!   `tpad`가 마지막 프레임을 이어 붙이므로 파일이 검사 결과보다 조금 짧아도
+//!   프레임 수는 계획과 같다.
+//! - 오디오: `aresample`의 출력 PTS는 샘플 번호다. `atrim`이 샘플 단위로
+//!   자르고, `apad`가 끝을 무음으로 채워 샘플 수를 계획과 같게 만든다.
+//!
+//! 탐색(`-ss`)은 속도를 위한 것일 뿐 어떤 프레임이 선택되는지에는 영향을
+//! 주지 않는다. FFmpeg 9.1에서 30fps와 30000/1001fps의 모든 프레임에 대해
+//! 확인했다(`tests/decode.rs`).
+
+use std::ffi::OsString;
+use std::path::Path;
+
+use katarina_core::{AudioSpan, FrameRate, Segment};
+
+/// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
+pub const GLOBAL_ARGS: [&str; 6] = [
+    "-hide_banner",
+    "-loglevel",
+    "error",
+    "-nostdin",
+    "-copyts",
+    "-start_at_zero",
+];
+
+/// 오디오를 쓰는 입력은 첫 샘플보다 이만큼 앞에서 디코딩을 시작한다.
+/// AAC는 앞 프레임과 겹쳐 더해야 올바른 파형이 나오므로 여유가 필요하다.
+const AUDIO_PREROLL_MS: u64 = 100;
+
+/// 입력 하나를 어디서부터 디코딩할지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InputSeek {
+    /// `-ss`에 넘길 시각(마이크로초). 파일 처음부터 읽으면 `None`.
+    micros: Option<i64>,
+    /// 탐색 뒤 처음 나오는 프레임. 프레임 격자를 여기서부터 센다.
+    first_frame: i64,
+}
+
+impl InputSeek {
+    /// `frame`이 처음 나오도록 그 직전(1/4 프레임 앞)으로 탐색한다.
+    /// 프레임 타임스탬프가 ±1/4 프레임 안에서 흔들려도 같은 프레임이 선택된다.
+    pub fn before(frame: i64, rate: FrameRate) -> Self {
+        if frame <= 0 {
+            return Self {
+                micros: None,
+                first_frame: 0,
+            };
+        }
+        let n = i128::from(4 * frame - 1) * i128::from(rate.den()) * 1_000_000;
+        let d = 4 * i128::from(rate.num());
+        Self {
+            micros: Some(n.div_euclid(d) as i64),
+            first_frame: frame,
+        }
+    }
+
+    /// 오디오 디코더가 안정되도록 `frame`보다 조금 앞에서 시작한다.
+    pub fn with_audio_preroll(frame: i64, rate: FrameRate) -> Self {
+        let preroll = rate.units_to_frame(AUDIO_PREROLL_MS as i64, 1000) + 1;
+        Self::before(frame - preroll, rate)
+    }
+
+    /// 이 입력을 여는 인자: `[-ss 시각] -protocol_whitelist file -i 경로`.
+    /// 로컬 파일 프로토콜만 허용하므로 URL이나 외부 참조는 열리지 않는다.
+    pub fn input_args(&self, path: &Path) -> Vec<OsString> {
+        let mut args: Vec<OsString> = Vec::new();
+        if let Some(us) = self.micros {
+            args.push("-ss".into());
+            args.push(format!("{}.{:06}", us / 1_000_000, us % 1_000_000).into());
+        }
+        args.extend(["-protocol_whitelist", "file", "-i"].map(OsString::from));
+        args.push(path.into());
+        args
+    }
+}
+
+/// 필터 그래프 조각: 문장들과, 순서대로 이어 붙일 출력 라벨.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Part {
+    pub statements: Vec<String>,
+    pub outputs: Vec<String>,
+}
+
+/// 한 입력에서 `segments`의 프레임을 정확히 골라내는 영상 필터.
+/// `segments`는 같은 소스에서 소스 순서대로 놓여 있어야 한다.
+pub fn video_part(input: &str, prefix: &str, segments: &[Segment], seek: InputSeek, rate: FrameRate) -> Part {
+    let nanos = rate.frame_to_units(seek.first_frame, 1_000_000_000);
+    let head = format!(
+        "[{input}]fps=fps={}/{}:start_time={}.{:09}:round=near,tpad=stop=-1:stop_mode=clone",
+        rate.num(),
+        rate.den(),
+        nanos / 1_000_000_000,
+        nanos % 1_000_000_000,
+    );
+    let ranges: Vec<(i64, i64)> = segments.iter().map(|s| (s.src_in.0, s.src_out.0)).collect();
+    cut(head, prefix, "v", "split", "trim", "setpts", &ranges)
+}
+
+/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터.
+pub fn audio_part(input: &str, prefix: &str, spans: &[AudioSpan]) -> Part {
+    // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
+    let first = spans.first().map_or(0, |s| s.src_start);
+    let head = format!("[{input}]aresample=async=1:first_pts={first},apad");
+    let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.len)).collect();
+    cut(head, prefix, "a", "asplit", "atrim", "asetpts", &ranges)
+}
+
+fn cut(head: String, prefix: &str, kind: &str, split: &str, trim: &str, setpts: &str, ranges: &[(i64, i64)]) -> Part {
+    let mut part = Part::default();
+    let piece = |i: usize, (start, end): (i64, i64)| {
+        (
+            format!("{trim}=start_pts={start}:end_pts={end},{setpts}=PTS-STARTPTS"),
+            format!("{prefix}{kind}t{i}"),
+        )
+    };
+    if let [only] = ranges {
+        let (filter, out) = piece(0, *only);
+        part.statements.push(format!("{head},{filter}[{out}]"));
+        part.outputs.push(out);
+        return part;
+    }
+    let branches: Vec<String> = (0..ranges.len()).map(|i| format!("{prefix}{kind}{i}")).collect();
+    let labels: String = branches.iter().map(|b| format!("[{b}]")).collect();
+    part.statements.push(format!("{head},{split}={}{labels}", ranges.len()));
+    for (i, range) in ranges.iter().enumerate() {
+        let (filter, out) = piece(i, *range);
+        part.statements.push(format!("[{}]{filter}[{out}]", branches[i]));
+        part.outputs.push(out);
+    }
+    part
+}
+
+/// 라벨들을 순서대로 이어 붙이고 `tail` 필터를 거쳐 `[out]`으로 내보내는 문장.
+pub fn join(labels: &[String], audio: bool, tail: &str, out: &str) -> String {
+    let inputs: String = labels.iter().map(|l| format!("[{l}]")).collect();
+    if labels.len() == 1 {
+        return format!("{inputs}{tail}[{out}]");
+    }
+    let (v, a) = if audio { (0, 1) } else { (1, 0) };
+    format!("{inputs}concat=n={}:v={v}:a={a},{tail}[{out}]", labels.len())
+}
+
+/// 연속으로 디코딩할 세그먼트끼리 묶는다. 묶음 하나가 FFmpeg 입력 하나다.
+///
+/// 같은 소스에서 앞으로만 진행하고 건너뛰는 간격이 `max_gap` 프레임 이하면
+/// 같은 묶음에 넣는다(그 간격은 디코딩만 하고 버린다). 간격이 더 크면 새
+/// 입력으로 탐색한다. 묶음이 `max_groups`보다 많으면 작은 간격부터 합친다.
+pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> Vec<Vec<Segment>> {
+    // 경계 i는 segments[i - 1]과 segments[i] 사이. 합칠 수 없으면 None.
+    let gap = |i: usize| {
+        let (prev, next) = (&segments[i - 1], &segments[i]);
+        (prev.asset == next.asset && next.src_in >= prev.src_out).then(|| next.src_in.0 - prev.src_out.0)
+    };
+    let mut breaks: Vec<usize> = (1..segments.len())
+        .filter(|&i| gap(i).is_none_or(|g| g > max_gap))
+        .collect();
+    while breaks.len() + 1 > max_groups.max(1) {
+        let smallest = breaks
+            .iter()
+            .copied()
+            .filter(|&i| gap(i).is_some())
+            .min_by_key(|&i| gap(i));
+        match smallest {
+            Some(i) => breaks.retain(|&b| b != i),
+            None => break,
+        }
+    }
+    let mut groups = Vec::new();
+    let mut start = 0;
+    for end in breaks.into_iter().chain([segments.len()]) {
+        if end > start {
+            groups.push(segments[start..end].to_vec());
+        }
+        start = end;
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use katarina_core::{AssetId, SeqFrame, SrcFrame};
+
+    fn fps30() -> FrameRate {
+        FrameRate::new(30, 1).unwrap()
+    }
+
+    fn ntsc() -> FrameRate {
+        FrameRate::new(30000, 1001).unwrap()
+    }
+
+    /// 소스 범위들을 시퀀스에 빈틈 없이 놓은 세그먼트.
+    fn segments(ranges: &[(i64, i64)]) -> Vec<Segment> {
+        let mut at = 0;
+        ranges
+            .iter()
+            .map(|&(a, b)| {
+                let s = Segment {
+                    asset: AssetId(1),
+                    src_in: SrcFrame(a),
+                    src_out: SrcFrame(b),
+                    seq_start: SeqFrame(at),
+                };
+                at += b - a;
+                s
+            })
+            .collect()
+    }
+
+    fn args(seek: InputSeek) -> Vec<String> {
+        seek.input_args(Path::new("/v/a b.mp4"))
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn no_seek_at_the_start() {
+        assert_eq!(
+            args(InputSeek::before(0, fps30())),
+            ["-protocol_whitelist", "file", "-i", "/v/a b.mp4"]
+        );
+        // 프리롤이 파일 앞을 넘어가면 처음부터 읽는다.
+        assert_eq!(InputSeek::with_audio_preroll(3, fps30()), InputSeek::before(0, fps30()));
+    }
+
+    #[test]
+    fn seek_lands_a_quarter_frame_early() {
+        // 프레임 247은 8.233333초. 1/4 프레임 앞은 8.225초.
+        assert_eq!(args(InputSeek::before(247, fps30()))[..2], ["-ss", "8.225000"]);
+        // 30000/1001: (4×241−1)×1001/(4×30000) = 8.033025초.
+        assert_eq!(args(InputSeek::before(241, ntsc()))[..2], ["-ss", "8.033025"]);
+        // 1초 미만도 자릿수를 채운다.
+        assert_eq!(args(InputSeek::before(1, fps30()))[..2], ["-ss", "0.025000"]);
+    }
+
+    #[test]
+    fn audio_preroll_is_about_100ms() {
+        assert_eq!(
+            InputSeek::with_audio_preroll(247, fps30()),
+            InputSeek::before(243, fps30())
+        );
+        assert_eq!(
+            InputSeek::with_audio_preroll(247, FrameRate::new(60, 1).unwrap()),
+            InputSeek::before(240, FrameRate::new(60, 1).unwrap())
+        );
+    }
+
+    #[test]
+    fn single_segment_video() {
+        let part = video_part(
+            "0:0",
+            "g0",
+            &segments(&[(247, 250)]),
+            InputSeek::before(247, fps30()),
+            fps30(),
+        );
+        assert_eq!(
+            part.statements,
+            [
+                "[0:0]fps=fps=30/1:start_time=8.233333333:round=near,tpad=stop=-1:stop_mode=clone,\
+              trim=start_pts=247:end_pts=250,setpts=PTS-STARTPTS[g0vt0]"
+            ]
+        );
+        assert_eq!(part.outputs, ["g0vt0"]);
+    }
+
+    #[test]
+    fn several_segments_share_one_decode() {
+        let part = video_part(
+            "0:0",
+            "g0",
+            &segments(&[(0, 120), (240, 360)]),
+            InputSeek::before(0, ntsc()),
+            ntsc(),
+        );
+        assert_eq!(
+            part.statements,
+            [
+                "[0:0]fps=fps=30000/1001:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,split=2[g0v0][g0v1]",
+                "[g0v0]trim=start_pts=0:end_pts=120,setpts=PTS-STARTPTS[g0vt0]",
+                "[g0v1]trim=start_pts=240:end_pts=360,setpts=PTS-STARTPTS[g0vt1]",
+            ]
+        );
+        assert_eq!(part.outputs, ["g0vt0", "g0vt1"]);
+    }
+
+    #[test]
+    fn audio_uses_sample_positions() {
+        let segs = segments(&[(100, 121), (241, 300)]);
+        let spans: Vec<AudioSpan> = segs.iter().map(|s| s.audio_span(ntsc(), 48_000)).collect();
+        let part = audio_part("0:1", "g0", &spans);
+        assert_eq!(
+            part.statements,
+            [
+                "[0:1]aresample=async=1:first_pts=160160,apad,asplit=2[g0a0][g0a1]",
+                // 출력 경계 0 → 33634(21프레임) → 128128(80프레임). 소스 시작은 각각 반올림.
+                "[g0a0]atrim=start_pts=160160:end_pts=193794,asetpts=PTS-STARTPTS[g0at0]",
+                "[g0a1]atrim=start_pts=385986:end_pts=480480,asetpts=PTS-STARTPTS[g0at1]",
+            ]
+        );
+    }
+
+    #[test]
+    fn join_skips_concat_for_one_input() {
+        assert_eq!(join(&["a".into()], false, "null", "v"), "[a]null[v]");
+        assert_eq!(
+            join(&["a".into(), "b".into()], false, "setpts=N", "v"),
+            "[a][b]concat=n=2:v=1:a=0,setpts=N[v]"
+        );
+        assert_eq!(
+            join(&["a".into(), "b".into()], true, "anull", "a"),
+            "[a][b]concat=n=2:v=0:a=1,anull[a]"
+        );
+    }
+
+    fn sizes(groups: &[Vec<Segment>]) -> Vec<usize> {
+        groups.iter().map(Vec::len).collect()
+    }
+
+    #[test]
+    fn grouping_follows_the_gap_limit() {
+        // 간격: 10, 500, 20 프레임.
+        let segs = segments(&[(0, 100), (110, 200), (700, 800), (820, 900)]);
+        assert_eq!(sizes(&group_segments(&segs, 60, 8)), [2, 2]);
+        assert_eq!(sizes(&group_segments(&segs, 5, 8)), [1, 1, 1, 1]);
+        assert_eq!(sizes(&group_segments(&segs, 1000, 8)), [4]);
+        assert!(group_segments(&[], 60, 8).is_empty());
+        // 묶어도 순서와 내용은 그대로다.
+        let flat: Vec<Segment> = group_segments(&segs, 60, 8).into_iter().flatten().collect();
+        assert_eq!(flat, segs);
+    }
+
+    #[test]
+    fn group_limit_merges_the_smallest_gaps_first() {
+        let segs = segments(&[(0, 100), (110, 200), (700, 800), (820, 900)]);
+        // 한도가 없으면 4묶음. 3묶음으로 줄이려면 가장 작은 간격(10)을 합친다.
+        assert_eq!(sizes(&group_segments(&segs, 5, 3)), [2, 1, 1]);
+        assert_eq!(sizes(&group_segments(&segs, 5, 2)), [2, 2]);
+        assert_eq!(sizes(&group_segments(&segs, 5, 1)), [4]);
+    }
+
+    #[test]
+    fn other_sources_and_backward_jumps_are_never_merged() {
+        let mut segs = segments(&[(0, 100), (100, 200), (50, 80)]);
+        segs[1].asset = AssetId(2);
+        assert_eq!(sizes(&group_segments(&segs, 1000, 1)), [1, 1, 1]);
+    }
+}

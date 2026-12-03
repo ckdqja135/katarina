@@ -1,0 +1,746 @@
+//! ffprobe로 파일을 검사해 1A가 다룰 수 있는 입력인지 판정한다.
+//!
+//! 판정은 **메타데이터만** 본다. 프레임을 하나씩 확인하지 않으므로, 평균
+//! 프레임레이트가 명목값과 같은데 일부 프레임 간격만 불규칙한 파일처럼
+//! 메타데이터에 드러나지 않는 문제는 걸러내지 못한다. 그런 입력에서도
+//! 미리보기와 내보내기는 같은 시간 격자를 쓰므로 서로 어긋나지는 않는다.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use katarina_core::{AudioStreamInfo, FrameRate, MediaInfo, MediaNotice, VideoStreamInfo};
+use serde::Deserialize;
+
+use crate::process::command;
+use crate::tools::{FfmpegTools, ToolError};
+
+/// 명목 프레임레이트와 평균 프레임레이트가 이 비율보다 더 다르면 가변 프레임레이트로 본다.
+const VFR_TOLERANCE: f64 = 0.005;
+/// 오디오가 이보다 늦게 시작하면 알린다(마이크로초).
+const AUDIO_LATE_NOTICE_US: i64 = 10_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// MP4/MOV 계열 컨테이너가 아니다.
+    Container(String),
+    NoVideo,
+    /// H.264가 아니다.
+    VideoCodec(String),
+    /// 8비트 4:2:0이 아니다.
+    PixelFormat(String),
+    /// HDR 전송 특성(PQ, HLG)이다.
+    Hdr(String),
+    /// 프레임레이트를 알 수 없거나 범위(1~240fps) 밖이다.
+    FrameRate(String),
+    /// 명목 프레임레이트와 평균 프레임레이트가 다르다.
+    VariableFrameRate {
+        nominal: String,
+        average: String,
+    },
+    /// 회전 메타데이터가 있다(도 단위).
+    Rotated(i32),
+    Interlaced(String),
+    NonSquarePixels(String),
+    /// 가로나 세로가 홀수이거나 알 수 없다.
+    Dimensions {
+        width: u32,
+        height: u32,
+    },
+    /// 길이를 알 수 없거나 0이다.
+    Duration,
+    /// AAC가 아닌 오디오다.
+    AudioCodec(String),
+    /// 오디오 스트림의 샘플레이트나 채널 수를 알 수 없다.
+    AudioFormat,
+}
+
+impl fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Container(name) => write!(f, "container {name:?} is not MP4/MOV"),
+            Self::NoVideo => write!(f, "no video stream"),
+            Self::VideoCodec(name) => write!(f, "video codec {name:?} is not H.264"),
+            Self::PixelFormat(name) => write!(f, "pixel format {name:?} is not 8-bit 4:2:0"),
+            Self::Hdr(transfer) => write!(f, "HDR transfer {transfer:?}"),
+            Self::FrameRate(rate) => write!(f, "frame rate {rate:?} is unknown or out of range"),
+            Self::VariableFrameRate { nominal, average } => {
+                write!(f, "variable frame rate (nominal {nominal}, average {average})")
+            }
+            Self::Rotated(degrees) => write!(f, "rotation metadata of {degrees} degrees"),
+            Self::Interlaced(order) => write!(f, "interlaced video ({order})"),
+            Self::NonSquarePixels(sar) => write!(f, "non-square pixels ({sar})"),
+            Self::Dimensions { width, height } => write!(f, "unsupported dimensions {width}x{height}"),
+            Self::Duration => write!(f, "unknown or zero duration"),
+            Self::AudioCodec(name) => write!(f, "audio codec {name:?} is not AAC"),
+            Self::AudioFormat => write!(f, "unknown audio sample rate or channel count"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProbeError {
+    NotFound(PathBuf),
+    NotAFile(PathBuf),
+    /// ffprobe를 실행할 수 없다.
+    Tool(ToolError),
+    /// ffprobe가 파일을 읽지 못했다(미디어가 아니거나 손상됨).
+    Unreadable {
+        detail: String,
+    },
+    /// 읽을 수는 있지만 1A가 다루지 않는 입력이다. 발견한 이유를 모두 담는다.
+    Unsupported(Vec<Unsupported>),
+}
+
+impl fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotFound(path) => write!(f, "file not found: {}", path.display()),
+            Self::NotAFile(path) => write!(f, "not a regular file: {}", path.display()),
+            Self::Tool(err) => write!(f, "{err}"),
+            Self::Unreadable { detail } => write!(f, "ffprobe could not read the file: {detail}"),
+            Self::Unsupported(reasons) => {
+                write!(f, "unsupported input: ")?;
+                for (i, reason) in reasons.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, "; ")?;
+                    }
+                    write!(f, "{reason}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {}
+
+/// 로컬 파일을 검사한다. ffprobe를 한 번 실행하며 끝날 때까지 기다리므로 UI 스레드에서 부르지 않는다.
+pub fn probe(tools: &FfmpegTools, path: &Path) -> Result<MediaInfo, ProbeError> {
+    // 절대 경로로 바꿔 두면 FFmpeg가 경로를 프로토콜이나 옵션으로 해석할 여지가 없다.
+    let path = std::path::absolute(path).map_err(|_| ProbeError::NotFound(path.to_path_buf()))?;
+    match fs::metadata(&path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(ProbeError::NotAFile(path)),
+        Err(_) => return Err(ProbeError::NotFound(path)),
+    }
+
+    let output = command(&tools.ffprobe)
+        .args(["-v", "error", "-protocol_whitelist", "file", "-print_format", "json"])
+        .args(["-show_format", "-show_streams"])
+        .arg(&path)
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| {
+            ProbeError::Tool(if e.kind() == io::ErrorKind::NotFound {
+                ToolError::NotFound { tool: "ffprobe" }
+            } else {
+                ToolError::Unusable {
+                    tool: "ffprobe",
+                    detail: e.to_string(),
+                }
+            })
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("unknown error");
+        return Err(ProbeError::Unreadable {
+            detail: detail.trim().to_string(),
+        });
+    }
+    interpret(&String::from_utf8_lossy(&output.stdout), path)
+}
+
+#[derive(Deserialize)]
+struct ProbeOutput {
+    #[serde(default)]
+    streams: Vec<ProbeStream>,
+    format: Option<ProbeFormat>,
+}
+
+#[derive(Deserialize)]
+struct ProbeFormat {
+    format_name: Option<String>,
+    start_time: Option<String>,
+    duration: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ProbeStream {
+    index: u32,
+    codec_type: Option<String>,
+    codec_name: Option<String>,
+    width: Option<u32>,
+    height: Option<u32>,
+    pix_fmt: Option<String>,
+    r_frame_rate: Option<String>,
+    avg_frame_rate: Option<String>,
+    time_base: Option<String>,
+    start_pts: Option<i64>,
+    duration_ts: Option<i64>,
+    nb_frames: Option<String>,
+    sample_rate: Option<String>,
+    channels: Option<u16>,
+    field_order: Option<String>,
+    color_transfer: Option<String>,
+    color_space: Option<String>,
+    sample_aspect_ratio: Option<String>,
+    disposition: Option<Disposition>,
+    #[serde(default)]
+    side_data_list: Vec<SideData>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Disposition {
+    attached_pic: Option<u8>,
+}
+
+#[derive(Deserialize)]
+struct SideData {
+    rotation: Option<f64>,
+}
+
+/// ffprobe의 JSON 출력을 해석한다. 프로세스를 실행하지 않는다.
+pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
+    let probe: ProbeOutput = serde_json::from_str(json).map_err(|e| ProbeError::Unreadable {
+        detail: format!("unexpected ffprobe output: {e}"),
+    })?;
+    let mut problems: Vec<Unsupported> = Vec::new();
+    let mut notices: Vec<MediaNotice> = Vec::new();
+
+    let format = probe.format.as_ref();
+    let container = format.and_then(|f| f.format_name.clone()).unwrap_or_default();
+    if !container.split(',').any(|name| name == "mp4" || name == "mov") {
+        problems.push(Unsupported::Container(container));
+    }
+    let format_start_us = format
+        .and_then(|f| f.start_time.as_deref())
+        .and_then(parse_micros)
+        .unwrap_or(0);
+
+    let is = |s: &&ProbeStream, kind: &str| s.codec_type.as_deref() == Some(kind);
+    // 표지 그림은 영상 스트림처럼 보이지만 영상이 아니다.
+    let video = probe
+        .streams
+        .iter()
+        .find(|s| is(s, "video") && s.disposition.as_ref().and_then(|d| d.attached_pic) != Some(1));
+    let Some(video) = video else {
+        problems.push(Unsupported::NoVideo);
+        return Err(ProbeError::Unsupported(problems));
+    };
+
+    let codec = video.codec_name.clone().unwrap_or_default();
+    if codec != "h264" {
+        problems.push(Unsupported::VideoCodec(codec.clone()));
+    }
+    let pix_fmt = video.pix_fmt.clone().unwrap_or_default();
+    if pix_fmt != "yuv420p" && pix_fmt != "yuvj420p" {
+        problems.push(Unsupported::PixelFormat(pix_fmt.clone()));
+    }
+    if let Some(transfer) = video
+        .color_transfer
+        .as_deref()
+        .filter(|t| matches!(*t, "smpte2084" | "arib-std-b67"))
+    {
+        problems.push(Unsupported::Hdr(transfer.to_string()));
+    }
+    let (width, height) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        problems.push(Unsupported::Dimensions { width, height });
+    }
+    if let Some(order) = video
+        .field_order
+        .as_deref()
+        .filter(|o| !matches!(*o, "progressive" | "unknown"))
+    {
+        problems.push(Unsupported::Interlaced(order.to_string()));
+    }
+    if let Some(sar) = video
+        .sample_aspect_ratio
+        .as_deref()
+        .filter(|s| !matches!(*s, "1:1" | "0:1"))
+    {
+        problems.push(Unsupported::NonSquarePixels(sar.to_string()));
+    }
+    let rotation = video
+        .side_data_list
+        .iter()
+        .filter_map(|d| d.rotation)
+        .chain(video.tags.get("rotate").and_then(|r| r.parse::<f64>().ok()))
+        .map(|degrees| degrees.round() as i32)
+        .find(|degrees| degrees % 360 != 0);
+    if let Some(degrees) = rotation {
+        problems.push(Unsupported::Rotated(degrees));
+    }
+
+    let frame_rate = frame_rate(video, &mut problems);
+    let time_base = video
+        .time_base
+        .as_deref()
+        .and_then(parse_ratio)
+        .filter(|(n, d)| *n > 0 && *d > 0);
+
+    let mut frame_count = 0;
+    if let Some(rate) = frame_rate {
+        frame_count = frame_count_on_grid(video, time_base, format, format_start_us, rate).unwrap_or(0);
+        if frame_count <= 0 {
+            problems.push(Unsupported::Duration);
+        }
+        if let Some(late) = late_start_us(video, time_base, format_start_us)
+            && rate.units_to_frame(late, 1_000_000) >= 1
+        {
+            notices.push(MediaNotice::VideoStartsLate {
+                millis: (late / 1000) as u32,
+            });
+        }
+    }
+
+    let audio_streams: Vec<&ProbeStream> = probe.streams.iter().filter(|s| is(s, "audio")).collect();
+    let mut audio = None;
+    if let Some(first) = audio_streams.first() {
+        let codec = first.codec_name.clone().unwrap_or_default();
+        if codec != "aac" {
+            problems.push(Unsupported::AudioCodec(codec.clone()));
+        }
+        let sample_rate = first
+            .sample_rate
+            .as_deref()
+            .and_then(|r| r.parse::<u32>().ok())
+            .unwrap_or(0);
+        let channels = first.channels.unwrap_or(0);
+        if sample_rate == 0 || channels == 0 {
+            problems.push(Unsupported::AudioFormat);
+        }
+        if audio_streams.len() > 1 {
+            notices.push(MediaNotice::ExtraAudioStreamsIgnored {
+                ignored: audio_streams.len() as u32 - 1,
+            });
+        }
+        let audio_base = first
+            .time_base
+            .as_deref()
+            .and_then(parse_ratio)
+            .filter(|(n, d)| *n > 0 && *d > 0);
+        if let Some(late) = late_start_us(first, audio_base, format_start_us).filter(|us| *us >= AUDIO_LATE_NOTICE_US) {
+            notices.push(MediaNotice::AudioStartsLate {
+                millis: (late / 1000) as u32,
+            });
+        }
+        audio = Some(AudioStreamInfo {
+            index: first.index,
+            codec,
+            sample_rate,
+            channels,
+        });
+    }
+
+    if !problems.is_empty() {
+        return Err(ProbeError::Unsupported(problems));
+    }
+    Ok(MediaInfo {
+        path,
+        frame_rate: frame_rate.expect("a missing frame rate is reported as a problem"),
+        frame_count,
+        video: VideoStreamInfo {
+            index: video.index,
+            codec,
+            width,
+            height,
+            pix_fmt,
+            color_space: video.color_space.clone().filter(|c| c != "unknown"),
+        },
+        audio,
+        notices,
+    })
+}
+
+/// 명목 프레임레이트를 읽고, 평균과 다르면 가변 프레임레이트로 보고한다.
+fn frame_rate(video: &ProbeStream, problems: &mut Vec<Unsupported>) -> Option<FrameRate> {
+    let nominal_text = video.r_frame_rate.clone().unwrap_or_default();
+    let nominal = parse_ratio(&nominal_text).filter(|(n, d)| *n > 0 && *d > 0);
+    let rate = nominal.and_then(|(n, d)| FrameRate::new(u32::try_from(n).ok()?, u32::try_from(d).ok()?));
+    let Some(rate) = rate.filter(|r| (1.0..=240.0).contains(&r.as_f64())) else {
+        problems.push(Unsupported::FrameRate(nominal_text));
+        return None;
+    };
+    let average_text = video.avg_frame_rate.clone().unwrap_or_default();
+    if let Some((n, d)) = parse_ratio(&average_text).filter(|(n, d)| *n > 0 && *d > 0) {
+        let average = n as f64 / d as f64;
+        if (rate.as_f64() - average).abs() > rate.as_f64() * VFR_TOLERANCE {
+            problems.push(Unsupported::VariableFrameRate {
+                nominal: nominal_text,
+                average: average_text,
+            });
+        }
+    }
+    Some(rate)
+}
+
+/// 컨테이너 시작을 0으로 둔 프레임 격자에서 영상이 끝나는 프레임 번호.
+fn frame_count_on_grid(
+    video: &ProbeStream,
+    time_base: Option<(i64, i64)>,
+    format: Option<&ProbeFormat>,
+    format_start_us: i64,
+    rate: FrameRate,
+) -> Option<i64> {
+    let (num, den) = (i128::from(rate.num()), i128::from(rate.den()));
+    if let (Some((tb_num, tb_den)), Some(duration_ts)) = (time_base, video.duration_ts) {
+        // 끝 시각 = (start_pts + duration_ts) × time_base − 컨테이너 시작. 정수로만 계산한다.
+        let end_ticks = i128::from(video.start_pts.unwrap_or(0)) + i128::from(duration_ts);
+        let n = (end_ticks * i128::from(tb_num) * 1_000_000 - i128::from(format_start_us) * i128::from(tb_den)) * num;
+        let d = i128::from(tb_den) * 1_000_000 * den;
+        return Some(round_div(n, d));
+    }
+    if let Some(frames) = video.nb_frames.as_deref().and_then(|n| n.parse::<i64>().ok()) {
+        let lead = late_start_us(video, time_base, format_start_us)
+            .map_or(0, |us| round_div(i128::from(us) * num, 1_000_000 * den));
+        return Some(frames + lead);
+    }
+    let duration_us = format.and_then(|f| f.duration.as_deref()).and_then(parse_micros)?;
+    Some(round_div(i128::from(duration_us) * num, 1_000_000 * den))
+}
+
+/// 스트림이 컨테이너 시작보다 얼마나 늦게 시작하는지(마이크로초). 늦지 않으면 `None`.
+fn late_start_us(stream: &ProbeStream, time_base: Option<(i64, i64)>, format_start_us: i64) -> Option<i64> {
+    let (tb_num, tb_den) = time_base?;
+    let start_us = round_div(
+        i128::from(stream.start_pts?) * i128::from(tb_num) * 1_000_000,
+        i128::from(tb_den),
+    );
+    Some(start_us - format_start_us).filter(|late| *late > 0)
+}
+
+fn round_div(n: i128, d: i128) -> i64 {
+    (2 * n + d).div_euclid(2 * d) as i64
+}
+
+fn parse_ratio(text: &str) -> Option<(i64, i64)> {
+    let (n, d) = text.split_once('/')?;
+    Some((n.trim().parse().ok()?, d.trim().parse().ok()?))
+}
+
+/// `"12.345678"` 같은 십진 초를 마이크로초로 바꾼다. 부동소수점을 거치지 않는다.
+fn parse_micros(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let mut micros: i64 = whole.parse::<i64>().ok()?.checked_mul(1_000_000)?;
+    let padded: String = fraction.chars().chain(std::iter::repeat('0')).take(6).collect();
+    micros += padded.parse::<i64>().ok()?;
+    Some(if negative { -micros } else { micros })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// ffmpeg가 만든 30fps·12초 H.264/AAC MP4의 ffprobe 출력(필요한 필드만).
+    fn base() -> Value {
+        json!({
+            "streams": [
+                {
+                    "index": 0, "codec_name": "h264", "codec_type": "video",
+                    "width": 320, "height": 180, "pix_fmt": "yuv420p", "field_order": "progressive",
+                    "r_frame_rate": "30/1", "avg_frame_rate": "30/1", "time_base": "1/15360",
+                    "start_pts": 0, "duration_ts": 184320, "nb_frames": "360",
+                    "disposition": { "attached_pic": 0 }
+                },
+                {
+                    "index": 1, "codec_name": "aac", "codec_type": "audio",
+                    "sample_rate": "48000", "channels": 2, "time_base": "1/48000",
+                    "start_pts": 0, "duration_ts": 576000
+                }
+            ],
+            "format": { "format_name": "mov,mp4,m4a,3gp,3g2,mj2", "start_time": "0.000000", "duration": "12.000000" }
+        })
+    }
+
+    fn run(value: &Value) -> Result<MediaInfo, ProbeError> {
+        interpret(&value.to_string(), PathBuf::from("/videos/테스트 영상.mp4"))
+    }
+
+    fn reasons(value: &Value) -> Vec<Unsupported> {
+        match run(value) {
+            Err(ProbeError::Unsupported(reasons)) => reasons,
+            other => panic!("expected an unsupported input, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accepts_plain_h264_aac_mp4() {
+        let info = run(&base()).unwrap();
+        assert_eq!(info.path, PathBuf::from("/videos/테스트 영상.mp4"));
+        assert_eq!(info.frame_rate, FrameRate::new(30, 1).unwrap());
+        assert_eq!(info.frame_count, 360);
+        assert_eq!((info.video.index, info.video.width, info.video.height), (0, 320, 180));
+        assert_eq!(info.video.color_space, None);
+        let audio = info.audio.unwrap();
+        assert_eq!((audio.index, audio.sample_rate, audio.channels), (1, 48_000, 2));
+        assert!(info.notices.is_empty());
+    }
+
+    #[test]
+    fn keeps_ntsc_rate_exact() {
+        let mut v = base();
+        v["streams"][0]["r_frame_rate"] = json!("30000/1001");
+        v["streams"][0]["avg_frame_rate"] = json!("30000/1001");
+        v["streams"][0]["time_base"] = json!("1/30000");
+        v["streams"][0]["duration_ts"] = json!(360_360);
+        let info = run(&v).unwrap();
+        assert_eq!((info.frame_rate.num(), info.frame_rate.den()), (30000, 1001));
+        assert_eq!(info.frame_count, 360);
+    }
+
+    #[test]
+    fn video_without_audio_is_fine() {
+        let mut v = base();
+        v["streams"].as_array_mut().unwrap().pop();
+        let info = run(&v).unwrap();
+        assert!(info.audio.is_none());
+    }
+
+    #[test]
+    fn cover_art_is_not_the_video_stream() {
+        let mut v = base();
+        let cover =
+            json!({ "index": 2, "codec_name": "mjpeg", "codec_type": "video", "disposition": { "attached_pic": 1 } });
+        v["streams"].as_array_mut().unwrap().insert(0, cover);
+        let info = run(&v).unwrap();
+        assert_eq!(info.video.index, 0);
+        assert_eq!(info.video.codec, "h264");
+    }
+
+    #[test]
+    fn rejects_each_unsupported_property() {
+        let cases: Vec<(&str, usize, &str, Value, Unsupported)> = vec![
+            (
+                "codec",
+                0,
+                "codec_name",
+                json!("hevc"),
+                Unsupported::VideoCodec("hevc".into()),
+            ),
+            (
+                "10-bit",
+                0,
+                "pix_fmt",
+                json!("yuv420p10le"),
+                Unsupported::PixelFormat("yuv420p10le".into()),
+            ),
+            (
+                "pq",
+                0,
+                "color_transfer",
+                json!("smpte2084"),
+                Unsupported::Hdr("smpte2084".into()),
+            ),
+            (
+                "hlg",
+                0,
+                "color_transfer",
+                json!("arib-std-b67"),
+                Unsupported::Hdr("arib-std-b67".into()),
+            ),
+            (
+                "interlaced",
+                0,
+                "field_order",
+                json!("tt"),
+                Unsupported::Interlaced("tt".into()),
+            ),
+            (
+                "sar",
+                0,
+                "sample_aspect_ratio",
+                json!("4:3"),
+                Unsupported::NonSquarePixels("4:3".into()),
+            ),
+            (
+                "odd",
+                0,
+                "width",
+                json!(321),
+                Unsupported::Dimensions {
+                    width: 321,
+                    height: 180,
+                },
+            ),
+            (
+                "no rate",
+                0,
+                "r_frame_rate",
+                json!("0/0"),
+                Unsupported::FrameRate("0/0".into()),
+            ),
+            (
+                "too fast",
+                0,
+                "r_frame_rate",
+                json!("1000/1"),
+                Unsupported::FrameRate("1000/1".into()),
+            ),
+            (
+                "audio codec",
+                1,
+                "codec_name",
+                json!("mp3"),
+                Unsupported::AudioCodec("mp3".into()),
+            ),
+            ("audio rate", 1, "sample_rate", json!("0"), Unsupported::AudioFormat),
+        ];
+        for (name, stream, key, value, expected) in cases {
+            let mut v = base();
+            v["streams"][stream][key] = value;
+            let got = reasons(&v);
+            assert!(got.contains(&expected), "{name}: {got:?}");
+        }
+    }
+
+    #[test]
+    fn rejects_variable_frame_rate() {
+        // 실제 VFR 파일에서 얻은 값.
+        let mut v = base();
+        v["streams"][0]["avg_frame_rate"] = json!("1290/173");
+        assert_eq!(
+            reasons(&v),
+            [Unsupported::VariableFrameRate {
+                nominal: "30/1".into(),
+                average: "1290/173".into()
+            }]
+        );
+        // 평균이 명목값과 0.5% 안에서 다르면 통과한다(메타데이터 판정의 한계).
+        let mut v = base();
+        v["streams"][0]["avg_frame_rate"] = json!("2997/100");
+        assert!(run(&v).is_ok());
+    }
+
+    #[test]
+    fn rejects_rotation_metadata() {
+        let mut v = base();
+        v["streams"][0]["side_data_list"] = json!([{ "side_data_type": "Display Matrix", "rotation": 90 }]);
+        assert_eq!(reasons(&v), [Unsupported::Rotated(90)]);
+        let mut v = base();
+        v["streams"][0]["tags"] = json!({ "rotate": "270" });
+        assert_eq!(reasons(&v), [Unsupported::Rotated(270)]);
+        // 회전값 0은 회전이 아니다.
+        let mut v = base();
+        v["streams"][0]["side_data_list"] = json!([{ "side_data_type": "Display Matrix", "rotation": -0.0 }]);
+        assert!(run(&v).is_ok());
+    }
+
+    #[test]
+    fn rejects_other_containers_and_missing_video() {
+        let mut v = base();
+        v["format"]["format_name"] = json!("matroska,webm");
+        assert_eq!(reasons(&v), [Unsupported::Container("matroska,webm".into())]);
+        let mut v = base();
+        v["streams"].as_array_mut().unwrap().remove(0);
+        assert_eq!(reasons(&v), [Unsupported::NoVideo]);
+    }
+
+    #[test]
+    fn reports_every_problem_at_once() {
+        let mut v = base();
+        v["streams"][0]["codec_name"] = json!("vp9");
+        v["streams"][0]["pix_fmt"] = json!("yuv444p");
+        v["streams"][1]["codec_name"] = json!("opus");
+        assert_eq!(reasons(&v).len(), 3);
+    }
+
+    #[test]
+    fn zero_length_video_is_rejected() {
+        let mut v = base();
+        v["streams"][0]["duration_ts"] = json!(0);
+        assert_eq!(reasons(&v), [Unsupported::Duration]);
+    }
+
+    #[test]
+    fn falls_back_when_stream_duration_is_missing() {
+        let mut v = base();
+        v["streams"][0].as_object_mut().unwrap().remove("duration_ts");
+        assert_eq!(run(&v).unwrap().frame_count, 360);
+        v["streams"][0].as_object_mut().unwrap().remove("nb_frames");
+        v["format"]["duration"] = json!("11.5");
+        assert_eq!(run(&v).unwrap().frame_count, 345);
+        v["format"].as_object_mut().unwrap().remove("duration");
+        assert_eq!(reasons(&v), [Unsupported::Duration]);
+    }
+
+    #[test]
+    fn late_streams_extend_the_grid_and_are_noticed() {
+        // 영상이 0.5초 늦게 시작: 격자는 컨테이너 시작부터 세므로 15프레임이 앞에 붙는다.
+        let mut v = base();
+        v["streams"][0]["start_pts"] = json!(7680);
+        let info = run(&v).unwrap();
+        assert_eq!(info.frame_count, 375);
+        assert_eq!(info.notices, [MediaNotice::VideoStartsLate { millis: 500 }]);
+
+        // 오디오가 0.25초 늦게 시작.
+        let mut v = base();
+        v["streams"][1]["start_pts"] = json!(12_000);
+        let info = run(&v).unwrap();
+        assert_eq!(info.frame_count, 360);
+        assert_eq!(info.notices, [MediaNotice::AudioStartsLate { millis: 250 }]);
+
+        // 컨테이너 자체가 0이 아닌 시각에서 시작해도 상대 시각으로 센다.
+        let mut v = base();
+        v["format"]["start_time"] = json!("1.000000");
+        v["streams"][0]["start_pts"] = json!(15_360);
+        v["streams"][1]["start_pts"] = json!(48_000);
+        let info = run(&v).unwrap();
+        assert_eq!(info.frame_count, 360);
+        assert!(info.notices.is_empty());
+    }
+
+    #[test]
+    fn extra_audio_streams_are_noticed() {
+        let mut v = base();
+        let second = v["streams"][1].clone();
+        v["streams"].as_array_mut().unwrap().push(second);
+        assert_eq!(
+            run(&v).unwrap().notices,
+            [MediaNotice::ExtraAudioStreamsIgnored { ignored: 1 }]
+        );
+    }
+
+    #[test]
+    fn garbage_output_is_unreadable() {
+        assert!(matches!(
+            interpret("not json", PathBuf::new()),
+            Err(ProbeError::Unreadable { .. })
+        ));
+        assert_eq!(
+            reasons(&json!({})),
+            [Unsupported::Container(String::new()), Unsupported::NoVideo]
+        );
+    }
+
+    #[test]
+    fn decimal_seconds_parse_without_floats() {
+        assert_eq!(parse_micros("0.000000"), Some(0));
+        assert_eq!(parse_micros("12.345678"), Some(12_345_678));
+        assert_eq!(parse_micros("12.3456789"), Some(12_345_678));
+        assert_eq!(parse_micros("1.5"), Some(1_500_000));
+        assert_eq!(parse_micros("7"), Some(7_000_000));
+        assert_eq!(parse_micros("-0.021333"), Some(-21_333));
+        assert_eq!(parse_micros("N/A"), None);
+        assert_eq!(parse_micros(""), None);
+    }
+}

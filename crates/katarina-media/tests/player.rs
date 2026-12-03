@@ -1,0 +1,477 @@
+//! 미리보기 플레이어를 화면 없이 검증한다.
+//!
+//! 오디오는 실제 장치 대신 가상 장치를 쓴다. 가상 장치는 실제 장치와 같은
+//! 콜백 코드를 10ms마다 부르고, 장치로 넘어갔을 샘플을 세션별로 기록한다.
+//! 실제 스피커에서 소리가 나는지는 여기서 확인하지 않는다.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
+
+use katarina_core::{RenderPlan, SeqFrame};
+use katarina_media::{AudioBackend, AudioStatus, FfmpegTools, Player, SimulatedAudio, Snapshot, probe};
+use katarina_testkit::{self as kit, ClipSpec};
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    player: Player,
+    plan: Arc<RenderPlan>,
+    /// 가상 장치가 가져간 샘플(세션별, 스테레오 인터리브, 48kHz).
+    captured: Arc<Mutex<Vec<Vec<f32>>>>,
+}
+
+enum Audio {
+    Simulated,
+    Disabled,
+}
+
+fn rig(spec: &ClipSpec, keep: &[(i64, i64)], audio: Audio) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = kit::tools();
+    let path = dir.path().join("미리보기 테스트.mp4");
+    kit::make_clip(&tools, &path, spec);
+    let info = probe(&tools, &path).unwrap();
+    let plan = Arc::new(kit::project_keeping(info, keep).render_plan().unwrap());
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let backend = match audio {
+        Audio::Simulated => AudioBackend::Simulated(SimulatedAudio {
+            sample_rate: 48_000,
+            captured: captured.clone(),
+        }),
+        Audio::Disabled => AudioBackend::Disabled,
+    };
+    let player = Player::new(tools, backend, || {});
+    player.set_plan(Some(plan.clone()), SeqFrame(0));
+    Rig {
+        _dir: dir,
+        player,
+        plan,
+        captured,
+    }
+}
+
+impl Rig {
+    /// 조건이 맞을 때까지 UI처럼 2ms마다 상태를 읽는다.
+    fn wait(&self, what: &str, done: impl Fn(&Snapshot) -> bool) -> Snapshot {
+        let started = Instant::now();
+        loop {
+            let snapshot = self.player.poll();
+            if done(&snapshot) {
+                return snapshot;
+            }
+            assert!(
+                started.elapsed() < TIMEOUT,
+                "timed out waiting for {what}: {snapshot:?}"
+            );
+            sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn wait_for_frame(&self, seq: i64) -> Snapshot {
+        self.wait(&format!("frame {seq}"), |s| shown(s) == Some(seq))
+    }
+
+    /// 화면의 프레임이 그 시퀀스 위치에 맞는 소스 프레임인지 확인한다.
+    fn assert_shows_source_of(&self, snapshot: &Snapshot) {
+        let frame = snapshot.frame.as_ref().expect("a frame is shown");
+        let (_, source) = self
+            .plan
+            .to_source(frame.seq_frame)
+            .expect("frame is inside the sequence");
+        let number = kit::frame_number(&frame.rgba, frame.width, frame.height, 4);
+        assert_eq!(
+            i64::from(number),
+            source.0,
+            "sequence frame {} shows the wrong source frame",
+            frame.seq_frame.0
+        );
+    }
+
+    fn captured_mono(&self) -> Vec<Vec<f32>> {
+        self.captured.lock().unwrap().iter().map(|s| kit::to_mono(s)).collect()
+    }
+}
+
+fn shown(snapshot: &Snapshot) -> Option<i64> {
+    snapshot.frame.as_ref().map(|f| f.seq_frame.0)
+}
+
+/// 12초 영상에서 4~8초를 지운 시퀀스(명세의 예).
+const MIDDLE_REMOVED: [(i64, i64); 2] = [(0, 120), (240, 360)];
+
+#[test]
+fn scrubbing_shows_the_frame_under_the_playhead() {
+    let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Simulated);
+    for at in [0, 60, 119, 120, 121, 239, 1, 200] {
+        rig.player.seek(SeqFrame(at));
+        let snapshot = rig.wait_for_frame(at);
+        assert_eq!(snapshot.position, SeqFrame(at));
+        assert!(!snapshot.playing);
+        rig.assert_shows_source_of(&snapshot);
+    }
+    // 시퀀스 끝에서는 마지막 프레임을 보여 준다.
+    rig.player.seek(SeqFrame(240));
+    let snapshot = rig.wait_for_frame(239);
+    assert_eq!(snapshot.position, SeqFrame(240));
+    // 범위를 벗어난 요청은 끝으로 맞춘다.
+    rig.player.seek(SeqFrame(9999));
+    assert_eq!(rig.player.poll().position, SeqFrame(240));
+    rig.player.seek(SeqFrame(-5));
+    assert_eq!(rig.wait_for_frame(0).position, SeqFrame(0));
+}
+
+#[test]
+fn rapid_scrubbing_never_shows_an_older_request_after_a_newer_one() {
+    let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Simulated);
+    rig.wait_for_frame(0);
+
+    // 요청마다 다른 위치를 쓴다. 화면의 프레임으로 몇 번째 요청의 결과인지 알 수 있다.
+    let requests: Vec<i64> = (1..=80).map(|i| (i * 37) % 240).collect();
+    let order: HashMap<i64, usize> = requests.iter().enumerate().map(|(i, at)| (*at, i)).collect();
+    let mut displayed: Vec<i64> = Vec::new();
+    fn record(displayed: &mut Vec<i64>, snapshot: &Snapshot) {
+        if let Some(seq) = shown(snapshot).filter(|seq| displayed.last() != Some(seq)) {
+            displayed.push(seq);
+        }
+    }
+
+    // 드래그처럼 4ms 간격으로 요청을 쏟아 낸다. 디코딩 한 번은 이보다 훨씬 오래 걸린다.
+    for at in &requests {
+        rig.player.seek(SeqFrame(*at));
+        record(&mut displayed, &rig.player.poll());
+        sleep(Duration::from_millis(4));
+    }
+    let last = *requests.last().unwrap();
+    let started = Instant::now();
+    while displayed.last() != Some(&last) {
+        record(&mut displayed, &rig.player.poll());
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the last request was never shown: {displayed:?}"
+        );
+        sleep(Duration::from_millis(2));
+    }
+    // 마지막 요청이 표시된 뒤 늦게 도착한 프레임이 덮어쓰지 않는다.
+    let settle = Instant::now();
+    while settle.elapsed() < Duration::from_millis(400) {
+        record(&mut displayed, &rig.player.poll());
+        sleep(Duration::from_millis(2));
+    }
+
+    let shown_requests: Vec<usize> = displayed
+        .iter()
+        .skip_while(|seq| **seq == 0)
+        .map(|seq| order[seq])
+        .collect();
+    assert!(
+        shown_requests.windows(2).all(|w| w[0] < w[1]),
+        "frames appeared out of request order: {shown_requests:?}"
+    );
+    assert_eq!(displayed.last(), Some(&last));
+    // 중간 요청은 건너뛰었지만, 드래그하는 동안 화면은 계속 갱신됐다.
+    assert!(
+        shown_requests.len() < requests.len() / 2,
+        "requests were not coalesced: {shown_requests:?}"
+    );
+    assert!(
+        shown_requests.len() >= 3,
+        "no feedback while scrubbing: {shown_requests:?}"
+    );
+    rig.assert_shows_source_of(&rig.player.poll());
+}
+
+#[test]
+fn playback_follows_the_edited_sequence_with_audio_in_step() {
+    let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Simulated);
+    rig.player.seek(SeqFrame(100));
+    rig.wait_for_frame(100);
+
+    // 컷(시퀀스 120 = 소스 119 다음에 240)을 지나 150까지 재생하며 화면을 기록한다.
+    rig.player.play();
+    let mut frames: Vec<i64> = Vec::new();
+    let mut samples = 0;
+    let mut in_step = 0;
+    let started = Instant::now();
+    loop {
+        let snapshot = rig.player.poll();
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        let seq = shown(&snapshot).unwrap();
+        // 화면은 시계보다 앞서 가지 않는다.
+        assert!(
+            seq <= snapshot.position.0,
+            "frame {seq} shown at position {}",
+            snapshot.position.0
+        );
+        if snapshot.playing && snapshot.position.0 > 100 {
+            samples += 1;
+            in_step += usize::from(snapshot.position.0 - seq <= 2);
+        }
+        if frames.last() != Some(&seq) {
+            rig.assert_shows_source_of(&snapshot);
+            frames.push(seq);
+        }
+        if snapshot.position.0 >= 150 {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "playback stalled at {}",
+            snapshot.position.0
+        );
+        sleep(Duration::from_millis(2));
+    }
+    let elapsed = started.elapsed();
+    rig.player.pause();
+    let paused = rig.wait("pause", |s| !s.playing);
+
+    // 영상: 순서대로, 컷 양쪽 모두, 대부분의 프레임이 표시됐다.
+    assert!(
+        frames.windows(2).all(|w| w[0] < w[1]),
+        "frames went backwards: {frames:?}"
+    );
+    assert!(
+        frames.iter().any(|f| (112..120).contains(f)) && frames.iter().any(|f| (120..128).contains(f)),
+        "{frames:?}"
+    );
+    assert!(frames.len() >= 35, "too many dropped frames: {} of 50", frames.len());
+    assert!(
+        in_step * 10 >= samples * 9,
+        "video lagged the clock: {in_step} of {samples} samples within 2 frames"
+    );
+    // 50프레임(1.67초)을 실제 시간에 맞춰 재생했다.
+    assert!((1.4..3.0).contains(&elapsed.as_secs_f64()), "took {elapsed:?}");
+
+    // 오디오: 시퀀스 100에서 시작했으므로 신호음은
+    // 시퀀스 105(소스 105, 7번), 120(소스 240, 16번), 135(소스 255, 17번)에서 들려야 한다.
+    sleep(Duration::from_millis(60));
+    let sessions = rig.captured_mono();
+    assert_eq!(sessions.len(), 1, "one playback session");
+    let bursts = kit::find_bursts(&sessions[0], 48_000);
+    let heard: Vec<(i64, i64)> = bursts.iter().map(|b| (b.index(), b.onset as i64)).collect();
+    for (i, (index, seq)) in [(7, 105), (16, 120), (17, 135)].into_iter().enumerate() {
+        let expected = (seq - 100) * 1600;
+        assert_eq!(heard[i].0, index, "burst order: {heard:?}");
+        assert!(
+            (heard[i].1 - expected).abs() <= 8,
+            "burst {index} at {} instead of {expected}",
+            heard[i].1
+        );
+    }
+    // 지운 구간(소스 120~239, 8~15번)의 소리는 한 번도 나가지 않았다.
+    assert!(heard.iter().all(|(index, _)| !(8..=15).contains(index)), "{heard:?}");
+
+    // 시계는 장치가 가져간 샘플 수와 같은 위치를 가리킨다.
+    let consumed_frames = sessions[0].len() as i64 / 1600;
+    assert!(
+        (paused.position.0 - (100 + consumed_frames)).abs() <= 1,
+        "position {} vs audio {}",
+        paused.position.0,
+        100 + consumed_frames
+    );
+
+    // 정지한 뒤에는 더 나가지 않는다.
+    let before = rig.captured.lock().unwrap()[0].len();
+    sleep(Duration::from_millis(150));
+    assert_eq!(
+        rig.captured.lock().unwrap()[0].len(),
+        before,
+        "audio kept flowing after pause"
+    );
+    // 정지 위치의 프레임이 정확히 표시된다.
+    let still = rig.wait_for_frame(paused.position.0);
+    rig.assert_shows_source_of(&still);
+}
+
+#[test]
+fn seeking_during_playback_restarts_audio_at_the_new_position() {
+    let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Simulated);
+    rig.wait_for_frame(0);
+    rig.player.play();
+    rig.wait("playback to reach frame 20", |s| s.position.0 >= 20);
+
+    // 재생 중 탐색: 시퀀스 200(소스 320)부터 이어 재생한다.
+    rig.player.seek(SeqFrame(200));
+    let after_seek = rig.player.poll();
+    assert!(after_seek.playing);
+    assert_eq!(after_seek.position, SeqFrame(200));
+    let mut frames_after_seek = Vec::new();
+    let started = Instant::now();
+    loop {
+        let snapshot = rig.player.poll();
+        // 큐에 남아 있던 이전 위치의 프레임이 뒤늦게 표시되지 않는다.
+        if let Some(seq) = shown(&snapshot).filter(|seq| *seq >= 200) {
+            if frames_after_seek.last() != Some(&seq) {
+                rig.assert_shows_source_of(&snapshot);
+                frames_after_seek.push(seq);
+            }
+        } else {
+            assert!(
+                frames_after_seek.is_empty(),
+                "an old frame replaced a new one: {:?}",
+                shown(&snapshot)
+            );
+        }
+        if snapshot.position.0 >= 216 {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "playback stalled at {}",
+            snapshot.position.0
+        );
+        sleep(Duration::from_millis(2));
+    }
+    rig.player.pause();
+    sleep(Duration::from_millis(60));
+
+    let sessions = rig.captured_mono();
+    assert_eq!(sessions.len(), 2, "the seek started a new audio session");
+    // 첫 세션: 시퀀스 0~20여 프레임. 0번과 1번 신호음만 있다.
+    let first: Vec<i64> = kit::find_bursts(&sessions[0], 48_000)
+        .iter()
+        .map(|b| b.index())
+        .collect();
+    assert!(!first.is_empty() && first.iter().all(|i| *i <= 2), "{first:?}");
+    // 둘째 세션: 이전 위치의 소리 없이, 시퀀스 210(소스 330, 22번)이 첫 신호음이다.
+    let second = kit::find_bursts(&sessions[1], 48_000);
+    assert_eq!(second[0].index(), 22, "{second:?}");
+    assert!((second[0].onset as i64 - 10 * 1600).abs() <= 8, "{:?}", second[0]);
+    assert!(
+        sessions[1][..10 * 1600 - 64].iter().all(|s| s.abs() < 0.05),
+        "stale audio before the first burst"
+    );
+}
+
+#[test]
+fn video_without_audio_plays_on_the_wall_clock_and_stops_at_the_end() {
+    let spec = ClipSpec {
+        frames: 45,
+        ..ClipSpec::standard()
+    }
+    .without_audio();
+    let rig = rig(&spec, &[(0, 45)], Audio::Simulated);
+    assert_eq!(rig.wait_for_frame(0).audio, AudioStatus::NoAudioTrack);
+
+    let started = Instant::now();
+    rig.player.play();
+    let ended = rig.wait("playback to end", |s| !s.playing);
+    let elapsed = started.elapsed().as_secs_f64();
+    assert_eq!(ended.position, SeqFrame(45));
+    // 45프레임은 1.5초다.
+    assert!((1.4..2.5).contains(&elapsed), "took {elapsed}s");
+    rig.assert_shows_source_of(&rig.wait_for_frame(44));
+    assert!(
+        rig.captured.lock().unwrap().is_empty(),
+        "no audio session for a silent source"
+    );
+
+    // 끝에서 다시 재생하면 처음부터 시작한다.
+    rig.player.play();
+    let restarted = rig.wait("restart", |s| s.playing && shown(s).is_some_and(|f| f < 20));
+    assert!(restarted.position.0 < 30);
+    rig.player.pause();
+}
+
+#[test]
+fn audio_clip_plays_through_the_last_frame() {
+    let spec = ClipSpec {
+        frames: 45,
+        ..ClipSpec::standard()
+    };
+    let rig = rig(&spec, &[(0, 45)], Audio::Simulated);
+    rig.player.seek(SeqFrame(20));
+    rig.wait_for_frame(20);
+    rig.player.play();
+    let ended = rig.wait("playback to end", |s| !s.playing);
+    assert_eq!(ended.position, SeqFrame(45));
+    rig.assert_shows_source_of(&rig.wait_for_frame(44));
+    // 남은 25프레임의 오디오가 빠짐없이 장치로 나갔다.
+    sleep(Duration::from_millis(60));
+    assert_eq!(rig.captured.lock().unwrap()[0].len(), 25 * 1600 * 2);
+}
+
+#[test]
+fn a_missing_audio_device_is_reported_and_playback_continues_silently() {
+    let spec = ClipSpec {
+        frames: 60,
+        ..ClipSpec::standard()
+    };
+    let rig = rig(&spec, &[(0, 60)], Audio::Disabled);
+    let snapshot = rig.wait_for_frame(0);
+    assert!(matches!(snapshot.audio, AudioStatus::Muted(_)), "{:?}", snapshot.audio);
+    rig.player.play();
+    let moving = rig.wait("silent playback", |s| s.position.0 >= 15);
+    assert!(moving.playing);
+    rig.assert_shows_source_of(&moving);
+}
+
+#[test]
+fn replacing_the_plan_pauses_and_shows_the_new_edit() {
+    let rig = rig(&ClipSpec::standard(), &[(0, 360)], Audio::Simulated);
+    rig.wait_for_frame(0);
+    rig.player.play();
+    rig.wait("playback", |s| s.position.0 >= 10);
+
+    // 편집 결과로 계획을 바꾼다: 같은 시퀀스 위치 150이 이제 소스 270을 가리킨다.
+    let info = rig.plan.assets[0].info.clone();
+    let edited = Arc::new(kit::project_keeping(info, &MIDDLE_REMOVED).render_plan().unwrap());
+    rig.player.set_plan(Some(edited.clone()), SeqFrame(150));
+    let snapshot = rig.wait("the edited frame", |s| {
+        !s.playing && shown(s) == Some(150) && s.position == SeqFrame(150)
+    });
+    let frame = snapshot.frame.unwrap();
+    assert_eq!(kit::frame_number(&frame.rgba, frame.width, frame.height, 4), 270);
+
+    // 계획을 비우면 화면도 비운다.
+    rig.player.set_plan(None, SeqFrame(40));
+    let empty = rig.player.poll();
+    assert!(empty.frame.is_none());
+    assert_eq!(empty.position, SeqFrame(0));
+    rig.player.play();
+    assert!(!rig.player.poll().playing);
+}
+
+#[test]
+fn decode_failures_are_reported_instead_of_hanging() {
+    // 가져온 뒤 원본이 사라진 경우.
+    let rig = rig(
+        &ClipSpec {
+            frames: 30,
+            ..ClipSpec::standard()
+        },
+        &[(0, 30)],
+        Audio::Simulated,
+    );
+    rig.wait_for_frame(0);
+    std::fs::remove_file(&rig.plan.assets[0].info.path).unwrap();
+    rig.player.seek(SeqFrame(10));
+    let failed = rig.wait("a decode error", |s| s.error.is_some());
+    assert_eq!(shown(&failed), Some(0), "the last good frame stays on screen");
+    rig.player.play();
+    let stopped = rig.wait("playback to give up", |s| !s.playing && s.error.is_some());
+    assert_eq!(stopped.position, SeqFrame(10));
+
+    // FFmpeg 자체가 없는 경우.
+    let missing = FfmpegTools {
+        ffmpeg: PathBuf::from("/nonexistent/ffmpeg"),
+        ffprobe: PathBuf::from("/nonexistent/ffprobe"),
+    };
+    let player = Player::new(missing, AudioBackend::Disabled, || {});
+    player.set_plan(Some(rig.plan.clone()), SeqFrame(0));
+    let started = Instant::now();
+    loop {
+        if player
+            .poll()
+            .error
+            .is_some_and(|e| e.contains("could not start ffmpeg"))
+        {
+            break;
+        }
+        assert!(started.elapsed() < TIMEOUT);
+        sleep(Duration::from_millis(2));
+    }
+}

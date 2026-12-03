@@ -1,0 +1,19 @@
+//! Katarina 미디어 계층.
+//!
+//! FFmpeg·ffprobe를 외부 프로세스로 실행해 파일을 검사하고, 미리보기용
+//! 프레임과 PCM을 디코딩하고, 오디오 장치로 소리를 낸다. 어떤 프레임과
+//! 샘플을 쓸지는 `katarina-core`의 [`katarina_core::RenderPlan`]이 정한다.
+
+mod audio_out;
+pub mod decode;
+pub mod graph;
+mod player;
+pub mod probe;
+pub mod process;
+pub mod tools;
+
+pub use audio_out::SimulatedAudio;
+pub use decode::VideoFrame;
+pub use player::{AudioBackend, AudioStatus, MAX_PREVIEW_SIZE, Player, Snapshot};
+pub use probe::{ProbeError, Unsupported, probe};
+pub use tools::{FfmpegTools, ToolError};
