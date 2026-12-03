@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      # UI 흐름 테스트가 단계별 화면을 저장한다. 실패했을 때 확인용으로 올린다.
+      KATARINA_UI_SCREENSHOTS: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install FFmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
+          $dir = Join-Path $env:RUNNER_TEMP "ffmpeg"
+          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile $zip
+          Expand-Archive $zip -DestinationPath $dir
+          $bin = Join-Path (Get-ChildItem $dir -Directory | Select-Object -First 1).FullName "bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+
+      - name: FFmpeg version
+        run: ffmpeg -hide_banner -version
+
+      - name: Format
+        if: runner.os == 'macOS'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build app
+        run: cargo build --release -p katarina-app
+
+      - name: Test
+        run: cargo test --workspace
+
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-screenshots-${{ matrix.os }}
+          path: target/tmp/ui-screenshots
+          if-no-files-found: ignore
+          retention-days: 7
