@@ -15,6 +15,7 @@ jobs:
   ffmpeg:
     name: ffmpeg (${{ matrix.target }})
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: macos
@@ -59,6 +60,7 @@ jobs:
     name: app (${{ matrix.target }})
     needs: ffmpeg
     strategy:
+      fail-fast: false
       matrix:
         include:
           - target: macos
