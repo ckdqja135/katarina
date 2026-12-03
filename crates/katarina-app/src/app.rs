@@ -9,8 +9,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use eframe::egui::{
     self, Align, Color32, Key, Layout, Modifiers, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
@@ -18,7 +19,7 @@ use eframe::egui::{
 use katarina_core::{ClipId, EditCommand, MediaInfo, Project, SeqFrame};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
-    AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe,
+    AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
 };
 
 use crate::text;
@@ -80,6 +81,7 @@ pub struct Message {
 enum Action {
     Import,
     Export,
+    CancelImport,
     CancelExport,
     TogglePlay,
     Seek(SeqFrame),
@@ -90,6 +92,14 @@ enum Action {
     DismissMessage,
     RetryTools,
     Replace(bool),
+}
+
+/// 진행 중인 영상 확인(ffprobe) 작업.
+struct Import {
+    result: Receiver<Result<MediaInfo, ProbeError>>,
+    /// 켜면 작업 스레드가 ffprobe를 종료시키고 끝난다.
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
 }
 
 pub struct KatarinaApp {
@@ -105,7 +115,7 @@ pub struct KatarinaApp {
     texture: Option<TextureHandle>,
     /// 지금 텍스처에 올라가 있는 프레임.
     shown: Option<Arc<VideoFrame>>,
-    importing: Option<Receiver<Result<MediaInfo, ProbeError>>>,
+    importing: Option<Import>,
     /// 검사는 통과했고, 현재 편집을 대체해도 되는지 확인을 기다리는 영상.
     pending_replace: Option<MediaInfo>,
     export: Option<ExportJob>,
@@ -214,9 +224,10 @@ impl KatarinaApp {
             self.encoders = Some(result);
         }
 
-        if let Some(result) = self.importing.as_ref().and_then(|rx| rx.try_recv().ok()) {
+        if let Some(result) = self.importing.as_ref().and_then(|import| import.result.try_recv().ok()) {
             self.importing = None;
             match result {
+                Err(ProbeError::Cancelled) => {}
                 // 실패하면 기존 시퀀스는 그대로 둔다.
                 Err(error) => self.say(MessageKind::Error, text::probe_error(&error)),
                 Ok(info) if self.project.sequence().is_some() => self.pending_replace = Some(info),
@@ -325,13 +336,21 @@ impl KatarinaApp {
         let Some(path) = (self.services.pick_import)() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        let ctx = self.ctx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(probe(&tools, &path));
+        let (tx, result) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (ctx, worker_cancel) = (self.ctx.clone(), cancel.clone());
+        let thread = thread::spawn(move || {
+            let _ = tx.send(probe_cancellable(&tools, &path, &worker_cancel));
             ctx.request_repaint();
         });
-        self.importing = Some(rx);
+        self.importing = Some(Import { result, cancel, thread });
+    }
+
+    /// 영상 확인을 그만둔다. 작업 스레드가 ffprobe를 종료시키며, 기다리지 않고 바로 다음 가져오기를 받을 수 있다.
+    fn cancel_import(&mut self) {
+        if let Some(import) = self.importing.take() {
+            import.cancel.store(true, Ordering::Release);
+        }
     }
 
     fn start_export(&mut self) {
@@ -367,6 +386,7 @@ impl KatarinaApp {
         match action {
             Action::Import => self.start_import(),
             Action::Export => self.start_export(),
+            Action::CancelImport => self.cancel_import(),
             Action::CancelExport => {
                 if let Some(job) = &self.export {
                     job.cancel();
@@ -468,6 +488,9 @@ impl KatarinaApp {
             if self.importing.is_some() {
                 ui.spinner();
                 ui.label("영상 확인 중…");
+                if ui.button("가져오기 취소").clicked() {
+                    actions.push(Action::CancelImport);
+                }
             }
             if let Some(ExportStatus::Running { progress }) = self.export.as_ref().map(ExportJob::status) {
                 ui.add_space(8.0);
@@ -837,8 +860,13 @@ impl eframe::App for KatarinaApp {
         }
     }
 
-    /// 창을 닫을 때 진행 중인 내보내기를 취소하고 이 앱이 띄운 프로세스를 정리한다.
+    /// 창을 닫을 때 진행 중인 작업을 취소하고 이 앱이 띄운 프로세스를 정리한다.
     fn on_exit(&mut self) {
+        if let Some(import) = self.importing.take() {
+            // ffprobe가 종료·회수될 때까지 기다린다(수 밀리초).
+            import.cancel.store(true, Ordering::Release);
+            let _ = import.thread.join();
+        }
         self.export = None;
         self.player = None;
     }
@@ -862,13 +890,12 @@ mod tests {
 
     #[test]
     fn suggested_export_name_avoids_existing_files() {
-        let dir = std::env::temp_dir().join(format!("katarina-name-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        assert_eq!(suggested_name(&dir, "여행 영상"), "여행 영상 편집.mp4");
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집.mp4");
         std::fs::write(dir.join("여행 영상 편집.mp4"), b"").unwrap();
-        assert_eq!(suggested_name(&dir, "여행 영상"), "여행 영상 편집 2.mp4");
+        assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집 2.mp4");
         std::fs::write(dir.join("여행 영상 편집 2.mp4"), b"").unwrap();
-        assert_eq!(suggested_name(&dir, "여행 영상"), "여행 영상 편집 3.mp4");
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집 3.mp4");
     }
 }

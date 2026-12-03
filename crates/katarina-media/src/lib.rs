@@ -15,5 +15,5 @@ pub mod tools;
 pub use audio_out::SimulatedAudio;
 pub use decode::VideoFrame;
 pub use player::{AudioBackend, AudioStatus, MAX_PREVIEW_SIZE, Player, Snapshot};
-pub use probe::{ProbeError, Unsupported, probe};
+pub use probe::{ProbeError, Unsupported, probe, probe_cancellable};
 pub use tools::{FfmpegTools, ToolError};

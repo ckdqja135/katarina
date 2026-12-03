@@ -10,18 +10,32 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use katarina_core::{AudioStreamInfo, FrameRate, MediaInfo, MediaNotice, VideoStreamInfo};
 use serde::Deserialize;
 
-use crate::process::command;
+use crate::process::{Limits, RunError, command, run_limited};
 use crate::tools::{FfmpegTools, ToolError};
 
 /// 명목 프레임레이트와 평균 프레임레이트가 이 비율보다 더 다르면 가변 프레임레이트로 본다.
 const VFR_TOLERANCE: f64 = 0.005;
 /// 오디오가 이보다 늦게 시작하면 알린다(마이크로초).
 const AUDIO_LATE_NOTICE_US: i64 = 10_000;
+/// ffprobe가 이 시간 안에 끝나지 않으면 포기한다. 로컬 MP4는 보통 0.1초 안에 끝난다.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+/// ffprobe 출력 상한. 필요한 항목만 요청하므로 정상 파일은 수 KB다.
+const MAX_PROBE_OUTPUT: usize = 1024 * 1024;
+/// 원본 해상도 상한. 미리보기는 줄여서 보여 주지만 디코딩은 원본 크기로 하므로
+/// 메모리와 CPU 부하는 원본 해상도를 따른다. 4K(3840×2160, 4096×2160, 세로 포함)까지 받는다.
+const MAX_SIDE: u32 = 4096;
+const MAX_PIXELS: u64 = 4096 * 2304;
+/// ffprobe에 요청하는 항목. 판정에 쓰는 것만 읽는다.
+const PROBE_ENTRIES: &str = "stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,\
+time_base,start_pts,duration_ts,nb_frames,sample_rate,channels,field_order,color_transfer,color_space,\
+sample_aspect_ratio:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation:\
+format=format_name,start_time,duration";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unsupported {
@@ -45,6 +59,11 @@ pub enum Unsupported {
     Rotated(i32),
     Interlaced(String),
     NonSquarePixels(String),
+    /// 해상도가 상한(4K)을 넘는다.
+    TooLarge {
+        width: u32,
+        height: u32,
+    },
     /// 가로나 세로가 홀수이거나 알 수 없다.
     Dimensions {
         width: u32,
@@ -73,6 +92,7 @@ impl fmt::Display for Unsupported {
             Self::Rotated(degrees) => write!(f, "rotation metadata of {degrees} degrees"),
             Self::Interlaced(order) => write!(f, "interlaced video ({order})"),
             Self::NonSquarePixels(sar) => write!(f, "non-square pixels ({sar})"),
+            Self::TooLarge { width, height } => write!(f, "{width}x{height} is larger than 4K"),
             Self::Dimensions { width, height } => write!(f, "unsupported dimensions {width}x{height}"),
             Self::Duration => write!(f, "unknown or zero duration"),
             Self::AudioCodec(name) => write!(f, "audio codec {name:?} is not AAC"),
@@ -91,6 +111,10 @@ pub enum ProbeError {
     Unreadable {
         detail: String,
     },
+    /// 검사가 제한 시간 안에 끝나지 않았다.
+    TimedOut,
+    /// 사용자가 검사를 취소했다.
+    Cancelled,
     /// 읽을 수는 있지만 1A가 다루지 않는 입력이다. 발견한 이유를 모두 담는다.
     Unsupported(Vec<Unsupported>),
 }
@@ -102,6 +126,8 @@ impl fmt::Display for ProbeError {
             Self::NotAFile(path) => write!(f, "not a regular file: {}", path.display()),
             Self::Tool(err) => write!(f, "{err}"),
             Self::Unreadable { detail } => write!(f, "ffprobe could not read the file: {detail}"),
+            Self::TimedOut => write!(f, "ffprobe did not finish in {} seconds", PROBE_TIMEOUT.as_secs()),
+            Self::Cancelled => write!(f, "cancelled"),
             Self::Unsupported(reasons) => {
                 write!(f, "unsupported input: ")?;
                 for (i, reason) in reasons.iter().enumerate() {
@@ -120,6 +146,21 @@ impl std::error::Error for ProbeError {}
 
 /// 로컬 파일을 검사한다. ffprobe를 한 번 실행하며 끝날 때까지 기다리므로 UI 스레드에서 부르지 않는다.
 pub fn probe(tools: &FfmpegTools, path: &Path) -> Result<MediaInfo, ProbeError> {
+    probe_cancellable(tools, path, &AtomicBool::new(false))
+}
+
+/// [`probe`]와 같지만 `cancel`이 켜지면 ffprobe를 종료시키고 [`ProbeError::Cancelled`]로 돌아온다.
+/// 제한 시간과 출력 크기 상한은 항상 적용된다.
+pub fn probe_cancellable(tools: &FfmpegTools, path: &Path, cancel: &AtomicBool) -> Result<MediaInfo, ProbeError> {
+    probe_with_timeout(tools, path, cancel, PROBE_TIMEOUT)
+}
+
+fn probe_with_timeout(
+    tools: &FfmpegTools,
+    path: &Path,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<MediaInfo, ProbeError> {
     // 절대 경로로 바꿔 두면 FFmpeg가 경로를 프로토콜이나 옵션으로 해석할 여지가 없다.
     let path = std::path::absolute(path).map_err(|_| ProbeError::NotFound(path.to_path_buf()))?;
     match fs::metadata(&path) {
@@ -128,25 +169,33 @@ pub fn probe(tools: &FfmpegTools, path: &Path) -> Result<MediaInfo, ProbeError> 
         Err(_) => return Err(ProbeError::NotFound(path)),
     }
 
-    let output = command(&tools.ffprobe)
+    let mut ffprobe = command(&tools.ffprobe);
+    ffprobe
         .args(["-v", "error", "-protocol_whitelist", "file", "-print_format", "json"])
-        .args(["-show_format", "-show_streams"])
-        .arg(&path)
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| {
-            ProbeError::Tool(if e.kind() == io::ErrorKind::NotFound {
-                ToolError::NotFound { tool: "ffprobe" }
-            } else {
-                ToolError::Unusable {
-                    tool: "ffprobe",
-                    detail: e.to_string(),
-                }
-            })
-        })?;
+        .args(["-show_entries", PROBE_ENTRIES])
+        .arg(&path);
+    let limits = Limits {
+        timeout,
+        max_stdout: MAX_PROBE_OUTPUT,
+        cancel,
+    };
+    let output = run_limited(&mut ffprobe, limits).map_err(|error| match error {
+        RunError::Spawn(e) if e.kind() == io::ErrorKind::NotFound => {
+            ProbeError::Tool(ToolError::NotFound { tool: "ffprobe" })
+        }
+        RunError::Spawn(e) => ProbeError::Tool(ToolError::Unusable {
+            tool: "ffprobe",
+            detail: e.to_string(),
+        }),
+        RunError::TimedOut => ProbeError::TimedOut,
+        RunError::Cancelled => ProbeError::Cancelled,
+        RunError::OutputTooLarge => ProbeError::Unreadable {
+            detail: format!("ffprobe reported more than {MAX_PROBE_OUTPUT} bytes of metadata"),
+        },
+    })?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let detail = stderr
+        let detail = output
+            .stderr
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())
@@ -256,6 +305,8 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
     let (width, height) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
     if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
         problems.push(Unsupported::Dimensions { width, height });
+    } else if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
+        problems.push(Unsupported::TooLarge { width, height });
     }
     if let Some(order) = video
         .field_order
@@ -742,5 +793,99 @@ mod tests {
         assert_eq!(parse_micros("-0.021333"), Some(-21_333));
         assert_eq!(parse_micros("N/A"), None);
         assert_eq!(parse_micros(""), None);
+    }
+
+    #[test]
+    fn sources_larger_than_4k_are_rejected() {
+        let with_size = |width: u32, height: u32| {
+            let mut v = base();
+            v["streams"][0]["width"] = json!(width);
+            v["streams"][0]["height"] = json!(height);
+            run(&v)
+        };
+        for (width, height) in [(3840, 2160), (4096, 2160), (2160, 3840), (4096, 2304), (1920, 1080)] {
+            assert!(with_size(width, height).is_ok(), "{width}x{height} should be accepted");
+        }
+        for (width, height) in [(5120, 2880), (7680, 4320), (4096, 4096), (4098, 2), (2, 8192)] {
+            assert_eq!(
+                with_size(width, height),
+                Err(ProbeError::Unsupported(vec![Unsupported::TooLarge { width, height }])),
+                "{width}x{height}"
+            );
+        }
+    }
+
+    /// ffprobe 자리에 놓을 가짜 프로그램. 주어진 셸 스크립트를 실행한다.
+    #[cfg(unix)]
+    fn fake_ffprobe(dir: &Path, script: &str) -> FfmpegTools {
+        use std::os::unix::fs::PermissionsExt;
+        let ffprobe = dir.join("ffprobe");
+        fs::write(&ffprobe, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&ffprobe, fs::Permissions::from_mode(0o755)).unwrap();
+        FfmpegTools {
+            ffmpeg: dir.join("ffmpeg"),
+            ffprobe,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_that_hangs_times_out_and_leaves_no_process() {
+        let dir = tempfile::tempdir().unwrap();
+        // 끝나지 않는 검사: 자기 PID를 남기고 멈춰 있는다.
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 30", pid_file.display());
+        let tools = fake_ffprobe(dir.path(), &script);
+        // 운영체제가 새 실행 파일을 처음 띄울 때 검사하느라 늦게 시작할 수 있어 여유를 둔다.
+        let timeout = Duration::from_secs(2);
+        let started = std::time::Instant::now();
+        let result = probe_with_timeout(&tools, &tools.ffprobe, &AtomicBool::new(false), timeout);
+        assert_eq!(result, Err(ProbeError::TimedOut));
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let pid = fs::read_to_string(&pid_file).expect("the fake ffprobe started");
+        let alive = std::process::Command::new("kill")
+            .args(["-0", pid.trim()])
+            .output()
+            .unwrap();
+        assert!(
+            !alive.status.success(),
+            "the hung ffprobe (pid {}) is still running",
+            pid.trim()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_probe_can_be_cancelled() {
+        use std::sync::Arc;
+        use std::sync::atomic::Ordering;
+
+        let dir = tempfile::tempdir().unwrap();
+        let tools = fake_ffprobe(dir.path(), "exec sleep 30");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let canceller = {
+            let cancel = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                cancel.store(true, Ordering::Release);
+            })
+        };
+        let started = std::time::Instant::now();
+        let result = probe_cancellable(&tools, &tools.ffprobe, &cancel);
+        canceller.join().unwrap();
+        assert_eq!(result, Err(ProbeError::Cancelled));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runaway_probe_output_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = fake_ffprobe(dir.path(), "exec yes '{\"streams\": []}'");
+        let result = probe(&tools, &tools.ffprobe);
+        assert!(
+            matches!(&result, Err(ProbeError::Unreadable { detail }) if detail.contains("bytes of metadata")),
+            "{result:?}"
+        );
     }
 }

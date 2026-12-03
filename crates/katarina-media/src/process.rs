@@ -3,11 +3,13 @@
 //! FFmpeg는 항상 구조화된 인자로 직접 실행한다(셸 문자열 없음). 종료시키는
 //! 대상은 이 모듈이 직접 시작해 핸들을 가진 프로세스뿐이다.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 /// stderr에서 보관할 마지막 바이트 수. 오류 원인을 알기엔 충분하고 로그를 채우지는 않는다.
 const STDERR_TAIL: usize = 4096;
@@ -45,6 +47,95 @@ pub fn drain_stderr(mut stderr: ChildStderr) -> JoinHandle<String> {
         }
         String::from_utf8_lossy(&tail).trim().to_string()
     })
+}
+
+/// [`run_limited`]가 지키는 상한.
+pub struct Limits<'a> {
+    /// 이 시간 안에 끝나지 않으면 종료시킨다.
+    pub timeout: Duration,
+    /// 표준 출력이 이 크기를 넘으면 종료시킨다.
+    pub max_stdout: usize,
+    /// 켜지면 종료시킨다.
+    pub cancel: &'a AtomicBool,
+}
+
+/// 끝까지 실행된 명령의 결과.
+#[derive(Debug)]
+pub struct Captured {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    /// 표준 오류의 마지막 부분.
+    pub stderr: String,
+}
+
+#[derive(Debug)]
+pub enum RunError {
+    /// 프로세스를 시작하지 못했다.
+    Spawn(io::Error),
+    TimedOut,
+    Cancelled,
+    OutputTooLarge,
+}
+
+/// 명령을 실행하고 표준 출력을 모은다. 시간·출력 크기 상한을 넘거나 취소되면
+/// 프로세스를 종료시키고 회수한 뒤 돌아온다. 어떤 경우에도 프로세스가 남지 않는다.
+pub fn run_limited(command: &mut Command, limits: Limits<'_>) -> Result<Captured, RunError> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(RunError::Spawn)?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
+
+    let overflowed = Arc::new(AtomicBool::new(false));
+    let (reader_overflowed, max_stdout) = (overflowed.clone(), limits.max_stdout);
+    let reader = thread::spawn(move || {
+        let mut collected = Vec::new();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(n) if collected.len() + n > max_stdout => {
+                    // 더 읽지 않는다. 자식은 곧 종료된다.
+                    reader_overflowed.store(true, Ordering::Release);
+                    break;
+                }
+                Ok(n) => collected.extend_from_slice(&chunk[..n]),
+            }
+        }
+        collected
+    });
+
+    let started = Instant::now();
+    let outcome = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {}
+            Err(e) => break Err(RunError::Spawn(e)),
+        }
+        if limits.cancel.load(Ordering::Acquire) {
+            break Err(RunError::Cancelled);
+        }
+        if overflowed.load(Ordering::Acquire) {
+            break Err(RunError::OutputTooLarge);
+        }
+        if started.elapsed() >= limits.timeout {
+            break Err(RunError::TimedOut);
+        }
+        thread::sleep(Duration::from_millis(5));
+    };
+    if outcome.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let stdout = reader.join().unwrap_or_default();
+    let stderr = stderr.join().unwrap_or_default();
+    // 출력이 상한을 넘은 직후 프로세스가 스스로 끝났더라도 잘린 출력을 정상 결과로 쓰지 않는다.
+    if overflowed.load(Ordering::Acquire) {
+        return Err(RunError::OutputTooLarge);
+    }
+    outcome.map(|status| Captured { status, stdout, stderr })
 }
 
 /// 다른 스레드에서 종료시킬 수 있는 자식 프로세스 자리.
@@ -95,7 +186,6 @@ impl ProcessSlot {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
 
     fn sleeper() -> Command {
         #[cfg(unix)]
@@ -124,5 +214,74 @@ mod tests {
         // 비어 있는 자리는 조용히 넘어간다.
         slot.kill();
         assert!(slot.reap().is_none());
+    }
+
+    fn limits(cancel: &AtomicBool, timeout: Duration, max_stdout: usize) -> Limits<'_> {
+        Limits {
+            timeout,
+            max_stdout,
+            cancel,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn output_and_status_are_captured() {
+        let cancel = AtomicBool::new(false);
+        let mut echo = command(Path::new("sh"));
+        echo.args(["-c", "printf hello; printf oops >&2; exit 3"]);
+        let captured = run_limited(&mut echo, limits(&cancel, Duration::from_secs(10), 1024)).unwrap();
+        assert_eq!(captured.stdout, b"hello");
+        assert_eq!(captured.stderr, "oops");
+        assert_eq!(captured.status.code(), Some(3));
+    }
+
+    #[test]
+    fn a_process_that_never_finishes_is_stopped_at_the_timeout() {
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let result = run_limited(&mut sleeper(), limits(&cancel, Duration::from_millis(200), 1024));
+        assert!(matches!(result, Err(RunError::TimedOut)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn cancelling_stops_the_process_promptly() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let canceller = {
+            let cancel = cancel.clone();
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                cancel.store(true, Ordering::Release);
+            })
+        };
+        let started = Instant::now();
+        let result = run_limited(&mut sleeper(), limits(&cancel, Duration::from_secs(30), 1024));
+        canceller.join().unwrap();
+        assert!(matches!(result, Err(RunError::Cancelled)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn endless_output_is_cut_off_at_the_size_limit() {
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let result = run_limited(
+            &mut command(Path::new("yes")),
+            limits(&cancel, Duration::from_secs(30), 64 * 1024),
+        );
+        assert!(matches!(result, Err(RunError::OutputTooLarge)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_missing_program_is_a_spawn_error() {
+        let cancel = AtomicBool::new(false);
+        let result = run_limited(
+            &mut command(Path::new("/nonexistent/program")),
+            limits(&cancel, Duration::from_secs(1), 1024),
+        );
+        assert!(matches!(result, Err(RunError::Spawn(e)) if e.kind() == io::ErrorKind::NotFound));
     }
 }

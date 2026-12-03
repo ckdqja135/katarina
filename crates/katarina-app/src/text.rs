@@ -59,6 +59,9 @@ fn unsupported(reason: &Unsupported) -> String {
         Unsupported::Rotated(degrees) => format!("회전 정보({degrees}°)가 있는 영상은 아직 지원하지 않습니다."),
         Unsupported::Interlaced(order) => format!("인터레이스 영상은 지원하지 않습니다({order})."),
         Unsupported::NonSquarePixels(sar) => format!("픽셀이 정사각형이 아닌 영상은 지원하지 않습니다({sar})."),
+        Unsupported::TooLarge { width, height } => {
+            format!("해상도가 너무 큽니다({width}×{height}). 4K까지 지원합니다.")
+        }
         Unsupported::Dimensions { width, height } => format!("지원하지 않는 해상도입니다({width}×{height})."),
         Unsupported::Duration => "영상 길이를 알 수 없거나 0입니다.".to_string(),
         Unsupported::AudioCodec(name) => format!("AAC 오디오만 지원합니다(이 파일: {name})."),
@@ -93,6 +96,10 @@ pub fn probe_error(error: &ProbeError) -> String {
         ProbeError::NotAFile(path) => format!("파일이 아닙니다: {}", path.display()),
         ProbeError::Tool(tool) => tool_error(tool),
         ProbeError::Unreadable { .. } => "영상 파일을 읽을 수 없습니다. 손상됐거나 영상이 아닙니다.".to_string(),
+        ProbeError::TimedOut => {
+            "영상 확인이 제한 시간 안에 끝나지 않았습니다. 파일이 있는 드라이브가 응답하는지 확인하세요.".to_string()
+        }
+        ProbeError::Cancelled => "영상 확인을 취소했습니다.".to_string(),
         ProbeError::Unsupported(reasons) => {
             let list: Vec<String> = reasons.iter().map(unsupported).collect();
             format!("이 영상은 가져올 수 없습니다. {}", list.join(" "))
