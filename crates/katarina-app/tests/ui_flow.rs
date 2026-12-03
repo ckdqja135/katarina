@@ -5,8 +5,10 @@
 //!
 //! 창, 운영체제 파일 대화상자, 실제 오디오 장치만 대체한다(각각 테스트
 //! 하네스, 정해 둔 경로, 가상 장치). 버튼·단축키·타임라인 입력과 그 뒤의
-//! 편집·재생·내보내기는 앱이 실제로 쓰는 코드다. 단계마다 화면을
-//! `target/tmp/ui-screenshots/`에 저장한다.
+//! 편집·재생·내보내기는 앱이 실제로 쓰는 코드다.
+//!
+//! `KATARINA_UI_SCREENSHOTS` 환경 변수가 있으면 단계마다 화면을
+//! `target/tmp/ui-screenshots/`에 저장한다. 없으면 파일을 남기지 않는다.
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -28,7 +30,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 
 struct Flow {
     harness: Harness<'static, KatarinaApp>,
-    shots: PathBuf,
+    /// 화면을 저장할 폴더. 저장하지 않으면 `None`.
+    shots: Option<PathBuf>,
     shot: u32,
 }
 
@@ -60,8 +63,9 @@ impl Flow {
     }
 
     fn screenshot(&mut self, name: &str) {
+        let Some(shots) = &self.shots else { return };
         self.shot += 1;
-        let path = self.shots.join(format!("{:02}-{name}.png", self.shot));
+        let path = shots.join(format!("{:02}-{name}.png", self.shot));
         self.harness
             .render()
             .expect("render")
@@ -165,9 +169,12 @@ fn import_edit_preview_export() {
         export: ExportSettings::default(),
     };
 
-    let shots = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
-    let _ = std::fs::remove_dir_all(&shots);
-    std::fs::create_dir_all(&shots).unwrap();
+    let shots = std::env::var_os("KATARINA_UI_SCREENSHOTS").map(|_| {
+        let shots = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+        let _ = std::fs::remove_dir_all(&shots);
+        std::fs::create_dir_all(&shots).unwrap();
+        shots
+    });
     let harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 820.0))
         // 실제 앱에서는 eframe이 시스템 글꼴(한글)을 붙여 준다. 하네스에서는 직접 붙인다.
