@@ -7,5 +7,6 @@ pub mod app;
 mod text;
 mod theme;
 pub mod timeline;
+mod update;
 
-pub use app::{KatarinaApp, Message, MessageKind, Services};
+pub use app::{CheckUpdate, KatarinaApp, Message, MessageKind, Services};

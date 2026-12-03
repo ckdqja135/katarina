@@ -25,18 +25,23 @@ use katarina_media::{
 use crate::text;
 use crate::theme;
 use crate::timeline::{self, TimelineEvent, TimelineView};
+use crate::update;
 
 /// 가져올 파일을 사용자가 고른다.
 pub type PickImport = Box<dyn FnMut() -> Option<PathBuf>>;
 /// 저장할 위치를 사용자가 고른다. 인자는 제안하는 폴더와 파일 이름.
 pub type PickExport = Box<dyn FnMut(&Path, &str) -> Option<PathBuf>>;
+/// 새 버전이 있으면 그 태그를 돌려준다. 시작할 때 작업 스레드에서 한 번 부른다.
+/// 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
+pub type CheckUpdate = fn(&AtomicBool) -> Option<String>;
 
-/// 앱이 바깥 세계에 의존하는 부분. 테스트에서는 대화상자와 오디오 장치를 대체한다.
+/// 앱이 바깥 세계에 의존하는 부분. 테스트에서는 대화상자, 오디오 장치, 업데이트 확인을 대체한다.
 pub struct Services {
     pub pick_import: PickImport,
     pub pick_export: PickExport,
     pub audio: AudioBackend,
     pub export: ExportSettings,
+    pub check_update: CheckUpdate,
 }
 
 impl Services {
@@ -59,6 +64,7 @@ impl Services {
             }),
             audio: AudioBackend::Device,
             export: ExportSettings::default(),
+            check_update: update::check,
         }
     }
 }
@@ -102,6 +108,13 @@ struct Import {
     thread: JoinHandle<()>,
 }
 
+/// 진행 중인 새 버전 확인.
+struct UpdateCheck {
+    result: Receiver<Option<String>>,
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
+
 pub struct KatarinaApp {
     services: Services,
     ctx: egui::Context,
@@ -121,11 +134,28 @@ pub struct KatarinaApp {
     export: Option<ExportJob>,
     message: Option<Message>,
     timeline: TimelineView,
+    update_check: Option<UpdateCheck>,
+    /// 받을 수 있는 새 버전의 태그.
+    new_version: Option<String>,
 }
 
 impl KatarinaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
         theme::apply(&cc.egui_ctx);
+        let update_check = {
+            let (tx, rx) = mpsc::channel();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let (check, worker_cancel, ctx) = (services.check_update, cancel.clone(), cc.egui_ctx.clone());
+            let thread = thread::spawn(move || {
+                let _ = tx.send(check(&worker_cancel));
+                ctx.request_repaint();
+            });
+            UpdateCheck {
+                result: rx,
+                cancel,
+                thread,
+            }
+        };
         let mut app = Self {
             services,
             ctx: cc.egui_ctx.clone(),
@@ -142,6 +172,8 @@ impl KatarinaApp {
             export: None,
             message: None,
             timeline: TimelineView::default(),
+            update_check: Some(update_check),
+            new_version: None,
         };
         app.find_tools();
         app
@@ -222,6 +254,15 @@ impl KatarinaApp {
         if let Some(result) = self.encoder_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.encoder_check = None;
             self.encoders = Some(result);
+        }
+
+        if let Some(result) = self
+            .update_check
+            .as_ref()
+            .and_then(|check| check.result.try_recv().ok())
+        {
+            self.update_check = None;
+            self.new_version = result;
         }
 
         if let Some(result) = self.importing.as_ref().and_then(|import| import.result.try_recv().ok()) {
@@ -499,6 +540,12 @@ impl KatarinaApp {
                 if ui.button("취소").clicked() {
                     actions.push(Action::CancelExport);
                 }
+            }
+            if let Some(tag) = &self.new_version {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.hyperlink_to("받기", update::DOWNLOAD_PAGE);
+                    ui.label(format!("새 버전({tag})이 나왔습니다."));
+                });
             }
         });
 
@@ -866,6 +913,11 @@ impl eframe::App for KatarinaApp {
             // ffprobe가 종료·회수될 때까지 기다린다(수 밀리초).
             import.cancel.store(true, Ordering::Release);
             let _ = import.thread.join();
+        }
+        if let Some(check) = self.update_check.take() {
+            // 응답을 기다리는 curl이 있으면 종료·회수된다.
+            check.cancel.store(true, Ordering::Release);
+            let _ = check.thread.join();
         }
         self.export = None;
         self.player = None;

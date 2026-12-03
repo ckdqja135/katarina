@@ -74,6 +74,7 @@ fn a_stuck_import_can_be_cancelled_and_retried() {
         pick_export: Box::new(|_: &Path, _: &str| None),
         audio: AudioBackend::Disabled,
         export: ExportSettings::default(),
+        check_update: |_| None,
     };
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1280.0, 820.0))

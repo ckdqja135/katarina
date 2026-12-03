@@ -167,6 +167,7 @@ fn import_edit_preview_export() {
             captured: captured.clone(),
         }),
         export: ExportSettings::default(),
+        check_update: |_| None,
     };
 
     let shots = std::env::var_os("KATARINA_UI_SCREENSHOTS").map(|_| {
