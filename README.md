@@ -5,7 +5,18 @@
 
 지금은 영상 한 개를 가져와 재생·스크러빙하고, 분할하고, 구간을 지우고, MP4로 내보낼 수 있다.
 
-## 실행
+## 설치
+
+[릴리스](https://github.com/ckdqja135/katarina/releases/latest)에서 받는다. FFmpeg가 들어 있어 따로 설치할 필요가 없다.
+
+- macOS(Apple Silicon): dmg를 열어 Katarina를 응용 프로그램 폴더로 옮긴다.
+- Windows(64비트): zip을 풀고 `katarina.exe`를 실행한다.
+
+서명하지 않은 앱이라 처음 열 때 경고가 뜬다. macOS는 시스템 설정 → 개인정보 보호 및 보안에서 "그래도 열기"를, Windows는 "추가 정보" → "실행"을 누른다.
+
+새 버전이 나오면 앱 위쪽에 받기 링크가 뜬다. 앱은 시작할 때 GitHub에 최신 릴리스를 한 번 확인한다.
+
+## 소스에서 실행
 
 Rust와 FFmpeg(`libx264`, `aac` 인코더 포함)가 필요하다.
 
@@ -64,4 +75,5 @@ crates/
   katarina-export   MP4 내보내기
   katarina-app      화면
   katarina-testkit  테스트용 합성 영상
+packaging/          릴리스에 넣을 FFmpeg 빌드, macOS 앱 묶기
 ```

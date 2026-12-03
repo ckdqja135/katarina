@@ -39,20 +39,21 @@ impl fmt::Display for ToolError {
 impl std::error::Error for ToolError {}
 
 impl FfmpegTools {
-    /// `KATARINA_FFMPEG_DIR` → `PATH` → 흔한 설치 위치 순으로 찾는다.
+    /// `KATARINA_FFMPEG_DIR` → 앱 실행 파일 옆 → `PATH` → 흔한 설치 위치 순으로 찾는다.
     ///
-    /// Finder나 탐색기에서 실행한 앱은 셸의 `PATH`를 물려받지 않으므로
-    /// Homebrew 등의 기본 위치도 함께 본다.
+    /// 릴리스는 검증한 FFmpeg를 실행 파일 옆에 넣어 배포하므로, 사용자가 따로 설치한
+    /// 다른 버전보다 그것을 먼저 쓴다. Finder나 탐색기에서 실행한 앱은 셸의 `PATH`를
+    /// 물려받지 않으므로 Homebrew 등의 기본 위치도 함께 본다.
     pub fn locate() -> Result<Self, ToolError> {
         let mut dirs: Vec<PathBuf> = Vec::new();
         if let Some(dir) = env::var_os(TOOLS_DIR_ENV) {
             dirs.push(PathBuf::from(dir));
         }
-        if let Some(path) = env::var_os("PATH") {
-            dirs.extend(env::split_paths(&path));
-        }
         if let Some(exe_dir) = env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
             dirs.push(exe_dir);
+        }
+        if let Some(path) = env::var_os("PATH") {
+            dirs.extend(env::split_paths(&path));
         }
         if cfg!(target_os = "macos") {
             dirs.extend(["/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"].map(PathBuf::from));

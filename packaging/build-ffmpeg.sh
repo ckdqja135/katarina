@@ -1,0 +1,115 @@
+#!/bin/bash
+# 앱에 넣을 FFmpeg(ffmpeg, ffprobe)를 소스에서 빌드한다.
+#
+#   packaging/build-ffmpeg.sh <macos|windows> <작업 폴더>
+#
+# - macos: 이 맥의 아키텍처용으로 빌드한다. pkg-config가 필요하다.
+# - windows: Linux에서 mingw-w64로 64비트 Windows용을 교차 빌드한다. mingw-w64, nasm, pkg-config가 필요하다.
+#
+# 외부 라이브러리는 H.264 인코더 x264 하나만 넣고, 나머지는 FFmpeg 자체 구성 요소만 쓴다.
+# 운영체제 라이브러리 자동 감지와 네트워크 기능은 끈다. 결과물은 GPL 2판 이상 조건으로 배포된다.
+#
+# 결과
+#   <작업 폴더>/dist/     ffmpeg, ffprobe(Windows는 .exe)와 licenses/
+#   <작업 폴더>/sources/  빌드에 쓴 소스 원본. 릴리스에 그대로 첨부한다(GPL 소스 제공).
+set -euo pipefail
+
+FFMPEG_VERSION=9.1
+FFMPEG_SHA256=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
+X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+X264_SHA256=6eeb82934e69fd51e043bd8c5b0d152839638d1ce7aa4eea65a3fedcf83ff224
+
+target="$1"
+mkdir -p "$2"
+work="$(cd "$2" && pwd)"
+sources="$work/sources"
+build="$work/build"
+prefix="$work/prefix"
+dist="$work/dist"
+rm -rf "$build" "$prefix" "$dist"
+mkdir -p "$sources" "$build" "$prefix" "$dist/licenses"
+
+case "$target" in
+    macos)
+        # 앱(Rust)과 같은 최저 macOS 버전. 지정하지 않으면 빌드한 맥의 버전이 최저 버전이 된다.
+        export MACOSX_DEPLOYMENT_TARGET=11.0
+        x264_args=()
+        ffmpeg_args=()
+        ldflags=""
+        exe=""
+        ;;
+    windows)
+        host=x86_64-w64-mingw32
+        x264_args=(--host="$host" --cross-prefix="$host-" --enable-win32thread)
+        ffmpeg_args=(--arch=x86_64 --target-os=mingw32 --cross-prefix="$host-" --enable-cross-compile --enable-w32threads)
+        # mingw 런타임 DLL 없이 실행되도록 정적으로 링크한다.
+        ldflags="-static"
+        exe=".exe"
+        ;;
+    *)
+        echo "usage: $0 <macos|windows> <work dir>" >&2
+        exit 2
+        ;;
+esac
+
+ffmpeg_tar="ffmpeg-$FFMPEG_VERSION.tar.xz"
+x264_tar="x264-$X264_COMMIT.tar.bz2"
+fetch() { # <파일 이름> <주소> <sha256>
+    [ -f "$sources/$1" ] || curl -fsSL -o "$sources/$1" "$2"
+    echo "$3  $sources/$1" | shasum -a 256 -c -
+}
+fetch "$ffmpeg_tar" "https://ffmpeg.org/releases/$ffmpeg_tar" "$FFMPEG_SHA256"
+fetch "$x264_tar" "https://code.videolan.org/videolan/x264/-/archive/$X264_COMMIT/$x264_tar" "$X264_SHA256"
+tar -xf "$sources/$ffmpeg_tar" -C "$build"
+tar -xf "$sources/$x264_tar" -C "$build"
+
+jobs="$(getconf _NPROCESSORS_ONLN)"
+
+# macOS 기본 bash(3.2)는 set -u에서 빈 배열을 펼치지 못해 ${a[@]+"${a[@]}"} 꼴로 쓴다.
+(
+    cd "$build/x264-$X264_COMMIT"
+    ./configure --prefix="$prefix" --enable-static --disable-cli ${x264_args[@]+"${x264_args[@]}"}
+    make -j"$jobs"
+    make install
+)
+
+# x264는 이 빌드의 것만 찾는다.
+export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig"
+(
+    cd "$build/ffmpeg-$FFMPEG_VERSION"
+    ./configure \
+        --prefix="$prefix" \
+        --pkg-config=pkg-config \
+        --pkg-config-flags=--static \
+        --extra-cflags="-I$prefix/include" \
+        --extra-ldflags="-L$prefix/lib $ldflags" \
+        --enable-gpl \
+        --enable-libx264 \
+        --disable-autodetect \
+        --disable-network \
+        --disable-doc \
+        --disable-ffplay \
+        --disable-debug \
+        ${ffmpeg_args[@]+"${ffmpeg_args[@]}"}
+    make -j"$jobs"
+    make install
+)
+
+cp "$prefix/bin/ffmpeg$exe" "$prefix/bin/ffprobe$exe" "$dist/"
+cp "$build/ffmpeg-$FFMPEG_VERSION/LICENSE.md" "$dist/licenses/FFmpeg-LICENSE.md"
+cp "$build/ffmpeg-$FFMPEG_VERSION/COPYING.GPLv2" "$dist/licenses/FFmpeg-COPYING.GPLv2"
+cp "$build/x264-$X264_COMMIT/COPYING" "$dist/licenses/x264-COPYING"
+cat > "$dist/licenses/README.txt" <<EOF
+Katarina에는 영상을 읽고 내보내는 데 쓰는 FFmpeg가 들어 있습니다.
+
+- FFmpeg $FFMPEG_VERSION (https://ffmpeg.org)
+- x264, 커밋 $X264_COMMIT (https://code.videolan.org/videolan/x264)
+
+둘 다 GNU 일반 공중 사용 허가서(GPL) 2판 이상으로 배포되며, 전문은 이 폴더에 있습니다.
+두 프로그램의 소스 코드($ffmpeg_tar, $x264_tar)는 이 앱을 받은
+GitHub 릴리스 페이지(https://github.com/ckdqja135/katarina/releases)에 함께 올려 두었습니다.
+빌드 방법은 Katarina 저장소의 packaging/build-ffmpeg.sh에 있습니다.
+EOF
+
+rm -rf "$build" "$prefix"
+ls -l "$dist"
