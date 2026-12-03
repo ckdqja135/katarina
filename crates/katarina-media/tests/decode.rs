@@ -204,8 +204,9 @@ fn probe_rejects_real_unsupported_files() {
         reasons(&mkv)
     );
 
-    let mp3 = fx.derive("mp3-audio.mp4", &["-i", src, "-c:v", "copy", "-c:a", "libmp3lame"]);
-    assert_eq!(reasons(&mp3), [Unsupported::AudioCodec("mp3".into())]);
+    // 외부 라이브러리가 필요 없는 FFmpeg 내장 인코더를 쓴다(앱에 넣는 FFmpeg로도 돌도록).
+    let ac3 = fx.derive("ac3-audio.mp4", &["-i", src, "-c:v", "copy", "-c:a", "ac3"]);
+    assert_eq!(reasons(&ac3), [Unsupported::AudioCodec("ac3".into())]);
 
     let ten_bit = fx.derive(
         "10bit.mp4",
