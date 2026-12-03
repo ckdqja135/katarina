@@ -7,22 +7,31 @@
 //! - 결과는 목적지와 같은 폴더의 임시 파일에 쓴다. FFmpeg가 성공으로 끝났을
 //!   때만 목적지 이름을 붙인다. 실패·취소하면 임시 파일을 지우고 목적지에는
 //!   아무것도 남기지 않는다.
+//! - 목적지 이름을 붙일 때 이름 바꾸기(rename)를 쓰지 않는다. rename은 그
+//!   순간 목적지에 있는 파일을 덮어쓰기 때문이다. 대신 "없을 때만 만들기"가
+//!   한 동작으로 보장되는 방법만 쓴다([`place`]).
 //! - 종료시키는 프로세스는 이 작업이 시작한 FFmpeg 하나뿐이다.
 
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::{self, BufRead, BufReader};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime};
 
 use katarina_core::RenderPlan;
 use katarina_media::FfmpegTools;
 use katarina_media::process::{ProcessSlot, command, drain_stderr};
 
 use crate::args::{ExportSettings, build_args};
+
+const TEMP_PREFIX: &str = ".katarina-export-";
+const TEMP_SUFFIX: &str = ".partial";
+/// 이 시간 동안 바뀌지 않은 임시 파일은 강제 종료된 작업이 남긴 것으로 본다.
+const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportError {
@@ -122,6 +131,7 @@ impl ExportJob {
             return Err(ExportError::DestinationExists(destination));
         }
 
+        remove_stale_temps(&folder);
         // 임시 파일을 직접 새로 만들어 폴더에 쓸 수 있는지 확인한다. `create_new`라 기존 파일을 건드릴 수 없다.
         let temp = temp_path(&folder);
         OpenOptions::new()
@@ -171,12 +181,12 @@ impl ExportJob {
                 let _ = fs::remove_file(&temp);
                 ExportStatus::Cancelled
             } else if status.is_some_and(|s| s.success()) && fs::metadata(&temp).is_ok_and(|m| m.len() > 0) {
-                match move_into_place(&temp, &destination) {
-                    Ok(()) => ExportStatus::Succeeded(destination),
-                    Err(error) => {
-                        let _ = fs::remove_file(&temp);
-                        ExportStatus::Failed(error)
-                    }
+                let placed = place(&temp, &destination, &worker_shared.cancelled, hard_link);
+                let _ = fs::remove_file(&temp);
+                match placed {
+                    Ok(Placed::Done) => ExportStatus::Succeeded(destination),
+                    Ok(Placed::Cancelled) => ExportStatus::Cancelled,
+                    Err(error) => ExportStatus::Failed(error),
                 }
             } else {
                 let _ = fs::remove_file(&temp);
@@ -251,42 +261,124 @@ fn same_file(a: &Path, b: &Path) -> bool {
 fn temp_path(folder: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    folder.join(format!(".katarina-export-{}-{n}.partial", std::process::id()))
+    folder.join(format!("{TEMP_PREFIX}{}-{n}{TEMP_SUFFIX}", std::process::id()))
 }
 
-/// 완성된 임시 파일에 목적지 이름을 붙인다. 목적지가 그사이 생겼으면 실패하고 그 파일은 건드리지 않는다.
-fn move_into_place(temp: &Path, destination: &Path) -> Result<(), ExportError> {
-    // 하드 링크는 목적지가 이미 있으면 실패한다. 확인과 생성이 한 번에 일어나므로 경쟁이 없다.
-    match fs::hard_link(temp, destination) {
-        Ok(()) => {
-            let _ = fs::remove_file(temp);
-            Ok(())
+/// 앱이 강제 종료되어 남은 임시 파일을 지운다.
+///
+/// 이름이 이 앱의 임시 파일 형식이고 한 시간 넘게 바뀌지 않은 것만 지운다.
+/// 쓰는 중인 파일은 계속 갱신되므로 걸리지 않고, 이 프로세스가 만든 것은 건너뛴다.
+fn remove_stale_temps(folder: &Path) {
+    let own = format!("{TEMP_PREFIX}{}-", std::process::id());
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if !name.starts_with(TEMP_PREFIX) || !name.ends_with(TEMP_SUFFIX) || name.starts_with(&own) {
+            continue;
         }
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-            Err(ExportError::DestinationExists(destination.to_path_buf()))
-        }
-        Err(_) => {
-            // 하드 링크를 지원하지 않는 파일 시스템(exFAT 등). 확인 후 이름을 바꾼다.
-            if exists(destination) {
-                return Err(ExportError::DestinationExists(destination.to_path_buf()));
+        let idle = entry
+            .metadata()
+            .ok()
+            .filter(|meta| meta.is_file())
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| SystemTime::now().duration_since(modified).ok());
+        if idle.is_some_and(|idle| idle >= STALE_AFTER) {
+            match fs::remove_file(entry.path()) {
+                Ok(()) => log::info!("removed a stale export file left by an earlier run"),
+                Err(e) => log::warn!("could not remove a stale export file: {e}"),
             }
-            fs::rename(temp, destination).map_err(|e| ExportError::FinalizeFailed(e.to_string()))
         }
     }
+}
+
+fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)
+}
+
+/// [`place`]의 결과.
+#[derive(Debug, PartialEq, Eq)]
+enum Placed {
+    Done,
+    /// 복사 도중 취소됐다. 목적지에는 아무것도 남지 않았다.
+    Cancelled,
+}
+
+/// 완성된 임시 파일의 내용을 목적지 이름으로 확정한다. 임시 파일은 지우지 않는다.
+///
+/// 어떤 경우에도 이미 있는 파일을 덮어쓰지 않는다. 목적지가 있으면(방금 생겼더라도)
+/// [`ExportError::DestinationExists`]로 실패하고 그 파일은 건드리지 않는다.
+///
+/// 1. 하드 링크(`link`). 목적지가 있으면 실패한다. 확인과 생성이 한 동작이다.
+/// 2. 하드 링크를 쓸 수 없는 곳(exFAT·FAT, 일부 네트워크 드라이브)에서는
+///    목적지를 "없을 때만 만들기"로 새로 만들고 거기에 내용을 복사한다.
+///    이것도 확인과 생성이 한 동작이고, 그 뒤로는 이 작업이 만든 파일에만 쓴다.
+fn place(
+    temp: &Path,
+    destination: &Path,
+    cancelled: &AtomicBool,
+    link: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<Placed, ExportError> {
+    let exists = || ExportError::DestinationExists(destination.to_path_buf());
+    let link_error = match link(temp, destination) {
+        Ok(()) => return Ok(Placed::Done),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(exists()),
+        Err(e) => e,
+    };
+    log::info!("hard links are not available here ({link_error}); copying into a newly created file");
+
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
+        .map_err(|e| match e.kind() {
+            io::ErrorKind::AlreadyExists => exists(),
+            _ => ExportError::FinalizeFailed(e.to_string()),
+        })?;
+    // 여기부터 목적지는 이 작업이 방금 만든 파일이다. 끝까지 쓰지 못하면 지운다.
+    let copied = (|| -> io::Result<Placed> {
+        let mut input = File::open(temp)?;
+        let mut buffer = vec![0u8; 1024 * 1024];
+        loop {
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(Placed::Cancelled);
+            }
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            output.write_all(&buffer[..read])?;
+        }
+        output.sync_all()?;
+        Ok(Placed::Done)
+    })();
+    drop(output);
+    if !matches!(copied, Ok(Placed::Done)) {
+        let _ = fs::remove_file(destination);
+    }
+    copied.map_err(|e| ExportError::FinalizeFailed(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn idle() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+
+    /// 하드 링크를 지원하지 않는 파일 시스템처럼 동작한다.
+    fn no_links(_: &Path, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     #[test]
     fn finished_file_takes_the_destination_name() {
         let dir = tempfile::tempdir().unwrap();
         let (temp, dest) = (dir.path().join("t.partial"), dir.path().join("결과 영상.mp4"));
         fs::write(&temp, b"video").unwrap();
-        move_into_place(&temp, &dest).unwrap();
+        assert_eq!(place(&temp, &dest, &idle(), hard_link), Ok(Placed::Done));
         assert_eq!(fs::read(&dest).unwrap(), b"video");
-        assert!(!temp.exists());
     }
 
     #[test]
@@ -295,11 +387,96 @@ mod tests {
         let (temp, dest) = (dir.path().join("t.partial"), dir.path().join("out.mp4"));
         fs::write(&temp, b"new").unwrap();
         fs::write(&dest, b"user file").unwrap();
+        for attempt in [
+            place(&temp, &dest, &idle(), hard_link),
+            place(&temp, &dest, &idle(), no_links),
+        ] {
+            assert_eq!(attempt, Err(ExportError::DestinationExists(dest.clone())));
+            assert_eq!(fs::read(&dest).unwrap(), b"user file");
+        }
         assert_eq!(
-            move_into_place(&temp, &dest),
+            fs::read(&temp).unwrap(),
+            b"new",
+            "the rendered file is left for the caller"
+        );
+    }
+
+    #[test]
+    fn without_hard_links_the_result_is_copied_into_a_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, dest) = (dir.path().join("t.partial"), dir.path().join("결과 영상.mp4"));
+        // 버퍼(1MiB)보다 커서 여러 번에 나눠 복사된다.
+        let content: Vec<u8> = (0..2_500_000u32).map(|i| (i % 251) as u8).collect();
+        fs::write(&temp, &content).unwrap();
+        assert_eq!(place(&temp, &dest, &idle(), no_links), Ok(Placed::Done));
+        assert_eq!(fs::read(&dest).unwrap(), content);
+    }
+
+    #[test]
+    fn a_file_that_appears_at_the_last_moment_is_not_overwritten() {
+        // 하드 링크가 안 되는 곳에서, 확정 직전에 다른 프로그램이 같은 이름의 파일을 만든 경우.
+        // 예전의 "있는지 확인 → rename" 방식은 이 틈에 생긴 파일을 덮어썼다.
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, dest) = (dir.path().join("t.partial"), dir.path().join("out.mp4"));
+        fs::write(&temp, b"new").unwrap();
+        let racing_link = |_: &Path, destination: &Path| {
+            fs::write(destination, b"written by someone else")?;
+            Err(io::ErrorKind::Unsupported.into())
+        };
+        assert_eq!(
+            place(&temp, &dest, &idle(), racing_link),
             Err(ExportError::DestinationExists(dest.clone()))
         );
-        assert_eq!(fs::read(&dest).unwrap(), b"user file");
+        assert_eq!(fs::read(&dest).unwrap(), b"written by someone else");
+    }
+
+    #[test]
+    fn cancelling_during_the_copy_leaves_no_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let (temp, dest) = (dir.path().join("t.partial"), dir.path().join("out.mp4"));
+        fs::write(&temp, vec![7u8; 100_000]).unwrap();
+        assert_eq!(
+            place(&temp, &dest, &AtomicBool::new(true), no_links),
+            Ok(Placed::Cancelled)
+        );
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn a_failed_copy_removes_what_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let (missing_temp, dest) = (dir.path().join("gone.partial"), dir.path().join("out.mp4"));
+        let result = place(&missing_temp, &dest, &idle(), no_links);
+        assert!(matches!(result, Err(ExportError::FinalizeFailed(_))), "{result:?}");
+        assert!(!dest.exists());
+    }
+
+    #[test]
+    fn only_old_temp_files_of_other_runs_are_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let make = |name: &str, modified: Option<SystemTime>| {
+            let path = dir.path().join(name);
+            let file = File::create(&path).unwrap();
+            if let Some(time) = modified {
+                file.set_modified(time).unwrap();
+            }
+            path
+        };
+        let stale = make(".katarina-export-1-0.partial", Some(old));
+        let fresh = make(".katarina-export-1-1.partial", None);
+        let own = make(&format!(".katarina-export-{}-9.partial", std::process::id()), Some(old));
+        let user_file = make("여행 영상.mp4", Some(old));
+        let lookalike = make(".katarina-export-notes.txt", Some(old));
+
+        remove_stale_temps(dir.path());
+        assert!(!stale.exists(), "an old leftover is removed");
+        assert!(fresh.exists(), "a file that is still being written is kept");
+        assert!(own.exists(), "this process's own files are kept");
+        assert!(
+            user_file.exists() && lookalike.exists(),
+            "other files are never touched"
+        );
     }
 
     #[test]
