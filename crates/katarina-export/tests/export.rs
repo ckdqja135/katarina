@@ -29,7 +29,7 @@ use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use katarina_core::{FrameRate, MediaInfo, RenderPlan};
-use katarina_export::{ExportError, ExportJob, ExportSettings, ExportStatus};
+use katarina_export::{ExportError, ExportJob, ExportSettings, ExportStatus, build_args};
 use katarina_media::{FfmpegTools, probe};
 use katarina_testkit::{self as kit, Burst, ClipSpec};
 
@@ -599,21 +599,20 @@ fn an_unwritable_folder_is_reported_before_rendering() {
 }
 
 #[test]
-fn progress_reaches_the_end_and_empty_plans_are_refused() {
+fn progress_never_goes_backwards_and_empty_plans_are_refused() {
     let fx = Fixture::new();
     let info = fx.clip("source.mp4", &ClipSpec::standard());
     let out = fx.path("out.mp4");
     let job = fx.start(fx.plan(&info, &[(0, 360)]), &out, &fast()).unwrap();
-    let mut seen: Vec<f32> = Vec::new();
+    // FFmpeg는 진행률을 0.5초마다 알리므로, 빨리 끝나면 중간 값을 하나도 못 볼 수 있다.
+    // 중간 값이 보이는지는 시간에 기대지 않는 아래 두 테스트가 확인한다.
+    let mut last = 0.0;
     loop {
         match job.status() {
             ExportStatus::Running { progress } => {
                 assert!((0.0..=1.0).contains(&progress));
-                assert!(
-                    seen.last().is_none_or(|last| progress >= *last),
-                    "progress went backwards"
-                );
-                seen.push(progress);
+                assert!(progress >= last, "progress went backwards");
+                last = progress;
             }
             done => {
                 assert_eq!(done, ExportStatus::Succeeded(out.clone()));
@@ -622,7 +621,6 @@ fn progress_reaches_the_end_and_empty_plans_are_refused() {
         }
         sleep(Duration::from_millis(2));
     }
-    assert!(seen.iter().any(|p| *p > 0.0), "progress was never reported");
 
     let mut empty = fx.plan(&info, &[(0, 360)]);
     empty.segments.clear();
@@ -631,4 +629,62 @@ fn progress_reaches_the_end_and_empty_plans_are_refused() {
         fx.start(empty, &fx.path("empty.mp4"), &fast()).err(),
         Some(ExportError::NothingToExport)
     );
+}
+
+/// 진행률은 FFmpeg가 표준 출력에 쓰는 `frame=` 줄에서 읽는다. 실제 FFmpeg가 내보내기 인자를
+/// 받으면 그 줄을 쓰고, 마지막 값이 출력 프레임 수인지 확인한다.
+#[test]
+fn ffmpeg_reports_progress_up_to_the_last_frame() {
+    let fx = Fixture::new();
+    let info = fx.clip("source.mp4", &ClipSpec::standard());
+    let plan = fx.plan(&info, &[(0, 120), (240, 360)]);
+    let output = Command::new(&fx.tools.ffmpeg)
+        .args(build_args(&plan, &fast(), &fx.path("out.mp4")))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let frames: Vec<i64> = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("frame="))
+        .map(|value| value.trim().parse().unwrap())
+        .collect();
+    assert_eq!(frames.last(), Some(&plan.total_frames), "{stdout}");
+    assert_eq!(stdout.lines().last(), Some("progress=end"), "{stdout}");
+}
+
+/// 렌더링 도중 FFmpeg가 알린 프레임 수가 상태에 반영되는지, 끝나는 시점을 테스트가 정하는
+/// 가짜 ffmpeg로 확인한다.
+#[cfg(unix)]
+#[test]
+fn running_status_follows_the_reported_frames() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fx = Fixture::new();
+    let info = fx.clip("source.mp4", &ClipSpec::standard());
+    let gate = fx.path("finish");
+    // 절반을 알린 뒤 gate 파일이 생길 때까지 기다렸다가, 출력 파일(마지막 인자)을 쓰고 끝낸다.
+    let script = format!(
+        "#!/bin/sh\nfor last; do :; done\necho frame=180\nwhile [ ! -e '{}' ]; do sleep 0.01; done\n\
+         printf data > \"$last\"\necho frame=360\necho progress=end\n",
+        gate.display()
+    );
+    let fake = fx.path("ffmpeg");
+    fs::write(&fake, script).unwrap();
+    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let tools = FfmpegTools {
+        ffmpeg: fake,
+        ffprobe: fx.tools.ffprobe.clone(),
+    };
+
+    let out = fx.path("out.mp4");
+    let job = ExportJob::start(&tools, fx.plan(&info, &[(0, 360)]), &out, &fast(), || {}).unwrap();
+    let started = Instant::now();
+    while job.status() != (ExportStatus::Running { progress: 0.5 }) {
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", job.status());
+        sleep(Duration::from_millis(2));
+    }
+    fs::write(&gate, b"").unwrap();
+    assert_eq!(job.wait(), ExportStatus::Succeeded(out.clone()));
+    assert_eq!(fs::read(&out).unwrap(), b"data");
 }
