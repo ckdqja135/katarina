@@ -139,7 +139,8 @@ fn rapid_scrubbing_never_shows_an_older_request_after_a_newer_one() {
         }
     }
 
-    // 드래그처럼 4ms 간격으로 요청을 쏟아 낸다. 디코딩 한 번은 이보다 훨씬 오래 걸린다.
+    // 드래그처럼 4ms 간격으로 요청을 쏟아 낸다. 중간 요청을 건너뛰는지는
+    // 디코딩 속도에 따라 달라지므로 여기서 세지 않는다(아래 burst 테스트가 확인한다).
     for at in &requests {
         rig.player.seek(SeqFrame(*at));
         record(&mut displayed, &rig.player.poll());
@@ -172,14 +173,49 @@ fn rapid_scrubbing_never_shows_an_older_request_after_a_newer_one() {
         "frames appeared out of request order: {shown_requests:?}"
     );
     assert_eq!(displayed.last(), Some(&last));
-    // 중간 요청은 건너뛰었지만, 드래그하는 동안 화면은 계속 갱신됐다.
-    assert!(
-        shown_requests.len() < requests.len() / 2,
-        "requests were not coalesced: {shown_requests:?}"
-    );
+    // 드래그하는 동안 화면은 계속 갱신됐다.
     assert!(
         shown_requests.len() >= 3,
         "no feedback while scrubbing: {shown_requests:?}"
+    );
+    rig.assert_shows_source_of(&rig.player.poll());
+}
+
+#[test]
+fn a_burst_of_seeks_decodes_only_the_latest() {
+    let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Simulated);
+    rig.wait_for_frame(0);
+
+    // 디코딩 한 번(프로세스 하나를 띄운다)보다 훨씬 짧은 시간 안에 요청을 모두 보낸다.
+    // 디코딩은 한 번에 하나만 돌고, 끝나면 그때의 최신 요청으로 넘어가므로 새로 표시되는
+    // 프레임은 진행 중이던 것과 마지막 것, 많아야 둘이다. 요청을 차례로 처리하면 40개가 다 보인다.
+    let requests: Vec<i64> = (1..=40).map(|i| (i * 53) % 240).collect();
+    let order: HashMap<i64, usize> = requests.iter().enumerate().map(|(i, at)| (*at, i)).collect();
+    for at in &requests {
+        rig.player.seek(SeqFrame(*at));
+    }
+    let last = *requests.last().unwrap();
+    let mut displayed: Vec<i64> = Vec::new();
+    let started = Instant::now();
+    while displayed.last() != Some(&last) {
+        if let Some(seq) = shown(&rig.player.poll()).filter(|seq| *seq != 0 && displayed.last() != Some(seq)) {
+            displayed.push(seq);
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "the last request was never shown: {displayed:?}"
+        );
+        sleep(Duration::from_millis(2));
+    }
+    let shown_requests: Vec<usize> = displayed.iter().map(|seq| order[seq]).collect();
+    assert!(
+        shown_requests.windows(2).all(|w| w[0] < w[1]),
+        "frames appeared out of request order: {shown_requests:?}"
+    );
+    // 많아야 둘이지만, 요청을 보내는 도중 테스트 스레드가 잠시 밀려도 견디게 여유를 둔다.
+    assert!(
+        shown_requests.len() < requests.len() / 4,
+        "requests were not coalesced: {shown_requests:?}"
     );
     rig.assert_shows_source_of(&rig.player.poll());
 }
