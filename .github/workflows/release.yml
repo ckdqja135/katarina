@@ -166,7 +166,7 @@ jobs:
 
             ## FFmpeg 소스
 
-            앱에 든 FFmpeg와 x264는 GPL 2판 이상, dav1d는 BSD 2조항 라이선스로 배포됩니다. 함께 올린 `ffmpeg-*.tar.xz`, `x264-*.tar.bz2`, `dav1d-*.tar.bz2`가 그 소스이고, 빌드 방법은 저장소의 `packaging/build-ffmpeg.sh`에 있습니다.
+            앱에 든 FFmpeg와 x264는 GPL 2판 이상, dav1d는 BSD 2조항 라이선스, zlib은 zlib 라이선스로 배포됩니다. 함께 올린 `ffmpeg-*.tar.xz`, `x264-*.tar.bz2`, `dav1d-*.tar.bz2`, `zlib-*.tar.gz`가 그 소스이고, 빌드 방법은 저장소의 `packaging/build-ffmpeg.sh`에 있습니다.
         run: >-
           gh release create "$GITHUB_REF_NAME" release/*
           --repo "$GITHUB_REPOSITORY"
