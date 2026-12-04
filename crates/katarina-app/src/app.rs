@@ -1,5 +1,8 @@
 //! 앱 상태와 화면 구성.
 //!
+//! 화면은 FilmCraft의 편집 화면과 같다. 위에 상단 바, 가운데에 모드별 화면(가져오기 / 편집 패널
+//! 배치 / 내보내기), 아래에 상태 표시줄이 있다.
+//!
 //! 편집 규칙은 `katarina_core::Project`가, 재생은 `katarina_media::Player`가,
 //! 내보내기는 `katarina_export::ExportJob`이 맡는다. 여기서는 입력을 그들에게
 //! 전달하고 결과를 그린다.
@@ -7,24 +10,28 @@
 //! **재생 중 편집 정책**: 편집(분할·삭제)과 재생 헤드 이동, 가져오기·내보내기
 //! 대화상자는 모두 재생을 먼저 멈춘 뒤 실행한다.
 
+mod modes;
+mod panels;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
-use eframe::egui::{
-    self, Align, Color32, Key, Layout, Modifiers, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
-};
+use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
 use katarina_core::{ClipId, EditCommand, MediaInfo, Project, SeqFrame};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
     AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
 };
 
+use crate::dock::{self, Panel};
+use crate::header::{self, Header, Mode};
+use crate::menu::{self, Command};
 use crate::text;
 use crate::theme;
-use crate::timeline::{self, TimelineEvent, TimelineView};
+use crate::timeline::{TimelineView, Tool};
 use crate::update;
 
 /// 가져올 파일을 사용자가 고른다.
@@ -35,6 +42,11 @@ pub type PickExport = Box<dyn FnMut(&Path, &str) -> Option<PathBuf>>;
 /// 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
 pub type CheckUpdate = fn(&AtomicBool) -> Option<String>;
 
+/// 문제를 신고하는 곳.
+const ISSUES_PAGE: &str = "https://github.com/ckdqja135/katarina/issues";
+/// 상태 표시줄의 높이.
+const STATUS_HEIGHT: f32 = 20.0;
+
 /// 앱이 바깥 세계에 의존하는 부분. 테스트에서는 대화상자, 오디오 장치, 업데이트 확인을 대체한다.
 pub struct Services {
     pub pick_import: PickImport,
@@ -42,21 +54,23 @@ pub struct Services {
     pub audio: AudioBackend,
     pub export: ExportSettings,
     pub check_update: CheckUpdate,
+    /// macOS 시스템 메뉴 막대를 쓴다. 쓰지 않으면 메뉴를 창 안 상단 바에 그린다.
+    pub native_menu: bool,
 }
 
 impl Services {
-    /// 운영체제의 파일 대화상자와 기본 오디오 장치.
+    /// 운영체제의 파일 대화상자, 기본 오디오 장치, 메뉴 막대.
     pub fn native() -> Self {
         Self {
             pick_import: Box::new(|| {
                 rfd::FileDialog::new()
-                    .set_title("영상 가져오기")
+                    .set_title("가져오기")
                     .add_filter("MP4 영상", &["mp4", "m4v", "mov"])
                     .pick_file()
             }),
             pick_export: Box::new(|folder, name| {
                 rfd::FileDialog::new()
-                    .set_title("MP4 내보내기")
+                    .set_title("내보내기")
                     .add_filter("MP4 영상", &["mp4"])
                     .set_directory(folder)
                     .set_file_name(name)
@@ -65,6 +79,7 @@ impl Services {
             audio: AudioBackend::Device,
             export: ExportSettings::default(),
             check_update: update::check,
+            native_menu: cfg!(target_os = "macos"),
         }
     }
 }
@@ -76,7 +91,7 @@ pub enum MessageKind {
     Error,
 }
 
-/// 화면 위쪽에 띄우는 알림.
+/// 상태 표시줄에 띄우는 알림.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Message {
     pub kind: MessageKind,
@@ -85,16 +100,15 @@ pub struct Message {
 
 /// 화면에서 일어난 일. 그리는 동안 모아 두었다가 그린 뒤에 처리한다.
 enum Action {
-    Import,
-    Export,
+    Command(Command),
+    Mode(Mode),
+    StartExport,
     CancelImport,
     CancelExport,
-    TogglePlay,
     Seek(SeqFrame),
     Step(i64),
     Select(Option<ClipId>),
-    Split,
-    Delete,
+    Razor(SeqFrame),
     DismissMessage,
     RetryTools,
     Replace(bool),
@@ -137,6 +151,13 @@ pub struct KatarinaApp {
     update_check: Option<UpdateCheck>,
     /// 받을 수 있는 새 버전의 태그.
     new_version: Option<String>,
+    mode: Mode,
+    layout: dock::Layout,
+    tool: Tool,
+    /// 프로젝트 패널의 검색어.
+    project_search: String,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<crate::native_menu::NativeMenu>,
 }
 
 impl KatarinaApp {
@@ -156,6 +177,10 @@ impl KatarinaApp {
                 thread,
             }
         };
+        #[cfg(target_os = "macos")]
+        let native_menu = services
+            .native_menu
+            .then(|| crate::native_menu::NativeMenu::install(cc.egui_ctx.clone()));
         let mut app = Self {
             services,
             ctx: cc.egui_ctx.clone(),
@@ -174,6 +199,12 @@ impl KatarinaApp {
             timeline: TimelineView::default(),
             update_check: Some(update_check),
             new_version: None,
+            mode: Mode::Edit,
+            layout: dock::Layout::default(),
+            tool: Tool::Selection,
+            project_search: String::new(),
+            #[cfg(target_os = "macos")]
+            native_menu,
         };
         app.find_tools();
         app
@@ -202,6 +233,46 @@ impl KatarinaApp {
 
     pub fn timeline(&self) -> &TimelineView {
         &self.timeline
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn tool(&self) -> Tool {
+        self.tool
+    }
+
+    /// 편집 화면에 놓여 있는 패널들.
+    pub fn panels(&self) -> Vec<Panel> {
+        self.layout.panels()
+    }
+
+    /// 포커스를 가진 패널.
+    pub fn focused_panel(&self) -> Option<Panel> {
+        self.layout.focused()
+    }
+
+    /// 패널과 같은 묶음에 있는 패널들.
+    pub fn panel_group(&self, panel: Panel) -> Vec<Panel> {
+        self.layout.group(panel)
+    }
+
+    /// 패널이 든 묶음이 마지막으로 그려진 자리.
+    pub fn panel_rect(&self, panel: Panel) -> Option<Rect> {
+        self.layout.rect(panel)
+    }
+
+    /// 상단 바가 제목 표시줄 자리에 있고 메뉴는 시스템 메뉴 막대에 있는지.
+    fn integrated_titlebar(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.native_menu.is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
 
     /// FFmpeg를 찾고, 찾았으면 플레이어를 띄우고 인코더를 확인한다.
@@ -236,8 +307,38 @@ impl KatarinaApp {
             && matches!(self.encoders, Some(Ok(())))
     }
 
+    fn can_import(&self) -> bool {
+        self.tools.is_ok() && self.importing.is_none()
+    }
+
     fn playing(&self) -> bool {
         self.snapshot.as_ref().is_some_and(|s| s.playing)
+    }
+
+    /// 메뉴 항목을 지금 쓸 수 있는지.
+    fn enabled(&self, command: Command) -> bool {
+        let has_sequence = self.project.duration() > 0;
+        match command {
+            Command::Import => self.can_import(),
+            Command::RippleDelete => self.project.can_delete(),
+            Command::AddEdit => self.project.can_split(),
+            Command::ZoomIn => has_sequence,
+            Command::ZoomOut | Command::ZoomToSequence => has_sequence && !self.timeline.is_fit(),
+            _ => true,
+        }
+    }
+
+    /// 원본 파일 이름. 영상이 없으면 빈 문자열.
+    fn source_name(&self) -> String {
+        self.project.assets().first().map_or_else(String::new, |asset| {
+            asset
+                .info
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        })
     }
 
     fn say(&mut self, kind: MessageKind, text: impl Into<String>) {
@@ -245,7 +346,6 @@ impl KatarinaApp {
             kind,
             text: text.into(),
         });
-        // 알림 줄이 생기면 패널 배치가 바뀐다. 다음 프레임에 바로 다시 그린다.
         self.ctx.request_repaint();
     }
 
@@ -324,11 +424,12 @@ impl KatarinaApp {
         }
     }
 
-    /// 검사에 통과한 영상으로 프로젝트를 새로 시작한다.
+    /// 검사에 통과한 영상으로 프로젝트를 새로 시작하고 편집 화면으로 간다.
     fn load(&mut self, info: MediaInfo) {
         self.project.load_media(info);
         self.timeline.fit();
         self.message = None;
+        self.mode = Mode::Edit;
         self.sync_player();
     }
 
@@ -365,6 +466,21 @@ impl KatarinaApp {
         self.pause();
         if self.project.apply(command).is_ok() {
             self.sync_player();
+        }
+    }
+
+    /// 재생 헤드 앞(또는 뒤)의 가장 가까운 편집 지점: 클립 경계와 시퀀스 끝.
+    fn edit_point(&self, forward: bool) -> Option<SeqFrame> {
+        let sequence = self.project.sequence()?;
+        let at = self.project.playhead().0;
+        let points = sequence
+            .spans()
+            .map(|(start, _)| start.0)
+            .chain(std::iter::once(sequence.duration()));
+        if forward {
+            points.filter(|&p| p > at).min().map(SeqFrame)
+        } else {
+            points.filter(|&p| p < at).max().map(SeqFrame)
         }
     }
 
@@ -423,32 +539,78 @@ impl KatarinaApp {
         }
     }
 
+    fn run(&mut self, command: Command) {
+        if !self.enabled(command) {
+            return;
+        }
+        match command {
+            Command::Import => self.start_import(),
+            Command::ExportMedia => self.mode = Mode::Export,
+            Command::RippleDelete => {
+                if let Some(clip) = self.project.selection() {
+                    self.edit(EditCommand::RippleDelete { clip });
+                }
+            }
+            Command::AddEdit => self.edit(EditCommand::Split {
+                at: self.project.playhead(),
+            }),
+            Command::ZoomIn => self.timeline.zoom_in(),
+            Command::ZoomOut => self.timeline.zoom_out(),
+            Command::ZoomToSequence => self.timeline.fit(),
+            Command::WorkspaceEditing => self.mode = Mode::Edit,
+            Command::ResetWorkspace => {
+                self.layout.reset();
+                self.mode = Mode::Edit;
+            }
+            Command::ShowPanel(panel) => {
+                self.mode = Mode::Edit;
+                self.layout.show_panel(panel);
+            }
+            Command::ReportIssue => self.ctx.open_url(egui::OpenUrl::new_tab(ISSUES_PAGE)),
+            Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
+            Command::Quit => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::PlayStop => {
+                if let Some(player) = &self.player {
+                    if self.playing() { player.pause() } else { player.play() }
+                }
+            }
+            Command::StepBack => self.apply(Action::Step(-1)),
+            Command::StepForward => self.apply(Action::Step(1)),
+            Command::StepBack5 => self.apply(Action::Step(-5)),
+            Command::StepForward5 => self.apply(Action::Step(5)),
+            Command::PreviousEdit => {
+                if let Some(at) = self.edit_point(false) {
+                    self.seek(at);
+                }
+            }
+            Command::NextEdit => {
+                if let Some(at) = self.edit_point(true) {
+                    self.seek(at);
+                }
+            }
+            Command::GoToStart => self.seek(SeqFrame(0)),
+            Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
+            Command::SelectionTool => self.tool = Tool::Selection,
+            Command::RazorTool => self.tool = Tool::Razor,
+            Command::Deselect => self.project.select(None),
+        }
+    }
+
     fn apply(&mut self, action: Action) {
         match action {
-            Action::Import => self.start_import(),
-            Action::Export => self.start_export(),
+            Action::Command(command) => self.run(command),
+            Action::Mode(mode) => self.mode = mode,
+            Action::StartExport => self.start_export(),
             Action::CancelImport => self.cancel_import(),
             Action::CancelExport => {
                 if let Some(job) = &self.export {
                     job.cancel();
                 }
             }
-            Action::TogglePlay => {
-                if let Some(player) = &self.player {
-                    if self.playing() { player.pause() } else { player.play() }
-                }
-            }
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
             Action::Select(clip) => self.project.select(clip),
-            Action::Split => self.edit(EditCommand::Split {
-                at: self.project.playhead(),
-            }),
-            Action::Delete => {
-                if let Some(clip) = self.project.selection() {
-                    self.edit(EditCommand::RippleDelete { clip });
-                }
-            }
+            Action::Razor(at) => self.edit(EditCommand::Split { at }),
             Action::DismissMessage => self.message = None,
             Action::RetryTools => self.find_tools(),
             Action::Replace(accepted) => {
@@ -459,388 +621,143 @@ impl KatarinaApp {
         }
     }
 
+    /// 단축키. 입력란에 글자를 치는 중에는 수식 키 없는 단축키를 건너뛴다. macOS 메뉴 막대가
+    /// 받는 단축키(⌘·⌥ 조합)는 메뉴가 처리한다.
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
         if self.pending_replace.is_some() {
             return;
         }
-        let second = self
-            .project
-            .sequence()
-            .map_or(30, |s| s.output().frame_rate.as_f64().round() as i64);
+        let typing = ui.ctx().egui_wants_keyboard_input();
+        let native = self.integrated_titlebar();
         ui.input_mut(|input| {
-            let mut pressed = |modifiers: Modifiers, key: Key| input.consume_key(modifiers, key);
-            if pressed(Modifiers::COMMAND, Key::O) {
-                actions.push(Action::Import);
-            }
-            if pressed(Modifiers::COMMAND, Key::E) {
-                actions.push(Action::Export);
-            }
-            if pressed(Modifiers::NONE, Key::Space) {
-                actions.push(Action::TogglePlay);
-            }
-            if pressed(Modifiers::NONE, Key::S) {
-                actions.push(Action::Split);
-            }
-            if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
-                actions.push(Action::Delete);
-            }
-            if pressed(Modifiers::NONE, Key::Escape) {
-                actions.push(Action::Select(None));
-            }
-            for (modifiers, key, delta) in [
-                (Modifiers::NONE, Key::ArrowLeft, -1),
-                (Modifiers::NONE, Key::ArrowRight, 1),
-                (Modifiers::SHIFT, Key::ArrowLeft, -second),
-                (Modifiers::SHIFT, Key::ArrowRight, second),
-            ] {
-                if pressed(modifiers, key) {
-                    actions.push(Action::Step(delta));
+            for command in menu::shortcut_commands() {
+                if native && command.handled_by_native_menu() {
+                    continue;
                 }
-            }
-            if pressed(Modifiers::NONE, Key::Home) {
-                actions.push(Action::Seek(SeqFrame(0)));
-            }
-            if pressed(Modifiers::NONE, Key::End) {
-                actions.push(Action::Seek(SeqFrame(i64::MAX)));
+                let keys = command
+                    .shortcut()
+                    .map(|s| (s.modifiers, s.logical_key))
+                    .into_iter()
+                    .chain(command.extra_keys().iter().copied());
+                for (modifiers, key) in keys {
+                    let plain = !(modifiers.command || modifiers.ctrl || modifiers.alt);
+                    if typing && plain {
+                        continue;
+                    }
+                    if consume(&mut input.events, modifiers, key) {
+                        actions.push(Action::Command(command));
+                        break;
+                    }
+                }
             }
         });
     }
 
-    fn top_bar(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Katarina").strong().color(theme::ROSE));
-            ui.add_space(6.0);
-            let can_import = self.tools.is_ok() && self.importing.is_none();
-            if ui
-                .add_enabled(can_import, egui::Button::new("가져오기"))
-                .on_hover_text("영상 가져오기 (Ctrl/⌘+O)")
-                .clicked()
-            {
-                actions.push(Action::Import);
-            }
-            let export = ui.add_enabled(self.can_export(), egui::Button::new("MP4 내보내기"));
-            if export
-                .on_hover_text("편집 결과를 H.264 MP4로 저장 (Ctrl/⌘+E)")
-                .clicked()
-            {
-                actions.push(Action::Export);
-            }
-            if self.importing.is_some() {
-                ui.spinner();
-                ui.label("영상 확인 중…");
-                if ui.button("가져오기 취소").clicked() {
-                    actions.push(Action::CancelImport);
-                }
-            }
-            if let Some(ExportStatus::Running { progress }) = self.export.as_ref().map(ExportJob::status) {
-                ui.add_space(8.0);
-                ui.label("내보내는 중");
-                ui.add(egui::ProgressBar::new(progress).desired_width(220.0).show_percentage());
-                if ui.button("취소").clicked() {
-                    actions.push(Action::CancelExport);
-                }
-            }
-            if let Some(tag) = &self.new_version {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.hyperlink_to("받기", update::DOWNLOAD_PAGE);
-                    ui.label(format!("새 버전({tag})이 나왔습니다."));
-                });
-            }
-        });
-
-        match (&self.tools, &self.encoders) {
-            (Err(error), _) => {
-                ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(
-                        theme::WARNING,
-                        format!("{} 영상을 가져오거나 내보낼 수 없습니다.", text::tool_error(error)),
-                    );
-                    ui.label(text::ffmpeg_install_hint());
-                    if ui.button("다시 확인").clicked() {
-                        actions.push(Action::RetryTools);
-                    }
-                });
-            }
-            (Ok(_), Some(Err(error))) => {
-                ui.colored_label(theme::WARNING, text::tool_error(error));
-            }
-            _ => {}
-        }
-
-        if let Some(message) = &self.message {
-            let color = match message.kind {
-                MessageKind::Info => theme::TEXT_DIM,
-                MessageKind::Success => theme::SUCCESS,
-                MessageKind::Error => theme::ERROR,
-            };
-            // 경로처럼 줄바꿈할 수 없는 긴 문구는 잘라서 보여 주고, 전체는 마우스를 올리면 보인다.
-            egui::Sides::new().shrink_left().truncate().show(
-                ui,
-                |ui| {
-                    ui.colored_label(color, &message.text).on_hover_text(&message.text);
-                },
-                |ui| {
-                    if ui.small_button("닫기").clicked() {
-                        actions.push(Action::DismissMessage);
-                    }
-                },
+    /// 상태 표시줄: 왼쪽에 알림이나 안내, 오른쪽에 내보내기 진행률과 새 버전 알림.
+    fn status_bar(&self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
+        ui.painter().rect_filled(rect, 0.0, theme::HEADER_BG);
+        let mut row = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        );
+        row.spacing_mut().item_spacing.x = 8.0;
+        row.style_mut().spacing.interact_size.y = 16.0;
+        row.style_mut().spacing.button_padding = vec2(6.0, 0.0);
+        if let Some(tag) = &self.new_version {
+            row.hyperlink_to(RichText::new("받기").size(11.0), update::DOWNLOAD_PAGE);
+            row.label(
+                RichText::new(format!("새 버전({tag})이 나왔습니다."))
+                    .size(11.0)
+                    .color(theme::TEXT),
             );
         }
-        ui.add_space(4.0);
-    }
-
-    fn source_panel(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.add_space(8.0);
-        ui.label(RichText::new("소스").strong());
-        ui.separator();
-        let Some(asset) = self.project.assets().first() else {
-            ui.add_space(12.0);
-            ui.label(RichText::new("영상 가져오기").size(17.0).strong());
-            ui.add_space(4.0);
-            ui.label(RichText::new("MP4(H.264 · AAC) 영상 한 개를 불러와 편집을 시작하세요.").color(theme::TEXT_DIM));
-            ui.add_space(8.0);
-            if ui
-                .add_enabled(
-                    self.tools.is_ok() && self.importing.is_none(),
-                    egui::Button::new("영상 가져오기…"),
-                )
-                .clicked()
-            {
-                actions.push(Action::Import);
+        if let Some(ExportStatus::Running { progress }) = self.export.as_ref().map(ExportJob::status) {
+            if row.small_button("취소").clicked() {
+                actions.push(Action::CancelExport);
             }
-            return;
-        };
-
-        let info = &asset.info;
-        let rate = info.frame_rate;
-        ui.label(RichText::new(info.path.file_name().unwrap_or_default().to_string_lossy()).strong());
-        if let Some(folder) = info.path.parent() {
-            ui.label(
-                RichText::new(folder.display().to_string())
-                    .small()
+            row.add(
+                egui::ProgressBar::new(progress)
+                    .desired_width(140.0)
+                    .desired_height(8.0)
+                    .fill(theme::ACCENT),
+            );
+            row.label(
+                RichText::new(format!("내보내는 중 {:.0}%", progress * 100.0))
+                    .size(11.0)
                     .color(theme::TEXT_DIM),
             );
         }
-        ui.add_space(6.0);
-        let row = |ui: &mut Ui, name: &str, value: String| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(name).color(theme::TEXT_DIM));
-                ui.label(value);
-            });
-        };
-        row(ui, "해상도", format!("{}×{}", info.video.width, info.video.height));
-        row(ui, "프레임레이트", text::frame_rate(rate));
-        row(
-            ui,
-            "길이",
-            format!(
-                "{} ({}프레임)",
-                text::timecode(info.frame_count, rate),
-                info.frame_count
-            ),
-        );
-        row(
-            ui,
-            "영상",
-            format!("{} · {}", info.video.codec.to_uppercase(), info.video.pix_fmt),
-        );
-        match &info.audio {
-            Some(audio) => row(
-                ui,
-                "오디오",
-                format!(
-                    "{} · {}Hz · {}채널",
-                    audio.codec.to_uppercase(),
-                    audio.sample_rate,
-                    audio.channels
-                ),
-            ),
-            None => row(ui, "오디오", "없음".to_string()),
-        }
-        for notice in &info.notices {
-            ui.add_space(4.0);
-            ui.colored_label(theme::WARNING, text::notice(notice));
+        if self.importing.is_some() {
+            if row.small_button("가져오기 취소").clicked() {
+                actions.push(Action::CancelImport);
+            }
+            row.spinner();
+            row.label(RichText::new("영상 확인 중…").size(11.0).color(theme::TEXT_DIM));
         }
 
-        if let Some(sequence) = self.project.sequence() {
-            ui.add_space(14.0);
-            ui.label(RichText::new("시퀀스").strong());
-            ui.separator();
-            row(
-                ui,
-                "길이",
-                format!(
-                    "{} ({}프레임)",
-                    text::timecode(sequence.duration(), rate),
-                    sequence.duration()
-                ),
-            );
-            row(ui, "클립", format!("{}개", sequence.clips().len()));
-            if sequence.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new("시퀀스가 비어 있습니다. 영상을 다시 가져오세요.").color(theme::TEXT_DIM));
-            }
-        }
-    }
-
-    fn preview(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        const TRANSPORT_HEIGHT: f32 = 44.0;
-        let size = vec2(
-            ui.available_width(),
-            (ui.available_height() - TRANSPORT_HEIGHT).max(40.0),
-        );
-        let (area, _) = ui.allocate_exact_size(size, Sense::hover());
-        ui.painter().rect_filled(area, 6.0, theme::PREVIEW_BACKDROP);
-        match &self.texture {
-            Some(texture) => {
-                // 비율을 유지한 채 영역에 맞춘다.
-                let image = texture.resolution_vec2();
-                let scale = (area.width() / image.x).min(area.height() / image.y);
-                let target = Rect::from_center_size(area.center(), image * scale);
-                ui.painter().image(
-                    texture.id(),
-                    target,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            None => {
-                let hint = if self.project.assets().is_empty() {
-                    "영상을 가져오면 여기에 미리보기가 표시됩니다"
-                } else {
-                    "표시할 프레임이 없습니다"
+        // 왼쪽: 알림, 도구 문제, 오디오 상태, 그 밖에는 도구 안내.
+        row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            let small = |text: &str, color| RichText::new(text).size(11.0).color(color);
+            if let Some(message) = &self.message {
+                let color = match message.kind {
+                    MessageKind::Info => theme::TEXT_DIM,
+                    MessageKind::Success => theme::SUCCESS,
+                    MessageKind::Error => theme::DANGER,
                 };
-                ui.painter().text(
-                    area.center(),
-                    egui::Align2::CENTER_CENTER,
-                    hint,
-                    egui::FontId::proportional(15.0),
-                    theme::TEXT_DIM,
-                );
+                // 길면 잘라서 보여 주고, 전체는 마우스를 올리면 보인다. 누르면 닫힌다.
+                let response = ui
+                    .add(
+                        egui::Label::new(small(&message.text, color))
+                            .truncate()
+                            .sense(Sense::click()),
+                    )
+                    .on_hover_text(&message.text);
+                if response.clicked() {
+                    actions.push(Action::DismissMessage);
+                }
+                return;
             }
-        }
-        if let Some(error) = self.snapshot.as_ref().and_then(|s| s.error.as_ref()) {
-            let first_line = error.lines().next().unwrap_or_default();
-            ui.painter().text(
-                area.center_bottom() - vec2(0.0, 12.0),
-                egui::Align2::CENTER_BOTTOM,
-                format!("미리보기를 표시하지 못했습니다: {first_line}"),
-                egui::FontId::proportional(13.0),
-                theme::ERROR,
-            );
-        }
-
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let has_content = self.project.duration() > 0 && self.player.is_some();
-            let rate = self.project.sequence().map(|s| s.output().frame_rate);
-            ui.add_enabled_ui(has_content, |ui| {
-                if ui.button("|◀").on_hover_text("처음으로 (Home)").clicked() {
-                    actions.push(Action::Seek(SeqFrame(0)));
-                }
-                if ui
-                    .button("◀")
-                    .on_hover_text("한 프레임 뒤로 (←, Shift+←는 1초)")
-                    .clicked()
-                {
-                    actions.push(Action::Step(-1));
-                }
-                let label = if self.playing() { "‖ 정지" } else { "▶ 재생" };
-                if ui
-                    .add(egui::Button::new(label).min_size(vec2(84.0, 0.0)))
-                    .on_hover_text("재생/정지 (Space)")
-                    .clicked()
-                {
-                    actions.push(Action::TogglePlay);
-                }
-                if ui
-                    .button("▶")
-                    .on_hover_text("한 프레임 앞으로 (→, Shift+→는 1초)")
-                    .clicked()
-                {
-                    actions.push(Action::Step(1));
-                }
-                if ui.button("▶|").on_hover_text("끝으로 (End)").clicked() {
-                    actions.push(Action::Seek(SeqFrame(i64::MAX)));
-                }
-            });
-            if let Some(rate) = rate {
-                ui.add_space(8.0);
-                let (at, total) = (self.project.playhead().0, self.project.duration());
-                ui.label(
-                    RichText::new(format!(
-                        "{} / {}",
-                        text::timecode(at, rate),
-                        text::timecode(total, rate)
-                    ))
-                    .monospace()
-                    .size(15.0),
-                );
-                ui.label(RichText::new(format!("프레임 {at} / {total}")).color(theme::TEXT_DIM));
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                match self.snapshot.as_ref().map(|s| &s.audio) {
-                    Some(AudioStatus::Muted(_)) if has_content => {
-                        ui.colored_label(theme::WARNING, "🔇 오디오 장치를 사용할 수 없어 소리 없이 재생합니다");
+            match (&self.tools, &self.encoders) {
+                (Err(error), _) => {
+                    ui.label(small(
+                        &format!(
+                            "{} 영상을 가져오거나 내보낼 수 없습니다. {}",
+                            text::tool_error(error),
+                            text::ffmpeg_install_hint()
+                        ),
+                        theme::WARNING,
+                    ));
+                    if ui.small_button("다시 확인").clicked() {
+                        actions.push(Action::RetryTools);
                     }
-                    Some(AudioStatus::NoAudioTrack) if has_content => {
-                        ui.label(RichText::new("오디오 없는 영상").color(theme::TEXT_DIM));
-                    }
-                    _ => {}
+                    return;
                 }
-            });
-        });
-    }
-
-    fn timeline_panel(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui
-                .add_enabled(self.project.can_split(), egui::Button::new("분할"))
-                .on_hover_text("재생 헤드 위치에서 클립 나누기 (S)")
-                .clicked()
-            {
-                actions.push(Action::Split);
+                (Ok(_), Some(Err(error))) => {
+                    ui.label(small(&text::tool_error(error), theme::WARNING));
+                    return;
+                }
+                _ => {}
             }
-            let delete = ui.add_enabled(self.project.can_delete(), egui::Button::new("삭제"));
-            if delete
-                .on_hover_text("선택한 클립을 지우고 뒤 클립을 당기기 (Delete)")
-                .clicked()
-            {
-                actions.push(Action::Delete);
+            let has_content = self.project.duration() > 0;
+            match self.snapshot.as_ref().map(|s| &s.audio) {
+                Some(AudioStatus::Muted(_)) if has_content => {
+                    ui.label(small(
+                        "오디오 장치를 사용할 수 없어 소리 없이 재생합니다.",
+                        theme::WARNING,
+                    ));
+                }
+                _ => {
+                    let hint = match self.tool {
+                        Tool::Selection => {
+                            "선택 도구: 클립을 눌러 선택하고, 눈금자나 트랙을 끌어 재생 헤드를 옮깁니다."
+                        }
+                        Tool::Razor => "자르기 도구: 클립을 누른 자리에서 자릅니다.",
+                    };
+                    ui.label(small(hint, theme::TEXT_DIM));
+                }
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(!self.timeline.is_fit(), egui::Button::new("전체 보기"))
-                    .clicked()
-                {
-                    self.timeline.fit();
-                }
-                if ui.button("확대").on_hover_text("Ctrl/⌘+스크롤로도 확대·축소").clicked() {
-                    self.timeline.zoom_in();
-                }
-                if ui
-                    .add_enabled(!self.timeline.is_fit(), egui::Button::new("축소"))
-                    .clicked()
-                {
-                    self.timeline.zoom_out();
-                }
-            });
         });
-        ui.add_space(2.0);
-        let playing = self.playing();
-        let events = self.timeline.show(
-            ui,
-            self.project.sequence(),
-            self.project.playhead(),
-            self.project.selection(),
-            playing,
-        );
-        actions.extend(events.into_iter().map(|event| match event {
-            TimelineEvent::Seek(to) => Action::Seek(to),
-            TimelineEvent::Select(clip) => Action::Select(clip),
-        }));
     }
 
     fn replace_dialog(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
@@ -850,10 +767,10 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                ui.label(RichText::new("새 영상으로 바꿀까요?").size(16.0).strong());
+                ui.label(RichText::new("새 영상으로 바꿀까요?").size(15.0).strong());
                 ui.add_space(6.0);
                 ui.label(format!(
-                    "‘{}’을(를) 가져오면 지금 편집 중인 내용이 사라집니다. 이 버전은 영상 한 개만 편집할 수 있습니다.",
+                    "‘{}’을(를) 가져오면 지금 편집 중인 내용이 사라집니다. 지금은 영상 한 개만 편집할 수 있습니다.",
                     info.path.file_name().unwrap_or_default().to_string_lossy()
                 ));
                 ui.add_space(10.0);
@@ -869,41 +786,91 @@ impl KatarinaApp {
     }
 }
 
+/// `key`가 `modifiers`와 함께 눌렸으면 그 입력을 없애고 `true`.
+///
+/// Shift와 ⌥도 정확히 맞아야 한다(←와 Shift+←, Shift+1과 ⌥Shift+1은 다른 명령이다). 다만
+/// `=`처럼 글자판에 따라 Shift를 눌러야 나오는 기호는 Shift를 따지지 않는다. Shift+1처럼
+/// 수식 키 때문에 다른 글자가 되는 숫자 키는 물리 키로도 맞춘다.
+fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key) -> bool {
+    let symbol = matches!(key, Key::Equals | Key::Minus | Key::Plus | Key::Backslash);
+    let mut found = false;
+    events.retain(|event| {
+        let hit = !found
+            && matches!(
+                event,
+                Event::Key { key: k, physical_key, modifiers: m, pressed: true, .. }
+                    if (*k == key || *physical_key == Some(key))
+                        && m.matches_logically(modifiers)
+                        && (symbol || (m.shift == modifiers.shift && m.alt == modifiers.alt))
+            );
+        found |= hit;
+        !hit
+    });
+    found
+}
+
 impl eframe::App for KatarinaApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump();
         let mut actions = Vec::new();
+        #[cfg(target_os = "macos")]
+        if let Some(menu) = &self.native_menu {
+            actions.extend(menu.take_commands().into_iter().map(Action::Command));
+        }
         self.shortcuts(ui, &mut actions);
-        // 패널 높이가 바뀌는 프레임에 패널 사이가 잠깐 비어도 배경색이 보이게 한다.
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
 
-        let frame = |fill: Color32| {
-            egui::Frame::new()
-                .fill(fill)
-                .inner_margin(egui::Margin::symmetric(12, 4))
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, theme::APP_BG);
+        let header_rect = Rect::from_min_size(full.min, vec2(full.width(), header::HEIGHT));
+        let title = match self.source_name() {
+            name if name.is_empty() => "제목 없음".to_string(),
+            name => name,
         };
-        egui::Panel::top("top-bar")
-            .frame(frame(theme::PANEL))
-            .show(ui, |ui| self.top_bar(ui, &mut actions));
-        egui::Panel::bottom("timeline")
-            .frame(frame(theme::PANEL))
-            .exact_size(timeline::HEIGHT + 64.0)
-            .show(ui, |ui| self.timeline_panel(ui, &mut actions));
-        egui::Panel::left("source")
-            .frame(frame(theme::PANEL))
-            .exact_size(270.0)
-            .show(ui, |ui| self.source_panel(ui, &mut actions));
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::WINDOW)
-                    .inner_margin(egui::Margin::same(12)),
-            )
-            .show(ui, |ui| self.preview(ui, &mut actions));
+        let events = Header {
+            mode: self.mode,
+            title: &title,
+            integrated_titlebar: self.integrated_titlebar(),
+            enabled: &|command| self.enabled(command),
+        }
+        .show(ui, header_rect);
+        actions.extend(events.into_iter().map(|event| match event {
+            header::Event::Mode(mode) => Action::Mode(mode),
+            header::Event::Command(command) => Action::Command(command),
+        }));
+
+        let body = Rect::from_min_max(
+            pos2(full.min.x + 1.0, header_rect.max.y + 1.0),
+            pos2(full.max.x - 1.0, full.max.y - STATUS_HEIGHT - 2.0),
+        );
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("body"));
+        content.set_clip_rect(body.intersect(ui.clip_rect()));
+        match self.mode {
+            Mode::Edit => {
+                let mut layout = std::mem::take(&mut self.layout);
+                layout.show(
+                    &mut content,
+                    &mut panels::Body {
+                        app: self,
+                        actions: &mut actions,
+                    },
+                );
+                self.layout = layout;
+            }
+            Mode::Import => self.import_page(&mut content, body, &mut actions),
+            Mode::Export => self.export_page(&mut content, body, &mut actions),
+        }
+
+        let status = Rect::from_min_max(pos2(full.min.x, full.max.y - STATUS_HEIGHT), full.max);
+        self.status_bar(ui, status, &mut actions);
         self.replace_dialog(ui.ctx(), &mut actions);
 
         for action in actions {
             self.apply(action);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(mut menu) = self.native_menu.take() {
+            menu.update(&|command| self.enabled(command));
+            self.native_menu = Some(menu);
         }
     }
 
@@ -949,5 +916,22 @@ mod tests {
         assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집 2.mp4");
         std::fs::write(dir.join("여행 영상 편집 2.mp4"), b"").unwrap();
         assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집 3.mp4");
+    }
+
+    #[test]
+    fn shortcuts_with_more_modifiers_win() {
+        let mut events = vec![Event::Key {
+            key: Key::ArrowLeft,
+            physical_key: Some(Key::ArrowLeft),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        }];
+        assert!(
+            !consume(&mut events, Modifiers::NONE, Key::ArrowLeft),
+            "← does not take Shift+←"
+        );
+        assert!(consume(&mut events, Modifiers::SHIFT, Key::ArrowLeft));
+        assert!(events.is_empty());
     }
 }

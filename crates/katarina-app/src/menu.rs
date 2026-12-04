@@ -1,0 +1,293 @@
+//! 메뉴와 단축키로 실행하는 명령, 그리고 메뉴 막대의 구성.
+//!
+//! 메뉴 이름, 위치, 단축키는 FilmCraft(프리미어 배치)와 같다. 한국어 표기는
+//! FilmCraft의 한국어 번역(`crates/ui-egui/src/i18n/ko.tsv`, MIT/Apache-2.0)을 따른다.
+//! 아직 만들지 않은 기능의 메뉴 항목은 넣지 않는다.
+
+use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
+
+use crate::dock::Panel;
+
+/// 메뉴, 단축키, 상단 바가 실행하는 명령.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Command {
+    Import,
+    ExportMedia,
+    RippleDelete,
+    AddEdit,
+    ZoomIn,
+    ZoomOut,
+    ZoomToSequence,
+    WorkspaceEditing,
+    ResetWorkspace,
+    ShowPanel(Panel),
+    ReportIssue,
+    CheckForUpdates,
+    Quit,
+    // 메뉴에는 없고 단축키로만 실행한다.
+    PlayStop,
+    StepBack,
+    StepForward,
+    StepBack5,
+    StepForward5,
+    PreviousEdit,
+    NextEdit,
+    GoToStart,
+    GoToEnd,
+    SelectionTool,
+    RazorTool,
+    Deselect,
+}
+
+impl Command {
+    /// 메뉴 항목 이름.
+    pub fn label(self) -> String {
+        match self {
+            Command::Import => "가져오기…".into(),
+            Command::ExportMedia => "미디어…".into(),
+            Command::RippleDelete => "리플 삭제".into(),
+            Command::AddEdit => "편집점 추가".into(),
+            Command::ZoomIn => "확대".into(),
+            Command::ZoomOut => "축소".into(),
+            Command::ZoomToSequence => "시퀀스에 맞게 확대/축소".into(),
+            Command::WorkspaceEditing => "편집".into(),
+            Command::ResetWorkspace => "저장된 레이아웃으로 재설정".into(),
+            Command::ShowPanel(panel) => panel.title().into(),
+            Command::ReportIssue => "문제 신고…".into(),
+            Command::CheckForUpdates => "업데이트 확인…".into(),
+            Command::Quit => "Katarina 종료".into(),
+            Command::PlayStop => "재생/정지".into(),
+            Command::StepBack => "1프레임 뒤로".into(),
+            Command::StepForward => "1프레임 앞으로".into(),
+            Command::StepBack5 => "5프레임 뒤로".into(),
+            Command::StepForward5 => "5프레임 앞으로".into(),
+            Command::PreviousEdit => "이전 편집 지점으로 이동".into(),
+            Command::NextEdit => "다음 편집 지점으로 이동".into(),
+            Command::GoToStart => "시퀀스 시작으로 이동".into(),
+            Command::GoToEnd => "시퀀스 끝으로 이동".into(),
+            Command::SelectionTool => "선택 도구".into(),
+            Command::RazorTool => "자르기 도구".into(),
+            Command::Deselect => "모두 선택 해제".into(),
+        }
+    }
+
+    /// 기본 단축키. FilmCraft의 기본 단축키 표와 같다.
+    pub fn shortcut(self) -> Option<KeyboardShortcut> {
+        let key = |modifiers: Modifiers, key: Key| Some(KeyboardShortcut::new(modifiers, key));
+        let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
+        match self {
+            Command::Import => key(Modifiers::COMMAND, Key::I),
+            Command::ExportMedia => key(Modifiers::COMMAND, Key::M),
+            Command::RippleDelete => key(Modifiers::SHIFT, Key::Delete),
+            Command::AddEdit => key(Modifiers::COMMAND, Key::K),
+            Command::ZoomIn => key(Modifiers::NONE, Key::Equals),
+            Command::ZoomOut => key(Modifiers::NONE, Key::Minus),
+            Command::ZoomToSequence => key(Modifiers::NONE, Key::Backslash),
+            Command::WorkspaceEditing => key(alt_shift, Key::Num1),
+            Command::ResetWorkspace => key(alt_shift, Key::Num0),
+            Command::ShowPanel(panel) => panel.shortcut_digit().and_then(|digit| key(Modifiers::SHIFT, digit)),
+            Command::ReportIssue | Command::CheckForUpdates => None,
+            Command::Quit => key(Modifiers::COMMAND, Key::Q),
+            Command::PlayStop => key(Modifiers::NONE, Key::Space),
+            Command::StepBack => key(Modifiers::NONE, Key::ArrowLeft),
+            Command::StepForward => key(Modifiers::NONE, Key::ArrowRight),
+            Command::StepBack5 => key(Modifiers::SHIFT, Key::ArrowLeft),
+            Command::StepForward5 => key(Modifiers::SHIFT, Key::ArrowRight),
+            Command::PreviousEdit => key(Modifiers::NONE, Key::ArrowUp),
+            Command::NextEdit => key(Modifiers::NONE, Key::ArrowDown),
+            Command::GoToStart => key(Modifiers::NONE, Key::Home),
+            Command::GoToEnd => key(Modifiers::NONE, Key::End),
+            Command::SelectionTool => key(Modifiers::NONE, Key::V),
+            Command::RazorTool => key(Modifiers::NONE, Key::C),
+            Command::Deselect => key(Modifiers::NONE, Key::Escape),
+        }
+    }
+
+    /// 단축키 뒤에 덧붙이는 다른 키. 1B 앞부분에는 간격을 남기는 지우기가 없어서
+    /// Delete와 Backspace도 리플 삭제로 받는다.
+    pub fn extra_keys(self) -> &'static [(Modifiers, Key)] {
+        match self {
+            Command::RippleDelete => &[
+                (Modifiers::NONE, Key::Delete),
+                (Modifiers::NONE, Key::Backspace),
+                (Modifiers::ALT, Key::Backspace),
+            ],
+            _ => &[],
+        }
+    }
+
+    /// macOS 메뉴 막대가 대신 받는 단축키인지. ⌘·Ctrl·⌥가 붙은 단축키만 메뉴가 받고,
+    /// 수식 키 없는 키와 Shift 조합은 입력란에 글자를 칠 수 있게 앱 안에서 처리한다.
+    pub fn handled_by_native_menu(self) -> bool {
+        self.shortcut()
+            .is_some_and(|s| s.modifiers.command || s.modifiers.ctrl || s.modifiers.alt)
+            && (self == Command::Quit || menu_commands().contains(&self))
+    }
+}
+
+/// 메뉴 막대의 메뉴 하나.
+pub struct Menu {
+    pub title: &'static str,
+    pub items: &'static [Item],
+}
+
+pub enum Item {
+    Command(Command),
+    Submenu(&'static str, &'static [Item]),
+    Separator,
+}
+
+/// 메뉴 막대. 순서는 FilmCraft와 같고, 항목이 없는 메뉴(클립, 마커, 그래픽)는 아직 넣지 않는다.
+pub const MENUS: &[Menu] = &[
+    Menu {
+        title: "파일",
+        items: &[
+            Item::Command(Command::Import),
+            Item::Separator,
+            Item::Submenu("내보내기", &[Item::Command(Command::ExportMedia)]),
+        ],
+    },
+    Menu {
+        title: "편집",
+        items: &[Item::Command(Command::RippleDelete)],
+    },
+    Menu {
+        title: "시퀀스",
+        items: &[Item::Command(Command::AddEdit)],
+    },
+    Menu {
+        title: "보기",
+        items: &[
+            Item::Command(Command::ZoomIn),
+            Item::Command(Command::ZoomOut),
+            Item::Command(Command::ZoomToSequence),
+        ],
+    },
+    Menu {
+        title: "창",
+        items: &[
+            Item::Submenu(
+                "작업 영역",
+                &[
+                    Item::Command(Command::WorkspaceEditing),
+                    Item::Separator,
+                    Item::Command(Command::ResetWorkspace),
+                ],
+            ),
+            Item::Separator,
+            Item::Command(Command::ShowPanel(Panel::AudioMeters)),
+            Item::Command(Command::ShowPanel(Panel::EffectControls)),
+            Item::Command(Command::ShowPanel(Panel::History)),
+            Item::Command(Command::ShowPanel(Panel::Info)),
+            Item::Command(Command::ShowPanel(Panel::Program)),
+            Item::Command(Command::ShowPanel(Panel::Project)),
+            Item::Command(Command::ShowPanel(Panel::Properties)),
+            Item::Command(Command::ShowPanel(Panel::Source)),
+            Item::Command(Command::ShowPanel(Panel::Timeline)),
+            Item::Command(Command::ShowPanel(Panel::Tools)),
+        ],
+    },
+    Menu {
+        title: "도움말",
+        items: &[
+            Item::Command(Command::ReportIssue),
+            Item::Command(Command::CheckForUpdates),
+        ],
+    },
+];
+
+/// 모든 메뉴 항목의 명령.
+pub fn menu_commands() -> Vec<Command> {
+    fn walk(items: &[Item], out: &mut Vec<Command>) {
+        for item in items {
+            match item {
+                Item::Command(command) => out.push(*command),
+                Item::Submenu(_, items) => walk(items, out),
+                Item::Separator => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for menu in MENUS {
+        walk(menu.items, &mut out);
+    }
+    out
+}
+
+/// 단축키로 실행할 수 있는 모든 명령.
+pub fn shortcut_commands() -> Vec<Command> {
+    let mut commands = menu_commands();
+    commands.extend([
+        Command::Quit,
+        Command::PlayStop,
+        Command::StepBack,
+        Command::StepForward,
+        Command::StepBack5,
+        Command::StepForward5,
+        Command::PreviousEdit,
+        Command::NextEdit,
+        Command::GoToStart,
+        Command::GoToEnd,
+        Command::SelectionTool,
+        Command::RazorTool,
+        Command::Deselect,
+    ]);
+    // Shift+←처럼 수식 키가 더 많은 단축키를 먼저 확인해야 ←가 가로채지 않는다.
+    commands.sort_by_key(|c| {
+        std::cmp::Reverse(c.shortcut().map_or(0, |s| {
+            let m = s.modifiers;
+            u8::from(m.alt) + u8::from(m.ctrl) + u8::from(m.shift) + u8::from(m.mac_cmd) + u8::from(m.command)
+        }))
+    });
+    commands
+}
+
+/// 메뉴 막대를 창 안에 그린다(macOS가 아닌 운영체제). 고른 명령을 돌려준다.
+pub fn menu_bar(ui: &mut egui::Ui, enabled: &dyn Fn(Command) -> bool) -> Option<Command> {
+    let mut chosen = None;
+    for menu in MENUS {
+        ui.menu_button(menu.title, |ui| {
+            theme_menu(ui);
+            if let Some(command) = items(ui, menu.items, enabled) {
+                chosen = Some(command);
+                ui.close();
+            }
+        });
+    }
+    chosen
+}
+
+fn theme_menu(ui: &mut egui::Ui) {
+    crate::theme::menu_style(ui.style_mut());
+    ui.set_min_width(220.0);
+}
+
+fn items(ui: &mut egui::Ui, items: &[Item], enabled: &dyn Fn(Command) -> bool) -> Option<Command> {
+    let mut chosen = None;
+    for item in items {
+        match item {
+            Item::Command(command) => {
+                let mut button = egui::Button::new(command.label());
+                if let Some(shortcut) = command.shortcut() {
+                    button = button.shortcut_text(ui.ctx().format_shortcut(&shortcut));
+                }
+                if ui.add_enabled(enabled(*command), button).clicked() {
+                    chosen = Some(*command);
+                }
+            }
+            Item::Submenu(title, sub) => {
+                ui.menu_button(*title, |ui| {
+                    theme_menu(ui);
+                    if let Some(command) = self::items(ui, sub, enabled) {
+                        chosen = Some(command);
+                        ui.close();
+                    }
+                });
+            }
+            Item::Separator => {
+                ui.separator();
+            }
+        }
+    }
+    chosen
+}

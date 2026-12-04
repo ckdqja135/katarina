@@ -4,15 +4,16 @@
 //! `target/tmp/ui-screenshots/update-notice.png`로 저장한다.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, OutputCommand};
+use eframe::egui::OutputCommand;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use katarina_app::{CheckUpdate, KatarinaApp, Services};
 use katarina_export::ExportSettings;
 use katarina_media::AudioBackend;
+
+mod common;
 
 fn app(check_update: CheckUpdate) -> Harness<'static, KatarinaApp> {
     let services = Services {
@@ -21,12 +22,9 @@ fn app(check_update: CheckUpdate) -> Harness<'static, KatarinaApp> {
         audio: AudioBackend::Disabled,
         export: ExportSettings::default(),
         check_update,
+        native_menu: false,
     };
-    Harness::builder()
-        .with_size(egui::vec2(1280.0, 820.0))
-        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
-        .build_eframe(|cc| KatarinaApp::new(cc, services))
+    common::harness(services)
 }
 
 #[test]
@@ -37,6 +35,7 @@ fn a_newer_release_shows_a_download_link() {
         assert!(started.elapsed() < Duration::from_secs(10), "no update notice");
         harness.step();
     }
+    common::check_names(&harness);
     if std::env::var_os("KATARINA_UI_SCREENSHOTS").is_some() {
         let shots = Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
         std::fs::create_dir_all(&shots).unwrap();

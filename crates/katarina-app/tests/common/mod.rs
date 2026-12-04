@@ -1,0 +1,32 @@
+//! 화면 테스트가 함께 쓰는 하네스.
+
+use std::sync::Arc;
+
+use eframe::egui;
+use egui_kittest::Harness;
+use katarina_app::{KatarinaApp, Services};
+
+/// 실제 앱을 화면 없이 띄운다(1280×820).
+///
+/// 하네스의 접근성 검사는 끄고 [`check_names`]로 대신한다. egui_dock의 패널 경계선
+/// (Splitter)은 이름을 붙일 방법이 없어서 그것만 빼고 검사한다.
+pub fn harness(services: Services) -> Harness<'static, KatarinaApp> {
+    Harness::builder()
+        .with_size(egui::vec2(1280.0, 820.0))
+        // 실제 앱에서는 eframe이 시스템 글꼴(한글)을 붙여 준다. 하네스에서는 직접 붙인다.
+        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
+        .with_accessibility_check(false)
+        .wgpu()
+        .build_eframe(|cc| KatarinaApp::new(cc, services))
+}
+
+/// 누를 수 있는 위젯에 모두 이름이 있는지 확인한다(패널 경계선 제외).
+#[track_caller]
+pub fn check_names(harness: &Harness<'static, KatarinaApp>) {
+    let unnamed: Vec<String> = harness
+        .unnamed_widgets()
+        .into_iter()
+        .filter(|widget| !widget.starts_with("Splitter "))
+        .collect();
+    assert!(unnamed.is_empty(), "widgets without a name:\n{}", unnamed.join("\n"));
+}

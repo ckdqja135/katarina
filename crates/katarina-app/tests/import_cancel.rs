@@ -8,7 +8,6 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -19,6 +18,8 @@ use katarina_app::{KatarinaApp, Services};
 use katarina_export::ExportSettings;
 use katarina_media::AudioBackend;
 use katarina_testkit::{self as kit, ClipSpec};
+
+mod common;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -75,18 +76,16 @@ fn a_stuck_import_can_be_cancelled_and_retried() {
         audio: AudioBackend::Disabled,
         export: ExportSettings::default(),
         check_update: |_| None,
+        native_menu: false,
     };
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(1280.0, 820.0))
-        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
-        .build_eframe(|cc| KatarinaApp::new(cc, services));
+    let mut harness = common::harness(services);
     for _ in 0..3 {
         harness.step();
     }
+    common::check_names(&harness);
 
-    // 가져오기를 누르면 확인이 시작되고, 끝나지 않는다.
-    harness.get_by_label("가져오기").click();
+    // 가져오기(⌘I)를 하면 확인이 시작되고, 끝나지 않는다.
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
     until(&mut harness, "the probe to start", |app| {
         app.is_importing() && pid_file.exists()
     });
@@ -119,7 +118,7 @@ fn a_stuck_import_can_be_cancelled_and_retried() {
 
     // 곧바로 다시 가져올 수 있다.
     std::fs::write(&fast, b"").unwrap();
-    harness.get_by_label("가져오기").click();
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::I);
     until(&mut harness, "the second import", |app| app.project().duration() == 360);
     assert!(!harness.state().is_importing());
 }

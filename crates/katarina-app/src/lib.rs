@@ -2,11 +2,21 @@
 //!
 //! 화면 구성과 입력 처리만 담는다. 편집 규칙은 `katarina-core`, 재생과 파일
 //! 검사는 `katarina-media`, 내보내기는 `katarina-export`에 있다.
+//!
+//! 화면의 메뉴, 배치, 조작 방식은 FilmCraft(MIT/Apache-2.0)의 편집 화면을 따른다.
+//! 가져온 값과 번역의 출처는 `ATTRIBUTION.md`에 있다.
 
 pub mod app;
+pub mod dock;
+mod header;
+mod icons;
+pub mod menu;
+#[cfg(target_os = "macos")]
+mod native_menu;
 mod text;
 mod theme;
 pub mod timeline;
 mod update;
 
 pub use app::{CheckUpdate, KatarinaApp, Message, MessageKind, Services};
+pub use header::Mode;

@@ -1,0 +1,157 @@
+//! macOS 메뉴 막대. 프리미어·FilmCraft처럼 메뉴는 화면 맨 위의 시스템 메뉴 막대에 둔다.
+//!
+//! 항목을 고르면 그 명령이 채널로 앱에 전달된다. 종료는 운영체제의 기본 항목 대신 앱의
+//! 명령으로 처리해, 창을 닫는 정상 경로(진행 중인 작업 취소, 띄운 프로세스 정리)를 거친다.
+
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, channel};
+
+use eframe::egui;
+use muda::accelerator::Accelerator;
+use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+
+use crate::menu::{Command, Item, MENUS};
+
+pub struct NativeMenu {
+    events: Receiver<Command>,
+    items: Vec<(Command, MenuItem)>,
+    enabled: HashMap<Command, bool>,
+}
+
+impl NativeMenu {
+    /// 메뉴 막대를 설치한다. 앱이 만들어질 때(이벤트 루프가 돈 뒤) 한 번 부른다.
+    pub fn install(ctx: egui::Context) -> Self {
+        let bar = Menu::new();
+        let mut items: Vec<(Command, MenuItem)> = Vec::new();
+        let mut ids: HashMap<String, Command> = HashMap::new();
+        let mut item = |command: Command| {
+            let id = format!("{command:?}");
+            let native = MenuItem::with_id(id.clone(), command.label(), true, accelerator(command));
+            ids.insert(id, command);
+            items.push((command, native.clone()));
+            native
+        };
+
+        let app = Submenu::new("Katarina", true);
+        let quit = item(Command::Quit);
+        let _ = app.append_items(&[
+            &PredefinedMenuItem::hide(Some("Katarina 가리기")),
+            &PredefinedMenuItem::hide_others(Some("기타 가리기")),
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ]);
+        let _ = bar.append(&app);
+
+        fn fill(parent: &Submenu, list: &[Item], item: &mut dyn FnMut(Command) -> MenuItem) {
+            for entry in list {
+                match entry {
+                    Item::Command(command) => {
+                        let _ = parent.append(&item(*command));
+                    }
+                    Item::Submenu(title, sub) => {
+                        let child = Submenu::new(*title, true);
+                        fill(&child, sub, item);
+                        let _ = parent.append(&child);
+                    }
+                    Item::Separator => {
+                        let _ = parent.append(&PredefinedMenuItem::separator());
+                    }
+                }
+            }
+        }
+        let mut help = None;
+        for menu in MENUS {
+            let sub = Submenu::new(menu.title, true);
+            fill(&sub, menu.items, &mut item);
+            let _ = bar.append(&sub);
+            help = Some(sub);
+        }
+        bar.init_for_nsapp();
+        if let Some(help) = help {
+            help.set_as_help_menu_for_nsapp();
+        }
+        // 메뉴 막대는 앱이 끝날 때까지 살아 있어야 한다.
+        Box::leak(Box::new(bar));
+
+        let (tx, events) = channel();
+        std::thread::spawn(move || {
+            while let Ok(event) = MenuEvent::receiver().recv() {
+                if let Some(command) = ids.get(&event.id().0)
+                    && tx.send(*command).is_err()
+                {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+        });
+        Self {
+            events,
+            items,
+            enabled: HashMap::new(),
+        }
+    }
+
+    /// 지난번 이후 고른 메뉴 항목들.
+    pub fn take_commands(&self) -> Vec<Command> {
+        self.events.try_iter().collect()
+    }
+
+    /// 항목을 쓸 수 있는지 반영한다. 바뀐 항목만 건드린다.
+    pub fn update(&mut self, enabled: &dyn Fn(Command) -> bool) {
+        for (command, native) in &self.items {
+            let now = enabled(*command);
+            if self.enabled.insert(*command, now) != Some(now) {
+                native.set_enabled(now);
+            }
+        }
+    }
+}
+
+/// 메뉴가 받는 단축키. ⌘·⌥ 조합만 시스템 메뉴의 단축키로 둔다.
+fn accelerator(command: Command) -> Option<Accelerator> {
+    if !command.handled_by_native_menu() {
+        return None;
+    }
+    let shortcut = command.shortcut()?;
+    let mut text = String::new();
+    if shortcut.modifiers.command {
+        text.push_str("CmdOrCtrl+");
+    }
+    if shortcut.modifiers.alt {
+        text.push_str("Alt+");
+    }
+    if shortcut.modifiers.shift {
+        text.push_str("Shift+");
+    }
+    text.push_str(match shortcut.logical_key {
+        egui::Key::Num0 => "0",
+        egui::Key::Num1 => "1",
+        key => key.name(),
+    });
+    text.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::menu::menu_commands;
+
+    #[test]
+    fn menu_shortcuts_become_key_equivalents_and_plain_keys_stay_in_the_app() {
+        let mut commands = menu_commands();
+        commands.push(Command::Quit);
+        let native: Vec<Command> = commands.into_iter().filter(|c| c.handled_by_native_menu()).collect();
+        assert!(native.contains(&Command::Import) && native.contains(&Command::ResetWorkspace));
+        for command in native {
+            assert!(accelerator(command).is_some(), "{command:?} has no key equivalent");
+        }
+        // 수식 키가 없거나 Shift만 있는 단축키는 앱이 받는다(입력란에 글자를 칠 수 있게).
+        for command in [
+            Command::ZoomIn,
+            Command::RippleDelete,
+            Command::ShowPanel(crate::dock::Panel::Project),
+        ] {
+            assert!(accelerator(command).is_none(), "{command:?}");
+        }
+    }
+}

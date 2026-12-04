@@ -123,6 +123,7 @@ jobs:
           New-Item -ItemType Directory -Force $app, dist | Out-Null
           Copy-Item target/release/katarina.exe, ffmpeg-work/dist/ffmpeg.exe, ffmpeg-work/dist/ffprobe.exe $app
           Copy-Item -Recurse ffmpeg-work/dist/licenses "$app/licenses"
+          Copy-Item crates/katarina-app/assets/fonts/OFL-*.txt "$app/licenses"
           Compress-Archive -Path $app -DestinationPath dist/Katarina-windows-x64.zip
 
       - uses: actions/upload-artifact@v7

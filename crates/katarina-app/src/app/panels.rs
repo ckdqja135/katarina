@@ -1,0 +1,563 @@
+//! 편집 화면의 패널 본문.
+//!
+//! 모양은 FilmCraft의 패널(`crates/ui-egui/src/panels/`)을 따른다. 1B에서 아직 채우지 않은
+//! 패널(소스 모니터, 작업 내역, 오디오 미터)은 내용이 없을 때의 모습으로 그린다.
+
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use katarina_core::{MediaAsset, SeqFrame};
+
+use super::{Action, KatarinaApp};
+use crate::dock::{Panel, PanelBody};
+use crate::icons::{self, Icon};
+use crate::menu::Command;
+use crate::text::{self, smpte};
+use crate::theme;
+use crate::timeline::{TimelineEvent, TimelineInput, Tool};
+
+pub(super) struct Body<'a> {
+    pub app: &'a mut KatarinaApp,
+    pub actions: &'a mut Vec<Action>,
+}
+
+impl PanelBody for Body<'_> {
+    fn panel(&mut self, ui: &mut Ui, panel: Panel) {
+        match panel {
+            Panel::Project => self.project(ui),
+            Panel::Info => self.info(ui),
+            Panel::History => empty(ui, "작업 내역이 없습니다."),
+            Panel::Tools => self.tools(ui),
+            Panel::Timeline => self.timeline(ui),
+            Panel::AudioMeters => meters(ui),
+            Panel::Source => self.source(ui),
+            Panel::EffectControls => self.effect_controls(ui),
+            Panel::Program => self.program(ui),
+            Panel::Properties => self.properties(ui),
+        }
+    }
+}
+
+/// 패널 가운데의 흐린 안내 문구.
+fn empty(ui: &mut Ui, message: &str) {
+    let rect = ui.max_rect();
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        message,
+        theme::ui(12.0),
+        theme::TEXT_FAINT,
+    );
+}
+
+/// 고정 너비 칸에 왼쪽 정렬로 쓴다. 넘치면 잘린다.
+pub(super) fn cell(ui: &mut Ui, width: f32, text: RichText) {
+    ui.allocate_ui_with_layout(
+        vec2(width, 18.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(width);
+            ui.add(egui::Label::new(text).truncate());
+        },
+    );
+}
+
+/// 이름과 값 한 줄. 값은 파란 글자.
+fn row(ui: &mut Ui, name: &str, value: impl Into<String>) {
+    ui.horizontal(|ui| {
+        cell(ui, 110.0, RichText::new(name).color(theme::TEXT_DIM));
+        ui.label(RichText::new(value.into()).color(theme::TIMECODE));
+    });
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::TEXT));
+}
+
+/// 패널 안쪽 여백을 둔 세로 배치.
+fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let rect = ui.max_rect().shrink2(vec2(12.0, 10.0));
+    let mut inner = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(&mut inner, add);
+}
+
+impl Body<'_> {
+    fn asset(&self) -> Option<&MediaAsset> {
+        self.app.project.assets().first()
+    }
+
+    /// 프로젝트 패널: 프로젝트 이름과 항목 수, 검색, 목록(열 머리글과 영상 행).
+    fn project(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect().shrink2(vec2(10.0, 6.0));
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let count = self.app.project.assets().len();
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("제목 없음").size(11.0).color(theme::TEXT_DIM));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(
+                    RichText::new(format!("{count}개 항목"))
+                        .size(11.0)
+                        .color(theme::TEXT_DIM),
+                );
+            });
+        });
+        ui.add(
+            egui::TextEdit::singleline(&mut self.app.project_search)
+                .hint_text("검색")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(4.0);
+
+        let columns = [
+            "이름",
+            "프레임 속도",
+            "미디어 시작",
+            "미디어 끝",
+            "미디어 지속 시간",
+            "비디오 정보",
+            "오디오 정보",
+        ];
+        let widths = [180.0, 80.0, 90.0, 90.0, 110.0, 150.0, 150.0];
+        let search = self.app.project_search.trim().to_lowercase();
+        let rows: Vec<[String; 7]> = self
+            .app
+            .project
+            .assets()
+            .iter()
+            .filter_map(|asset| {
+                let info = &asset.info;
+                let name = info.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                if !search.is_empty() && !name.to_lowercase().contains(&search) {
+                    return None;
+                }
+                let rate = info.frame_rate;
+                let audio = info.audio.as_ref().map_or_else(
+                    || "없음".to_string(),
+                    |a| format!("{} Hz · {}채널", a.sample_rate, a.channels),
+                );
+                Some([
+                    name,
+                    text::frame_rate(rate),
+                    smpte(0, rate),
+                    smpte(info.frame_count - 1, rate),
+                    smpte(info.frame_count, rate),
+                    format!(
+                        "{}×{} · {}",
+                        info.video.width,
+                        info.video.height,
+                        info.video.codec.to_uppercase()
+                    ),
+                    audio,
+                ])
+            })
+            .collect();
+        egui::ScrollArea::both()
+            .auto_shrink([false, false])
+            .show(&mut ui, |ui| {
+                // 열 머리글.
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.add_space(4.0);
+                    for (title, width) in columns.iter().zip(widths) {
+                        cell(ui, width, RichText::new(*title).size(11.0).color(theme::TEXT_DIM));
+                    }
+                });
+                let line = ui.cursor().top();
+                ui.painter()
+                    .hline(ui.max_rect().x_range(), line, Stroke::new(1.0, theme::SEPARATOR));
+                for cells in &rows {
+                    let (row_rect, response) =
+                        ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 42.0, 22.0), Sense::hover());
+                    if response.hovered() {
+                        ui.painter().rect_filled(row_rect, 0.0, theme::ROW_SELECTED);
+                    }
+                    let mut x = row_rect.left() + 4.0;
+                    for (i, (cell, width)) in cells.iter().zip(widths).enumerate() {
+                        let cell_rect =
+                            Rect::from_min_size(pos2(x, row_rect.top()), vec2(width - 6.0, row_rect.height()));
+                        let painter = ui.painter().with_clip_rect(cell_rect.intersect(ui.clip_rect()));
+                        let mut text_x = x;
+                        if i == 0 {
+                            let chip = Rect::from_center_size(pos2(x + 5.0, row_rect.center().y), vec2(9.0, 9.0));
+                            painter.rect_filled(chip, 2.0, theme::LABEL_MOVIE);
+                            text_x += 16.0;
+                        }
+                        painter.text(
+                            pos2(text_x, row_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            cell,
+                            theme::ui(11.5),
+                            if i == 0 { theme::TEXT } else { theme::TEXT_DIM },
+                        );
+                        x += width + 6.0;
+                    }
+                }
+                // 빈 곳을 두 번 누르면 가져오기(프리미어·FilmCraft와 같다).
+                let rest = ui.available_rect_before_wrap();
+                let response = ui.allocate_rect(rest, Sense::click());
+                if rows.is_empty() && count == 0 {
+                    ui.painter().text(
+                        rest.center_top() + vec2(0.0, 40.0),
+                        Align2::CENTER_CENTER,
+                        "미디어를 가져오려면 여기를 두 번 누르세요",
+                        theme::ui(12.0),
+                        theme::TEXT_FAINT,
+                    );
+                }
+                if response.double_clicked() {
+                    self.actions.push(Action::Command(Command::Import));
+                }
+            });
+    }
+
+    /// 프로그램 모니터: 화면, 타임코드 줄, 작은 스크럽 막대, 재생 단추 줄.
+    fn program(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let controls_height = 30.0 + 14.0 + 34.0;
+        let picture = Rect::from_min_max(
+            full.min,
+            pos2(full.max.x, (full.max.y - controls_height).max(full.min.y + 40.0)),
+        );
+        let painter = ui.painter().clone();
+        painter.rect_filled(picture, 0.0, theme::PANEL_BG);
+        let inner = picture.shrink(8.0);
+        match &self.app.texture {
+            Some(texture) => {
+                // 비율을 유지한 채 영역에 맞춘다(맞춤).
+                let image = texture.resolution_vec2();
+                let scale = (inner.width() / image.x).min(inner.height() / image.y);
+                let target = Rect::from_center_size(inner.center(), image * scale);
+                painter.rect_filled(target, 0.0, theme::MONITOR_BG);
+                painter.image(
+                    texture.id(),
+                    target,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            None => {
+                let size = self.asset().map_or(vec2(16.0, 9.0), |a| {
+                    vec2(a.info.video.width as f32, a.info.video.height as f32)
+                });
+                let scale = (inner.width() / size.x).min(inner.height() / size.y);
+                painter.rect_filled(
+                    Rect::from_center_size(inner.center(), size * scale),
+                    0.0,
+                    theme::MONITOR_BG,
+                );
+            }
+        }
+        if let Some(error) = self.app.snapshot.as_ref().and_then(|s| s.error.as_ref()) {
+            let first_line = error.lines().next().unwrap_or_default();
+            painter.text(
+                inner.center_bottom() - vec2(0.0, 12.0),
+                Align2::CENTER_BOTTOM,
+                format!("미리보기를 표시하지 못했습니다: {first_line}"),
+                theme::ui(12.0),
+                theme::DANGER,
+            );
+        }
+
+        let rate = self.app.project.sequence().map(|s| s.output().frame_rate);
+        let (at, total) = (self.app.project.playhead().0, self.app.project.duration());
+        let line = Rect::from_min_size(pos2(full.min.x, picture.max.y), vec2(full.width(), 30.0));
+        if let Some(rate) = rate {
+            painter.text(
+                pos2(line.min.x + 10.0, line.center().y),
+                Align2::LEFT_CENTER,
+                smpte(at, rate),
+                theme::timecode(),
+                theme::TIMECODE,
+            );
+            painter.text(
+                pos2(line.max.x - 10.0, line.center().y),
+                Align2::RIGHT_CENTER,
+                smpte(total, rate),
+                theme::timecode(),
+                theme::TEXT,
+            );
+        }
+
+        // 작은 스크럽 막대: 누르거나 끌어서 재생 헤드를 옮긴다.
+        let scrub = Rect::from_min_size(pos2(full.min.x + 10.0, line.max.y), vec2(full.width() - 20.0, 14.0));
+        painter.hline(scrub.x_range(), scrub.top() + 1.0, Stroke::new(1.0, theme::SEPARATOR));
+        if total > 0 {
+            let x = scrub.left() + scrub.width() * (at as f32 / total as f32);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(x - 5.0, scrub.top() - 3.0),
+                    pos2(x + 5.0, scrub.top() - 3.0),
+                    pos2(x, scrub.top() + 6.0),
+                ],
+                theme::PLAYHEAD,
+                Stroke::NONE,
+            ));
+            let response = ui.interact(scrub, egui::Id::unique("program-scrub"), Sense::click_and_drag());
+            if let Some(p) = response
+                .interact_pointer_pos()
+                .filter(|_| response.clicked() || response.dragged())
+            {
+                let fraction = ((p.x - scrub.left()) / scrub.width()).clamp(0.0, 1.0);
+                self.actions
+                    .push(Action::Seek(SeqFrame((fraction * total as f32).floor() as i64)));
+            }
+        }
+
+        // 재생 단추 줄.
+        let transport = Rect::from_min_max(pos2(full.min.x, scrub.max.y), full.max);
+        let has_content = total > 0 && self.app.player.is_some();
+        let playing = self.app.playing();
+        let buttons = [
+            (Icon::GoToStart, Command::GoToStart, "시퀀스 시작으로 이동 (Home)"),
+            (Icon::StepBack, Command::StepBack, "1프레임 뒤로 (←)"),
+            (
+                if playing { Icon::Pause } else { Icon::Play },
+                Command::PlayStop,
+                "재생/정지 (Space)",
+            ),
+            (Icon::StepForward, Command::StepForward, "1프레임 앞으로 (→)"),
+            (Icon::GoToEnd, Command::GoToEnd, "시퀀스 끝으로 이동 (End)"),
+        ];
+        let pitch = 30.0;
+        let start = transport.center().x - pitch * (buttons.len() as f32 - 1.0) / 2.0;
+        for (i, (icon, command, tip)) in buttons.into_iter().enumerate() {
+            let r = icons::square(pos2(start + pitch * i as f32, transport.min.y + 15.0), 24.0);
+            let response = ui
+                .interact(r, egui::Id::unique(("program-transport", i)), Sense::click())
+                .on_hover_text(tip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has_content, tip));
+            if response.hovered() && has_content {
+                painter.rect_filled(r, 4.0, theme::HOVER);
+            }
+            let color = if has_content { theme::TEXT } else { theme::TEXT_FAINT };
+            icons::paint(&painter, r.shrink(4.0), icon, color);
+            if response.clicked() && has_content {
+                self.actions.push(Action::Command(command));
+            }
+        }
+    }
+
+    /// 소스 모니터. 1B 뒷부분에서 프로젝트의 영상을 두 번 누르면 여기에 연다.
+    fn source(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let picture = Rect::from_min_max(full.min, pos2(full.max.x, (full.max.y - 78.0).max(full.min.y + 40.0)));
+        ui.painter().rect_filled(picture.shrink(8.0), 0.0, theme::MONITOR_BG);
+        ui.painter().text(
+            picture.center(),
+            Align2::CENTER_CENTER,
+            "(클립 없음)",
+            theme::ui(12.0),
+            theme::TEXT_FAINT,
+        );
+    }
+
+    fn timeline(&mut self, ui: &mut Ui) {
+        let name = self.app.source_name();
+        let has_audio = self.asset().is_some_and(|a| a.info.audio.is_some());
+        let playing = self.app.playing();
+        let events = self.app.timeline.show(
+            ui,
+            TimelineInput {
+                sequence: self.app.project.sequence(),
+                clip_name: &name,
+                has_audio,
+                playhead: self.app.project.playhead(),
+                selection: self.app.project.selection(),
+                follow_playhead: playing,
+                tool: self.app.tool,
+            },
+        );
+        self.actions.extend(events.into_iter().map(|event| match event {
+            TimelineEvent::Seek(to) => Action::Seek(to),
+            TimelineEvent::Select(clip) => Action::Select(clip),
+            TimelineEvent::Razor(at) => Action::Razor(at),
+        }));
+    }
+
+    /// 도구 패널: 세로로 늘어선 도구 단추.
+    fn tools(&mut self, ui: &mut Ui) {
+        let full = ui.max_rect();
+        let tools = [
+            (
+                Tool::Selection,
+                Icon::Selection,
+                Command::SelectionTool,
+                "선택 도구 (V)",
+            ),
+            (Tool::Razor, Icon::Razor, Command::RazorTool, "자르기 도구 (C)"),
+        ];
+        for (i, (tool, icon, command, tip)) in tools.into_iter().enumerate() {
+            let r = icons::square(pos2(full.center().x, full.min.y + 22.0 + 36.0 * i as f32), 30.0);
+            let response = ui
+                .interact(r, egui::Id::unique(("tool", i)), Sense::click())
+                .on_hover_text(tip);
+            let active = self.app.tool == tool;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
+            if active {
+                ui.painter().rect_filled(r, 4.0, theme::ACCENT);
+            } else if response.hovered() {
+                ui.painter().rect_filled(r, 4.0, theme::HOVER);
+            }
+            icons::paint(
+                ui.painter(),
+                r.shrink(7.0),
+                icon,
+                if active { Color32::WHITE } else { theme::TEXT },
+            );
+            if response.clicked() {
+                self.actions.push(Action::Command(command));
+            }
+        }
+    }
+
+    /// 속성: 선택한 클립(없으면 프로젝트의 영상)의 원본 정보.
+    fn properties(&mut self, ui: &mut Ui) {
+        let Some(asset) = self.asset() else {
+            empty(ui, "선택한 항목이 없습니다.");
+            return;
+        };
+        let info = asset.info.clone();
+        padded(ui, |ui| {
+            ui.label(
+                RichText::new(info.path.file_name().unwrap_or_default().to_string_lossy())
+                    .font(theme::semibold(13.0))
+                    .color(theme::TEXT),
+            );
+            if let Some(folder) = info.path.parent() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(folder.display().to_string())
+                            .size(11.0)
+                            .color(theme::TEXT_FAINT),
+                    )
+                    .truncate(),
+                );
+            }
+            let rate = info.frame_rate;
+            section(ui, "비디오");
+            row(ui, "해상도", format!("{} × {}", info.video.width, info.video.height));
+            row(ui, "프레임 속도", text::frame_rate(rate));
+            row(
+                ui,
+                "코덱",
+                format!("{} · {}", info.video.codec.to_uppercase(), info.video.pix_fmt),
+            );
+            row(ui, "미디어 지속 시간", smpte(info.frame_count, rate));
+            section(ui, "오디오");
+            match &info.audio {
+                Some(audio) => {
+                    row(ui, "샘플 속도", format!("{} Hz", audio.sample_rate));
+                    row(ui, "채널", format!("{}채널", audio.channels));
+                    row(ui, "코덱", audio.codec.to_uppercase());
+                }
+                None => {
+                    ui.label(RichText::new("오디오 없음").color(theme::TEXT_DIM));
+                }
+            }
+            for notice in &info.notices {
+                ui.add_space(4.0);
+                ui.colored_label(theme::WARNING, text::notice(notice));
+            }
+        });
+    }
+
+    /// 효과 컨트롤: 선택한 클립의 소스·시퀀스 이름과 시간 정보.
+    fn effect_controls(&mut self, ui: &mut Ui) {
+        let (Some(sequence), Some(selected)) = (self.app.project.sequence(), self.app.project.selection()) else {
+            empty(ui, "선택한 클립이 없습니다.");
+            return;
+        };
+        let Some((start, clip)) = sequence.spans().find(|(_, clip)| clip.id == selected) else {
+            empty(ui, "선택한 클립이 없습니다.");
+            return;
+        };
+        let (start, clip, rate) = (start, *clip, sequence.output().frame_rate);
+        let name = self.app.source_name();
+        padded(ui, |ui| {
+            ui.horizontal(|ui| {
+                for label in [format!("소스 · {name}"), format!("시퀀스 · {name}")] {
+                    let galley = ui.painter().layout_no_wrap(label, theme::ui(11.0), theme::TEXT);
+                    let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect, 10.0, Color32::from_rgb(0x3a, 0x3a, 0x3a));
+                    ui.painter()
+                        .galley(rect.center() - galley.size() / 2.0, galley, theme::TEXT);
+                }
+            });
+            section(ui, "클립");
+            row(ui, "시퀀스 시작", smpte(start.0, rate));
+            row(ui, "시퀀스 끝", smpte(start.0 + clip.frames(), rate));
+            row(ui, "지속 시간", smpte(clip.frames(), rate));
+            row(ui, "소스 시작", smpte(clip.source_in.0, rate));
+            row(ui, "소스 끝", smpte(clip.source_out.0, rate));
+        });
+    }
+
+    /// 정보: 시퀀스와 선택한 클립의 요약.
+    fn info(&mut self, ui: &mut Ui) {
+        let Some(sequence) = self.app.project.sequence() else {
+            empty(ui, "시퀀스가 없습니다.");
+            return;
+        };
+        let rate = sequence.output().frame_rate;
+        let (duration, clips, playhead) = (
+            sequence.duration(),
+            sequence.clips().len(),
+            self.app.project.playhead().0,
+        );
+        let selected = self
+            .app
+            .project
+            .selection()
+            .and_then(|id| sequence.spans().find(|(_, clip)| clip.id == id))
+            .map(|(start, clip)| (start.0, clip.frames()));
+        padded(ui, |ui| {
+            section(ui, "시퀀스");
+            row(ui, "재생 헤드", smpte(playhead, rate));
+            row(ui, "지속 시간", smpte(duration, rate));
+            row(ui, "클립", format!("{clips}개"));
+            if let Some((start, frames)) = selected {
+                section(ui, "선택한 클립");
+                row(ui, "시작", smpte(start, rate));
+                row(ui, "끝", smpte(start + frames, rate));
+                row(ui, "지속 시간", smpte(frames, rate));
+            }
+        });
+    }
+}
+
+/// 오디오 미터: 왼쪽에 dB 눈금, 오른쪽에 좌우 두 줄. 재생 레벨은 1B 뒷부분에서 연결한다.
+fn meters(ui: &mut Ui) {
+    let full = ui.max_rect().shrink2(vec2(8.0, 10.0));
+    let painter = ui.painter();
+    let scale = Rect::from_min_max(full.min, pos2(full.min.x + 26.0, full.max.y - 16.0));
+    for db in (0..=60).step_by(6) {
+        let y = scale.top() + scale.height() * db as f32 / 60.0;
+        painter.text(
+            pos2(scale.right() - 2.0, y),
+            Align2::RIGHT_CENTER,
+            if db == 0 { "0".to_string() } else { format!("-{db}") },
+            theme::ui(9.0),
+            theme::TEXT_FAINT,
+        );
+    }
+    let bars = Rect::from_min_max(pos2(scale.right() + 6.0, scale.top()), pos2(full.max.x, scale.bottom()));
+    let width = (bars.width() - 4.0) / 2.0;
+    for i in 0..2 {
+        let bar = Rect::from_min_size(
+            pos2(bars.left() + i as f32 * (width + 4.0), bars.top()),
+            vec2(width, bars.height()),
+        );
+        painter.rect_filled(bar, 0.0, theme::METER_BG);
+        painter.rect_stroke(bar, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    }
+}

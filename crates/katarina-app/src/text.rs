@@ -6,20 +6,35 @@ use katarina_core::{FrameRate, MediaNotice};
 use katarina_export::ExportError;
 use katarina_media::{ProbeError, ToolError, Unsupported};
 
-/// 프레임 위치를 `분:초.밀리초`로 표기한다. 1시간 이상이면 `시:분:초.밀리초`.
-pub fn timecode(frame: i64, rate: FrameRate) -> String {
-    let millis = rate.frame_to_units(frame.max(0), 1000);
-    let (hours, minutes, seconds, millis) = (
-        millis / 3_600_000,
-        millis / 60_000 % 60,
-        millis / 1000 % 60,
-        millis % 1000,
-    );
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}.{millis:03}")
-    } else {
-        format!("{minutes:02}:{seconds:02}.{millis:03}")
+/// 편집기 타임코드 `시:분:초:프레임`. 29.97·59.94fps는 프리미어처럼 드롭 프레임
+/// 표기(`시;분;초;프레임`이 아니라 마지막 구분자만 `;`)를 쓴다.
+pub fn smpte(frame: i64, rate: FrameRate) -> String {
+    let frame = frame.max(0);
+    let nominal = (rate.as_f64().round() as i64).max(1);
+    let drop = match (rate.num(), rate.den()) {
+        (30000, 1001) => 2,
+        (60000, 1001) => 4,
+        _ => 0,
+    };
+    let mut f = frame;
+    if drop > 0 {
+        // 10분마다를 뺀 매분 처음 `drop`개의 번호를 건너뛴다.
+        let per_10_minutes = nominal * 600 - drop * 9;
+        let per_minute = nominal * 60 - drop;
+        let (tens, rest) = (f / per_10_minutes, f % per_10_minutes);
+        f += drop * 9 * tens;
+        if rest >= drop {
+            f += drop * ((rest - drop) / per_minute);
+        }
     }
+    let (hours, minutes, seconds, frames) = (
+        f / (nominal * 3600),
+        f / (nominal * 60) % 60,
+        f / nominal % 60,
+        f % nominal,
+    );
+    let separator = if drop > 0 { ';' } else { ':' };
+    format!("{hours:02}:{minutes:02}:{seconds:02}{separator}{frames:02}")
 }
 
 /// 프레임레이트 표기. 정수가 아니면 소수 둘째 자리까지와 원래 분수를 함께 보여 준다.
@@ -131,17 +146,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn timecode_uses_exact_frame_times() {
+    fn smpte_timecode_counts_frames_and_drops_numbers_at_29_97() {
         let fps30 = FrameRate::new(30, 1).unwrap();
-        assert_eq!(timecode(0, fps30), "00:00.000");
-        assert_eq!(timecode(120, fps30), "00:04.000");
-        assert_eq!(timecode(1, fps30), "00:00.033");
-        assert_eq!(timecode(30 * 61 + 15, fps30), "01:01.500");
-        assert_eq!(timecode(30 * 3600, fps30), "1:00:00.000");
-        // 29.97fps의 30000프레임은 1000초가 아니라 1001초다.
+        assert_eq!(smpte(0, fps30), "00:00:00:00");
+        assert_eq!(smpte(29, fps30), "00:00:00:29");
+        assert_eq!(smpte(30 * 61 + 15, fps30), "00:01:01:15");
+        assert_eq!(smpte(30 * 3600, fps30), "01:00:00:00");
+        let fps24 = FrameRate::new(24, 1).unwrap();
+        assert_eq!(smpte(24 * 10 + 23, fps24), "00:00:10:23");
+        // 29.97 드롭 프레임: 1분째에 00, 01번이 없고 10분째에는 빠지지 않는다.
         let ntsc = FrameRate::new(30000, 1001).unwrap();
-        assert_eq!(timecode(30000, ntsc), "16:41.000");
-        assert_eq!(timecode(-5, ntsc), "00:00.000");
+        assert_eq!(smpte(1799, ntsc), "00:00:59;29");
+        assert_eq!(smpte(1800, ntsc), "00:01:00;02");
+        assert_eq!(smpte(17982, ntsc), "00:10:00;00");
+        assert_eq!(smpte(-3, ntsc), "00:00:00;00");
     }
 
     #[test]

@@ -1,11 +1,12 @@
-//! 실제 앱 코드를 화면 없이 구동해 1A의 전체 흐름을 검증한다.
+//! 실제 앱 코드를 화면 없이 구동해 전체 흐름을 검증한다.
 //!
-//! 가져오기 → 재생 → 반복 스크러빙 → 두 지점 분할 → 가운데 삭제 → 컷을 넘겨
-//! 미리보기 → MP4 내보내기 → 결과 판독.
+//! 패널 배치 → 가져오기 → 재생 → 반복 스크러빙 → 두 지점 분할(편집점 추가, 자르기 도구)
+//! → 가운데 삭제 → 컷을 넘겨 미리보기 → MP4 내보내기 → 결과 판독.
 //!
 //! 창, 운영체제 파일 대화상자, 실제 오디오 장치만 대체한다(각각 테스트
-//! 하네스, 정해 둔 경로, 가상 장치). 버튼·단축키·타임라인 입력과 그 뒤의
-//! 편집·재생·내보내기는 앱이 실제로 쓰는 코드다.
+//! 하네스, 정해 둔 경로, 가상 장치). 메뉴·단추·단축키·타임라인 입력과 그 뒤의
+//! 편집·재생·내보내기는 앱이 실제로 쓰는 코드다. macOS 시스템 메뉴 막대 대신
+//! 다른 운영체제처럼 창 안 메뉴 막대를 쓴다.
 //!
 //! `KATARINA_UI_SCREENSHOTS` 환경 변수가 있으면 단계마다 화면을
 //! `target/tmp/ui-screenshots/`에 저장한다. 없으면 파일을 남기지 않는다.
@@ -18,13 +19,17 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Key};
+use eframe::egui::{self, Key, Modifiers, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
-use katarina_app::{KatarinaApp, MessageKind, Services};
+use egui_kittest::kittest::{NodeT, Queryable};
+use katarina_app::dock::Panel;
+use katarina_app::timeline::Tool;
+use katarina_app::{KatarinaApp, MessageKind, Mode, Services};
 use katarina_export::ExportSettings;
 use katarina_media::{AudioBackend, SimulatedAudio};
 use katarina_testkit::{self as kit, ClipSpec};
+
+mod common;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -62,7 +67,9 @@ impl Flow {
         }
     }
 
+    /// 단계마다 위젯 이름을 확인하고, 원하면 화면을 저장한다.
     fn screenshot(&mut self, name: &str) {
+        common::check_names(&self.harness);
         let Some(shots) = &self.shots else { return };
         self.shot += 1;
         let path = shots.join(format!("{:02}-{name}.png", self.shot));
@@ -80,6 +87,37 @@ impl Flow {
 
     fn press(&mut self, key: Key) {
         self.harness.key_press(key);
+        self.steps(2);
+    }
+
+    fn chord(&mut self, modifiers: Modifiers, key: Key) {
+        self.harness.key_press_modifiers(modifiers, key);
+        self.steps(2);
+    }
+
+    /// 창 안 메뉴 막대에서 메뉴를 열고 항목을 고른다.
+    fn menu(&mut self, path: &[&str]) {
+        for name in path {
+            // 상단 바의 모드 탭(편집)과 겹치지 않게 단추만 찾는다. 메뉴 항목의 이름 뒤에는
+            // 단축키가 붙는다("가져오기… Ctrl+I").
+            let with_shortcut = format!("{name} ");
+            self.harness
+                .get_all_by_role(Role::Button)
+                .find(|node| {
+                    node.accesskit_node()
+                        .label()
+                        .is_some_and(|label| label == *name || label.starts_with(&with_shortcut))
+                })
+                .unwrap_or_else(|| panic!("no menu item {name:?}"))
+                .click();
+            self.steps(2);
+        }
+        self.steps(1);
+    }
+
+    /// 상단 바의 모드 탭.
+    fn mode_tab(&mut self, name: &str) {
+        self.harness.get_by_role_and_label(Role::Tab, name).click();
         self.steps(2);
     }
 
@@ -168,6 +206,7 @@ fn import_edit_preview_export() {
         }),
         export: ExportSettings::default(),
         check_update: |_| None,
+        native_menu: false,
     };
 
     let shots = std::env::var_os("KATARINA_UI_SCREENSHOTS").map(|_| {
@@ -176,42 +215,73 @@ fn import_edit_preview_export() {
         std::fs::create_dir_all(&shots).unwrap();
         shots
     });
-    let harness = Harness::builder()
-        .with_size(egui::vec2(1280.0, 820.0))
-        // 실제 앱에서는 eframe이 시스템 글꼴(한글)을 붙여 준다. 하네스에서는 직접 붙인다.
-        .with_context_setup(|ctx| ctx.add_font_provider(Arc::new(egui_system_font_provider::SystemFontProvider::new())))
-        .wgpu()
-        .build_eframe(|cc| KatarinaApp::new(cc, services));
+    let harness = common::harness(services);
     let mut flow = Flow {
         harness,
         shots,
         shot: 0,
     };
 
-    // ── 빈 프로젝트 ──────────────────────────────────────────────
+    // ── 빈 프로젝트: FilmCraft 편집 작업 영역의 패널이 모두 있다 ─────────
     flow.steps(3);
+    assert_eq!(flow.app().mode(), Mode::Edit);
+    let panels = flow.app().panels();
+    for panel in [
+        Panel::Source,
+        Panel::EffectControls,
+        Panel::Program,
+        Panel::Properties,
+        Panel::Project,
+        Panel::Info,
+        Panel::History,
+        Panel::Tools,
+        Panel::Timeline,
+        Panel::AudioMeters,
+    ] {
+        assert!(panels.contains(&panel), "{panel:?} is missing from {panels:?}");
+    }
+    assert_eq!(panels.len(), 10, "{panels:?}");
     assert!(flow.app().project().sequence().is_none());
     assert!(!flow.app().project().can_export());
-    flow.harness.get_by_label("영상 가져오기");
     flow.screenshot("empty");
 
-    // 손상된 파일을 가져오면 오류를 알리고 아무것도 바뀌지 않는다.
+    // Shift+숫자로 패널을 앞으로 가져온다.
+    flow.chord(Modifiers::SHIFT, Key::Num5);
+    assert_eq!(flow.app().focused_panel(), Some(Panel::EffectControls));
+    flow.chord(Modifiers::SHIFT, Key::Num1);
+    assert_eq!(flow.app().focused_panel(), Some(Panel::Project));
+
+    // 손상된 파일을 가져오면(파일 ▸ 가져오기…) 오류를 알리고 아무것도 바뀌지 않는다.
     imports.borrow_mut().push_back(junk.clone());
-    flow.click("가져오기");
+    flow.menu(&["파일", "가져오기…"]);
     flow.until("the import error", |app| app.message().is_some());
     assert_eq!(flow.app().message().unwrap().kind, MessageKind::Error);
     assert!(flow.app().project().sequence().is_none());
     flow.screenshot("import-error");
 
-    // ── 가져오기 ────────────────────────────────────────────────
+    // ── 가져오기: 홈 → 가져오기 화면의 카드 ──────────────────────────
+    flow.click("홈");
+    assert_eq!(flow.app().mode(), Mode::Import);
+    flow.screenshot("import-page");
     imports.borrow_mut().push_back(source.clone());
-    flow.click("가져오기");
+    flow.click("파일 찾아보기…");
     flow.until("the clip to load", |app| app.project().duration() == 360);
+    assert_eq!(flow.app().mode(), Mode::Edit, "a loaded clip opens the editing screen");
     assert_eq!(flow.clip_count(), 1);
     assert!(flow.app().message().is_none(), "the earlier error is cleared");
     assert_eq!(flow.wait_for_frame(0), 0);
     flow.harness.get_by_label("여행 영상 원본.mp4");
     flow.screenshot("imported");
+
+    // 타임라인 확대(=)·축소(-)·맞춤(\).
+    assert!(flow.app().timeline().is_fit());
+    flow.press(Key::Equals);
+    flow.press(Key::Equals);
+    assert!(!flow.app().timeline().is_fit());
+    flow.press(Key::Minus);
+    assert!(!flow.app().timeline().is_fit());
+    flow.press(Key::Backslash);
+    assert!(flow.app().timeline().is_fit());
 
     // ── 재생: 화면이 넘어가고 오디오가 장치로 나간다 ──────────────
     flow.press(Key::Space);
@@ -248,34 +318,50 @@ fn import_edit_preview_export() {
     assert_eq!(flow.wait_for_frame(200), 200);
     assert!(!playing(flow.app()));
 
-    // 프레임 단위 이동.
+    // 프레임 단위 이동: ← → 는 1프레임, Shift+← → 는 5프레임.
     flow.press(Key::ArrowRight);
     flow.press(Key::ArrowRight);
     flow.press(Key::ArrowLeft);
     assert_eq!(flow.position(), 201);
+    flow.chord(Modifiers::SHIFT, Key::ArrowRight);
+    assert_eq!(flow.position(), 206);
+    flow.chord(Modifiers::SHIFT, Key::ArrowLeft);
+    assert_eq!(flow.position(), 201);
     assert_eq!(flow.wait_for_frame(201), 201);
 
-    // ── 두 지점 분할 ─────────────────────────────────────────────
+    // ── 두 지점 분할: 시퀀스 ▸ 편집점 추가, 그리고 자르기 도구 ─────────
     flow.click_at(flow.ruler(120));
     assert_eq!(flow.position(), 120);
     assert!(flow.app().project().can_split());
-    flow.click("분할");
+    flow.menu(&["시퀀스", "편집점 추가"]);
     assert_eq!(flow.clip_count(), 2);
     assert!(
         !flow.app().project().can_split(),
         "the playhead is now on a clip boundary"
     );
-    flow.press(Key::S);
-    assert_eq!(flow.clip_count(), 2, "splitting at a boundary does nothing");
+    flow.chord(Modifiers::COMMAND, Key::K);
+    assert_eq!(flow.clip_count(), 2, "adding an edit at a boundary does nothing");
 
-    flow.click_at(flow.ruler(240));
-    flow.press(Key::S);
-    assert_eq!(flow.clip_count(), 3);
+    flow.press(Key::C);
+    assert_eq!(flow.app().tool(), Tool::Razor);
+    flow.click_at(flow.track(240));
+    assert_eq!(flow.clip_count(), 3, "the razor cuts where it is clicked");
+    assert_eq!(flow.position(), 120, "the razor does not move the playhead");
+    flow.press(Key::V);
+    assert_eq!(flow.app().tool(), Tool::Selection);
     assert_eq!(
         flow.app().project().duration(),
         360,
         "splitting does not change the length"
     );
+
+    // ↓ ↑ 는 다음·이전 편집 지점(클립 경계와 시퀀스 끝)으로 간다.
+    flow.press(Key::ArrowDown);
+    assert_eq!(flow.position(), 240);
+    flow.press(Key::ArrowDown);
+    assert_eq!(flow.position(), 360);
+    flow.press(Key::ArrowUp);
+    assert_eq!(flow.position(), 240);
     assert_eq!(flow.wait_for_frame(240), 240, "splitting does not change the picture");
     flow.screenshot("split-twice");
 
@@ -345,8 +431,12 @@ fn import_edit_preview_export() {
         "{bursts:?}"
     );
 
-    // ── MP4 내보내기 ─────────────────────────────────────────────
-    flow.click("MP4 내보내기");
+    // ── MP4 내보내기: ⌘M으로 내보내기 화면 → 내보내기 ──────────────────
+    flow.chord(Modifiers::COMMAND, Key::M);
+    assert_eq!(flow.app().mode(), Mode::Export);
+    flow.screenshot("export-page");
+    flow.harness.get_by_role_and_label(Role::Button, "내보내기").click();
+    flow.steps(3);
     assert!(flow.app().is_exporting() || flow.app().message().is_some());
     flow.until("the export to finish", |app| {
         !app.is_exporting() && app.message().is_some()
@@ -371,7 +461,8 @@ fn import_edit_preview_export() {
 
     // 같은 이름으로 다시 내보내면 덮어쓰지 않고 알린다.
     let exported_bytes = std::fs::read(&output).unwrap();
-    flow.click("MP4 내보내기");
+    flow.harness.get_by_role_and_label(Role::Button, "내보내기").click();
+    flow.steps(3);
     flow.until("the refusal", |app| {
         app.message().is_some_and(|m| m.kind == MessageKind::Error)
     });
@@ -383,9 +474,11 @@ fn import_edit_preview_export() {
     assert_eq!(std::fs::read(&output).unwrap(), exported_bytes);
     flow.screenshot("export-refused");
 
-    // ── 편집 중에 가져오기가 실패해도 기존 시퀀스는 그대로다 ──────────
+    // ── 편집 화면에서 가져오기가 실패해도 기존 시퀀스는 그대로다 ──────────
+    flow.mode_tab("편집");
+    assert_eq!(flow.app().mode(), Mode::Edit);
     imports.borrow_mut().push_back(junk.clone());
-    flow.click("가져오기");
+    flow.chord(Modifiers::COMMAND, Key::I);
     flow.until("the import error", |app| {
         app.message().is_some_and(|m| m.text.contains("읽을 수 없습니다"))
     });
@@ -395,7 +488,7 @@ fn import_edit_preview_export() {
 
     // ── 다른 영상 가져오기: 확인을 받고, 취소하면 편집이 그대로다 ─────
     imports.borrow_mut().push_back(source.clone());
-    flow.click("가져오기");
+    flow.chord(Modifiers::COMMAND, Key::I);
     flow.until("the confirmation", |app| !app.is_importing());
     flow.steps(2);
     flow.screenshot("replace-confirmation");
@@ -403,12 +496,13 @@ fn import_edit_preview_export() {
     assert_eq!(flow.app().project().duration(), 240);
     assert_eq!(flow.clip_count(), 2);
 
-    // ── 남은 클립을 모두 지우면 빈 시퀀스가 되고 내보낼 수 없다 ───────
-    for _ in 0..2 {
-        flow.click_at(flow.track(5));
-        assert!(flow.app().project().can_delete());
-        flow.click("삭제");
-    }
+    // ── 남은 클립을 모두 지우면(편집 ▸ 리플 삭제, Shift+Delete) 빈 시퀀스가 된다 ───
+    flow.click_at(flow.track(5));
+    assert!(flow.app().project().can_delete());
+    flow.menu(&["편집", "리플 삭제"]);
+    flow.click_at(flow.track(5));
+    assert!(flow.app().project().can_delete());
+    flow.chord(Modifiers::SHIFT, Key::Delete);
     assert!(flow.app().project().sequence().unwrap().is_empty());
     assert_eq!(flow.position(), 0);
     assert!(!flow.app().project().can_export());
@@ -418,10 +512,15 @@ fn import_edit_preview_export() {
 
     // 다시 가져오면(확인 후) 새로 시작한다.
     imports.borrow_mut().push_back(source.clone());
-    flow.click("가져오기");
+    flow.chord(Modifiers::COMMAND, Key::I);
     flow.until("the confirmation", |app| !app.is_importing());
     flow.steps(2);
     flow.click("바꾸기");
     assert_eq!(flow.app().project().duration(), 360);
     assert_eq!(flow.wait_for_frame(0), 0);
+
+    // ── 창 ▸ 작업 영역 ▸ 저장된 레이아웃으로 재설정 ─────────────────
+    flow.menu(&["창", "작업 영역", "저장된 레이아웃으로 재설정"]);
+    assert_eq!(flow.app().panels().len(), 10);
+    assert_eq!(flow.app().mode(), Mode::Edit);
 }
