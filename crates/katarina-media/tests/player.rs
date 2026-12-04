@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use katarina_core::{RenderPlan, SeqFrame};
+use katarina_core::{EditCommand, Project, RenderPlan, SeqFrame};
 use katarina_media::{AudioBackend, AudioStatus, FfmpegTools, Player, SimulatedAudio, Snapshot, probe};
 use katarina_testkit::{self as kit, ClipSpec};
 
@@ -30,12 +30,17 @@ enum Audio {
 }
 
 fn rig(spec: &ClipSpec, keep: &[(i64, i64)], audio: Audio) -> Rig {
+    rig_with(spec, audio, |info| kit::project_keeping(info, keep))
+}
+
+/// 합성 영상 하나로 `edit`이 만든 프로젝트를 미리 본다.
+fn rig_with(spec: &ClipSpec, audio: Audio, edit: impl FnOnce(katarina_core::MediaInfo) -> Project) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let tools = kit::tools();
     let path = dir.path().join("미리보기 테스트.mp4");
     kit::make_clip(&tools, &path, spec);
     let info = probe(&tools, &path).unwrap();
-    let plan = Arc::new(kit::project_keeping(info, keep).render_plan().unwrap());
+    let plan = Arc::new(edit(info).render_plan().unwrap());
     let captured = Arc::new(Mutex::new(Vec::new()));
     let backend = match audio {
         Audio::Simulated => AudioBackend::Simulated(SimulatedAudio {
@@ -510,4 +515,79 @@ fn decode_failures_are_reported_instead_of_hanging() {
         assert!(started.elapsed() < TIMEOUT);
         sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn gaps_show_black_and_play_silence() {
+    // 3초 영상에서 [30, 60)을 비운다(지우기). 뒤 클립은 그대로 60에 있다.
+    let spec = ClipSpec {
+        frames: 90,
+        ..ClipSpec::standard()
+    };
+    let rig = rig_with(&spec, Audio::Simulated, |info| {
+        let mut project = Project::new();
+        project.load_media(info);
+        for at in [30, 60] {
+            project.apply(EditCommand::AddEdit { at: SeqFrame(at) }).unwrap();
+        }
+        let middle = project.sequence().unwrap().video_tracks()[0].clips()[1].id;
+        project.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
+        project
+    });
+    assert_eq!(rig.plan.total_frames, 90);
+    let black = |snapshot: &Snapshot| {
+        let frame = snapshot.frame.as_ref().expect("a frame is shown");
+        frame.rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
+    };
+
+    // 간격에서 멈추면 검은 화면이다.
+    rig.player.seek(SeqFrame(45));
+    assert!(black(&rig.wait_for_frame(45)));
+
+    // 간격을 지나 재생한다.
+    rig.player.seek(SeqFrame(20));
+    rig.wait_for_frame(20);
+    rig.player.play();
+    let mut frames = Vec::new();
+    let started = Instant::now();
+    loop {
+        let snapshot = rig.player.poll();
+        assert!(snapshot.error.is_none(), "{:?}", snapshot.error);
+        let seq = shown(&snapshot).unwrap();
+        if frames.last() != Some(&seq) {
+            if (30..60).contains(&seq) {
+                assert!(black(&snapshot), "frame {seq} in the gap is not black");
+            } else {
+                rig.assert_shows_source_of(&snapshot);
+            }
+            frames.push(seq);
+        }
+        if snapshot.position.0 >= 75 {
+            break;
+        }
+        assert!(
+            started.elapsed() < TIMEOUT,
+            "playback stalled at {}",
+            snapshot.position.0
+        );
+        sleep(Duration::from_millis(2));
+    }
+    rig.player.pause();
+    rig.wait("pause", |s| !s.playing);
+    assert!(frames.iter().any(|f| (30..60).contains(f)), "{frames:?}");
+    assert!(frames.iter().any(|f| *f >= 60), "{frames:?}");
+
+    // 소리: 20에서 시작했으므로 간격(30~60) 동안은 무음이고, 60(소스 60, 4번)에서 신호음이 난다.
+    sleep(Duration::from_millis(60));
+    let sessions = rig.captured_mono();
+    assert_eq!(sessions.len(), 1);
+    let heard = &sessions[0];
+    assert!(heard.len() >= 50 * 1600, "only {} samples", heard.len());
+    assert!(
+        heard[10 * 1600..40 * 1600].iter().all(|s| *s == 0.0),
+        "the gap is not silent"
+    );
+    let bursts = kit::find_bursts(heard, 48_000);
+    assert_eq!(bursts[0].index(), 4, "{bursts:?}");
+    assert!((bursts[0].onset as i64 - 40 * 1600).abs() <= 8, "{bursts:?}");
 }

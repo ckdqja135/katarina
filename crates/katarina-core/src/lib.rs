@@ -13,12 +13,12 @@ mod timeline;
 
 pub use edit::{Edge, EditError, Removed};
 pub use model::{
-    AssetId, AudioStreamInfo, ClipId, LinkId, MediaAsset, MediaInfo, MediaNotice, TrackId, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaNotice, TrackId, VideoStreamInfo,
 };
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, HISTORY_LIMIT, HistoryEntry, Project, ProjectFileError, RelinkError,
     TrackChange, playhead_after_removal,
 };
-pub use render::{AudioSpan, RenderError, RenderPlan, Segment};
+pub use render::{AudioSpan, RenderError, RenderPlan, Segment, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{Clip, Ids, OutputSettings, Sequence, Track, TrackKind};

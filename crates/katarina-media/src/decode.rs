@@ -3,9 +3,10 @@
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 
-use katarina_core::{AudioSpan, RenderPlan, Segment, SeqFrame};
+use katarina_core::{RenderPlan, Segment, SeqFrame};
 
 use crate::graph::{self, GLOBAL_ARGS, InputSeek};
+use crate::hdr;
 use crate::process::command;
 use crate::tools::FfmpegTools;
 
@@ -45,22 +46,32 @@ pub fn preview_size(width: u32, height: u32, max: (u32, u32)) -> (u32, u32) {
     (even(w), even(h))
 }
 
-/// `group`의 프레임을 `size` 크기의 RGBA로 표준 출력에 쓰는 명령.
-/// `group`은 한 소스에서 순서대로 놓인 세그먼트다.
-pub fn video_command(tools: &FfmpegTools, plan: &RenderPlan, group: &[Segment], size: (u32, u32)) -> Option<Command> {
-    let asset = plan.asset(group.first()?.asset)?;
+/// `group`의 프레임을 `size` 크기의 RGBA로 표준 출력에 쓰는 명령. 원본은 `size` 안에
+/// 비율을 지켜 맞추고 남는 곳은 검게 채운다. `group`은 한 원본에서 순서대로 놓인 구간이다
+/// (간격 구간의 검은 프레임은 부르는 쪽이 만든다).
+pub fn video_command(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    group: &[Segment],
+    size: (u32, u32),
+) -> Result<Command, String> {
+    let asset = group
+        .first()
+        .and_then(|s| s.asset)
+        .and_then(|id| plan.asset(id))
+        .ok_or("unknown asset")?;
     let rate = plan.output.frame_rate;
     let seek = InputSeek::before(group[0].src_in.0, rate);
-    let part = graph::video_part(&format!("0:{}", asset.info.video.index), "g", group, seek, rate);
-    // 색 행렬이 기록되지 않은 파일은 관례대로 HD는 BT.709, 그보다 작으면 BT.601로 본다.
-    let matrix = match asset.info.video.color_space {
-        Some(_) => "",
-        None if asset.info.video.height >= 720 => ":in_color_matrix=bt709",
-        None => ":in_color_matrix=bt601",
-    };
-    let tail = format!("scale={}:{}:flags=bilinear{matrix}", size.0, size.1);
+    let part = graph::video_part(
+        &format!("0:{}", asset.info.video.index),
+        "g",
+        group,
+        seek,
+        rate,
+        &graph::fit(asset, size, "bilinear"),
+    );
     let mut statements = part.statements;
-    statements.push(graph::join(&part.outputs, false, &tail, "out"));
+    statements.push(graph::join(&part.outputs, false, "null", "out"));
 
     let mut cmd = command(&tools.ffmpeg);
     cmd.args(GLOBAL_ARGS)
@@ -77,30 +88,34 @@ pub fn video_command(tools: &FfmpegTools, plan: &RenderPlan, group: &[Segment], 
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    Some(cmd)
+    if let Some(dir) = hdr::prepare([asset]).map_err(|e| format!("could not write the HDR conversion table: {e}"))? {
+        cmd.current_dir(dir);
+    }
+    Ok(cmd)
 }
 
-/// `group`의 오디오를 `sample_rate`Hz 스테레오 32비트 실수(리틀 엔디언)로 표준 출력에 쓰는 명령.
-/// 소스에 오디오가 없으면 `None`.
-pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, group: &[Segment], sample_rate: u32) -> Option<Command> {
-    let asset = plan.asset(group.first()?.asset)?;
-    let audio = asset.info.audio.as_ref()?;
-    let rate = plan.output.frame_rate;
-    let seek = InputSeek::with_audio_preroll(group[0].src_in.0, rate);
-    let spans: Vec<AudioSpan> = group.iter().map(|s| s.audio_span(rate, audio.sample_rate)).collect();
-    let part = graph::audio_part(&format!("0:{}", audio.index), "g", &spans);
-    let mut statements = part.statements;
-    statements.push(graph::join(&part.outputs, true, "anull", "out"));
-
+/// `from`부터 시퀀스 끝까지 들리는 트랙들을 섞은 소리를 `sample_rate`Hz 스테레오 32비트
+/// 실수(리틀 엔디언)로 표준 출력에 쓰는 명령. 들리는 소리가 없으면 `None`.
+pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, from: SeqFrame, sample_rate: u32) -> Option<Command> {
+    let lanes = plan.audio_tail_from(from);
+    let mut graph = graph::Graph::default();
+    let max_gap = plan.output.frame_rate.units_to_frame(AUDIO_MAX_GAP_MS, 1000);
+    if !graph.audio(plan, &lanes, max_gap, AUDIO_MAX_INPUTS, "anull", "out") {
+        return None;
+    }
     let mut cmd = command(&tools.ffmpeg);
     cmd.args(GLOBAL_ARGS)
-        .args(seek.input_args(&asset.info.path))
-        .args(["-filter_complex", &statements.join(";"), "-map", "[out]"])
+        .args(&graph.inputs)
+        .args(["-filter_complex", &graph.statements.join(";"), "-map", "[out]"])
         .args(["-ar", &sample_rate.to_string(), "-ac", "2", "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     Some(cmd)
 }
+
+/// 미리보기 소리에서 같은 입력으로 디코딩해 건너뛰는 최대 간격(밀리초)과 트랙마다의 입력 수.
+const AUDIO_MAX_GAP_MS: i64 = 2000;
+const AUDIO_MAX_INPUTS: usize = 16;
 
 /// `buf`를 가득 채워 읽는다. 스트림이 정확히 프레임 경계에서 끝났으면 `Ok(false)`.
 pub fn read_frame(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<bool> {

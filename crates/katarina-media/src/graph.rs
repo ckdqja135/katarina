@@ -18,11 +18,21 @@
 //! 탐색(`-ss`)은 속도를 위한 것일 뿐 어떤 프레임이 선택되는지에는 영향을
 //! 주지 않는다. FFmpeg 9.1에서 30fps와 30000/1001fps의 모든 프레임에 대해
 //! 확인했다(`tests/decode.rs`).
+//!
+//! # 서로 다른 원본 섞기
+//!
+//! - **프레임 레이트**: `fps` 필터가 언제나 시퀀스의 프레임 레이트로 격자를 만든다. 원본의
+//!   프레임 레이트가 다르면 가장 가까운 프레임을 고르거나 되풀이한다(변환).
+//! - **크기**: 묶음마다 출력 크기 안에 비율을 지켜 맞추고 남는 곳은 검게 채운다.
+//! - **샘플 레이트·채널**: 조각마다 시퀀스의 샘플 레이트, 스테레오로 바꾼다. 레이트가 다르면
+//!   변환한 뒤 출력 샘플 수에 정확히 맞춘다.
+//! - **간격**: 영상은 검은 화면, 소리는 무음을 정확한 길이만큼 만든다.
+//! - **트랙**: 들리는 오디오 트랙들을 정규화 없이 더한다(프리미어와 같다).
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use katarina_core::{AudioSpan, FrameRate, Segment};
+use katarina_core::{AudioSpan, FrameRate, MediaAsset, RenderPlan, Segment};
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
 pub const GLOBAL_ARGS: [&str; 6] = [
@@ -93,34 +103,258 @@ pub struct Part {
 }
 
 /// 한 입력에서 `segments`의 프레임을 정확히 골라내는 영상 필터.
-/// `segments`는 같은 소스에서 소스 순서대로 놓여 있어야 한다.
-pub fn video_part(input: &str, prefix: &str, segments: &[Segment], seek: InputSeek, rate: FrameRate) -> Part {
+/// `segments`는 같은 소스에서 소스 순서대로 놓여 있어야 한다. `prepare`는 디코딩한 프레임에
+/// 프레임 격자를 만들기 전에 붙일 필터다(디인터레이스, 크기 맞춤). 비어 있으면 붙이지 않는다.
+pub fn video_part(
+    input: &str,
+    prefix: &str,
+    segments: &[Segment],
+    seek: InputSeek,
+    rate: FrameRate,
+    prepare: &str,
+) -> Part {
     let nanos = rate.frame_to_units(seek.first_frame, 1_000_000_000);
+    // 디인터레이스는 원래 프레임 순서에서 앞뒤 프레임을 봐야 하므로 fps보다 앞에 둔다.
+    let prepare = if prepare.is_empty() {
+        String::new()
+    } else {
+        format!("{prepare},")
+    };
     let head = format!(
-        "[{input}]fps=fps={}/{}:start_time={}.{:09}:round=near,tpad=stop=-1:stop_mode=clone",
+        "[{input}]{prepare}fps=fps={}/{}:start_time={}.{:09}:round=near,tpad=stop=-1:stop_mode=clone",
         rate.num(),
         rate.den(),
         nanos / 1_000_000_000,
         nanos % 1_000_000_000,
     );
     let ranges: Vec<(i64, i64)> = segments.iter().map(|s| (s.src_in.0, s.src_out.0)).collect();
-    cut(head, prefix, "v", "split", "trim", "setpts", &ranges)
+    cut(head, prefix, "v", "split", "trim", "setpts", &ranges, &[])
 }
 
-/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터.
-pub fn audio_part(input: &str, prefix: &str, spans: &[AudioSpan]) -> Part {
+/// 원본을 `size` 안에 비율을 지켜 맞추고 남는 곳을 검게 채우는 필터.
+/// 색 행렬이 기록되지 않은 파일은 관례대로 HD는 BT.709, 그보다 작으면 BT.601로 본다.
+///
+/// 인터레이스 원본은 먼저 디인터레이스하고(`bwdif`, 프레임마다 한 장), 정사각형이 아닌 픽셀은
+/// 보이는 크기로 늘린다.
+///
+/// HDR 원본은 줄인 뒤 RGB로 바꿔 SDR 변환 LUT([`crate::hdr`])를 적용하고 BT.709 SDR로 되돌린다.
+/// 이 필터를 쓰는 FFmpeg는 [`crate::hdr::prepare`]가 돌려준 폴더에서 실행해야 한다.
+pub fn fit(asset: &MediaAsset, size: (u32, u32), flags: &str) -> String {
+    let video = &asset.info.video;
+    let (w, h) = size;
+    let mut before = String::new();
+    if video.interlaced {
+        before.push_str("bwdif=mode=send_frame:parity=auto:deint=interlaced,");
+    }
+    if video.pixel_aspect.is_some() {
+        before.push_str(&format!(
+            "scale={}:{}:flags={flags},setsar=1,",
+            video.width, video.height
+        ));
+    }
+    let scale = format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}");
+    let pad = format!("pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1");
+    if let Some(hdr) = video.hdr {
+        return format!(
+            "{before}{scale}:in_color_matrix=bt2020:out_range=pc,format=gbrp16le,\
+             lut3d=file={}:interp=tetrahedral,\
+             scale=out_color_matrix=bt709:out_range=tv:flags={flags},format=yuv420p10le,\
+             setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,{pad}",
+            crate::hdr::lut_name(hdr)
+        );
+    }
+    let matrix = match video.color_space {
+        Some(_) => "",
+        None if video.height.min(video.width) >= 720 => ":in_color_matrix=bt709",
+        None => ":in_color_matrix=bt601",
+    };
+    format!("{before}{scale}{matrix},{pad}")
+}
+
+/// 검은 화면 `frames`장(`size`, 시퀀스 프레임 레이트).
+pub fn black(out: &str, frames: i64, size: (u32, u32), rate: FrameRate) -> String {
+    format!(
+        "color=c=black:s={}x{}:r={}/{},trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1[{out}]",
+        size.0,
+        size.1,
+        rate.num(),
+        rate.den()
+    )
+}
+
+/// 무음 `samples`개(`sample_rate`Hz 스테레오).
+pub fn silence(out: &str, samples: i64, sample_rate: u32) -> String {
+    format!("anullsrc=r={sample_rate}:cl=stereo,atrim=end_sample={samples},{STEREO}[{out}]")
+}
+
+/// FFmpeg 입력 인자와 필터 문장을 모은다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Graph {
+    /// 모든 입력의 인자(`-ss … -i …`를 입력마다).
+    pub inputs: Vec<OsString>,
+    pub statements: Vec<String>,
+    count: usize,
+}
+
+impl Graph {
+    fn add_input(&mut self, args: Vec<OsString>) -> usize {
+        self.inputs.extend(args);
+        self.count += 1;
+        self.count - 1
+    }
+
+    /// 영상 구간들(간격 포함)을 `size`로 맞춰 이어 붙이고 `tail`을 거쳐 `[out]`으로 낸다.
+    /// 간격이 `max_gap` 프레임 이하로 건너뛰는 같은 원본의 구간은 입력 하나로 디코딩하고,
+    /// 원본 입력은 `max_inputs`개까지 연다.
+    #[allow(clippy::too_many_arguments)]
+    pub fn video(
+        &mut self,
+        plan: &RenderPlan,
+        segments: &[Segment],
+        size: (u32, u32),
+        flags: &str,
+        max_gap: i64,
+        max_inputs: usize,
+        tail: &str,
+        out: &str,
+    ) {
+        let rate = plan.output.frame_rate;
+        let mut labels = Vec::new();
+        for (g, group) in group_segments(segments, max_gap, max_inputs).iter().enumerate() {
+            let prefix = format!("{out}{g}");
+            let Some(asset) = group[0].asset.and_then(|id| plan.asset(id)) else {
+                let label = format!("{prefix}k");
+                self.statements
+                    .push(black(&label, group.iter().map(Segment::frames).sum(), size, rate));
+                labels.push(label);
+                continue;
+            };
+            let seek = InputSeek::before(group[0].src_in.0, rate);
+            let input = self.add_input(seek.input_args(&asset.info.path));
+            let part = video_part(
+                &format!("{input}:{}", asset.info.video.index),
+                &prefix,
+                group,
+                seek,
+                rate,
+                &fit(asset, size, flags),
+            );
+            self.statements.extend(part.statements);
+            labels.extend(part.outputs);
+        }
+        self.statements.push(join(&labels, false, tail, out));
+    }
+
+    /// 들리는 트랙들(트랙마다 간격 포함 구간)을 `plan.sample_rate`Hz 스테레오로 만들어 더하고
+    /// `tail`을 거쳐 `[out]`으로 낸다. 트랙이 없으면 아무것도 하지 않고 `false`.
+    pub fn audio(
+        &mut self,
+        plan: &RenderPlan,
+        lanes: &[Vec<Segment>],
+        max_gap: i64,
+        max_inputs: usize,
+        tail: &str,
+        out: &str,
+    ) -> bool {
+        let rate = plan.output.frame_rate;
+        let output_rate = plan.sample_rate;
+        let mut tracks = Vec::new();
+        for (t, lane) in lanes.iter().enumerate() {
+            let mut labels = Vec::new();
+            for (g, group) in group_segments(lane, max_gap, max_inputs).iter().enumerate() {
+                let prefix = format!("{out}{t}x{g}");
+                let stream = group[0]
+                    .asset
+                    .and_then(|id| plan.asset(id))
+                    .and_then(|a| Some((a, a.info.audio.as_ref()?)));
+                let Some((asset, stream)) = stream else {
+                    let label = format!("{prefix}q");
+                    let samples = group
+                        .iter()
+                        .map(|s| s.audio_span(rate, output_rate, output_rate).out_len)
+                        .sum();
+                    self.statements.push(silence(&label, samples, output_rate));
+                    labels.push(label);
+                    continue;
+                };
+                let seek = InputSeek::with_audio_preroll(group[0].src_in.0, rate);
+                let input = self.add_input(seek.input_args(&asset.info.path));
+                let spans: Vec<AudioSpan> = group
+                    .iter()
+                    .map(|s| s.audio_span(rate, stream.sample_rate, output_rate))
+                    .collect();
+                let part = audio_part(
+                    &format!("{input}:{}", stream.index),
+                    &prefix,
+                    &spans,
+                    stream.sample_rate,
+                    output_rate,
+                );
+                self.statements.extend(part.statements);
+                labels.extend(part.outputs);
+            }
+            let track = format!("{out}{t}");
+            self.statements.push(join(&labels, true, "anull", &track));
+            tracks.push(track);
+        }
+        match tracks.as_slice() {
+            [] => false,
+            [only] => {
+                self.statements.push(format!("[{only}]{tail}[{out}]"));
+                true
+            }
+            many => {
+                let inputs: String = many.iter().map(|t| format!("[{t}]")).collect();
+                self.statements.push(format!(
+                    "{inputs}amix=inputs={}:duration=longest:normalize=0,{tail}[{out}]",
+                    many.len()
+                ));
+                true
+            }
+        }
+    }
+}
+
+/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터. 조각마다 `output_rate`Hz
+/// 스테레오로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에 정확히 맞춘다.
+pub fn audio_part(input: &str, prefix: &str, spans: &[AudioSpan], source_rate: u32, output_rate: u32) -> Part {
     // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
     let first = spans.first().map_or(0, |s| s.src_start);
     let head = format!("[{input}]aresample=async=1:first_pts={first},apad");
-    let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.len)).collect();
-    cut(head, prefix, "a", "asplit", "atrim", "asetpts", &ranges)
+    let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.src_len)).collect();
+    let tails: Vec<String> = spans
+        .iter()
+        .map(|s| {
+            let convert = if source_rate == output_rate {
+                String::new()
+            } else {
+                format!(",aresample={output_rate},apad,atrim=end_sample={}", s.out_len)
+            };
+            format!("{convert},{STEREO}")
+        })
+        .collect();
+    cut(head, prefix, "a", "asplit", "atrim", "asetpts", &ranges, &tails)
 }
 
-fn cut(head: String, prefix: &str, kind: &str, split: &str, trim: &str, setpts: &str, ranges: &[(i64, i64)]) -> Part {
+/// 섞기 전에 모든 소리 조각을 맞추는 형식.
+const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=stereo";
+
+#[allow(clippy::too_many_arguments)]
+fn cut(
+    head: String,
+    prefix: &str,
+    kind: &str,
+    split: &str,
+    trim: &str,
+    setpts: &str,
+    ranges: &[(i64, i64)],
+    tails: &[String],
+) -> Part {
     let mut part = Part::default();
     let piece = |i: usize, (start, end): (i64, i64)| {
+        let tail = tails.get(i).map_or("", String::as_str);
         (
-            format!("{trim}=start_pts={start}:end_pts={end},{setpts}=PTS-STARTPTS"),
+            format!("{trim}=start_pts={start}:end_pts={end},{setpts}=PTS-STARTPTS{tail}"),
             format!("{prefix}{kind}t{i}"),
         )
     };
@@ -158,9 +392,11 @@ pub fn join(labels: &[String], audio: bool, tail: &str, out: &str) -> String {
 /// 입력으로 탐색한다. 묶음이 `max_groups`보다 많으면 작은 간격부터 합친다.
 pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> Vec<Vec<Segment>> {
     // 경계 i는 segments[i - 1]과 segments[i] 사이. 합칠 수 없으면 None.
+    // 간격 구간은 어느 쪽과도 합치지 않는다.
     let gap = |i: usize| {
         let (prev, next) = (&segments[i - 1], &segments[i]);
-        (prev.asset == next.asset && next.src_in >= prev.src_out).then(|| next.src_in.0 - prev.src_out.0)
+        (prev.asset.is_some() && prev.asset == next.asset && next.src_in >= prev.src_out)
+            .then(|| next.src_in.0 - prev.src_out.0)
     };
     let mut breaks: Vec<usize> = (1..segments.len())
         .filter(|&i| gap(i).is_none_or(|g| g > max_gap))
@@ -207,7 +443,7 @@ mod tests {
             .iter()
             .map(|&(a, b)| {
                 let s = Segment {
-                    asset: AssetId(1),
+                    asset: Some(AssetId(1)),
                     src_in: SrcFrame(a),
                     src_out: SrcFrame(b),
                     seq_start: SeqFrame(at),
@@ -265,6 +501,7 @@ mod tests {
             &segments(&[(247, 250)]),
             InputSeek::before(247, fps30()),
             fps30(),
+            "",
         );
         assert_eq!(
             part.statements,
@@ -284,6 +521,7 @@ mod tests {
             &segments(&[(0, 120), (240, 360)]),
             InputSeek::before(0, ntsc()),
             ntsc(),
+            "",
         );
         assert_eq!(
             part.statements,
@@ -299,15 +537,28 @@ mod tests {
     #[test]
     fn audio_uses_sample_positions() {
         let segs = segments(&[(100, 121), (241, 300)]);
-        let spans: Vec<AudioSpan> = segs.iter().map(|s| s.audio_span(ntsc(), 48_000)).collect();
-        let part = audio_part("0:1", "g0", &spans);
+        let spans: Vec<AudioSpan> = segs.iter().map(|s| s.audio_span(ntsc(), 48_000, 48_000)).collect();
+        let part = audio_part("0:1", "g0", &spans, 48_000, 48_000);
         assert_eq!(
             part.statements,
             [
                 "[0:1]aresample=async=1:first_pts=160160,apad,asplit=2[g0a0][g0a1]",
                 // 출력 경계 0 → 33634(21프레임) → 128128(80프레임). 소스 시작은 각각 반올림.
-                "[g0a0]atrim=start_pts=160160:end_pts=193794,asetpts=PTS-STARTPTS[g0at0]",
-                "[g0a1]atrim=start_pts=385986:end_pts=480480,asetpts=PTS-STARTPTS[g0at1]",
+                "[g0a0]atrim=start_pts=160160:end_pts=193794,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at0]",
+                "[g0a1]atrim=start_pts=385986:end_pts=480480,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at1]",
+            ]
+        );
+        // 다른 레이트는 변환한 뒤 출력 샘플 수로 자른다.
+        let spans: Vec<AudioSpan> = segs[..1]
+            .iter()
+            .map(|s| s.audio_span(fps30(), 44_100, 48_000))
+            .collect();
+        let part = audio_part("0:1", "g0", &spans, 44_100, 48_000);
+        assert_eq!(
+            part.statements,
+            [
+                "[0:1]aresample=async=1:first_pts=147000,apad,atrim=start_pts=147000:end_pts=177870,asetpts=PTS-STARTPTS,\
+              aresample=48000,apad,atrim=end_sample=33600,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at0]"
             ]
         );
     }
@@ -352,9 +603,24 @@ mod tests {
     }
 
     #[test]
-    fn other_sources_and_backward_jumps_are_never_merged() {
+    fn other_sources_gaps_and_backward_jumps_are_never_merged() {
         let mut segs = segments(&[(0, 100), (100, 200), (50, 80)]);
-        segs[1].asset = AssetId(2);
+        segs[1].asset = Some(AssetId(2));
         assert_eq!(sizes(&group_segments(&segs, 1000, 1)), [1, 1, 1]);
+        let mut gaps = segments(&[(0, 100), (0, 10), (110, 200)]);
+        gaps[1].asset = None;
+        assert_eq!(sizes(&group_segments(&gaps, 1000, 1)), [1, 1, 1]);
+    }
+
+    #[test]
+    fn gaps_are_black_and_silent_for_exactly_their_length() {
+        assert_eq!(
+            black("k", 45, (1280, 720), ntsc()),
+            "color=c=black:s=1280x720:r=30000/1001,trim=end_frame=45,setpts=PTS-STARTPTS,setsar=1[k]"
+        );
+        assert_eq!(
+            silence("q", 72_072, 48_000),
+            "anullsrc=r=48000:cl=stereo,atrim=end_sample=72072,aformat=sample_fmts=fltp:channel_layouts=stereo[q]"
+        );
     }
 }

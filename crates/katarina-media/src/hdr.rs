@@ -1,0 +1,318 @@
+//! HDR(HLG·PQ) 원본을 SDR(BT.709) 시퀀스에 넣을 때의 변환.
+//!
+//! FilmCraft의 기본값(Auto Tone Map Media)과 같은 방식이다(`filmcraft-color`의
+//! `transform.rs`, MIT/Apache-2.0). 공식은 ITU-R BT.2100, BT.2390, BT.2408을 따른다.
+//!
+//! - **HLG**: 역 OETF로 장면 빛을 구하고, SDR 디스플레이(100cd/m²)의 시스템 감마(약 0.846)로
+//!   BT.2100 OOTF를 다시 적용한다. HLG 100%는 SDR 흰색, 75%(기준 흰색)는 선형 약 0.33이 된다.
+//!   휴대폰과 Apple의 SDR 변환과 같은 결과다.
+//! - **PQ**: 기준 흰색(203cd/m²)을 1로 두고, max(R,G,B)에 BT.2390 EETF를 적용해 원본 최대
+//!   밝기를 SDR 흰색으로 줄인다. 비율로 곱해 색조와 채도를 지킨다.
+//!
+//! 두 경우 모두 BT.2020 → BT.709 행렬을 거친 뒤 음수 성분이 있으면 휘도 쪽으로 채도를 줄여
+//! 색역 안에 넣고, sRGB 곡선으로 부호화한다(FilmCraft의 SDR 곡선).
+//!
+//! 이 변환을 3D LUT(`.cube`)로 만들어 FFmpeg의 `lut3d` 필터로 적용한다. LUT 파일은 임시 폴더에
+//! 한 번 만들어 두고, FFmpeg를 그 폴더에서 실행해 파일 이름만으로 가리킨다(경로를 필터 문자열에
+//! 넣을 때의 이스케이프를 피한다).
+
+use std::fmt::Write as _;
+use std::fs;
+use std::io;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use katarina_core::{Hdr, MediaAsset};
+
+/// BT.2408 HDR 기준 흰색(cd/m²).
+const REFERENCE_WHITE_NITS: f64 = 203.0;
+/// HLG를 바꿔 보여 줄 SDR 디스플레이의 최대 밝기(cd/m²).
+const SDR_PEAK_NITS: f64 = 100.0;
+/// 메타데이터가 없는 PQ 영상의 최대 밝기(cd/m²).
+pub const DEFAULT_PQ_PEAK_NITS: u32 = 1000;
+/// LUT 한 변의 격자 수.
+pub const LUT_SIZE: usize = 33;
+/// LUT의 계산 방식이 바뀌면 올린다(파일 이름에 들어간다).
+const LUT_VERSION: u32 = 1;
+
+const BT2020_LUMA: [f64; 3] = [0.2627, 0.6780, 0.0593];
+const BT709_LUMA: [f64; 3] = [0.2126, 0.7152, 0.0722];
+/// 선형 BT.2020 RGB → 선형 BT.709 RGB(ITU-R BT.2087의 역, 각 행의 합은 1).
+const BT2020_TO_BT709: [[f64; 3]; 3] = [
+    [1.660_491_002_1, -0.587_641_138_8, -0.072_849_863_3],
+    [-0.124_550_474_5, 1.132_899_897_1, -0.008_349_422_6],
+    [-0.018_150_763_4, -0.100_578_898_0, 1.118_729_661_4],
+];
+
+/// PQ 신호(0~1) → 밝기(cd/m²). SMPTE ST 2084 EOTF.
+pub fn pq_nits(signal: f64) -> f64 {
+    let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
+    let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 4096.0 * 32.0, 2392.0 / 4096.0 * 32.0);
+    let p = signal.clamp(0.0, 1.0).powf(1.0 / m2);
+    10_000.0 * ((p - c1).max(0.0) / (c2 - c3 * p)).powf(1.0 / m1)
+}
+
+/// 밝기(cd/m²) → PQ 신호(0~1). SMPTE ST 2084 역 EOTF.
+pub fn pq_signal(nits: f64) -> f64 {
+    let (m1, m2) = (2610.0 / 16384.0, 2523.0 / 4096.0 * 128.0);
+    let (c1, c2, c3) = (3424.0 / 4096.0, 2413.0 / 4096.0 * 32.0, 2392.0 / 4096.0 * 32.0);
+    let y = (nits / 10_000.0).clamp(0.0, 1.0).powf(m1);
+    ((c1 + c2 * y) / (1.0 + c3 * y)).powf(m2)
+}
+
+/// HLG 신호(0~1) → 장면 빛(0~1). ARIB STD-B67 역 OETF.
+fn hlg_scene(signal: f64) -> f64 {
+    let (a, b): (f64, f64) = (0.178_832_77, 0.284_668_92);
+    let c = 0.5 - a * (4.0 * a).ln();
+    let e = signal.clamp(0.0, 1.0);
+    if e <= 0.5 {
+        e * e / 3.0
+    } else {
+        (((e - c) / a).exp() + b) / 12.0
+    }
+}
+
+/// 최대 밝기 `nits`인 디스플레이의 HLG 시스템 감마(BT.2100 확장식).
+fn hlg_system_gamma(nits: f64) -> f64 {
+    1.2 * 1.111f64.powf((nits / 1000.0).log2())
+}
+
+/// ITU-R BT.2390 EETF: 최대 밝기 `src_peak`의 밝기 `nits`를 최대 `dst_peak`로 옮긴다.
+fn bt2390_eetf(nits: f64, src_peak: f64, dst_peak: f64) -> f64 {
+    if dst_peak >= src_peak || nits <= 0.0 {
+        return nits.max(0.0).min(src_peak.max(dst_peak));
+    }
+    let smax = pq_signal(src_peak);
+    let e1 = (pq_signal(nits) / smax).min(1.0);
+    let max_lum = pq_signal(dst_peak) / smax;
+    let ks = 1.5 * max_lum - 0.5;
+    let e2 = if e1 < ks {
+        e1
+    } else {
+        let t = (e1 - ks) / (1.0 - ks);
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * ks + (t3 - 2.0 * t2 + t) * (1.0 - ks) + (-2.0 * t3 + 3.0 * t2) * max_lum
+    };
+    pq_nits(e2 * smax)
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+/// 음수 성분이 있으면 휘도 쪽으로 채도를 딱 그만큼 줄인다. 색역 안의 색은 그대로다.
+fn desaturate_into_gamut(c: [f64; 3]) -> [f64; 3] {
+    let min = c[0].min(c[1]).min(c[2]);
+    if min >= 0.0 {
+        return c;
+    }
+    let y = dot(BT709_LUMA, c);
+    if y <= 0.0 {
+        return [0.0; 3];
+    }
+    let t = y / (y - min);
+    c.map(|v| (y + (v - y) * t).max(0.0))
+}
+
+fn srgb_encode(linear: f64) -> f64 {
+    if linear <= 0.003_130_8 {
+        12.92 * linear
+    } else {
+        1.055 * linear.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// BT.2020 HDR 신호(R'G'B', 0~1) → 선형 SDR BT.709 RGB(1 = SDR 흰색, 1을 넘을 수 있다).
+pub fn to_sdr_linear(hdr: Hdr, signal: [f64; 3]) -> [f64; 3] {
+    let mut c = match hdr {
+        Hdr::Hlg => {
+            let scene = signal.map(hlg_scene);
+            let ys = dot(BT2020_LUMA, scene).max(0.0);
+            // SDR 감마는 1보다 작아 지수가 음수다. 휘도 0은 무한대가 아니라 검정이다.
+            let gain = if ys > 0.0 {
+                ys.powf(hlg_system_gamma(SDR_PEAK_NITS) - 1.0)
+            } else {
+                0.0
+            };
+            scene.map(|v| v * gain)
+        }
+        Hdr::Pq { .. } => signal.map(|e| pq_nits(e) / REFERENCE_WHITE_NITS),
+    };
+    c = BT2020_TO_BT709.map(|row| dot(row, c));
+    if let Hdr::Pq { peak_nits } = hdr {
+        let peak = f64::from(peak_nits).clamp(REFERENCE_WHITE_NITS, 10_000.0);
+        let m = c[0].max(c[1]).max(c[2]);
+        if m > 0.0 {
+            let nits = m * REFERENCE_WHITE_NITS;
+            let k = if nits >= peak {
+                1.0 / m
+            } else {
+                bt2390_eetf(nits, peak, REFERENCE_WHITE_NITS) / nits
+            };
+            c = c.map(|v| v * k);
+        }
+    }
+    desaturate_into_gamut(c)
+}
+
+/// BT.2020 HDR 신호(R'G'B', 0~1) → SDR BT.709 신호(R'G'B', 0~1).
+pub fn to_sdr(hdr: Hdr, signal: [f64; 3]) -> [f64; 3] {
+    to_sdr_linear(hdr, signal).map(|v| srgb_encode(v.clamp(0.0, 1.0)))
+}
+
+/// `hdr`의 LUT 파일 이름.
+pub fn lut_name(hdr: Hdr) -> String {
+    match hdr {
+        Hdr::Hlg => format!("hlg-to-sdr-v{LUT_VERSION}.cube"),
+        Hdr::Pq { peak_nits } => format!("pq{peak_nits}-to-sdr-v{LUT_VERSION}.cube"),
+    }
+}
+
+/// `hdr`의 변환을 담은 `.cube` 3D LUT(빨강이 가장 빨리 바뀐다).
+pub fn cube(hdr: Hdr) -> String {
+    let n = LUT_SIZE;
+    let mut text = format!("TITLE \"Katarina {hdr:?} to SDR\"\nLUT_3D_SIZE {n}\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 1 1 1\n");
+    let step = |i: usize| i as f64 / (n - 1) as f64;
+    for b in 0..n {
+        for g in 0..n {
+            for r in 0..n {
+                let [r, g, b] = to_sdr(hdr, [step(r), step(g), step(b)]);
+                let _ = writeln!(text, "{r:.6} {g:.6} {b:.6}");
+            }
+        }
+    }
+    text
+}
+
+/// LUT 파일을 두는 폴더.
+fn lut_dir() -> PathBuf {
+    std::env::temp_dir().join("katarina-luts")
+}
+
+/// `assets` 가운데 HDR 원본이 쓸 LUT 파일을 만들어 두고, FFmpeg를 실행할 폴더를 돌려준다.
+/// HDR 원본이 없으면 `None`.
+pub fn prepare<'a>(assets: impl IntoIterator<Item = &'a MediaAsset>) -> io::Result<Option<PathBuf>> {
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    let mut dir = None;
+    for hdr in assets.into_iter().filter_map(|a| a.info.video.hdr) {
+        let folder = dir.get_or_insert_with(lut_dir);
+        let path = folder.join(lut_name(hdr));
+        if path.is_file() {
+            continue;
+        }
+        fs::create_dir_all(&*folder)?;
+        // 다른 스레드·프로세스와 겹쳐도 완성된 파일만 보이도록 임시 이름으로 쓴 뒤 바꾼다.
+        let temp = folder.join(format!(
+            "{}.{}.{}.tmp",
+            lut_name(hdr),
+            std::process::id(),
+            TEMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::write(&temp, cube(hdr))?;
+        fs::rename(&temp, &path)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PQ: Hdr = Hdr::Pq { peak_nits: 1000 };
+
+    fn gray(hdr: Hdr, signal: f64) -> f64 {
+        let [r, g, b] = to_sdr_linear(hdr, [signal; 3]);
+        assert!((r - g).abs() < 1e-9 && (g - b).abs() < 1e-9, "grey stays grey");
+        r
+    }
+
+    #[test]
+    fn transfer_curves_match_their_reference_points() {
+        // BT.2408: PQ 100 / 203 / 1000 cd/m² = 0.508 / 0.581 / 0.752.
+        for (nits, signal) in [(100.0, 0.508), (203.0, 0.581), (1000.0, 0.752)] {
+            assert!((pq_signal(nits) - signal).abs() < 0.001, "{nits}");
+            assert!((pq_nits(pq_signal(nits)) - nits).abs() < 1e-6 * nits);
+        }
+        assert!((hlg_scene(1.0) - 1.0).abs() < 1e-4);
+        assert!((hlg_scene(0.5) - 1.0 / 12.0).abs() < 1e-12);
+        assert!((hlg_system_gamma(1000.0) - 1.2).abs() < 1e-12);
+        assert!((hlg_system_gamma(100.0) - 0.846).abs() < 0.001);
+    }
+
+    #[test]
+    fn reference_white_lands_where_filmcraft_puts_it() {
+        // HLG 100%는 SDR 흰색, 75%(기준 흰색)는 선형 약 0.33.
+        assert!((gray(Hdr::Hlg, 1.0) - 1.0).abs() < 0.001);
+        assert!((gray(Hdr::Hlg, 0.75) - 0.33).abs() < 0.01, "{}", gray(Hdr::Hlg, 0.75));
+        // PQ 기준 흰색(203cd/m²)은 선형 약 0.79, 원본 최대 밝기는 SDR 흰색.
+        assert!(
+            (gray(PQ, pq_signal(203.0)) - 0.79).abs() < 0.01,
+            "{}",
+            gray(PQ, pq_signal(203.0))
+        );
+        assert!((gray(PQ, pq_signal(1000.0)) - 1.0).abs() < 0.001);
+        assert!(
+            (gray(PQ, pq_signal(4000.0)) - 1.0).abs() < 1e-9,
+            "above the peak clips to white"
+        );
+        // 어두운 곳은 그대로 둔다(무릎 아래).
+        assert!((gray(PQ, pq_signal(20.0)) - 20.0 / 203.0).abs() < 1e-6);
+        // 최대 밝기가 높을수록 같은 밝기가 더 어두워진다(손으로 푼 값 약 0.96).
+        let brighter_master = gray(Hdr::Pq { peak_nits: 4000 }, pq_signal(1000.0));
+        assert!((brighter_master - 0.96).abs() < 0.01, "{brighter_master}");
+        for hdr in [Hdr::Hlg, PQ] {
+            assert_eq!(to_sdr(hdr, [0.0; 3]), [0.0; 3]);
+        }
+    }
+
+    #[test]
+    fn grey_ramps_rise_and_wide_colours_fit_bt709() {
+        for hdr in [Hdr::Hlg, PQ] {
+            let ramp: Vec<f64> = (0..=1000).map(|i| to_sdr(hdr, [f64::from(i) / 1000.0; 3])[0]).collect();
+            let falls: Vec<(usize, f64, f64)> = ramp
+                .windows(2)
+                .enumerate()
+                .filter(|(_, w)| w[1] < w[0] - 1e-12)
+                .map(|(i, w)| (i, w[0], w[1]))
+                .collect();
+            assert!(falls.is_empty(), "{hdr:?} falls at {falls:?}");
+            for corner in [
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 1.0, 1.0],
+                [1.0, 0.2, 0.9],
+            ] {
+                let out = to_sdr(hdr, corner);
+                assert!(
+                    out.iter().all(|v| (0.0..=1.0).contains(v)),
+                    "{hdr:?} {corner:?} → {out:?}"
+                );
+            }
+        }
+        // 색역 안의 색은 채도를 줄이지 않는다.
+        assert_eq!(desaturate_into_gamut([0.2, 0.5, 0.1]), [0.2, 0.5, 0.1]);
+        let fixed = desaturate_into_gamut([1.2, -0.1, 0.3]);
+        assert!(fixed.iter().all(|v| *v >= 0.0));
+        assert!(
+            (dot(BT709_LUMA, fixed) - dot(BT709_LUMA, [1.2, -0.1, 0.3])).abs() < 1e-9,
+            "luminance kept"
+        );
+    }
+
+    #[test]
+    fn the_cube_lists_every_grid_point_with_red_fastest() {
+        let text = cube(Hdr::Hlg);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines[1], "LUT_3D_SIZE 33");
+        assert_eq!(lines.len(), 4 + 33 * 33 * 33);
+        assert_eq!(lines[4], "0.000000 0.000000 0.000000");
+        let rgb = |i: usize| -> Vec<f64> { lines[4 + i].split(' ').map(|v| v.parse().unwrap()).collect() };
+        // 다음 줄은 빨강이 한 칸, 33줄 뒤는 초록이 한 칸 올라간 점이다.
+        let (red, green) = (rgb(1), rgb(33));
+        assert!(red[0] > red[1] && red[0] > red[2], "{red:?}");
+        assert!(green[1] > green[0] && green[1] > green[2], "{green:?}");
+        assert_eq!(lines.last(), Some(&"1.000000 1.000000 1.000000"));
+        assert_eq!(lut_name(PQ), "pq1000-to-sdr-v1.cube");
+    }
+}

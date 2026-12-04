@@ -1,4 +1,4 @@
-//! ffprobe로 파일을 검사해 1A가 다룰 수 있는 입력인지 판정한다.
+//! ffprobe로 파일을 검사해 다룰 수 있는 입력인지 판정한다.
 //!
 //! 판정은 **메타데이터만** 본다. 프레임을 하나씩 확인하지 않으므로, 평균
 //! 프레임레이트가 명목값과 같은데 일부 프레임 간격만 불규칙한 파일처럼
@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use katarina_core::{AudioStreamInfo, FrameRate, MediaInfo, MediaNotice, VideoStreamInfo};
+use katarina_core::{AudioStreamInfo, FrameRate, Hdr, MediaInfo, MediaNotice, VideoStreamInfo};
 use serde::Deserialize;
 
 use crate::process::{Limits, RunError, command, run_limited};
 use crate::tools::{FfmpegTools, ToolError};
 
-/// 명목 프레임레이트와 평균 프레임레이트가 이 비율보다 더 다르면 가변 프레임레이트로 본다.
+/// 명목 프레임레이트와 평균 프레임레이트가 이 비율보다 더 다르면 가변 프레임레이트로 알린다.
 const VFR_TOLERANCE: f64 = 0.005;
 /// 오디오가 이보다 늦게 시작하면 알린다(마이크로초).
 const AUDIO_LATE_NOTICE_US: i64 = 10_000;
@@ -28,38 +28,50 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// ffprobe 출력 상한. 필요한 항목만 요청하므로 정상 파일은 수 KB다.
 const MAX_PROBE_OUTPUT: usize = 1024 * 1024;
 /// 원본 해상도 상한. 미리보기는 줄여서 보여 주지만 디코딩은 원본 크기로 하므로
-/// 메모리와 CPU 부하는 원본 해상도를 따른다. 4K(3840×2160, 4096×2160, 세로 포함)까지 받는다.
-const MAX_SIDE: u32 = 4096;
-const MAX_PIXELS: u64 = 4096 * 2304;
+/// 메모리와 CPU 부하는 원본 해상도를 따른다. 8K(7680×4320, 8192×4320, 세로 포함)까지 받는다.
+const MAX_SIDE: u32 = 8192;
+const MAX_PIXELS: u64 = 8192 * 4320;
+/// 받는 컨테이너(ffprobe의 이름). FilmCraft가 가져오는 것과 같다.
+const CONTAINERS: &[&str] = &["mov", "mp4", "matroska", "webm", "avi", "mxf", "mpegts", "mpeg", "ogg"];
+/// 받는 영상 코덱. FilmCraft가 디코딩하는 것과 같다.
+const VIDEO_CODECS: &[&str] = &[
+    "h264",
+    "hevc",
+    "prores",
+    "dnxhd",
+    "vp8",
+    "vp9",
+    "av1",
+    "mjpeg",
+    "mpeg2video",
+    "mpeg1video",
+    "rawvideo",
+];
+/// 받는 오디오 코덱(`pcm_`으로 시작하는 것도 받는다). FilmCraft가 디코딩하는 것과 같다.
+const AUDIO_CODECS: &[&str] = &["aac", "mp3", "opus", "flac", "alac", "vorbis", "ac3", "eac3", "mp2"];
+/// 이보다 더 납작하거나 길쭉한 픽셀 비율은 잘못 기록된 것으로 보고 정사각형으로 둔다(FilmCraft와 같다).
+const MAX_PIXEL_ASPECT: f64 = 8.0;
 /// ffprobe에 요청하는 항목. 판정에 쓰는 것만 읽는다.
 const PROBE_ENTRIES: &str = "stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,\
 time_base,start_pts,duration_ts,nb_frames,sample_rate,channels,field_order,color_transfer,color_space,\
-sample_aspect_ratio:stream_disposition=attached_pic:stream_tags=rotate:stream_side_data=rotation:\
+sample_aspect_ratio:stream_disposition=attached_pic:stream_tags=rotate:\
+stream_side_data=rotation,max_content,max_luminance:\
 format=format_name,start_time,duration";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unsupported {
-    /// MP4/MOV 계열 컨테이너가 아니다.
+    /// 받지 않는 컨테이너다.
     Container(String),
     NoVideo,
-    /// H.264가 아니다.
+    /// 받지 않는 영상 코덱이다.
     VideoCodec(String),
-    /// 8비트 4:2:0이 아니다.
-    PixelFormat(String),
-    /// HDR 전송 특성(PQ, HLG)이다.
-    Hdr(String),
+    /// 픽셀 형식을 알 수 없다.
+    PixelFormat,
     /// 프레임레이트를 알 수 없거나 범위(1~240fps) 밖이다.
     FrameRate(String),
-    /// 명목 프레임레이트와 평균 프레임레이트가 다르다.
-    VariableFrameRate {
-        nominal: String,
-        average: String,
-    },
-    /// 회전 메타데이터가 있다(도 단위).
+    /// 직각이 아닌 회전 메타데이터가 있다(도 단위).
     Rotated(i32),
-    Interlaced(String),
-    NonSquarePixels(String),
-    /// 해상도가 상한(4K)을 넘는다.
+    /// 해상도가 상한(8K)을 넘는다.
     TooLarge {
         width: u32,
         height: u32,
@@ -71,7 +83,7 @@ pub enum Unsupported {
     },
     /// 길이를 알 수 없거나 0이다.
     Duration,
-    /// AAC가 아닌 오디오다.
+    /// 받지 않는 오디오 코덱이다.
     AudioCodec(String),
     /// 오디오 스트림의 샘플레이트나 채널 수를 알 수 없다.
     AudioFormat,
@@ -80,22 +92,16 @@ pub enum Unsupported {
 impl fmt::Display for Unsupported {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Container(name) => write!(f, "container {name:?} is not MP4/MOV"),
+            Self::Container(name) => write!(f, "container {name:?} is not supported"),
             Self::NoVideo => write!(f, "no video stream"),
-            Self::VideoCodec(name) => write!(f, "video codec {name:?} is not H.264"),
-            Self::PixelFormat(name) => write!(f, "pixel format {name:?} is not 8-bit 4:2:0"),
-            Self::Hdr(transfer) => write!(f, "HDR transfer {transfer:?}"),
+            Self::VideoCodec(name) => write!(f, "video codec {name:?} is not supported"),
+            Self::PixelFormat => write!(f, "unknown pixel format"),
             Self::FrameRate(rate) => write!(f, "frame rate {rate:?} is unknown or out of range"),
-            Self::VariableFrameRate { nominal, average } => {
-                write!(f, "variable frame rate (nominal {nominal}, average {average})")
-            }
-            Self::Rotated(degrees) => write!(f, "rotation metadata of {degrees} degrees"),
-            Self::Interlaced(order) => write!(f, "interlaced video ({order})"),
-            Self::NonSquarePixels(sar) => write!(f, "non-square pixels ({sar})"),
-            Self::TooLarge { width, height } => write!(f, "{width}x{height} is larger than 4K"),
+            Self::Rotated(degrees) => write!(f, "rotation metadata of {degrees} degrees is not a right angle"),
+            Self::TooLarge { width, height } => write!(f, "{width}x{height} is larger than 8K"),
             Self::Dimensions { width, height } => write!(f, "unsupported dimensions {width}x{height}"),
             Self::Duration => write!(f, "unknown or zero duration"),
-            Self::AudioCodec(name) => write!(f, "audio codec {name:?} is not AAC"),
+            Self::AudioCodec(name) => write!(f, "audio codec {name:?} is not supported"),
             Self::AudioFormat => write!(f, "unknown audio sample rate or channel count"),
         }
     }
@@ -115,7 +121,7 @@ pub enum ProbeError {
     TimedOut,
     /// 사용자가 검사를 취소했다.
     Cancelled,
-    /// 읽을 수는 있지만 1A가 다루지 않는 입력이다. 발견한 이유를 모두 담는다.
+    /// 읽을 수는 있지만 다루지 않는 입력이다. 발견한 이유를 모두 담는다.
     Unsupported(Vec<Unsupported>),
 }
 
@@ -256,6 +262,10 @@ struct Disposition {
 #[derive(Deserialize)]
 struct SideData {
     rotation: Option<f64>,
+    /// MaxCLL(cd/m²).
+    max_content: Option<u32>,
+    /// 마스터링 디스플레이의 최대 밝기(cd/m², `"1000/1"` 꼴).
+    max_luminance: Option<String>,
 }
 
 /// ffprobe의 JSON 출력을 해석한다. 프로세스를 실행하지 않는다.
@@ -268,7 +278,7 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
 
     let format = probe.format.as_ref();
     let container = format.and_then(|f| f.format_name.clone()).unwrap_or_default();
-    if !container.split(',').any(|name| name == "mp4" || name == "mov") {
+    if !container.split(',').any(|name| CONTAINERS.contains(&name)) {
         problems.push(Unsupported::Container(container));
     }
     let format_start_us = format
@@ -288,39 +298,43 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
     };
 
     let codec = video.codec_name.clone().unwrap_or_default();
-    if codec != "h264" {
+    if !VIDEO_CODECS.contains(&codec.as_str()) {
         problems.push(Unsupported::VideoCodec(codec.clone()));
     }
+    // 크로마 방식(4:2:0·4:2:2·4:4:4)과 비트 깊이는 가리지 않는다. 디코딩한 뒤 시퀀스 형식으로 바꾼다.
     let pix_fmt = video.pix_fmt.clone().unwrap_or_default();
-    if pix_fmt != "yuv420p" && pix_fmt != "yuvj420p" {
-        problems.push(Unsupported::PixelFormat(pix_fmt.clone()));
+    if pix_fmt.is_empty() || pix_fmt == "unknown" {
+        problems.push(Unsupported::PixelFormat);
     }
-    if let Some(transfer) = video
-        .color_transfer
-        .as_deref()
-        .filter(|t| matches!(*t, "smpte2084" | "arib-std-b67"))
-    {
-        problems.push(Unsupported::Hdr(transfer.to_string()));
+    // HDR은 SDR 시퀀스에 넣을 때 SDR로 바꾼다(`crate::hdr`).
+    let hdr = match video.color_transfer.as_deref() {
+        Some("arib-std-b67") => Some(Hdr::Hlg),
+        Some("smpte2084") => Some(Hdr::Pq {
+            peak_nits: pq_peak_nits(video),
+        }),
+        _ => None,
+    };
+    if let Some(hdr) = hdr {
+        notices.push(MediaNotice::ToneMapped { hdr });
     }
-    let (width, height) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
+    let (mut width, mut height) = (video.width.unwrap_or(0), video.height.unwrap_or(0));
     if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
         problems.push(Unsupported::Dimensions { width, height });
     } else if width > MAX_SIDE || height > MAX_SIDE || u64::from(width) * u64::from(height) > MAX_PIXELS {
         problems.push(Unsupported::TooLarge { width, height });
     }
-    if let Some(order) = video
-        .field_order
-        .as_deref()
-        .filter(|o| !matches!(*o, "progressive" | "unknown"))
-    {
-        problems.push(Unsupported::Interlaced(order.to_string()));
-    }
-    if let Some(sar) = video
+    // 인터레이스는 디코딩할 때 디인터레이스한다(`crate::graph::fit`).
+    let interlaced = matches!(video.field_order.as_deref(), Some("tt" | "bb" | "tb" | "bt"));
+    // 정사각형이 아닌 픽셀은 보이는 크기로 늘려 쓴다(1440×1080, 4:3 픽셀 → 1920×1080).
+    let pixel_aspect = video
         .sample_aspect_ratio
         .as_deref()
-        .filter(|s| !matches!(*s, "1:1" | "0:1"))
-    {
-        problems.push(Unsupported::NonSquarePixels(sar.to_string()));
+        .and_then(|s| s.split_once(':'))
+        .and_then(|(n, d)| Some((n.parse::<u32>().ok()?, d.parse::<u32>().ok()?)))
+        .filter(|&(n, d)| n > 0 && d > 0 && n != d)
+        .filter(|&(n, d)| (1.0 / MAX_PIXEL_ASPECT..=MAX_PIXEL_ASPECT).contains(&(f64::from(n) / f64::from(d))));
+    if let Some((n, d)) = pixel_aspect {
+        width = ((f64::from(width) * f64::from(n) / f64::from(d) / 2.0).round() as u32) * 2;
     }
     let rotation = video
         .side_data_list
@@ -329,11 +343,20 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
         .chain(video.tags.get("rotate").and_then(|r| r.parse::<f64>().ok()))
         .map(|degrees| degrees.round() as i32)
         .find(|degrees| degrees % 360 != 0);
-    if let Some(degrees) = rotation {
-        problems.push(Unsupported::Rotated(degrees));
+    // FFmpeg는 디코딩할 때 회전 정보대로 프레임을 돌린다(autorotate). 크기는 돌린 뒤의 것으로 둔다.
+    match rotation.map(|degrees| degrees.rem_euclid(360)) {
+        None => {}
+        Some(degrees @ (90 | 270)) => {
+            std::mem::swap(&mut width, &mut height);
+            notices.push(MediaNotice::Rotated {
+                degrees: degrees as u32,
+            });
+        }
+        Some(180) => notices.push(MediaNotice::Rotated { degrees: 180 }),
+        Some(_) => problems.push(Unsupported::Rotated(rotation.unwrap_or_default())),
     }
 
-    let frame_rate = frame_rate(video, &mut problems);
+    let frame_rate = frame_rate(video, interlaced, &mut problems, &mut notices);
     let time_base = video
         .time_base
         .as_deref()
@@ -359,7 +382,7 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
     let mut audio = None;
     if let Some(first) = audio_streams.first() {
         let codec = first.codec_name.clone().unwrap_or_default();
-        if codec != "aac" {
+        if !codec.starts_with("pcm_") && !AUDIO_CODECS.contains(&codec.as_str()) {
             problems.push(Unsupported::AudioCodec(codec.clone()));
         }
         let sample_rate = first
@@ -408,14 +431,50 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
             height,
             pix_fmt,
             color_space: video.color_space.clone().filter(|c| c != "unknown"),
+            hdr,
+            interlaced,
+            pixel_aspect,
         },
         audio,
         notices,
     })
 }
 
-/// 명목 프레임레이트를 읽고, 평균과 다르면 가변 프레임레이트로 보고한다.
-fn frame_rate(video: &ProbeStream, problems: &mut Vec<Unsupported>) -> Option<FrameRate> {
+/// PQ 영상을 SDR로 바꿀 때 기준으로 삼는 최대 밝기: MaxCLL, 없으면 마스터링 디스플레이의
+/// 최대 밝기, 둘 다 없으면 1000cd/m². 203~10000으로 제한한다(FilmCraft와 같다).
+fn pq_peak_nits(video: &ProbeStream) -> u32 {
+    let content = video
+        .side_data_list
+        .iter()
+        .filter_map(|d| d.max_content)
+        .find(|n| *n > 0);
+    let mastering = || {
+        video
+            .side_data_list
+            .iter()
+            .filter_map(|d| parse_ratio(d.max_luminance.as_deref()?))
+            .filter(|(n, d)| *n > 0 && *d > 0)
+            .map(|(n, d)| (n as f64 / d as f64).round() as u32)
+            .next()
+    };
+    content
+        .or_else(mastering)
+        .unwrap_or(crate::hdr::DEFAULT_PQ_PEAK_NITS)
+        .clamp(203, 10_000)
+}
+
+/// 명목 프레임레이트를 읽는다. 평균과 다르면(가변 프레임레이트) 알리고 명목 격자에 맞춰 쓴다.
+/// 휴대폰의 가변 프레임레이트는 대개 어두울 때 프레임을 덜 찍는 것이라, 명목 격자에서는
+/// 빠진 자리를 앞 프레임으로 채우게 되고 재생 시각은 그대로다.
+///
+/// 인터레이스 영상은 명목값이 필드 레이트(프레임 레이트의 두 배)로 기록된 경우가 많다
+/// (1080i H.264의 59.94와 29.97). 그때는 평균인 프레임 레이트를 쓴다.
+fn frame_rate(
+    video: &ProbeStream,
+    interlaced: bool,
+    problems: &mut Vec<Unsupported>,
+    notices: &mut Vec<MediaNotice>,
+) -> Option<FrameRate> {
     let nominal_text = video.r_frame_rate.clone().unwrap_or_default();
     let nominal = parse_ratio(&nominal_text).filter(|(n, d)| *n > 0 && *d > 0);
     let rate = nominal.and_then(|(n, d)| FrameRate::new(u32::try_from(n).ok()?, u32::try_from(d).ok()?));
@@ -424,14 +483,18 @@ fn frame_rate(video: &ProbeStream, problems: &mut Vec<Unsupported>) -> Option<Fr
         return None;
     };
     let average_text = video.avg_frame_rate.clone().unwrap_or_default();
-    if let Some((n, d)) = parse_ratio(&average_text).filter(|(n, d)| *n > 0 && *d > 0) {
-        let average = n as f64 / d as f64;
-        if (rate.as_f64() - average).abs() > rate.as_f64() * VFR_TOLERANCE {
-            problems.push(Unsupported::VariableFrameRate {
-                nominal: nominal_text,
-                average: average_text,
-            });
-        }
+    let average =
+        parse_ratio(&average_text).and_then(|(n, d)| FrameRate::new(u32::try_from(n).ok()?, u32::try_from(d).ok()?));
+    if let Some(average) = average
+        && interlaced
+        && (rate.as_f64() - 2.0 * average.as_f64()).abs() <= rate.as_f64() * VFR_TOLERANCE
+    {
+        return Some(average);
+    }
+    if let Some(average) = average
+        && (rate.as_f64() - average.as_f64()).abs() > rate.as_f64() * VFR_TOLERANCE
+    {
+        notices.push(MediaNotice::VariableFrameRate { average });
     }
     Some(rate)
 }
@@ -585,44 +648,10 @@ mod tests {
                 "codec",
                 0,
                 "codec_name",
-                json!("hevc"),
-                Unsupported::VideoCodec("hevc".into()),
+                json!("wmv3"),
+                Unsupported::VideoCodec("wmv3".into()),
             ),
-            (
-                "10-bit",
-                0,
-                "pix_fmt",
-                json!("yuv420p10le"),
-                Unsupported::PixelFormat("yuv420p10le".into()),
-            ),
-            (
-                "pq",
-                0,
-                "color_transfer",
-                json!("smpte2084"),
-                Unsupported::Hdr("smpte2084".into()),
-            ),
-            (
-                "hlg",
-                0,
-                "color_transfer",
-                json!("arib-std-b67"),
-                Unsupported::Hdr("arib-std-b67".into()),
-            ),
-            (
-                "interlaced",
-                0,
-                "field_order",
-                json!("tt"),
-                Unsupported::Interlaced("tt".into()),
-            ),
-            (
-                "sar",
-                0,
-                "sample_aspect_ratio",
-                json!("4:3"),
-                Unsupported::NonSquarePixels("4:3".into()),
-            ),
+            ("pixel format", 0, "pix_fmt", json!("unknown"), Unsupported::PixelFormat),
             (
                 "odd",
                 0,
@@ -651,8 +680,8 @@ mod tests {
                 "audio codec",
                 1,
                 "codec_name",
-                json!("mp3"),
-                Unsupported::AudioCodec("mp3".into()),
+                json!("wmav2"),
+                Unsupported::AudioCodec("wmav2".into()),
             ),
             ("audio rate", 1, "sample_rate", json!("0"), Unsupported::AudioFormat),
         ];
@@ -665,42 +694,180 @@ mod tests {
     }
 
     #[test]
-    fn rejects_variable_frame_rate() {
-        // 실제 VFR 파일에서 얻은 값.
-        let mut v = base();
-        v["streams"][0]["avg_frame_rate"] = json!("1290/173");
-        assert_eq!(
-            reasons(&v),
-            [Unsupported::VariableFrameRate {
-                nominal: "30/1".into(),
-                average: "1290/173".into()
-            }]
-        );
-        // 평균이 명목값과 0.5% 안에서 다르면 통과한다(메타데이터 판정의 한계).
-        let mut v = base();
-        v["streams"][0]["avg_frame_rate"] = json!("2997/100");
-        assert!(run(&v).is_ok());
+    fn accepts_what_filmcraft_reads() {
+        for container in [
+            "mov,mp4,m4a,3gp,3g2,mj2",
+            "matroska,webm",
+            "avi",
+            "mxf",
+            "mpegts",
+            "mpeg",
+            "ogg",
+        ] {
+            let mut v = base();
+            v["format"]["format_name"] = json!(container);
+            assert!(run(&v).is_ok(), "{container}");
+        }
+        for codec in VIDEO_CODECS {
+            let mut v = base();
+            v["streams"][0]["codec_name"] = json!(codec);
+            assert!(run(&v).is_ok(), "{codec}");
+        }
+        for codec in AUDIO_CODECS.iter().chain(&["pcm_s16le", "pcm_s24be", "pcm_f32le"]) {
+            let mut v = base();
+            v["streams"][1]["codec_name"] = json!(codec);
+            assert!(run(&v).is_ok(), "{codec}");
+        }
+        // 크로마 방식과 비트 깊이는 가리지 않는다(카메라의 4:2:2 10비트, ProRes 4444 12비트 등).
+        for pix_fmt in ["yuv422p10le", "yuv444p12le", "yuva444p12le", "yuvj422p", "gbrp10le"] {
+            let mut v = base();
+            v["streams"][0]["pix_fmt"] = json!(pix_fmt);
+            assert!(run(&v).is_ok(), "{pix_fmt}");
+        }
     }
 
     #[test]
-    fn rejects_rotation_metadata() {
+    fn interlacing_and_pixel_aspect_are_recorded_for_decoding() {
         let mut v = base();
-        v["streams"][0]["side_data_list"] = json!([{ "side_data_type": "Display Matrix", "rotation": 90 }]);
-        assert_eq!(reasons(&v), [Unsupported::Rotated(90)]);
+        v["streams"][0]["field_order"] = json!("tt");
+        let info = run(&v).unwrap();
+        assert!(info.video.interlaced);
+        assert!(info.notices.is_empty());
         let mut v = base();
-        v["streams"][0]["tags"] = json!({ "rotate": "270" });
-        assert_eq!(reasons(&v), [Unsupported::Rotated(270)]);
+        v["streams"][0]["field_order"] = json!("progressive");
+        assert!(!run(&v).unwrap().video.interlaced);
+        // 1080i H.264: 명목값이 필드 레이트면 프레임 레이트를 쓴다.
+        let mut v = base();
+        v["streams"][0]["field_order"] = json!("tt");
+        v["streams"][0]["r_frame_rate"] = json!("60000/1001");
+        v["streams"][0]["avg_frame_rate"] = json!("30000/1001");
+        v["streams"][0]["time_base"] = json!("1/30000");
+        v["streams"][0]["duration_ts"] = json!(360_360);
+        let info = run(&v).unwrap();
+        assert_eq!(info.frame_rate, FrameRate::new(30000, 1001).unwrap());
+        assert_eq!(info.frame_count, 360);
+        assert!(info.notices.is_empty(), "{:?}", info.notices);
+
+        // 4:3 픽셀의 1440×1080(HDV)은 1920×1080으로 보인다.
+        let mut v = base();
+        v["streams"][0]["width"] = json!(1440);
+        v["streams"][0]["height"] = json!(1080);
+        v["streams"][0]["sample_aspect_ratio"] = json!("4:3");
+        let info = run(&v).unwrap();
+        assert_eq!((info.video.width, info.video.height), (1920, 1080));
+        assert_eq!(info.video.pixel_aspect, Some((4, 3)));
+        // DV NTSC 와이드(720×480, 32:27)는 짝수로 맞춰 854×480.
+        let mut v = base();
+        v["streams"][0]["width"] = json!(720);
+        v["streams"][0]["height"] = json!(480);
+        v["streams"][0]["sample_aspect_ratio"] = json!("32:27");
+        assert_eq!(run(&v).unwrap().video.width, 854);
+        // 1:1, 알 수 없음(0:1), 터무니없는 비율은 정사각형으로 둔다.
+        for sar in ["1:1", "0:1", "100:1"] {
+            let mut v = base();
+            v["streams"][0]["sample_aspect_ratio"] = json!(sar);
+            let info = run(&v).unwrap();
+            assert_eq!((info.video.width, info.video.pixel_aspect), (320, None), "{sar}");
+        }
+    }
+
+    #[test]
+    fn accepts_phone_video() {
+        // 휴대폰에서 흔한 HEVC 10비트 SDR.
+        let mut v = base();
+        v["streams"][0]["codec_name"] = json!("hevc");
+        v["streams"][0]["pix_fmt"] = json!("yuv420p10le");
+        v["streams"][0]["color_transfer"] = json!("bt709");
+        let info = run(&v).unwrap();
+        assert_eq!(
+            (info.video.codec.as_str(), info.video.pix_fmt.as_str()),
+            ("hevc", "yuv420p10le")
+        );
+        assert!(info.notices.is_empty());
+    }
+
+    #[test]
+    fn hdr_is_accepted_and_tone_mapped() {
+        let mut v = base();
+        v["streams"][0]["codec_name"] = json!("hevc");
+        v["streams"][0]["pix_fmt"] = json!("yuv420p10le");
+        v["streams"][0]["color_transfer"] = json!("arib-std-b67");
+        let info = run(&v).unwrap();
+        assert_eq!(info.video.hdr, Some(Hdr::Hlg));
+        assert_eq!(info.notices, [MediaNotice::ToneMapped { hdr: Hdr::Hlg }]);
+
+        let pq = |side_data: Value| {
+            let mut v = base();
+            v["streams"][0]["color_transfer"] = json!("smpte2084");
+            v["streams"][0]["side_data_list"] = side_data;
+            run(&v).unwrap().video.hdr
+        };
+        let peak = |nits| Some(Hdr::Pq { peak_nits: nits });
+        // 메타데이터가 없으면 1000cd/m².
+        assert_eq!(pq(json!([])), peak(1000));
+        // MaxCLL이 마스터링 디스플레이보다 먼저다.
+        let mastering = json!({ "side_data_type": "Mastering display metadata", "max_luminance": "40000000/10000" });
+        let content = json!({ "side_data_type": "Content light level metadata", "max_content": 1500 });
+        assert_eq!(pq(json!([mastering.clone()])), peak(4000));
+        assert_eq!(pq(json!([mastering, content])), peak(1500));
+        // 기준 흰색보다 어두운 값은 믿지 않는다.
+        assert_eq!(
+            pq(json!([{ "side_data_type": "Content light level metadata", "max_content": 100 }])),
+            peak(203)
+        );
+        // SDR 전송 특성은 HDR이 아니다.
+        let mut v = base();
+        v["streams"][0]["color_transfer"] = json!("bt709");
+        assert_eq!(run(&v).unwrap().video.hdr, None);
+    }
+
+    #[test]
+    fn variable_frame_rate_is_conformed_to_the_nominal_rate() {
+        // 실제 VFR 파일에서 얻은 값.
+        let mut v = base();
+        v["streams"][0]["avg_frame_rate"] = json!("1290/173");
+        let info = run(&v).unwrap();
+        assert_eq!(info.frame_rate, FrameRate::new(30, 1).unwrap());
+        assert_eq!(info.frame_count, 360);
+        assert_eq!(
+            info.notices,
+            [MediaNotice::VariableFrameRate {
+                average: FrameRate::new(1290, 173).unwrap()
+            }]
+        );
+        // 평균이 명목값과 0.5% 안에서 다르면 알리지 않는다.
+        let mut v = base();
+        v["streams"][0]["avg_frame_rate"] = json!("2997/100");
+        assert!(run(&v).unwrap().notices.is_empty());
+    }
+
+    #[test]
+    fn right_angle_rotation_turns_the_picture() {
+        let mut v = base();
+        v["streams"][0]["side_data_list"] = json!([{ "side_data_type": "Display Matrix", "rotation": -90 }]);
+        let info = run(&v).unwrap();
+        assert_eq!((info.video.width, info.video.height), (180, 320), "shown upright");
+        assert_eq!(info.notices, [MediaNotice::Rotated { degrees: 270 }]);
+        let mut v = base();
+        v["streams"][0]["tags"] = json!({ "rotate": "180" });
+        let info = run(&v).unwrap();
+        assert_eq!((info.video.width, info.video.height), (320, 180));
+        assert_eq!(info.notices, [MediaNotice::Rotated { degrees: 180 }]);
+        // 직각이 아닌 회전은 받지 않는다.
+        let mut v = base();
+        v["streams"][0]["side_data_list"] = json!([{ "side_data_type": "Display Matrix", "rotation": 45 }]);
+        assert_eq!(reasons(&v), [Unsupported::Rotated(45)]);
         // 회전값 0은 회전이 아니다.
         let mut v = base();
         v["streams"][0]["side_data_list"] = json!([{ "side_data_type": "Display Matrix", "rotation": -0.0 }]);
-        assert!(run(&v).is_ok());
+        assert!(run(&v).unwrap().notices.is_empty());
     }
 
     #[test]
     fn rejects_other_containers_and_missing_video() {
         let mut v = base();
-        v["format"]["format_name"] = json!("matroska,webm");
-        assert_eq!(reasons(&v), [Unsupported::Container("matroska,webm".into())]);
+        v["format"]["format_name"] = json!("flv");
+        assert_eq!(reasons(&v), [Unsupported::Container("flv".into())]);
         let mut v = base();
         v["streams"].as_array_mut().unwrap().remove(0);
         assert_eq!(reasons(&v), [Unsupported::NoVideo]);
@@ -709,9 +876,9 @@ mod tests {
     #[test]
     fn reports_every_problem_at_once() {
         let mut v = base();
-        v["streams"][0]["codec_name"] = json!("vp9");
-        v["streams"][0]["pix_fmt"] = json!("yuv444p");
-        v["streams"][1]["codec_name"] = json!("opus");
+        v["streams"][0]["codec_name"] = json!("wmv3");
+        v["streams"][0]["pix_fmt"] = json!("unknown");
+        v["streams"][1]["codec_name"] = json!("wmav2");
         assert_eq!(reasons(&v).len(), 3);
     }
 
@@ -796,17 +963,24 @@ mod tests {
     }
 
     #[test]
-    fn sources_larger_than_4k_are_rejected() {
+    fn sources_larger_than_8k_are_rejected() {
         let with_size = |width: u32, height: u32| {
             let mut v = base();
             v["streams"][0]["width"] = json!(width);
             v["streams"][0]["height"] = json!(height);
             run(&v)
         };
-        for (width, height) in [(3840, 2160), (4096, 2160), (2160, 3840), (4096, 2304), (1920, 1080)] {
+        for (width, height) in [
+            (3840, 2160),
+            (5120, 2880),
+            (7680, 4320),
+            (8192, 4320),
+            (4320, 7680),
+            (1920, 1080),
+        ] {
             assert!(with_size(width, height).is_ok(), "{width}x{height} should be accepted");
         }
-        for (width, height) in [(5120, 2880), (7680, 4320), (4096, 4096), (4098, 2), (2, 8192)] {
+        for (width, height) in [(10240, 4320), (8192, 8192), (8194, 2), (2, 16384)] {
             assert_eq!(
                 with_size(width, height),
                 Err(ProbeError::Unsupported(vec![Unsupported::TooLarge { width, height }])),

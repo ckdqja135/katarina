@@ -19,6 +19,7 @@ pub enum Command {
     ExportMedia,
     Undo,
     Redo,
+    Clear,
     RippleDelete,
     Insert,
     Overwrite,
@@ -59,6 +60,7 @@ impl Command {
             Command::ExportMedia => "미디어…".into(),
             Command::Undo => "실행 취소".into(),
             Command::Redo => "다시 실행".into(),
+            Command::Clear => "지우기".into(),
             Command::RippleDelete => "리플 삭제".into(),
             Command::Insert => "삽입".into(),
             Command::Overwrite => "덮어쓰기".into(),
@@ -100,6 +102,7 @@ impl Command {
             Command::ExportMedia => key(Modifiers::COMMAND, Key::M),
             Command::Undo => key(Modifiers::COMMAND, Key::Z),
             Command::Redo => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+            Command::Clear => key(Modifiers::NONE, Key::Delete),
             Command::RippleDelete => key(Modifiers::SHIFT, Key::Delete),
             Command::Insert => key(Modifiers::NONE, Key::Comma),
             Command::Overwrite => key(Modifiers::NONE, Key::Period),
@@ -127,15 +130,11 @@ impl Command {
         }
     }
 
-    /// 단축키 뒤에 덧붙이는 다른 키. 간격을 재생할 수 있기 전까지는 간격을 남기는 지우기를
-    /// 키에 두지 않고 Delete와 Backspace도 리플 삭제로 받는다.
+    /// 단축키 뒤에 덧붙이는 다른 키. Mac 키보드의 delete 키는 Backspace로 들어온다.
     pub fn extra_keys(self) -> &'static [(Modifiers, Key)] {
         match self {
-            Command::RippleDelete => &[
-                (Modifiers::NONE, Key::Delete),
-                (Modifiers::NONE, Key::Backspace),
-                (Modifiers::ALT, Key::Backspace),
-            ],
+            Command::Clear => &[(Modifiers::NONE, Key::Backspace)],
+            Command::RippleDelete => &[(Modifiers::SHIFT, Key::Backspace), (Modifiers::ALT, Key::Backspace)],
             _ => &[],
         }
     }
@@ -183,6 +182,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::Undo),
             Item::Command(Command::Redo),
             Item::Separator,
+            Item::Command(Command::Clear),
             Item::Command(Command::RippleDelete),
         ],
     },

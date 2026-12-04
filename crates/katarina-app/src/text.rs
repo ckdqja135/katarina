@@ -2,7 +2,7 @@
 //!
 //! 코어·미디어·내보내기 계층은 구조화된 오류만 돌려주고, 사람이 읽을 문장은 여기서 만든다.
 
-use katarina_core::{EditError, FrameRate, MediaNotice, ProjectFileError, RelinkError};
+use katarina_core::{EditError, FrameRate, Hdr, MediaNotice, ProjectFileError, RelinkError};
 use katarina_export::ExportError;
 use katarina_media::{ProbeError, ToolError, Unsupported};
 
@@ -57,29 +57,32 @@ pub fn notice(notice: &MediaNotice) -> String {
         MediaNotice::AudioStartsLate { millis } => {
             format!("오디오가 {millis}ms 늦게 시작합니다. 앞부분은 무음입니다.")
         }
+        MediaNotice::Rotated { degrees } => format!("회전 정보({degrees}°)대로 돌려서 씁니다."),
+        MediaNotice::ToneMapped { hdr: Hdr::Hlg } => "HDR(HLG) 영상입니다. SDR로 바꿔서 씁니다.".to_string(),
+        MediaNotice::ToneMapped {
+            hdr: Hdr::Pq { peak_nits },
+        } => format!("HDR(PQ, 최대 {peak_nits}nit) 영상입니다. SDR로 바꿔서 씁니다."),
+        MediaNotice::VariableFrameRate { average } => format!(
+            "프레임 간격이 일정하지 않은 영상입니다(평균 {}). 표시된 프레임레이트에 맞춰 씁니다.",
+            frame_rate(*average)
+        ),
     }
 }
 
 fn unsupported(reason: &Unsupported) -> String {
     match reason {
-        Unsupported::Container(name) => format!("MP4 파일이 아닙니다({name})."),
+        Unsupported::Container(name) => format!("지원하지 않는 파일 형식입니다({name})."),
         Unsupported::NoVideo => "영상 스트림이 없습니다.".to_string(),
-        Unsupported::VideoCodec(name) => format!("H.264 영상만 지원합니다(이 파일: {name})."),
-        Unsupported::PixelFormat(name) => format!("8비트 4:2:0 영상만 지원합니다(이 파일: {name})."),
-        Unsupported::Hdr(transfer) => format!("HDR 영상은 아직 지원하지 않습니다({transfer})."),
+        Unsupported::VideoCodec(name) => format!("지원하지 않는 영상 코덱입니다({name})."),
+        Unsupported::PixelFormat => "영상의 픽셀 형식을 알 수 없습니다.".to_string(),
         Unsupported::FrameRate(rate) => format!("프레임레이트를 알 수 없거나 지원 범위(1~240fps) 밖입니다({rate})."),
-        Unsupported::VariableFrameRate { nominal, average } => {
-            format!("가변 프레임레이트 영상은 아직 지원하지 않습니다(명목 {nominal}, 평균 {average}).")
-        }
-        Unsupported::Rotated(degrees) => format!("회전 정보({degrees}°)가 있는 영상은 아직 지원하지 않습니다."),
-        Unsupported::Interlaced(order) => format!("인터레이스 영상은 지원하지 않습니다({order})."),
-        Unsupported::NonSquarePixels(sar) => format!("픽셀이 정사각형이 아닌 영상은 지원하지 않습니다({sar})."),
+        Unsupported::Rotated(degrees) => format!("직각이 아닌 회전 정보({degrees}°)는 지원하지 않습니다."),
         Unsupported::TooLarge { width, height } => {
-            format!("해상도가 너무 큽니다({width}×{height}). 4K까지 지원합니다.")
+            format!("해상도가 너무 큽니다({width}×{height}). 8K까지 지원합니다.")
         }
         Unsupported::Dimensions { width, height } => format!("지원하지 않는 해상도입니다({width}×{height})."),
         Unsupported::Duration => "영상 길이를 알 수 없거나 0입니다.".to_string(),
-        Unsupported::AudioCodec(name) => format!("AAC 오디오만 지원합니다(이 파일: {name})."),
+        Unsupported::AudioCodec(name) => format!("지원하지 않는 오디오 코덱입니다({name})."),
         Unsupported::AudioFormat => "오디오 형식을 알 수 없습니다.".to_string(),
     }
 }
@@ -125,9 +128,6 @@ pub fn probe_error(error: &ProbeError) -> String {
 /// 사용자에게 알릴 편집 실패. 단추가 꺼져 있어 일어날 수 없거나 알릴 필요가 없는 실패는 `None`.
 pub fn edit_error(error: &EditError) -> Option<String> {
     Some(match error {
-        EditError::Incompatible(_) => {
-            "지금은 시퀀스와 해상도·프레임 속도·오디오 형식이 같은 영상만 시퀀스에 넣을 수 있습니다.".into()
-        }
         EditError::Blocked(_) => "다른 트랙의 클립과 겹쳐 당길 수 없습니다.".into(),
         EditError::TrackLocked(_) => "잠긴 트랙은 편집할 수 없습니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
@@ -207,9 +207,9 @@ mod tests {
 
     #[test]
     fn unsupported_inputs_list_every_reason() {
-        let error = ProbeError::Unsupported(vec![Unsupported::VideoCodec("hevc".into()), Unsupported::Rotated(90)]);
+        let error = ProbeError::Unsupported(vec![Unsupported::VideoCodec("wmv3".into()), Unsupported::Rotated(45)]);
         let message = probe_error(&error);
-        assert!(message.contains("H.264 영상만 지원합니다(이 파일: hevc)."), "{message}");
-        assert!(message.contains("회전 정보(90°)"), "{message}");
+        assert!(message.contains("지원하지 않는 영상 코덱입니다(wmv3)."), "{message}");
+        assert!(message.contains("회전 정보(45°)"), "{message}");
     }
 }

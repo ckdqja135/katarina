@@ -17,6 +17,9 @@ fn media(name: &str, frames: i64, audio: bool) -> MediaInfo {
         frame_rate: fps30(),
         frame_count: frames,
         video: VideoStreamInfo {
+            hdr: None,
+            interlaced: false,
+            pixel_aspect: None,
             index: 0,
             codec: "h264".into(),
             width: 1280,
@@ -114,6 +117,30 @@ fn put_on_v2(p: &mut Project, at: i64, frames: i64) {
     target(p, "A1", true);
 }
 
+/// A2에 원본 0의 소리 `[0, frames)`를 `at`에 덮어쓴다(영상 없이).
+fn put_on_a2(p: &mut Project, at: i64, frames: i64) {
+    target(p, "A1", false);
+    target(p, "A2", true);
+    target(p, "V1", false);
+    target(p, "V3", true);
+    let a = asset(p, 0);
+    p.apply(EditCommand::Overwrite {
+        asset: a,
+        source_in: Tick(0),
+        frames,
+        at: SeqFrame(at),
+    })
+    .unwrap();
+    // 함께 놓인 V3의 영상은 지운다.
+    let v3 = ids_on(p, "V3");
+    p.apply(EditCommand::Unlink { clips: v3.clone() }).unwrap();
+    p.apply(EditCommand::Clear { clips: v3 }).unwrap();
+    target(p, "A2", false);
+    target(p, "V3", false);
+    target(p, "A1", true);
+    target(p, "V1", true);
+}
+
 #[test]
 fn import_makes_a_sequence_with_linked_video_and_sound() {
     let p = loaded();
@@ -150,7 +177,7 @@ fn media_without_sound_goes_on_video_only_and_later_imports_only_join_the_projec
     p.apply(EditCommand::Import(media("무음", 90, false))).unwrap();
     assert_eq!(lane(&p, "V1"), [(0, 90, 1, 0)]);
     assert!(lane(&p, "A1").is_empty());
-    assert!(p.render_plan().unwrap().audio().is_none());
+    assert!(!p.render_plan().unwrap().has_audio());
 
     p.apply(EditCommand::Import(media("두 번째", 60, false))).unwrap();
     assert_eq!(p.assets().len(), 2);
@@ -252,15 +279,24 @@ fn ripple_delete_is_refused_where_another_track_has_clips_unless_it_is_not_sync_
 }
 
 #[test]
-fn clear_leaves_a_gap_that_playback_cannot_show_yet() {
+fn clear_leaves_a_gap_that_plays_as_black_and_silence() {
     let mut p = split_twice();
     let middle = ids_on(&p, "V1")[1];
     p.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
     assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (240, 360, 1, 240)]);
     assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (240, 360, 1, 240)]);
     assert_eq!(p.duration(), 360);
-    assert_eq!(p.render_plan(), Err(RenderError::Gap(SeqFrame(120))));
-    assert!(!p.can_export());
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.segments.len(), 3);
+    assert!(plan.segments[1].is_gap());
+    assert_eq!(
+        (plan.segments[1].seq_start, plan.segments[1].frames()),
+        (SeqFrame(120), 120)
+    );
+    assert_eq!(plan.to_source(SeqFrame(150)), None, "nothing shows in the gap");
+    assert_eq!(plan.audio.len(), 1);
+    assert!(plan.audio[0][1].is_gap(), "the sound has the same gap");
+    assert!(p.can_export());
 }
 
 #[test]
@@ -328,27 +364,87 @@ fn overwrite_replaces_the_range_without_pushing() {
 }
 
 #[test]
-fn media_that_does_not_match_the_sequence_is_refused_for_now() {
+fn media_with_another_rate_size_or_no_sound_mixes_into_the_sequence() {
     let mut p = loaded();
-    let mut other_rate = media("24fps", 48, true);
-    other_rate.frame_rate = FrameRate::new(24, 1).unwrap();
-    let mut other_size = media("세로", 60, true);
-    other_size.video.width = 720;
-    other_size.video.height = 1280;
-    let silent = media("무음", 60, false);
-    for info in [other_rate, other_size, silent] {
+    let mut film = media("24fps", 48, true);
+    film.frame_rate = FrameRate::new(24, 1).unwrap();
+    let mut phone = media("세로", 60, true);
+    phone.video.width = 720;
+    phone.video.height = 1280;
+    let silent = media("무음", 30, false);
+    for info in [film, phone, silent] {
         p.apply(EditCommand::Import(info)).unwrap();
-        let id = p.assets().last().unwrap().id;
-        assert_eq!(
-            p.apply(EditCommand::Insert {
-                asset: id,
-                source_in: Tick(0),
-                frames: 10,
-                at: SeqFrame(0),
-            }),
-            Err(EditError::Incompatible(id))
-        );
     }
+    let (film, phone, silent) = (asset(&p, 1), asset(&p, 2), asset(&p, 3));
+    // 24fps 원본 2초(시퀀스 60프레임)를 맨 앞에 넣는다.
+    p.apply(EditCommand::Insert {
+        asset: film,
+        source_in: Tick(0),
+        frames: 60,
+        at: SeqFrame(0),
+    })
+    .unwrap();
+    p.apply(EditCommand::Insert {
+        asset: phone,
+        source_in: Tick(0),
+        frames: 60,
+        at: SeqFrame(60),
+    })
+    .unwrap();
+    p.apply(EditCommand::Insert {
+        asset: silent,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(120),
+    })
+    .unwrap();
+    assert_eq!(p.duration(), 510);
+    let plan = p.render_plan().unwrap();
+    // 원본 위치는 시퀀스 프레임 격자로 센다(24fps 원본의 1초는 30번째).
+    assert_eq!(plan.to_source(SeqFrame(30)), Some((film, SrcFrame(30))));
+    assert_eq!(plan.to_source(SeqFrame(90)), Some((phone, SrcFrame(30))));
+    assert_eq!(plan.to_source(SeqFrame(140)), Some((silent, SrcFrame(20))));
+    assert_eq!(plan.to_source(SeqFrame(150)), Some((AssetId(1), SrcFrame(0))));
+    // 소리가 없는 원본의 자리는 무음이다.
+    let sound = &plan.audio[0];
+    let at = |f: i64| sound.iter().find(|s| s.seq_start.0 <= f && f < s.seq_end().0).unwrap();
+    assert!(at(140).is_gap());
+    assert_eq!(at(30).asset, Some(film));
+    // 넣은 원본보다 긴 구간은 넣지 않는다(24fps 48프레임 = 2초 = 시퀀스 60프레임).
+    assert_eq!(
+        p.apply(EditCommand::Insert {
+            asset: film,
+            source_in: Tick(0),
+            frames: 61,
+            at: SeqFrame(0),
+        }),
+        Err(EditError::SourceRange(film))
+    );
+}
+
+#[test]
+fn muted_solo_and_disabled_audio_tracks_decide_what_is_heard() {
+    let mut p = loaded();
+    put_on_a2(&mut p, 0, 90);
+    let heard = |p: &Project| {
+        p.render_plan()
+            .unwrap()
+            .audio
+            .iter()
+            .map(|lane| lane.iter().filter(|s| !s.is_gap()).count())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(heard(&p), [1, 1], "A1 and A2 both play");
+    set(&mut p, "A1", TrackChange::Mute(true));
+    assert_eq!(heard(&p), [1]);
+    set(&mut p, "A1", TrackChange::Solo(true));
+    assert_eq!(heard(&p), [1], "a solo track plays even when muted, and only it");
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.audio[0][0].frames(), 360, "it is the A1 track");
+    set(&mut p, "A1", TrackChange::Enable(false));
+    assert_eq!(heard(&p), [1], "a disabled solo track is silent, so the others play");
+    set(&mut p, "A2", TrackChange::Mute(true));
+    assert!(!p.render_plan().unwrap().has_audio());
 }
 
 #[test]
@@ -799,7 +895,8 @@ fn the_render_plan_is_a_snapshot() {
     p.apply(EditCommand::RippleDelete { clips: vec![middle] }).unwrap();
     assert_eq!(plan.total_frames, 360);
     assert_eq!(plan.segments.len(), 1, "cuts without deletions keep one segment");
-    assert_eq!(plan.audio().map(|a| a.sample_rate), Some(48_000));
+    assert_eq!(plan.sample_rate, 48_000);
+    assert!(plan.has_audio());
 
     let plan = p.render_plan().unwrap();
     assert_eq!(plan.tail_from(SeqFrame(0)), plan.segments);

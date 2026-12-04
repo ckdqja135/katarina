@@ -148,6 +148,7 @@ mod tests {
         // 수식 키가 없거나 Shift만 있는 단축키는 앱이 받는다(입력란에 글자를 칠 수 있게).
         for command in [
             Command::ZoomIn,
+            Command::Clear,
             Command::RippleDelete,
             Command::ShowPanel(crate::dock::Panel::Project),
         ] {

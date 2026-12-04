@@ -6,7 +6,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use katarina_core::{MediaInfo, MediaNotice, RenderPlan, Segment, SeqFrame, SrcFrame};
+use katarina_core::{
+    EditCommand, Hdr, MediaInfo, MediaNotice, Project, RenderPlan, Segment, SeqFrame, SrcFrame, TrackChange,
+};
 use katarina_media::decode::{audio_command, preview_size, video_command};
 use katarina_media::{FfmpegTools, ProbeError, ToolError, Unsupported, probe};
 use katarina_testkit::{self as kit, ClipSpec};
@@ -55,10 +57,10 @@ impl Fixture {
             .collect()
     }
 
-    /// 계획의 세그먼트 묶음의 오디오를 소스 샘플레이트로 디코딩한다(스테레오 인터리브).
-    fn audio(&self, plan: &RenderPlan, group: &[Segment], sample_rate: u32) -> Vec<f32> {
+    /// 계획의 소리를 `from`부터 끝까지 `sample_rate`로 디코딩한다(스테레오 인터리브).
+    fn audio(&self, plan: &RenderPlan, from: SeqFrame, sample_rate: u32) -> Vec<f32> {
         kit::f32_samples(&kit::run(
-            &mut audio_command(&self.tools, plan, group, sample_rate).unwrap(),
+            &mut audio_command(&self.tools, plan, from, sample_rate).unwrap(),
         ))
     }
 
@@ -168,10 +170,66 @@ fn probe_rejects_real_unsupported_files() {
         other => panic!("expected unsupported input for {}: {other:?}", path.display()),
     };
 
-    let rotated = fx.derive("rotated.mp4", &["-display_rotation", "90", "-i", src, "-c", "copy"]);
-    assert_eq!(reasons(&rotated), [Unsupported::Rotated(90)]);
+    // FilmCraft도 아직 읽지 않는 것들(DivX·Xvid, FLV, WMA). 외부 라이브러리가 필요 없는 FFmpeg
+    // 내장 인코더를 쓴다(앱에 넣는 FFmpeg로도 돌도록).
+    let mpeg4 = fx.derive("mpeg4.mp4", &["-i", src, "-c:v", "mpeg4", "-c:a", "copy"]);
+    assert_eq!(reasons(&mpeg4), [Unsupported::VideoCodec("mpeg4".into())]);
 
-    // 프레임을 불규칙하게 솎아 낸 가변 프레임레이트.
+    let flv = fx.derive("container.flv", &["-i", src, "-c", "copy"]);
+    assert!(
+        matches!(reasons(&flv)[..], [Unsupported::Container(_)]),
+        "{:?}",
+        reasons(&flv)
+    );
+
+    let wma = fx.derive("wma-audio.mkv", &["-i", src, "-c:v", "copy", "-c:a", "wmav2"]);
+    assert_eq!(reasons(&wma), [Unsupported::AudioCodec("wmav2".into())]);
+}
+
+/// RGBA 프레임을 90° 돌린 그레이 프레임. 결과는 `h`×`w`다.
+fn turned(rgba: &[u8], w: usize, h: usize, clockwise: bool) -> Vec<u8> {
+    let mut out = vec![0; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let (nx, ny) = if clockwise { (h - 1 - y, x) } else { (y, w - 1 - x) };
+            out[ny * h + nx] = rgba[(y * w + x) * 4];
+        }
+    }
+    out
+}
+
+#[test]
+fn phone_video_is_accepted_and_decodes_upright_on_the_grid() {
+    let fx = Fixture::new();
+    let base = fx.clip(
+        "base.mp4",
+        &ClipSpec {
+            frames: 90,
+            ..ClipSpec::standard()
+        },
+    );
+    let src = path_str(&base.path);
+    let all: Vec<u32> = (0..90).collect();
+
+    // 세로로 찍은 영상: 회전 정보대로 세워서 디코딩한다.
+    let rotated = fx.derive("rotated.mp4", &["-display_rotation", "90", "-i", src, "-c", "copy"]);
+    let info = probe(&fx.tools, &rotated).unwrap();
+    assert_eq!((info.video.width, info.video.height), (180, 320));
+    assert_eq!(info.notices, [MediaNotice::Rotated { degrees: 90 }]);
+    let plan = plan_keeping(&info, &[(0, 90)]);
+    assert_eq!((plan.output.width, plan.output.height), (180, 320));
+    let raw = kit::run(&mut video_command(&fx.tools, &plan, &plan.segments, (180, 320)).unwrap());
+    let read = |clockwise: bool| -> Vec<u32> {
+        raw.as_chunks::<{ 180 * 320 * 4 }>()
+            .0
+            .iter()
+            .map(|f| kit::frame_number(&turned(f, 180, 320, clockwise), 320, 180, 1))
+            .collect()
+    };
+    // 시계 반대 방향으로 90° 돌려 보여 주는 영상이므로, 시계 방향으로 돌리면 원래 무늬다.
+    assert_eq!(read(true), all);
+
+    // 가변 프레임레이트: 빠진 자리는 앞 프레임으로 채워 명목 격자(30fps)에 놓는다.
     let vfr = fx.derive(
         "vfr.mp4",
         &[
@@ -188,26 +246,21 @@ fn probe_rejects_real_unsupported_files() {
             "veryfast",
         ],
     );
+    let info = probe(&fx.tools, &vfr).unwrap();
+    assert_eq!((info.frame_rate.num(), info.frame_rate.den()), (30, 1));
     assert!(
-        matches!(reasons(&vfr)[..], [Unsupported::VariableFrameRate { .. }]),
+        matches!(info.notices[..], [MediaNotice::VariableFrameRate { .. }]),
         "{:?}",
-        reasons(&vfr)
+        info.notices
     );
+    let kept: Vec<u32> = (0..90).filter(|n| n % 7 == 0 || *n < 40).collect();
+    let plan = plan_keeping(&info, &[(0, info.frame_count)]);
+    let expected: Vec<u32> = (0..info.frame_count as u32)
+        .map(|k| *kept.iter().rev().find(|&&n| n <= k).unwrap())
+        .collect();
+    assert_eq!(fx.frame_numbers(&plan, &plan.segments), expected);
 
-    let mpeg4 = fx.derive("mpeg4.mp4", &["-i", src, "-c:v", "mpeg4", "-c:a", "copy"]);
-    assert_eq!(reasons(&mpeg4), [Unsupported::VideoCodec("mpeg4".into())]);
-
-    let mkv = fx.derive("container.mkv", &["-i", src, "-c", "copy"]);
-    assert!(
-        matches!(reasons(&mkv)[..], [Unsupported::Container(_)]),
-        "{:?}",
-        reasons(&mkv)
-    );
-
-    // 외부 라이브러리가 필요 없는 FFmpeg 내장 인코더를 쓴다(앱에 넣는 FFmpeg로도 돌도록).
-    let ac3 = fx.derive("ac3-audio.mp4", &["-i", src, "-c:v", "copy", "-c:a", "ac3"]);
-    assert_eq!(reasons(&ac3), [Unsupported::AudioCodec("ac3".into())]);
-
+    // 10비트 SDR.
     let ten_bit = fx.derive(
         "10bit.mp4",
         &[
@@ -222,7 +275,44 @@ fn probe_rejects_real_unsupported_files() {
             "veryfast",
         ],
     );
-    assert_eq!(reasons(&ten_bit), [Unsupported::PixelFormat("yuv420p10le".into())]);
+    let info = probe(&fx.tools, &ten_bit).unwrap();
+    assert_eq!(info.video.pix_fmt, "yuv420p10le");
+    let plan = plan_keeping(&info, &[(0, 90)]);
+    assert_eq!(fx.frame_numbers(&plan, &plan.segments), all);
+
+    // HEVC. 앱에 넣는 FFmpeg에는 HEVC 인코더가 없어 만들 수 있을 때만 확인한다(디코더는 있다).
+    if has_encoder(&fx.tools, "libx265") {
+        let hevc = fx.derive(
+            "hevc.mp4",
+            &[
+                "-i",
+                src,
+                "-c:v",
+                "libx265",
+                "-preset",
+                "ultrafast",
+                "-x265-params",
+                "log-level=error",
+                "-tag:v",
+                "hvc1",
+                "-c:a",
+                "copy",
+            ],
+        );
+        let info = probe(&fx.tools, &hevc).unwrap();
+        assert_eq!(info.video.codec, "hevc");
+        let plan = plan_keeping(&info, &[(0, 90)]);
+        assert_eq!(fx.frame_numbers(&plan, &plan.segments), all);
+    } else {
+        println!("no HEVC encoder in this FFmpeg; skipped making an HEVC file");
+    }
+}
+
+fn has_encoder(tools: &FfmpegTools, name: &str) -> bool {
+    let out = kit::run(Command::new(&tools.ffmpeg).args(["-hide_banner", "-encoders"]));
+    String::from_utf8_lossy(&out)
+        .lines()
+        .any(|l| l.split_whitespace().nth(1) == Some(name))
 }
 
 #[test]
@@ -288,7 +378,7 @@ fn frame_count_matches_the_plan_even_past_the_end_of_the_file() {
     let mut expected: Vec<u32> = (50..60).collect();
     expected.extend([59; 5]);
     assert_eq!(fx.frame_numbers(&plan, &plan.segments), expected);
-    let audio = fx.audio(&plan, &plan.segments, 48_000);
+    let audio = fx.audio(&plan, SeqFrame(0), 48_000);
     assert_eq!(audio.len(), 15 * 1600 * 2);
     assert!(audio[10 * 1600 * 2..].iter().all(|s| *s == 0.0));
 }
@@ -312,13 +402,14 @@ fn audio_is_cut_at_exact_samples() {
         ];
         for keep in cases {
             let plan = plan_keeping(&info, keep);
-            let got = fx.audio(&plan, &plan.segments, 48_000);
+            let got = fx.audio(&plan, SeqFrame(0), 48_000);
             // 기대값: 기준 파형에서 코어가 계산한 샘플 범위를 그대로 이어 붙인 것.
+            assert_eq!(plan.audio.len(), 1);
             let mut expected: Vec<f32> = Vec::new();
-            for segment in &plan.segments {
-                let span = segment.audio_span(rate, 48_000);
+            for segment in &plan.audio[0] {
+                let span = segment.audio_span(rate, 48_000, 48_000);
                 expected.extend_from_slice(
-                    &reference[(span.src_start * 2) as usize..((span.src_start + span.len) * 2) as usize],
+                    &reference[(span.src_start * 2) as usize..((span.src_start + span.src_len) * 2) as usize],
                 );
             }
             assert_eq!(
@@ -375,12 +466,12 @@ fn streams_that_start_late_keep_their_place_on_the_timeline() {
         info.notices
     );
     let plan = plan_keeping(&info, &[(0, info.frame_count)]);
-    let audio = kit::to_mono(&fx.audio(&plan, &plan.tail_from(SeqFrame(0)), 48_000));
+    let audio = kit::to_mono(&fx.audio(&plan, SeqFrame(0), 48_000));
     let bursts = kit::find_bursts(&audio, 48_000);
     assert_eq!(bursts[0].index(), 0);
     assert!((bursts[0].onset as i64 - 24_000).abs() <= 8, "{:?}", bursts[0]);
     // 탐색으로 시작해도 같은 자리다: 프레임 12(0.4초)부터 읽으면 0.1초 뒤에 첫 신호음.
-    let audio = kit::to_mono(&fx.audio(&plan, &plan.tail_from(SeqFrame(12)), 48_000));
+    let audio = kit::to_mono(&fx.audio(&plan, SeqFrame(12), 48_000));
     let bursts = kit::find_bursts(&audio, 48_000);
     assert_eq!(bursts[0].index(), 0);
     assert!((bursts[0].onset as i64 - 4_800).abs() <= 8, "{:?}", bursts[0]);
@@ -421,4 +512,402 @@ fn streams_that_start_late_keep_their_place_on_the_timeline() {
         })
         .collect::<Vec<_>>();
     assert_eq!(fx.frame_numbers(&plan, &one), [25]);
+}
+
+#[test]
+fn audio_tracks_add_up_and_other_sample_rates_are_converted() {
+    let fx = Fixture::new();
+    let short = |audio| ClipSpec {
+        frames: 90,
+        audio: Some(audio),
+        ..ClipSpec::standard()
+    };
+    let main = fx.clip("main.mp4", &short(48_000));
+    let other = fx.clip("44k.mp4", &short(44_100));
+    let mut project = Project::new();
+    project.load_media(main);
+    project.apply(EditCommand::Import(other)).unwrap();
+    let other = project.assets()[1].id;
+    // A2: 44.1kHz 원본의 [0, 60)을 시퀀스 7에 놓는다.
+    kit::overwrite_sound(&mut project, other, "A2", 0, 60, 7);
+    // A1의 [30, 45)를 비운다.
+    for at in [30, 45] {
+        project.apply(EditCommand::AddEdit { at: SeqFrame(at) }).unwrap();
+    }
+    let middle = project.sequence().unwrap().video_tracks()[0].clips()[1].id;
+    project.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
+
+    let track = |p: &Project, name: &str| p.sequence().unwrap().tracks().find(|t| t.name == name).unwrap().id;
+    let (a1, a2) = (track(&project, "A1"), track(&project, "A2"));
+    let decode = |p: &Project| fx.audio(&p.render_plan().unwrap(), SeqFrame(0), 48_000);
+    let with = |changes: &[(katarina_core::TrackId, TrackChange)]| {
+        let mut p = project.clone();
+        for (track, change) in changes {
+            p.apply(EditCommand::Track {
+                track: *track,
+                change: *change,
+            })
+            .unwrap();
+        }
+        decode(&p)
+    };
+    let both = decode(&project);
+    let only_a1 = with(&[(a2, TrackChange::Mute(true))]);
+    let only_a2 = with(&[(a1, TrackChange::Mute(true))]);
+    let solo_a2 = with(&[(a2, TrackChange::Solo(true))]);
+    // 모두 시퀀스 길이(3초)와 정확히 같다.
+    for samples in [&both, &only_a1, &only_a2, &solo_a2] {
+        assert_eq!(samples.len(), 90 * 1600 * 2);
+    }
+    // 섞은 소리는 두 트랙의 합이다(정규화하지 않는다).
+    let worst = both
+        .iter()
+        .zip(only_a1.iter().zip(&only_a2))
+        .map(|(m, (x, y))| (m - (x + y)).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 1e-6, "mix differs from the sum by {worst}");
+    assert_eq!(solo_a2, only_a2, "solo plays only that track");
+    // A1의 간격은 정확히 무음이다.
+    assert!(only_a1[30 * 3200..45 * 3200].iter().all(|s| *s == 0.0));
+    // A2: 44.1kHz 원본의 신호음이 48kHz 시퀀스의 제자리(7 + 15k 프레임)에 있다.
+    let bursts = kit::find_bursts(&kit::to_mono(&only_a2), 48_000);
+    let heard: Vec<(i64, i64)> = bursts.iter().map(|b| (b.index(), b.onset as i64)).collect();
+    assert_eq!(heard.iter().map(|h| h.0).collect::<Vec<_>>(), [0, 1, 2, 3], "{heard:?}");
+    for (index, onset) in heard {
+        let expected = (7 + 15 * index) * 1600;
+        assert!(
+            (onset - expected).abs() <= 8,
+            "burst {index} at {onset} instead of {expected}"
+        );
+    }
+    assert!(
+        only_a2[..7 * 3200].iter().all(|s| *s == 0.0),
+        "A2 is silent before its clip"
+    );
+}
+
+#[test]
+fn hdr_is_converted_to_sdr_for_preview() {
+    let fx = Fixture::new();
+    let pq = Hdr::Pq { peak_nits: 1000 };
+    let cases = [
+        ("hlg.mp4", "arib-std-b67", Hdr::Hlg, [0.25, 0.5, 0.75, 1.0]),
+        (
+            "pq.mp4",
+            "smpte2084",
+            pq,
+            [10.0, 100.0, 203.0, 1000.0].map(katarina_media::hdr::pq_signal),
+        ),
+    ];
+    for (name, transfer, hdr, signals) in cases {
+        let path = fx.path(name);
+        kit::make_hdr_clip(&fx.tools, &path, transfer, &signals, 30);
+        let info = probe(&fx.tools, &path).unwrap();
+        assert_eq!(info.video.hdr, Some(hdr));
+        assert_eq!(info.notices, [MediaNotice::ToneMapped { hdr }]);
+        let plan = plan_keeping(&info, &[(0, 30)]);
+        let raw = kit::run(&mut video_command(&fx.tools, &plan, &plan.segments[..1], (320, 180)).unwrap());
+        let frame = &raw[..320 * 180 * 4];
+        for (i, signal) in signals.iter().enumerate() {
+            let expected = 255.0 * katarina_media::hdr::to_sdr(hdr, [*signal; 3])[0];
+            let at = (90 * 320 + 80 * i + 40) * 4;
+            for (channel, value) in frame[at..at + 3].iter().enumerate() {
+                assert!(
+                    (f64::from(*value) - expected).abs() <= 3.0,
+                    "{name} band {i} channel {channel}: {value} instead of {expected:.1}"
+                );
+            }
+        }
+    }
+}
+
+/// FilmCraft가 읽는 카메라·편집·녹화 형식. 파일마다 프레임 번호와 신호음 위치를 판독한다.
+/// 이 FFmpeg에 인코더가 없는 형식은 건너뛴다(앱에 넣는 FFmpeg에는 VP8·VP9·AV1·MP3 인코더가 없다).
+#[test]
+fn camera_editing_and_recording_formats_decode_on_the_grid() {
+    let fx = Fixture::new();
+    let base = fx.clip(
+        "base.mp4",
+        &ClipSpec {
+            frames: 90,
+            ..ClipSpec::standard()
+        },
+    );
+    let src = path_str(&base.path);
+    // (파일, 인코더, 인자, 영상 코덱, 오디오 코덱)
+    let cases: [(&str, &str, &[&str], &str, &str); 15] = [
+        (
+            "prores.mov",
+            "prores_ks",
+            &["-c:v", "prores_ks", "-profile:v", "3", "-c:a", "pcm_s24le"],
+            "prores",
+            "pcm_s24le",
+        ),
+        (
+            "dnxhr.mxf",
+            "dnxhd",
+            &[
+                "-c:v",
+                "dnxhd",
+                "-profile:v",
+                "dnxhr_hq",
+                "-pix_fmt",
+                "yuv422p",
+                "-c:a",
+                "pcm_s16le",
+            ],
+            "dnxhd",
+            "pcm_s16le",
+        ),
+        (
+            "xavc.mp4",
+            "libx264",
+            &[
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv422p10le",
+                "-preset",
+                "veryfast",
+                "-c:a",
+                "copy",
+            ],
+            "h264",
+            "aac",
+        ),
+        ("obs.mkv", "flac", &["-c:v", "copy", "-c:a", "flac"], "h264", "flac"),
+        (
+            "broadcast.ts",
+            "mpeg2video",
+            &["-c:v", "mpeg2video", "-q:v", "2", "-c:a", "mp2"],
+            "mpeg2video",
+            "mp2",
+        ),
+        (
+            "mjpeg.avi",
+            "mjpeg",
+            &["-c:v", "mjpeg", "-q:v", "2", "-c:a", "pcm_s16le"],
+            "mjpeg",
+            "pcm_s16le",
+        ),
+        ("ac3.mov", "ac3", &["-c:v", "copy", "-c:a", "ac3"], "h264", "ac3"),
+        ("eac3.mp4", "eac3", &["-c:v", "copy", "-c:a", "eac3"], "h264", "eac3"),
+        ("alac.mov", "alac", &["-c:v", "copy", "-c:a", "alac"], "h264", "alac"),
+        (
+            "mp3.mkv",
+            "libmp3lame",
+            &["-c:v", "copy", "-c:a", "libmp3lame"],
+            "h264",
+            "mp3",
+        ),
+        (
+            "opus.mkv",
+            "opus",
+            &["-c:v", "copy", "-c:a", "opus", "-strict", "-2"],
+            "h264",
+            "opus",
+        ),
+        (
+            "vorbis.mkv",
+            "vorbis",
+            &["-c:v", "copy", "-c:a", "vorbis", "-strict", "-2", "-ac", "2"],
+            "h264",
+            "vorbis",
+        ),
+        (
+            "vp8.webm",
+            "libvpx",
+            &["-c:v", "libvpx", "-crf", "4", "-b:v", "2M", "-c:a", "libopus"],
+            "vp8",
+            "opus",
+        ),
+        (
+            "vp9.webm",
+            "libvpx-vp9",
+            &["-c:v", "libvpx-vp9", "-crf", "15", "-b:v", "0", "-c:a", "libopus"],
+            "vp9",
+            "opus",
+        ),
+        (
+            "av1.mkv",
+            "libsvtav1",
+            &[
+                "-c:v",
+                "libsvtav1",
+                "-crf",
+                "20",
+                "-svtav1-params",
+                "log-level=0",
+                "-c:a",
+                "copy",
+            ],
+            "av1",
+            "aac",
+        ),
+    ];
+    let all: Vec<u32> = (0..90).collect();
+    let mut checked = Vec::new();
+    for (name, encoder, args, video_codec, audio_codec) in cases {
+        if encoder != "libx264" && !has_encoder(&fx.tools, encoder) {
+            println!("{name}: no {encoder} encoder in this FFmpeg; skipped");
+            continue;
+        }
+        let mut full = vec!["-i", src];
+        full.extend_from_slice(args);
+        let path = fx.derive(name, &full);
+        let info = probe(&fx.tools, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(info.video.codec, video_codec, "{name}");
+        assert_eq!(
+            info.audio.as_ref().map(|a| a.codec.as_str()),
+            Some(audio_codec),
+            "{name}"
+        );
+        let plan = plan_keeping(&info, &[(0, info.frame_count.min(90))]);
+        assert_eq!(fx.frame_numbers(&plan, &plan.segments), all, "{name}: frames");
+        // 신호음 0~5번이 FFmpeg로 파일을 그대로 디코딩했을 때와 같은 자리에 있다. 파일 자체의
+        // 어긋남(인코더 지연, 컨테이너가 기록한 시작 시각)은 그대로 재현해야 한다.
+        let onsets = |mono: &[f32]| -> Vec<(i64, i64)> {
+            kit::find_bursts(mono, 48_000)
+                .iter()
+                .map(|b| (b.index(), b.onset as i64))
+                .collect()
+        };
+        let ours = onsets(&kit::to_mono(&fx.audio(&plan, SeqFrame(0), 48_000)));
+        let file = onsets(&kit::decode_audio_by_time(&fx.tools, &path, 48_000));
+        assert_eq!(
+            ours.iter().map(|h| h.0).collect::<Vec<_>>(),
+            [0, 1, 2, 3, 4, 5],
+            "{name}: {ours:?}"
+        );
+        assert_eq!(ours.len(), file.len(), "{name}: {ours:?} vs {file:?}");
+        for (a, b) in ours.iter().zip(&file) {
+            assert!(a.0 == b.0 && (a.1 - b.1).abs() <= 16, "{name}: {ours:?} vs {file:?}");
+        }
+        let late = file.iter().map(|(k, at)| at - k * 24_000).max().unwrap();
+        println!("{name}: matches the file; the file's own audio is up to {late} samples from the video grid");
+        checked.push(name);
+    }
+    println!("checked: {checked:?}");
+}
+
+#[test]
+fn non_square_pixels_are_shown_at_their_display_width() {
+    let fx = Fixture::new();
+    let base = fx.clip(
+        "base.mp4",
+        &ClipSpec {
+            frames: 30,
+            ..ClipSpec::standard()
+        },
+    );
+    // 240×180에 4:3 픽셀로 기록하면 320×180으로 보인다.
+    let squeezed = fx.derive(
+        "squeezed.mp4",
+        &[
+            "-i",
+            path_str(&base.path),
+            "-vf",
+            "scale=240:180,setsar=4/3",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-c:a",
+            "copy",
+        ],
+    );
+    let info = probe(&fx.tools, &squeezed).unwrap();
+    assert_eq!(
+        (info.video.width, info.video.height, info.video.pixel_aspect),
+        (320, 180, Some((4, 3)))
+    );
+    let plan = plan_keeping(&info, &[(0, 30)]);
+    assert_eq!((plan.output.width, plan.output.height), (320, 180));
+    let raw = kit::run(&mut video_command(&fx.tools, &plan, &plan.segments, (320, 180)).unwrap());
+    for (k, frame) in raw.as_chunks::<{ 320 * 180 * 4 }>().0.iter().enumerate() {
+        let gray: Vec<u8> = frame.as_chunks::<4>().0.iter().map(|p| p[0]).collect();
+        // 늘리지 않으면 가운데 240만 차고 양옆이 검다.
+        assert_eq!(kit::content_columns(&gray, 320, 180), (0, 320), "frame {k}");
+        assert_eq!(kit::frame_number(&gray, 320, 180, 1), k as u32);
+    }
+}
+
+/// 위아래 필드가 서로 다른 순간인 진짜 인터레이스 영상(MPEG-2, 윗필드 먼저). 60p로 움직이는
+/// 흰 막대를 30i로 엮는다.
+fn make_interlaced(tools: &FfmpegTools, path: &Path) {
+    use std::io::Write;
+    let (w, h) = (320usize, 180usize);
+    let mut child = Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+        ])
+        .args(["-s", "320x180", "-r", "60", "-i", "pipe:0"])
+        .args(["-vf", "tinterlace=mode=interleave_top,setfield=tff"])
+        .args(["-c:v", "mpeg2video", "-q:v", "2", "-flags", "+ilme+ildct"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for n in 0..120 {
+        let x0 = (n * 6) % 280;
+        let mut frame = vec![16u8; w * h];
+        for row in frame.chunks_exact_mut(w) {
+            row[x0..x0 + 24].fill(235);
+        }
+        stdin.write_all(&frame).unwrap();
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+/// 이웃한 두 줄이 크게 다른 픽셀 수(빗살 무늬).
+fn combing(gray: &[u8], w: usize) -> usize {
+    gray.chunks_exact(w)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|rows| {
+            rows[0]
+                .iter()
+                .zip(rows[1])
+                .filter(|(a, b)| a.abs_diff(**b) > 128)
+                .count()
+        })
+        .sum()
+}
+
+#[test]
+fn interlaced_video_is_deinterlaced() {
+    let fx = Fixture::new();
+    let path = fx.path("interlaced.mpg");
+    make_interlaced(&fx.tools, &path);
+    let info = probe(&fx.tools, &path).unwrap();
+    assert!(info.video.interlaced, "{info:?}");
+    assert_eq!(info.frame_rate, katarina_core::FrameRate::new(30, 1).unwrap());
+
+    // 그대로 엮어 보면 막대 가장자리에 빗살이 생긴다.
+    let woven = kit::decode_gray(&fx.tools, &path, (320, 180));
+    let woven_combing: usize = woven.iter().map(|f| combing(f, 320)).sum();
+    // 디인터레이스하면 거의 없다.
+    let plan = plan_keeping(&info, &[(0, info.frame_count)]);
+    let raw = kit::run(&mut video_command(&fx.tools, &plan, &plan.segments, (320, 180)).unwrap());
+    let ours: usize = raw
+        .as_chunks::<{ 320 * 180 * 4 }>()
+        .0
+        .iter()
+        .map(|f| combing(&f.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), 320))
+        .sum();
+    println!("combing: woven {woven_combing}, deinterlaced {ours}");
+    assert!(
+        woven_combing > 50_000,
+        "the fixture is really interlaced: {woven_combing}"
+    );
+    assert!(ours * 50 < woven_combing, "still combed: {ours} vs {woven_combing}");
 }

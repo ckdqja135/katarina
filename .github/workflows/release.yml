@@ -37,11 +37,11 @@ jobs:
 
       - name: Install build tools (macOS)
         if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'macOS'
-        run: brew install pkgconf
+        run: brew install pkgconf meson ninja
 
       - name: Install build tools (Linux)
         if: steps.cache.outputs.cache-hit != 'true' && runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nasm pkg-config
+        run: sudo apt-get update && sudo apt-get install -y mingw-w64 nasm pkg-config meson ninja-build
 
       - name: Build FFmpeg
         if: steps.cache.outputs.cache-hit != 'true'
@@ -99,6 +99,8 @@ jobs:
           mkdir ffmpeg-work
           tar -C ffmpeg-work -xf ffmpeg-${{ matrix.target }}.tar
           ffmpeg-work/dist/ffmpeg -hide_banner -version
+          # 테스트로는 AV1 파일을 만들 수 없어(인코더가 없다) 디코더가 들어 있는지만 확인한다.
+          ffmpeg-work/dist/ffmpeg -hide_banner -decoders | grep libdav1d
 
       - name: Build app
         run: cargo build --release -p katarina-app --locked
@@ -164,7 +166,7 @@ jobs:
 
             ## FFmpeg 소스
 
-            앱에 든 FFmpeg와 x264는 GPL 2판 이상으로 배포됩니다. 함께 올린 `ffmpeg-*.tar.xz`와 `x264-*.tar.bz2`가 그 소스이고, 빌드 방법은 저장소의 `packaging/build-ffmpeg.sh`에 있습니다.
+            앱에 든 FFmpeg와 x264는 GPL 2판 이상, dav1d는 BSD 2조항 라이선스로 배포됩니다. 함께 올린 `ffmpeg-*.tar.xz`, `x264-*.tar.bz2`, `dav1d-*.tar.bz2`가 그 소스이고, 빌드 방법은 저장소의 `packaging/build-ffmpeg.sh`에 있습니다.
         run: >-
           gh release create "$GITHUB_REF_NAME" release/*
           --repo "$GITHUB_REPOSITORY"

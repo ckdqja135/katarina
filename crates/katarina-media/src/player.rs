@@ -344,7 +344,7 @@ impl Player {
                 s.queue = None;
                 ended = true;
             }
-            let has_audio = s.plan.as_ref().is_none_or(|p| p.audio().is_some());
+            let has_audio = s.plan.as_ref().is_none_or(|p| p.has_audio());
             Snapshot {
                 position,
                 playing: s.rolling(),
@@ -640,7 +640,7 @@ impl Engine {
         });
 
         let mut audio = None;
-        if plan.audio().is_some() {
+        if plan.has_audio() {
             self.open_audio();
             if let Some(output) = self.audio.as_mut() {
                 let sample_rate = output.sample_rate;
@@ -804,15 +804,21 @@ fn decode_still(
     at: SeqFrame,
     slot: &ProcessSlot,
 ) -> Result<Arc<VideoFrame>, String> {
-    let (asset, source) = plan.to_source(at).ok_or("position is outside the sequence")?;
+    if at.0 < 0 || at.0 >= plan.total_frames {
+        return Err("position is outside the sequence".to_string());
+    }
+    let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    // 간격은 검은 화면이다.
+    let Some((asset, source)) = plan.to_source(at) else {
+        return Ok(Arc::new(black_frame(at, size)));
+    };
     let segment = Segment {
-        asset,
+        asset: Some(asset),
         src_in: source,
         src_out: SrcFrame(source.0 + 1),
         seq_start: at,
     };
-    let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
-    let mut command = video_command(tools, plan, &[segment], size).ok_or("unknown asset")?;
+    let mut command = video_command(tools, plan, &[segment], size)?;
     let mut child = command.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
@@ -834,6 +840,20 @@ fn decode_still(
         })),
         _ if log.is_empty() => Err("ffmpeg produced no frame".to_string()),
         _ => Err(log),
+    }
+}
+
+/// 간격 자리의 검은 프레임.
+fn black_frame(at: SeqFrame, size: (u32, u32)) -> VideoFrame {
+    let mut rgba = vec![0u8; size.0 as usize * size.1 as usize * 4];
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        pixel[3] = 255;
+    }
+    VideoFrame {
+        seq_frame: at,
+        width: size.0,
+        height: size.1,
+        rgba,
     }
 }
 
@@ -868,8 +888,25 @@ fn video_worker(
         if cancel.load(Ordering::Acquire) {
             return;
         }
-        let Some(mut command) = video_command(tools, plan, &group, size) else {
-            return fail("unknown asset".to_string());
+        // 간격: FFmpeg 없이 검은 프레임을 만든다. 큐가 차면 여기서도 기다린다.
+        if group[0].is_gap() {
+            for segment in &group {
+                for n in 0..segment.frames() {
+                    let frame = black_frame(SeqFrame(segment.seq_start.0 + n), size);
+                    if frames.send(Arc::new(frame)).is_err() {
+                        return;
+                    }
+                    if !announced {
+                        announced = true;
+                        let _ = events.send(Event::VideoReady { epoch });
+                    }
+                }
+            }
+            continue;
+        }
+        let mut command = match video_command(tools, plan, &group, size) {
+            Ok(command) => command,
+            Err(error) => return fail(error),
         };
         let mut child = match command.spawn() {
             Ok(child) => child,
@@ -940,27 +977,23 @@ fn audio_worker(
     events: &Sender<Event>,
     epoch: u64,
 ) {
-    let rate = plan.output.frame_rate;
     let prebuffer = u64::from(sample_rate * AUDIO_PREBUFFER_MS / 1000);
     let mut announced = false;
     let mut pushed: u64 = 0;
 
-    'groups: for group in group_segments(
-        &plan.tail_from(from),
-        rate.units_to_frame(PREVIEW_MAX_GAP_MS, 1000),
-        usize::MAX,
-    ) {
+    // 들리는 트랙들을 FFmpeg 하나에서 섞어 받는다.
+    'feed: {
         if cancel.load(Ordering::Acquire) {
-            break;
+            break 'feed;
         }
-        let Some(mut command) = audio_command(tools, plan, &group, sample_rate) else {
-            break;
+        let Some(mut command) = audio_command(tools, plan, from, sample_rate) else {
+            break 'feed;
         };
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(e) => {
                 log::warn!("could not start ffmpeg for preview audio: {e}");
-                break;
+                break 'feed;
             }
         };
         let mut stdout = child.stdout.take().expect("stdout is piped");
@@ -983,7 +1016,7 @@ fn audio_worker(
                 if cancel.load(Ordering::Acquire) {
                     slot.kill();
                     slot.reap();
-                    break 'groups;
+                    break 'feed;
                 }
                 thread::sleep(Duration::from_millis(4));
             }

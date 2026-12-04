@@ -46,8 +46,6 @@ pub enum EditError {
     EmptyRange,
     /// 트랙 밖으로 옮긴다.
     NoSuchTrack,
-    /// 시퀀스와 해상도·프레임 레이트·오디오 형식이 달라 아직 넣을 수 없다.
-    Incompatible(AssetId),
     /// 원본 밖의 구간을 놓으려 한다.
     SourceRange(AssetId),
 }

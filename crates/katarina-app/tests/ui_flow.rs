@@ -406,7 +406,26 @@ fn import_edit_preview_export() {
     assert_eq!(flow.position(), 180);
     flow.screenshot("middle-selected");
 
+    // Delete는 지우기: 자리를 비워 두고 간격은 검은 화면이다.
     flow.press(Key::Delete);
+    assert_eq!(flow.clip_count(), 2);
+    assert_eq!(flow.app().project().duration(), 360);
+    assert!(flow.app().project().selection().is_empty());
+    assert_eq!(flow.position(), 180, "the playhead stays");
+    flow.click_at(flow.ruler(181));
+    flow.until("the black gap", |app| {
+        app.player_snapshot()
+            .and_then(|s| s.frame.clone())
+            .is_some_and(|f| f.seq_frame.0 == 181 && f.rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0]))
+    });
+    flow.screenshot("middle-cleared");
+    flow.chord(Modifiers::COMMAND, Key::Z);
+    assert_eq!(flow.clip_count(), 3);
+    flow.click_at(flow.track(180));
+    assert_eq!(flow.app().project().selection().len(), 2);
+
+    // Shift+Delete는 리플 삭제: 뒤 클립을 앞으로 당긴다.
+    flow.chord(Modifiers::SHIFT, Key::Delete);
     assert_eq!(flow.clip_count(), 2);
     assert_eq!(flow.app().project().duration(), 240);
     assert!(flow.app().project().selection().is_empty());
@@ -610,7 +629,7 @@ fn import_edit_preview_export() {
     while flow.clip_count() > 0 {
         flow.click_at(flow.track(0));
         assert!(flow.app().project().can_delete());
-        flow.press(Key::Delete);
+        flow.chord(Modifiers::SHIFT, Key::Delete);
     }
     assert!(flow.app().project().sequence().unwrap().is_empty());
     assert_eq!(flow.position(), 0);

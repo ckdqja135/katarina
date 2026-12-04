@@ -1,21 +1,29 @@
 //! 재생과 내보내기가 읽는 렌더 계획.
 //!
-//! 여러 비디오 트랙을 위에서부터 보이는 클립 기준으로 펼쳐, 소스에서 연속인 구간
-//! ([`Segment`])이 빈틈 없이 이어지는 목록으로 만든다. 소리는 그 구간과 같은 원본의
-//! 소리를 쓴다(연결된 영상과 소리). 간격, 프레임 레이트가 다른 원본, 여러 오디오
-//! 트랙을 섞는 것은 아직 다루지 않고 [`RenderError`]로 알린다.
+//! - **영상**: 보이는 비디오 트랙을 위에서부터 펼쳐, 구간([`Segment`])이 빈틈 없이 이어지는
+//!   목록으로 만든다. 위 트랙의 클립이 아래 트랙을 가리고, 클립이 없는 자리는 간격(검은
+//!   화면) 구간이다.
+//! - **소리**: 들리는 오디오 트랙마다 같은 방식의 구간 목록(간격은 무음)을 만든다. 재생과
+//!   내보내기는 트랙들을 더해 섞는다. 음소거·솔로·트랙 끄기를 반영한다.
+//! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
+//!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
+//!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
 
 use std::fmt;
 
-use crate::model::{AssetId, AudioStreamInfo, MediaAsset};
+use crate::model::{AssetId, MediaAsset};
 use crate::time::{FrameRate, SeqFrame, SrcFrame};
-use crate::timeline::{OutputSettings, Sequence};
+use crate::timeline::{OutputSettings, Sequence, Track};
 
-/// 소스에서 연속으로 이어지는 구간. 나누기만 하고 지우지 않은 이웃 클립은
-/// 한 구간으로 합쳐지므로, 구간 경계는 실제로 내용이 건너뛰는 지점이다.
+/// 시퀀스의 한 구간: 원본에서 연속으로 이어지는 내용이거나 간격.
+///
+/// 나누기만 하고 지우지 않은 이웃 클립은 한 구간으로 합쳐지므로, 구간 경계는 실제로
+/// 내용이 건너뛰는 지점이다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Segment {
-    pub asset: AssetId,
+    /// 원본. `None`이면 간격(영상은 검은 화면, 소리는 무음).
+    pub asset: Option<AssetId>,
+    /// 원본 안의 위치(시퀀스 프레임 격자). 간격이면 0부터 길이만큼.
     pub src_in: SrcFrame,
     pub src_out: SrcFrame,
     pub seq_start: SeqFrame,
@@ -24,14 +32,31 @@ pub struct Segment {
 /// 구간의 오디오 샘플 범위.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AudioSpan {
-    /// 소스에서 읽기 시작할 샘플.
+    /// 소스에서 읽기 시작할 샘플(원본의 샘플 레이트).
     pub src_start: i64,
-    /// 출력에서 이 구간이 시작하는 샘플.
+    /// 소스에서 읽을 샘플 수(원본의 샘플 레이트).
+    pub src_len: i64,
+    /// 출력에서 이 구간이 시작하는 샘플(시퀀스의 샘플 레이트).
     pub out_start: i64,
-    pub len: i64,
+    /// 출력 샘플 수(시퀀스의 샘플 레이트).
+    pub out_len: i64,
 }
 
 impl Segment {
+    /// 간격 구간.
+    pub fn gap(seq_start: SeqFrame, frames: i64) -> Self {
+        Self {
+            asset: None,
+            src_in: SrcFrame(0),
+            src_out: SrcFrame(frames),
+            seq_start,
+        }
+    }
+
+    pub fn is_gap(&self) -> bool {
+        self.asset.is_none()
+    }
+
     /// 구간 길이(프레임).
     pub fn frames(&self) -> i64 {
         self.src_out.0 - self.src_in.0
@@ -43,18 +68,27 @@ impl Segment {
 
     /// 이 구간의 오디오 범위.
     ///
-    /// 출력 쪽 시작·끝은 **시퀀스** 프레임 경계를 샘플로 바꾼 값이고, 길이는
-    /// 그 차이다. 따라서 구간 길이의 합은 항상 시퀀스 끝 경계의 샘플
-    /// 위치와 같고, 컷이 많아져도 영상과 오디오가 벌어지지 않는다. 소스 쪽
-    /// 시작은 소스 프레임 경계를 따로 반올림하므로 컷 하나에서 소스 오디오가
-    /// 최대 1샘플 겹치거나 빠질 수 있다(누적되지 않음).
-    pub fn audio_span(&self, frame_rate: FrameRate, sample_rate: u32) -> AudioSpan {
-        let out_start = frame_rate.sample_at_frame(self.seq_start.0, sample_rate);
-        let out_end = frame_rate.sample_at_frame(self.seq_end().0, sample_rate);
+    /// 출력 쪽 시작·끝은 **시퀀스** 프레임 경계를 샘플로 바꾼 값이고, 길이는 그 차이다.
+    /// 따라서 구간 길이의 합은 항상 시퀀스 끝 경계의 샘플 위치와 같고, 컷이 많아져도 영상과
+    /// 오디오가 벌어지지 않는다. 소스 쪽 시작은 소스 프레임 경계를 따로 반올림하므로 컷
+    /// 하나에서 소스 오디오가 최대 1샘플 겹치거나 빠질 수 있다(누적되지 않음).
+    ///
+    /// 원본과 시퀀스의 샘플 레이트가 같으면 소스에서 출력 길이만큼 정확히 읽는다. 다르면
+    /// 소스 구간을 읽어 변환한 뒤 출력 길이에 맞춘다.
+    pub fn audio_span(&self, frame_rate: FrameRate, source_rate: u32, output_rate: u32) -> AudioSpan {
+        let out_start = frame_rate.sample_at_frame(self.seq_start.0, output_rate);
+        let out_end = frame_rate.sample_at_frame(self.seq_end().0, output_rate);
+        let src_start = frame_rate.sample_at_frame(self.src_in.0, source_rate);
+        let src_len = if source_rate == output_rate {
+            out_end - out_start
+        } else {
+            frame_rate.sample_at_frame(self.src_out.0, source_rate) - src_start
+        };
         AudioSpan {
-            src_start: frame_rate.sample_at_frame(self.src_in.0, sample_rate),
+            src_start,
+            src_len,
             out_start,
-            len: out_end - out_start,
+            out_len: out_end - out_start,
         }
     }
 }
@@ -64,9 +98,13 @@ impl Segment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RenderPlan {
     pub output: OutputSettings,
+    /// 출력 오디오의 샘플 레이트.
+    pub sample_rate: u32,
     pub total_frames: i64,
-    /// 시퀀스 순서대로, 빈틈 없이 이어지는 구간.
+    /// 영상: 시퀀스 순서대로, 빈틈 없이 이어지는 구간(간격 포함).
     pub segments: Vec<Segment>,
+    /// 소리: 들리는 오디오 트랙마다 빈틈 없이 이어지는 구간(간격 포함). 섞어서 쓴다.
+    pub audio: Vec<Vec<Segment>>,
     pub assets: Vec<MediaAsset>,
 }
 
@@ -75,10 +113,6 @@ pub struct RenderPlan {
 pub enum RenderError {
     /// 시퀀스가 없거나 비어 있다.
     Empty,
-    /// 이 위치부터 보이는 클립이 없다(간격).
-    Gap(SeqFrame),
-    /// 시퀀스와 프레임 레이트가 다른 원본.
-    FrameRate(AssetId),
     /// 프로젝트에 없는 원본을 가리킨다.
     MissingAsset(AssetId),
 }
@@ -91,6 +125,75 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
+/// 트랙들을 위에서부터 펼친 구간 목록. `tracks`는 아래 트랙부터 놓여 있다.
+fn flatten(
+    tracks: &[&Track],
+    duration: i64,
+    rate: FrameRate,
+    assets: &[MediaAsset],
+    usable: impl Fn(&MediaAsset) -> bool,
+) -> Result<Vec<Segment>, RenderError> {
+    let mut edges: Vec<i64> = tracks
+        .iter()
+        .flat_map(|t| t.clips().iter().flat_map(|c| [c.start.0, c.end().0]))
+        .chain([0, duration])
+        .filter(|&e| e <= duration)
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+
+    let mut segments: Vec<Segment> = Vec::new();
+    for pair in edges.windows(2) {
+        let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
+        let clip = tracks.iter().rev().find_map(|t| t.clip_at(from));
+        let piece = match clip {
+            Some(clip) => {
+                let asset = assets
+                    .iter()
+                    .find(|a| a.id == clip.asset)
+                    .ok_or(RenderError::MissingAsset(clip.asset))?;
+                if usable(asset) {
+                    let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
+                    Segment {
+                        asset: Some(clip.asset),
+                        src_in,
+                        src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
+                        seq_start: from,
+                    }
+                } else {
+                    Segment::gap(from, to.0 - from.0)
+                }
+            }
+            None => Segment::gap(from, to.0 - from.0),
+        };
+        match segments.last_mut() {
+            Some(last) if last.is_gap() && piece.is_gap() => last.src_out.0 += piece.frames(),
+            Some(last) if !piece.is_gap() && last.asset == piece.asset && last.src_out == piece.src_in => {
+                last.src_out = piece.src_out
+            }
+            _ => segments.push(piece),
+        }
+    }
+    Ok(segments)
+}
+
+/// 구간 목록에서 `at`부터 끝까지. `at`이 구간 중간이면 그 구간의 앞을 잘라낸다.
+pub fn tail_of(segments: &[Segment], at: SeqFrame) -> Vec<Segment> {
+    segments
+        .iter()
+        .filter(|s| s.seq_end() > at)
+        .map(|s| {
+            let skip = (at.0 - s.seq_start.0).max(0);
+            Segment {
+                asset: s.asset,
+                src_in: SrcFrame(s.src_in.0 + skip),
+                src_out: s.src_out,
+                seq_start: SeqFrame(s.seq_start.0 + skip),
+            }
+        })
+        .collect()
+}
+
 impl RenderPlan {
     /// 시퀀스를 펼쳐 계획을 만든다.
     pub fn build(sequence: &Sequence, assets: &[MediaAsset]) -> Result<RenderPlan, RenderError> {
@@ -99,47 +202,29 @@ impl RenderPlan {
             return Err(RenderError::Empty);
         }
         let rate = sequence.frame_rate();
-        let visible: Vec<_> = sequence.video_tracks().iter().filter(|t| t.enabled).collect();
-        let mut edges: Vec<i64> = visible
-            .iter()
-            .flat_map(|t| t.clips().iter().flat_map(|c| [c.start.0, c.end().0]))
-            .chain([0, duration])
-            .collect();
-        edges.sort_unstable();
-        edges.dedup();
+        let visible: Vec<&Track> = sequence.video_tracks().iter().filter(|t| t.enabled).collect();
+        let segments = flatten(&visible, duration, rate, assets, |_| true)?;
 
-        let mut segments: Vec<Segment> = Vec::new();
-        for pair in edges.windows(2) {
-            let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
-            // 위 트랙의 클립이 아래 트랙을 가린다.
-            let clip = visible
-                .iter()
-                .rev()
-                .find_map(|t| t.clip_at(from))
-                .ok_or(RenderError::Gap(from))?;
-            let asset = assets
-                .iter()
-                .find(|a| a.id == clip.asset)
-                .ok_or(RenderError::MissingAsset(clip.asset))?;
-            if asset.info.frame_rate != rate {
-                return Err(RenderError::FrameRate(clip.asset));
+        // 솔로인 트랙이 있으면 솔로 트랙만, 없으면 음소거하지 않은 트랙이 들린다.
+        let tracks = sequence.audio_tracks();
+        let any_solo = tracks.iter().any(|t| t.solo && t.enabled);
+        let mut audio = Vec::new();
+        for track in tracks {
+            let audible = track.enabled && if any_solo { track.solo } else { !track.muted };
+            if !audible || track.clips().is_empty() {
+                continue;
             }
-            let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
-            let piece = Segment {
-                asset: clip.asset,
-                src_in,
-                src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
-                seq_start: from,
-            };
-            match segments.last_mut() {
-                Some(last) if last.asset == piece.asset && last.src_out == piece.src_in => last.src_out = piece.src_out,
-                _ => segments.push(piece),
+            let lane = flatten(&[track], duration, rate, assets, |a| a.info.audio.is_some())?;
+            if lane.iter().any(|s| !s.is_gap()) {
+                audio.push(lane);
             }
         }
         Ok(RenderPlan {
             output: sequence.output(),
+            sample_rate: sequence.sample_rate(),
             total_frames: duration,
             segments,
+            audio,
             assets: assets.to_vec(),
         })
     }
@@ -148,35 +233,30 @@ impl RenderPlan {
         self.assets.iter().find(|a| a.id == id)
     }
 
-    /// 내보낼 오디오. 첫 구간의 원본에 오디오가 없으면 `None`.
-    pub fn audio(&self) -> Option<&AudioStreamInfo> {
-        let first = self.segments.first()?;
-        self.asset(first.asset)?.info.audio.as_ref()
+    /// 들리는 소리가 있는지.
+    pub fn has_audio(&self) -> bool {
+        !self.audio.is_empty()
     }
 
-    /// 시퀀스 위치를 소스 위치로 바꾼다.
+    /// 시퀀스 위치를 소스 위치로 바꾼다. 간격이면 `None`.
     pub fn to_source(&self, at: SeqFrame) -> Option<(AssetId, SrcFrame)> {
         self.segments
             .iter()
             .find(|s| s.seq_start <= at && at < s.seq_end())
-            .map(|s| (s.asset, SrcFrame(s.src_in.0 + (at.0 - s.seq_start.0))))
+            .and_then(|s| {
+                s.asset
+                    .map(|asset| (asset, SrcFrame(s.src_in.0 + (at.0 - s.seq_start.0))))
+            })
     }
 
-    /// `at`부터 시퀀스 끝까지의 구간. `at`이 구간 중간이면 그 구간의 앞을 잘라낸다.
+    /// `at`부터 시퀀스 끝까지의 영상 구간.
     pub fn tail_from(&self, at: SeqFrame) -> Vec<Segment> {
-        self.segments
-            .iter()
-            .filter(|s| s.seq_end() > at)
-            .map(|s| {
-                let skip = (at.0 - s.seq_start.0).max(0);
-                Segment {
-                    asset: s.asset,
-                    src_in: SrcFrame(s.src_in.0 + skip),
-                    src_out: s.src_out,
-                    seq_start: SeqFrame(s.seq_start.0 + skip),
-                }
-            })
-            .collect()
+        tail_of(&self.segments, at)
+    }
+
+    /// `at`부터 시퀀스 끝까지, 들리는 트랙마다의 소리 구간.
+    pub fn audio_tail_from(&self, at: SeqFrame) -> Vec<Vec<Segment>> {
+        self.audio.iter().map(|lane| tail_of(lane, at)).collect()
     }
 }
 
@@ -195,7 +275,7 @@ mod tests {
             .into_iter()
             .map(|(a, b)| {
                 let s = Segment {
-                    asset: ASSET,
+                    asset: Some(ASSET),
                     src_in: SrcFrame(a),
                     src_out: SrcFrame(b),
                     seq_start: SeqFrame(seq_start),
@@ -206,13 +286,62 @@ mod tests {
             .collect();
         let mut next = 0;
         for s in &segments {
-            let span = s.audio_span(ntsc, 48_000);
+            let span = s.audio_span(ntsc, 48_000, 48_000);
             // 출력 오디오는 빈틈 없이 이어진다.
             assert_eq!(span.out_start, next);
             assert_eq!(span.src_start, ntsc.sample_at_frame(s.src_in.0, 48_000));
-            next += span.len;
+            assert_eq!(span.src_len, span.out_len, "same rate reads exactly what it writes");
+            next += span.out_len;
         }
         // 합은 시퀀스 끝 경계와 정확히 일치한다.
         assert_eq!(next, ntsc.sample_at_frame(seq_start, 48_000));
+    }
+
+    #[test]
+    fn other_sample_rates_read_their_own_range_and_fill_the_output_range() {
+        let fps30 = FrameRate::new(30, 1).unwrap();
+        let s = Segment {
+            asset: Some(ASSET),
+            src_in: SrcFrame(30),
+            src_out: SrcFrame(60),
+            seq_start: SeqFrame(90),
+        };
+        let span = s.audio_span(fps30, 44_100, 48_000);
+        assert_eq!(
+            span,
+            AudioSpan {
+                src_start: 44_100,
+                src_len: 44_100,
+                out_start: 144_000,
+                out_len: 48_000,
+            }
+        );
+    }
+
+    #[test]
+    fn tails_cut_gaps_and_clips_alike() {
+        let segments = [
+            Segment::gap(SeqFrame(0), 10),
+            Segment {
+                asset: Some(ASSET),
+                src_in: SrcFrame(100),
+                src_out: SrcFrame(120),
+                seq_start: SeqFrame(10),
+            },
+        ];
+        assert_eq!(
+            tail_of(&segments, SeqFrame(4)),
+            [
+                Segment {
+                    asset: None,
+                    src_in: SrcFrame(4),
+                    src_out: SrcFrame(10),
+                    seq_start: SeqFrame(4),
+                },
+                segments[1],
+            ]
+        );
+        assert_eq!(tail_of(&segments, SeqFrame(15))[0].src_in, SrcFrame(105));
+        assert!(tail_of(&segments, SeqFrame(30)).is_empty());
     }
 }

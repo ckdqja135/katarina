@@ -23,8 +23,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime};
 
 use katarina_core::RenderPlan;
-use katarina_media::FfmpegTools;
 use katarina_media::process::{ProcessSlot, command, drain_stderr};
+use katarina_media::{FfmpegTools, hdr};
 
 use crate::args::{ExportSettings, build_args};
 
@@ -130,6 +130,9 @@ impl ExportJob {
         if exists(&destination) {
             return Err(ExportError::DestinationExists(destination));
         }
+        // HDR 원본의 SDR 변환 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
+        let lut_dir = hdr::prepare(&plan.assets)
+            .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
 
         remove_stale_temps(&folder);
         // 임시 파일을 직접 새로 만들어 폴더에 쓸 수 있는지 확인한다. `create_new`라 기존 파일을 건드릴 수 없다.
@@ -143,11 +146,15 @@ impl ExportJob {
                 detail: e.to_string(),
             })?;
 
-        let spawned = command(&tools.ffmpeg)
+        let mut ffmpeg = command(&tools.ffmpeg);
+        ffmpeg
             .args(build_args(&plan, settings, &temp))
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
+            .stderr(Stdio::piped());
+        if let Some(dir) = lut_dir {
+            ffmpeg.current_dir(dir);
+        }
+        let spawned = ffmpeg.spawn();
         let mut child = match spawned {
             Ok(child) => child,
             Err(e) => {

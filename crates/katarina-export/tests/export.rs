@@ -28,7 +28,7 @@ use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use katarina_core::{FrameRate, MediaInfo, RenderPlan};
+use katarina_core::{EditCommand, FrameRate, Hdr, MediaInfo, Project, RenderPlan, SeqFrame, Tick};
 use katarina_export::{ExportError, ExportJob, ExportSettings, ExportStatus, build_args};
 use katarina_media::{FfmpegTools, probe};
 use katarina_testkit::{self as kit, Burst, ClipSpec};
@@ -89,7 +89,7 @@ impl Fixture {
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type,codec_name,start_time,nb_frames,pix_fmt,time_base",
+                    "stream=codec_type,codec_name,start_time,nb_frames,pix_fmt,time_base,color_transfer",
                 ])
                 .args(["-of", "default=nw=1"])
                 .arg(path),
@@ -687,4 +687,167 @@ fn running_status_follows_the_reported_frames() {
     fs::write(&gate, b"").unwrap();
     assert_eq!(job.wait(), ExportStatus::Succeeded(out.clone()));
     assert_eq!(fs::read(&out).unwrap(), b"data");
+}
+
+#[test]
+fn other_rates_sizes_and_gaps_export_on_the_sequence_grid() {
+    let fx = Fixture::new();
+    let landscape = fx.clip(
+        "가로 30fps.mp4",
+        &ClipSpec {
+            frames: 90,
+            ..ClipSpec::standard()
+        },
+    );
+    let portrait = fx.clip(
+        "세로 24fps.mp4",
+        &ClipSpec {
+            frames: 72,
+            rate: (24, 1),
+            audio: Some(44_100),
+            size: (180, 320),
+            ..ClipSpec::standard()
+        },
+    );
+    let mut project = Project::new();
+    project.load_media(landscape);
+    project.apply(EditCommand::Import(portrait)).unwrap();
+    let portrait = project.assets()[1].id;
+    // [30, 45)를 비우고, 끝(90)에 세로 영상 2초(시퀀스 60프레임)를 덮어쓴다.
+    for at in [30, 45] {
+        project.apply(EditCommand::AddEdit { at: SeqFrame(at) }).unwrap();
+    }
+    let middle = project.sequence().unwrap().video_tracks()[0].clips()[1].id;
+    project.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
+    project
+        .apply(EditCommand::Overwrite {
+            asset: portrait,
+            source_in: Tick(0),
+            frames: 60,
+            at: SeqFrame(90),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 150);
+
+    let out = fx.path("섞은 결과.mp4");
+    assert_eq!(fx.export(plan, &out), ExportStatus::Succeeded(out.clone()));
+    let rate = FrameRate::new(30, 1).unwrap();
+    fx.assert_video_on_grid(&out, rate, 150);
+
+    let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+    assert_eq!(frames.len(), 150);
+    for (k, frame) in frames.iter().enumerate().take(90) {
+        if (30..45).contains(&k) {
+            assert!(frame.iter().all(|&p| p < 40), "frame {k} in the gap is not black");
+        } else {
+            assert_eq!(kit::content_columns(frame, 320, 180), (0, 320), "frame {k}");
+            assert_eq!(kit::frame_number(frame, 320, 180, 1), k as u32);
+        }
+    }
+    // 세로 영상은 가운데에 비율대로(폭 약 101) 놓이고 양옆은 검다.
+    let portrait_numbers: Vec<u32> = frames[90..]
+        .iter()
+        .map(|frame| {
+            let (left, right) = kit::content_columns(frame, 320, 180);
+            assert!((98..=104).contains(&(right - left)), "{left}..{right}");
+            assert!((left + right).abs_diff(320) <= 2, "not centred: {left}..{right}");
+            kit::frame_number_in(frame, 320, 180, (left, right))
+        })
+        .collect();
+    // 24fps 원본을 30fps 격자에 놓는다. 출력 n번은 시각이 n/30초를 넘지 않는 가장 늦은 원본
+    // 프레임이다(원본 j의 시각을 출력 격자로 반올림하면 (5j + 2) / 4).
+    let expected: Vec<u32> = (0..60u32)
+        .map(|n| (0..72u32).rev().find(|j| (5 * j + 2) / 4 <= n).unwrap())
+        .collect();
+    assert_eq!(portrait_numbers, expected);
+
+    // 소리: 간격은 무음, 44.1kHz 원본은 48kHz 시퀀스의 제자리에서 들린다.
+    let mono = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
+    assert!(mono.len().abs_diff(150 * 1600) < 1024, "{} samples", mono.len());
+    let worst = mono[31 * 1600..44 * 1600].iter().fold(0.0f32, |m, s| m.max(s.abs()));
+    assert!(worst < 1e-3, "the gap is not silent ({worst})");
+    let heard: Vec<(i64, i64)> = kit::find_bursts(&mono, 48_000)
+        .iter()
+        .map(|b| (b.index(), b.onset as i64))
+        .collect();
+    let expected = [
+        (0, 0),
+        (1, 24_000),
+        (3, 72_000),
+        (4, 96_000),
+        (5, 120_000),
+        (0, 144_000),
+        (1, 174_000),
+        (2, 204_000),
+        (3, 234_000),
+    ];
+    assert_eq!(heard.len(), expected.len(), "{heard:?}");
+    for ((index, onset), (want_index, want_onset)) in heard.iter().zip(expected) {
+        assert_eq!(*index, want_index, "{heard:?}");
+        assert!(
+            ((onset - want_onset) as f64).abs() <= SYNC_TOLERANCE_SAMPLES,
+            "burst {index} at {onset} instead of {want_onset}"
+        );
+    }
+}
+
+#[test]
+fn hdr_clips_are_converted_to_sdr_next_to_sdr_clips() {
+    let fx = Fixture::new();
+    let sdr = fx.clip(
+        "SDR.mp4",
+        &ClipSpec {
+            frames: 30,
+            ..ClipSpec::standard()
+        },
+    );
+    let signals = [0.25, 0.5, 0.75, 1.0];
+    let hlg = fx.path("HLG.mp4");
+    kit::make_hdr_clip(&fx.tools, &hlg, "arib-std-b67", &signals, 30);
+    let hlg = probe(&fx.tools, &hlg).unwrap();
+    assert_eq!(hlg.video.hdr, Some(Hdr::Hlg));
+
+    let mut project = Project::new();
+    project.load_media(sdr);
+    project.apply(EditCommand::Import(hlg)).unwrap();
+    let hlg = project.assets()[1].id;
+    project
+        .apply(EditCommand::Overwrite {
+            asset: hlg,
+            source_in: Tick(0),
+            frames: 30,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    let out = fx.path("HDR 섞은 결과.mp4");
+    assert_eq!(
+        fx.export(project.render_plan().unwrap(), &out),
+        ExportStatus::Succeeded(out.clone())
+    );
+
+    let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+    assert_eq!(frames.len(), 60);
+    // 앞의 SDR 영상은 그대로다.
+    for (k, frame) in frames[..30].iter().enumerate() {
+        assert_eq!(kit::frame_number(frame, 320, 180, 1), k as u32);
+    }
+    // HLG 띠는 SDR로 바뀐 값이다.
+    for frame in &frames[30..] {
+        for (i, signal) in signals.iter().enumerate() {
+            let expected = 255.0 * katarina_media::hdr::to_sdr(Hdr::Hlg, [*signal; 3])[0];
+            let value = frame[90 * 320 + 80 * i + 40];
+            assert!(
+                (f64::from(value) - expected).abs() <= 3.0,
+                "band {i}: {value} instead of {expected:.1}"
+            );
+        }
+    }
+    // 결과는 HDR로 표시되지 않는다.
+    let streams = fx.streams(&out);
+    assert_eq!(streams[0]["codec_type"], "video");
+    assert!(
+        !matches!(streams[0]["color_transfer"].as_str(), "arib-std-b67" | "smpte2084"),
+        "{streams:?}"
+    );
 }

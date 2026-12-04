@@ -12,7 +12,7 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use katarina_core::{ClipId, EditCommand, FrameRate, MediaInfo, Project, SeqFrame};
+use katarina_core::{AssetId, ClipId, EditCommand, FrameRate, MediaInfo, Project, SeqFrame, TrackChange};
 use katarina_media::FfmpegTools;
 
 pub const WIDTH: u32 = 320;
@@ -34,6 +34,8 @@ pub struct ClipSpec {
     pub audio: Option<u32>,
     /// 키프레임 간격. 탐색이 실제로 프레임을 건너뛰어 디코딩하게 하려고 넉넉히 둔다.
     pub gop: u32,
+    /// 영상 크기. 무늬는 기본 크기(320×180)로 그린 뒤 이 크기로 늘린다.
+    pub size: (u32, u32),
 }
 
 impl ClipSpec {
@@ -44,6 +46,7 @@ impl ClipSpec {
             rate: (30, 1),
             audio: Some(48_000),
             gop: 60,
+            size: (WIDTH, HEIGHT),
         }
     }
 
@@ -101,6 +104,55 @@ pub fn project_keeping(info: MediaInfo, keep: &[(i64, i64)]) -> Project {
             .expect("delete");
     }
     project
+}
+
+/// 이름이 `names`에 있는 트랙만 대상으로 둔다.
+pub fn target_only(project: &mut Project, names: &[&str]) {
+    let tracks: Vec<_> = project
+        .sequence()
+        .expect("a sequence")
+        .tracks()
+        .map(|t| (t.id, names.contains(&t.name.as_str())))
+        .collect();
+    for (track, on) in tracks {
+        project
+            .apply(EditCommand::Track {
+                track,
+                change: TrackChange::Target(on),
+            })
+            .expect("target");
+    }
+}
+
+/// `asset`의 소리만 `[source, source + frames)`(시퀀스 프레임 격자) 구간을 `track`의 `at`에 덮어쓴다.
+/// 대상 트랙은 V1·A1로 되돌린다.
+pub fn overwrite_sound(project: &mut Project, asset: AssetId, track: &str, source: i64, frames: i64, at: i64) {
+    // 덮어쓰기는 영상 트랙이 있어야 하므로 비어 있는 V3에 함께 놓았다가 지운다.
+    target_only(project, &["V3", track]);
+    let rate = project.sequence().expect("a sequence").frame_rate();
+    project
+        .apply(EditCommand::Overwrite {
+            asset,
+            source_in: rate.frame_to_tick(source),
+            frames,
+            at: SeqFrame(at),
+        })
+        .expect("overwrite");
+    let v3: Vec<ClipId> = project
+        .sequence()
+        .unwrap()
+        .tracks()
+        .find(|t| t.name == "V3")
+        .unwrap()
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    project
+        .apply(EditCommand::Unlink { clips: v3.clone() })
+        .expect("unlink");
+    project.apply(EditCommand::Clear { clips: v3 }).expect("clear");
+    target_only(project, &["V1", "A1"]);
 }
 
 /// 프레임 번호가 그려진 그레이스케일 프레임.
@@ -184,6 +236,9 @@ pub fn make_clip(tools: &FfmpegTools, path: &Path, spec: &ClipSpec) {
     if let Some(sample_rate) = spec.audio {
         write_wav(&wav, &tone_track(spec, sample_rate), sample_rate);
         command.arg("-i").arg(&wav);
+    }
+    if spec.size != (WIDTH, HEIGHT) {
+        command.args(["-vf", &format!("scale={}:{}:flags=neighbor", spec.size.0, spec.size.1)]);
     }
     command.args([
         "-c:v",
@@ -274,6 +329,108 @@ pub fn decode_frame_numbers(tools: &FfmpegTools, path: &Path) -> Vec<u32> {
         .iter()
         .map(|frame| frame_number(frame, WIDTH, HEIGHT, 1))
         .collect()
+}
+
+/// 가로로 고르게 나눈 띠마다 회색 신호 `signals`(0~1, HDR 전송 특성의 값)를 칠한 10비트 HDR
+/// 영상(320×180, 30fps). `transfer`는 FFmpeg의 전송 특성 이름(`arib-std-b67`, `smpte2084`)이다.
+pub fn make_hdr_clip(tools: &FfmpegTools, path: &Path, transfer: &str, signals: &[f64], frames: u32) {
+    let (w, h) = (WIDTH as usize, HEIGHT as usize);
+    let band = w / signals.len();
+    let mut frame = Vec::with_capacity(w * h * 3);
+    for _ in 0..h {
+        for x in 0..w {
+            let signal = signals[(x / band).min(signals.len() - 1)];
+            let code = (64.0 + signal * 876.0).round() as u16;
+            frame.extend_from_slice(&code.to_le_bytes());
+        }
+    }
+    // 색차는 가운데(무채색).
+    for _ in 0..w * h / 2 {
+        frame.extend_from_slice(&512u16.to_le_bytes());
+    }
+    let mut child = Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "yuv420p10le",
+        ])
+        .args(["-s", &format!("{WIDTH}x{HEIGHT}"), "-r", "30", "-i", "pipe:0"])
+        // 출력 옵션 -color_trc는 FFmpeg 9.1에서 기록되지 않아 프레임에 붙인다.
+        .args([
+            "-vf",
+            &format!("setparams=color_trc={transfer}:color_primaries=bt2020:colorspace=bt2020nc:range=tv"),
+        ])
+        .args([
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p10le",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "4",
+        ])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start ffmpeg");
+    let mut stdin = child.stdin.take().unwrap();
+    for _ in 0..frames {
+        stdin.write_all(&frame).expect("write frame");
+    }
+    drop(stdin);
+    assert!(
+        child.wait().expect("wait for ffmpeg").success(),
+        "ffmpeg failed to create {}",
+        path.display()
+    );
+}
+
+/// 파일의 영상을 `size` 크기 그레이스케일 프레임으로 디코딩한다(행 순서대로).
+pub fn decode_gray(tools: &FfmpegTools, path: &Path, size: (u32, u32)) -> Vec<Vec<u8>> {
+    let raw = run(Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-fps_mode",
+            "passthrough",
+            "pipe:1",
+        ]));
+    raw.chunks_exact((size.0 * size.1) as usize)
+        .map(<[u8]>::to_vec)
+        .collect()
+}
+
+/// 프레임에서 검지 않은 영역(무늬가 그려진 자리)의 가로 범위 `[left, right)`를 찾는다.
+/// 무늬의 아래쪽 바탕(밝기 96) 줄을 본다.
+pub fn content_columns(gray: &[u8], width: u32, height: u32) -> (u32, u32) {
+    let row = (height * 5 / 6) as usize * width as usize;
+    let lit = |x: u32| gray[row + x as usize] > 48;
+    let left = (0..width).find(|&x| lit(x)).unwrap_or(width);
+    let right = (0..width).rev().find(|&x| lit(x)).map_or(left, |x| x + 1);
+    (left, right)
+}
+
+/// 프레임의 `[left, right)` 열 안에 그려진 번호를 읽는다(크기를 맞춰 넣은 영상).
+pub fn frame_number_in(gray: &[u8], width: u32, height: u32, (left, right): (u32, u32)) -> u32 {
+    let w = right - left;
+    let mut crop = Vec::with_capacity((w * height) as usize);
+    for y in 0..height as usize {
+        let start = y * width as usize + left as usize;
+        crop.extend_from_slice(&gray[start..start + w as usize]);
+    }
+    frame_number(&crop, w, height, 1)
 }
 
 /// 파일의 오디오를 **재생 시각 기준**으로 디코딩한다(모노 합성).

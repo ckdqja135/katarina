@@ -7,6 +7,7 @@
 mod audio_out;
 pub mod decode;
 pub mod graph;
+pub mod hdr;
 mod player;
 pub mod probe;
 pub mod process;

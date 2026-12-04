@@ -1,6 +1,6 @@
 # 출처
 
-Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://github.com/storytold/filmcraft)의 편집 화면을 따른다. FilmCraft는 MIT 또는 Apache-2.0 라이선스이며, 저작권은 ArtCraft Team과 FilmCraft 기여자들에게 있다. 코드는 가져오지 않았고, 아래 값과 번역만 가져왔다. 기준은 FilmCraft 0.21.0(소스 `8f6514c`)이다.
+Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://github.com/storytold/filmcraft)의 편집 화면을 따른다. FilmCraft는 MIT 또는 Apache-2.0 라이선스이며, 저작권은 ArtCraft Team과 FilmCraft 기여자들에게 있다. 코드는 가져오지 않았고, 아래 값과 번역, HDR 변환 방식만 가져왔다. 기준은 FilmCraft 0.21.0(소스 `8f6514c`)이다.
 
 | 가져온 것 | FilmCraft의 위치 | Katarina의 위치 |
 | --- | --- | --- |
@@ -10,6 +10,8 @@ Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://
 | 메뉴 구성과 기본 단축키 | `crates/ui-egui/src/menus.rs`, `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
 | 한국어 메뉴·패널 이름 | `crates/ui-egui/src/i18n/ko.tsv` | 화면 전체 |
 | 가져오기 화면의 카드 배치 | `crates/ui-egui/src/panels/import_mode.rs` | `crates/katarina-app/src/app/modes.rs` |
+| 삭제 키 배치(Delete는 지우기, Shift+Delete는 리플 삭제) | `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
+| HDR → SDR 변환 방식과 기준값(HLG OOTF, PQ BT.2390, 색역 맞춤, 기준 흰색 203cd/m²) | `crates/color/README.md`, `crates/color/src/transform.rs` | `crates/katarina-media/src/hdr.rs` |
 
 ArtCraft와 FilmCraft의 이름과 로고는 쓰지 않는다.
 

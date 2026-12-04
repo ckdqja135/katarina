@@ -517,21 +517,6 @@ pub enum RelinkError {
     TooShort,
 }
 
-/// 원본을 시퀀스에 넣을 수 있는지. 1B 앞부분에서는 해상도·프레임 레이트·오디오 형식이
-/// 시퀀스(와 이미 놓인 원본)와 같아야 한다. 다른 원본을 섞는 것은 재생·내보내기를
-/// 넓힌 뒤에 허용한다.
-fn compatible(assets: &[MediaAsset], sequence: &Sequence, info: &MediaInfo) -> bool {
-    let output = sequence.output();
-    let same_picture =
-        info.frame_rate == output.frame_rate && (info.video.width, info.video.height) == (output.width, output.height);
-    let audio_of = |i: &MediaInfo| i.audio.as_ref().map(|a| a.sample_rate);
-    let same_sound = sequence
-        .clips()
-        .filter_map(|c| assets.iter().find(|a| a.id == c.asset))
-        .all(|a| audio_of(&a.info) == audio_of(info));
-    same_picture && same_sound
-}
-
 fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError> {
     let Document { assets, sequence, ids } = doc;
     if let EditCommand::Import(info) = command {
@@ -600,9 +585,6 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
                 .iter()
                 .find(|a| a.id == asset)
                 .ok_or(EditError::UnknownAsset(asset))?;
-            if !compatible(assets, seq, &found.info) {
-                return Err(EditError::Incompatible(asset));
-            }
             let source = SourceRange {
                 asset,
                 info: &found.info,

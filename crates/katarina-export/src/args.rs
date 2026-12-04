@@ -3,8 +3,8 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use katarina_core::{AudioSpan, RenderPlan};
-use katarina_media::graph::{self, GLOBAL_ARGS, InputSeek};
+use katarina_core::RenderPlan;
+use katarina_media::graph::{GLOBAL_ARGS, Graph};
 
 /// 컷 사이 간격이 이보다 짧으면 같은 입력에서 디코딩으로 건너뛴다(밀리초).
 /// 더 길면 입력을 하나 더 열어 그 위치로 탐색한다.
@@ -34,66 +34,48 @@ impl Default for ExportSettings {
 /// `plan`을 `output`에 H.264/AAC MP4로 쓰는 FFmpeg 인자.
 ///
 /// 컷은 프레임·샘플 단위로 정확히 자르고 전체를 다시 인코딩한다. 키프레임에
-/// 맞춰 컷 위치를 옮기지 않는다. 진행률은 표준 출력으로 나온다.
+/// 맞춰 컷 위치를 옮기지 않는다. 크기·프레임 레이트·샘플 레이트가 다른 원본은
+/// 시퀀스 설정으로 맞추고, 간격은 검은 화면과 무음으로 채우고, 들리는 오디오 트랙은
+/// 더해 섞는다. 진행률은 표준 출력으로 나온다.
 pub fn build_args(plan: &RenderPlan, settings: &ExportSettings, output: &Path) -> Vec<OsString> {
     let rate = plan.output.frame_rate;
-    let audio = plan.audio();
-    let groups = graph::group_segments(&plan.segments, rate.units_to_frame(MAX_GAP_MS, 1000), MAX_INPUTS);
+    let max_gap = rate.units_to_frame(MAX_GAP_MS, 1000);
+    let size = (plan.output.width, plan.output.height);
+
+    // 이어 붙인 뒤 타임스탬프를 프레임 번호·샘플 번호로 다시 매긴다.
+    // 영상은 n번째 프레임이 정확히 n/fps초, 오디오는 n번째 샘플이 정확히 n/샘플레이트초가 된다.
+    let mut graph = Graph::default();
+    graph.video(
+        plan,
+        &plan.segments,
+        size,
+        "bicubic",
+        max_gap,
+        MAX_INPUTS,
+        &format!("settb=expr={}/{},setpts=N", rate.den(), rate.num()),
+        "v",
+    );
+    let audio = graph.audio(
+        plan,
+        &plan.audio,
+        max_gap,
+        MAX_INPUTS,
+        &format!("asettb=expr=1/{},asetpts=N", plan.sample_rate),
+        "a",
+    );
 
     let mut args: Vec<OsString> = GLOBAL_ARGS.iter().map(OsString::from).collect();
     // 출력 경로는 방금 이 작업이 새로 만든 임시 파일이므로 덮어써도 된다.
     args.push("-y".into());
-
-    let mut statements: Vec<String> = Vec::new();
-    let (mut video_labels, mut audio_labels) = (Vec::new(), Vec::new());
-    for (g, group) in groups.iter().enumerate() {
-        let asset = plan
-            .asset(group[0].asset)
-            .expect("every segment refers to an asset in the plan");
-        let first = group[0].src_in.0;
-        let seek = if audio.is_some() {
-            InputSeek::with_audio_preroll(first, rate)
-        } else {
-            InputSeek::before(first, rate)
-        };
-        args.extend(seek.input_args(&asset.info.path));
-
-        let prefix = format!("g{g}");
-        let video = graph::video_part(&format!("{g}:{}", asset.info.video.index), &prefix, group, seek, rate);
-        statements.extend(video.statements);
-        video_labels.extend(video.outputs);
-        if let Some(stream) = &asset.info.audio {
-            let spans: Vec<AudioSpan> = group.iter().map(|s| s.audio_span(rate, stream.sample_rate)).collect();
-            let part = graph::audio_part(&format!("{g}:{}", stream.index), &prefix, &spans);
-            statements.extend(part.statements);
-            audio_labels.extend(part.outputs);
-        }
-    }
-    // 이어 붙인 뒤 타임스탬프를 프레임 번호·샘플 번호로 다시 매긴다.
-    // 영상은 n번째 프레임이 정확히 n/fps초, 오디오는 n번째 샘플이 정확히 n/샘플레이트초가 된다.
-    statements.push(graph::join(
-        &video_labels,
-        false,
-        &format!("settb=expr={}/{},setpts=N", rate.den(), rate.num()),
-        "v",
-    ));
-    if let Some(stream) = audio {
-        statements.push(graph::join(
-            &audio_labels,
-            true,
-            &format!("asettb=expr=1/{},asetpts=N", stream.sample_rate),
-            "a",
-        ));
-    }
-
+    args.extend(graph.inputs);
     let text = |s: String| OsString::from(s);
     args.extend([
         "-filter_complex".into(),
-        text(statements.join(";")),
+        text(graph.statements.join(";")),
         "-map".into(),
         "[v]".into(),
     ]);
-    if audio.is_some() {
+    if audio {
         args.extend(["-map", "[a]"].map(OsString::from));
     }
     args.extend(["-c:v", "libx264", "-preset"].map(OsString::from));
@@ -110,12 +92,14 @@ pub fn build_args(plan: &RenderPlan, settings: &ExportSettings, output: &Path) -
         "-fps_mode".into(),
         "cfr".into(),
     ]);
-    if audio.is_some() {
+    if audio {
         args.extend([
             "-c:a".into(),
             "aac".into(),
             "-b:a".into(),
             text(format!("{}k", settings.audio_bitrate_kbps)),
+            "-ar".into(),
+            text(plan.sample_rate.to_string()),
         ]);
     }
     args.extend(
@@ -149,6 +133,9 @@ mod tests {
             frame_rate: FrameRate::new(30, 1).unwrap(),
             frame_count: frames,
             video: VideoStreamInfo {
+                hdr: None,
+                interlaced: false,
+                pixel_aspect: None,
                 index: 0,
                 codec: "h264".into(),
                 width: 1920,
@@ -222,23 +209,34 @@ mod tests {
                 "-y"
             ]
         );
-        // 간격이 4초라 입력은 하나다. 경로는 공백·한글이 있어도 인자 하나로 그대로 간다.
-        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1);
+        // 간격이 4초라 영상과 소리가 입력을 하나씩 연다. 경로는 공백·한글이 있어도 인자 하나로 그대로 간다.
+        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 2);
         assert_eq!(
-            args[7..11],
-            ["-protocol_whitelist", "file", "-i", "/영상 모음/내 영상 01.mp4"]
+            args[7..15],
+            [
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                "/영상 모음/내 영상 01.mp4",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                "/영상 모음/내 영상 01.mp4"
+            ]
         );
         assert_eq!(
             value_after(&args, "-filter_complex").split(';').collect::<Vec<_>>(),
             [
-                "[0:0]fps=fps=30/1:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,split=2[g0v0][g0v1]",
-                "[g0v0]trim=start_pts=0:end_pts=120,setpts=PTS-STARTPTS[g0vt0]",
-                "[g0v1]trim=start_pts=240:end_pts=360,setpts=PTS-STARTPTS[g0vt1]",
-                "[0:1]aresample=async=1:first_pts=0,apad,asplit=2[g0a0][g0a1]",
-                "[g0a0]atrim=start_pts=0:end_pts=192000,asetpts=PTS-STARTPTS[g0at0]",
-                "[g0a1]atrim=start_pts=384000:end_pts=576000,asetpts=PTS-STARTPTS[g0at1]",
-                "[g0vt0][g0vt1]concat=n=2:v=1:a=0,settb=expr=1/30,setpts=N[v]",
-                "[g0at0][g0at1]concat=n=2:v=0:a=1,asettb=expr=1/48000,asetpts=N[a]",
+                "[0:0]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic:in_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,\
+                 fps=fps=30/1:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,split=2[v0v0][v0v1]",
+                "[v0v0]trim=start_pts=0:end_pts=120,setpts=PTS-STARTPTS[v0vt0]",
+                "[v0v1]trim=start_pts=240:end_pts=360,setpts=PTS-STARTPTS[v0vt1]",
+                "[v0vt0][v0vt1]concat=n=2:v=1:a=0,settb=expr=1/30,setpts=N[v]",
+                "[1:1]aresample=async=1:first_pts=0,apad,asplit=2[a0x0a0][a0x0a1]",
+                "[a0x0a0]atrim=start_pts=0:end_pts=192000,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a0x0at0]",
+                "[a0x0a1]atrim=start_pts=384000:end_pts=576000,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a0x0at1]",
+                "[a0x0at0][a0x0at1]concat=n=2:v=0:a=1,anull[a0]",
+                "[a0]asettb=expr=1/48000,asetpts=N[a]",
             ]
         );
         let tail = &args[args.iter().position(|a| a == "-map").unwrap()..];
@@ -265,6 +263,8 @@ mod tests {
                 "aac",
                 "-b:a",
                 "192k",
+                "-ar",
+                "48000",
                 "-movflags",
                 "+faststart",
                 "-progress",
@@ -283,9 +283,11 @@ mod tests {
         let args = strings(&build_args(&plan, &ExportSettings::default(), Path::new("/out.mp4")));
         assert_eq!(
             value_after(&args, "-filter_complex"),
-            "[0:0]fps=fps=30/1:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,\
-             trim=start_pts=0:end_pts=90,setpts=PTS-STARTPTS[g0vt0];[g0vt0]settb=expr=1/30,setpts=N[v]"
+            "[0:0]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic:in_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,\
+             fps=fps=30/1:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,\
+             trim=start_pts=0:end_pts=90,setpts=PTS-STARTPTS[v0vt0];[v0vt0]settb=expr=1/30,setpts=N[v]"
         );
+        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1);
         assert!(!args.iter().any(|a| a == "[a]" || a == "-c:a" || a == "-b:a"));
     }
 
@@ -294,26 +296,34 @@ mod tests {
         // 20초 길이에서 0.5~18초를 지운다. 간격 17.5초 > 10초라 두 번째 구간은 새 입력으로 탐색한다.
         let plan = plan(info(600, true), &[15, 540], &[1]);
         let args = strings(&build_args(&plan, &ExportSettings::default(), Path::new("/out.mp4")));
-        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 2);
-        // 둘째 입력은 프레임 540보다 오디오 프리롤(4프레임)만큼 앞, 다시 1/4프레임 앞에서 시작한다.
-        assert_eq!(value_after(&args, "-ss"), "17.858333");
+        // 영상 입력 둘, 소리 입력 둘.
+        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 4);
+        // 둘째 영상 입력은 프레임 540의 1/4프레임 앞에서, 둘째 소리 입력은 오디오
+        // 프리롤(4프레임)만큼 더 앞에서 시작한다.
+        let seeks: Vec<&str> = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "-ss")
+            .map(|(i, _)| args[i + 1].as_str())
+            .collect();
+        assert_eq!(seeks, ["17.991666", "17.858333"]);
         let graph = value_after(&args, "-filter_complex");
         assert!(
-            graph.contains("[1:0]fps=fps=30/1:start_time=17.866666667:round=near"),
+            graph.contains("setsar=1,fps=fps=30/1:start_time=18.000000000:round=near"),
             "{graph}"
         );
         assert!(graph.contains("trim=start_pts=540:end_pts=600"), "{graph}");
         assert!(
-            graph.contains("[1:1]aresample=async=1:first_pts=864000,apad,atrim=start_pts=864000:end_pts=960000"),
+            graph.contains("[3:1]aresample=async=1:first_pts=864000,apad,atrim=start_pts=864000:end_pts=960000"),
             "{graph}"
         );
-        assert!(graph.contains("[g0vt0][g1vt0]concat=n=2:v=1:a=0"), "{graph}");
-        assert!(graph.contains("[g0at0][g1at0]concat=n=2:v=0:a=1"), "{graph}");
+        assert!(graph.contains("[v0vt0][v1vt0]concat=n=2:v=1:a=0"), "{graph}");
+        assert!(graph.contains("[a0x0at0][a0x1at0]concat=n=2:v=0:a=1"), "{graph}");
     }
 
     #[test]
     fn inputs_are_capped() {
-        // 20개 구간이 각각 12초씩 떨어져 있어도 입력은 8개를 넘지 않는다.
+        // 20개 구간이 각각 12초씩 떨어져 있어도 입력은 영상·소리 각각 8개를 넘지 않는다.
         let frames = 20 * 390;
         let cuts: Vec<i64> = (0..20)
             .flat_map(|k| [k * 390 + 30, (k + 1) * 390])
@@ -323,7 +333,7 @@ mod tests {
         let plan = plan(info(frames, true), &cuts, &delete);
         assert_eq!(plan.segments.len(), 20);
         let args = strings(&build_args(&plan, &ExportSettings::default(), Path::new("/out.mp4")));
-        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 8);
+        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 16);
         // 그래도 모든 구간이 순서대로 들어간다.
         let graph = value_after(&args, "-filter_complex");
         assert_eq!(graph.matches("trim=start_pts=").count(), 40);

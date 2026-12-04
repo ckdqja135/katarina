@@ -419,7 +419,7 @@ impl KatarinaApp {
             Command::Import => self.can_import(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
-            Command::RippleDelete => self.project.can_delete(),
+            Command::Clear | Command::RippleDelete => self.project.can_delete(),
             Command::Insert | Command::Overwrite => self.chosen_asset().is_some() && self.project.sequence().is_some(),
             Command::AddEdit => self.project.can_add_edit(),
             Command::ZoomIn => has_sequence,
@@ -724,7 +724,8 @@ impl KatarinaApp {
             Some(path) => path.clone(),
             None => {
                 let plan = self.project.render_plan().ok()?;
-                let first = plan.segments.first()?.asset;
+                // 시퀀스에서 처음 보이는 원본(앞에 간격이 있어도).
+                let first = plan.segments.iter().find_map(|s| s.asset)?;
                 plan.asset(first)?.info.path.clone()
             }
         };
@@ -819,6 +820,10 @@ impl KatarinaApp {
                     self.sync_player();
                     self.say(MessageKind::Info, format!("{what}: {label}"));
                 }
+            }
+            Command::Clear => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::Clear { clips });
             }
             Command::RippleDelete => {
                 let clips = self.project.selection().to_vec();
