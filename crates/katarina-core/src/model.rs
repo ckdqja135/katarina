@@ -84,22 +84,59 @@ pub enum MediaNotice {
     ToneMapped { hdr: Hdr },
 }
 
+/// 원본의 종류(FilmCraft와 같다).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MediaKind {
+    /// 영상. 소리가 있을 수도 있다.
+    #[default]
+    Movie,
+    /// 소리만 있는 파일.
+    AudioOnly,
+    /// 사진 한 장. 길이가 정해져 있지 않아 원하는 만큼 놓는다.
+    Still,
+}
+
+/// 사진을 처음 놓을 때의 길이(초). FilmCraft의 Still Image Default Duration 기본값.
+pub const STILL_DEFAULT_SECONDS: i64 = 5;
+/// 사진의 길이. 정해져 있지 않지만 계산을 위해 하루로 둔다.
+const STILL_LENGTH_SECONDS: i64 = 24 * 60 * 60;
+
 /// 파일 검사 결과. 미디어 계층이 만들고 코어가 자산으로 등록한다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaInfo {
     pub path: PathBuf,
+    #[serde(default)]
+    pub kind: MediaKind,
+    /// 영상의 프레임 레이트. 사진은 29.97(FilmCraft의 Indeterminate Media Timebase 기본값),
+    /// 소리 파일은 샘플 레이트다(프리미어처럼 한 칸이 한 샘플).
     pub frame_rate: FrameRate,
-    /// 프레임 격자 위의 총 길이. 유효한 소스 프레임은 `[0, frame_count)`.
+    /// `frame_rate` 격자 위의 총 길이. 유효한 소스 위치는 `[0, frame_count)`. 사진은 0.
     pub frame_count: i64,
-    pub video: VideoStreamInfo,
+    /// 영상 스트림. 소리 파일이면 `None`.
+    pub video: Option<VideoStreamInfo>,
     pub audio: Option<AudioStreamInfo>,
     pub notices: Vec<MediaNotice>,
 }
 
 impl MediaInfo {
-    /// 소스 전체 길이(틱).
+    /// 소스 전체 길이(틱). 사진은 길이가 없어 하루로 친다.
     pub fn duration(&self) -> Tick {
-        self.frame_rate.frame_to_tick(self.frame_count)
+        match self.kind {
+            MediaKind::Still => Tick(STILL_LENGTH_SECONDS * crate::time::TICKS_PER_SECOND as i64),
+            _ => self.frame_rate.frame_to_tick(self.frame_count),
+        }
+    }
+
+    /// 프레임 레이트가 `rate`인 시퀀스에 통째로 놓을 때의 길이(프레임). 사진은 기본 길이(5초).
+    pub fn placement_frames(&self, rate: FrameRate) -> i64 {
+        match self.kind {
+            // 5초를 가장 가까운 프레임 수로(최소 한 프레임).
+            MediaKind::Still => {
+                let (n, d) = (STILL_DEFAULT_SECONDS * i64::from(rate.num()), i64::from(rate.den()));
+                ((2 * n + d) / (2 * d)).max(1)
+            }
+            _ => rate.tick_to_frame(self.duration()),
+        }
     }
 }
 

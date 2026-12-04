@@ -4,7 +4,7 @@
 //! 패널(소스 모니터, 작업 내역, 오디오 미터)은 내용이 없을 때의 모습으로 그린다.
 
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{MediaAsset, SeqFrame};
+use katarina_core::{FrameRate, MediaAsset, MediaInfo, MediaKind, SeqFrame};
 
 use super::{Action, KatarinaApp};
 use crate::dock::{Panel, PanelBody};
@@ -156,6 +156,7 @@ impl Body<'_> {
         let widths = [180.0, 80.0, 90.0, 90.0, 110.0, 150.0, 150.0];
         let search = self.app.project_search.trim().to_lowercase();
         let chosen = self.app.chosen_asset().map(|a| a.id);
+        let sequence_rate = self.app.project.sequence().map(|s| s.frame_rate());
         let rows: Vec<(katarina_core::AssetId, [String; 7])> = self
             .app
             .project
@@ -167,25 +168,28 @@ impl Body<'_> {
                 if !search.is_empty() && !name.to_lowercase().contains(&search) {
                     return None;
                 }
-                let rate = info.frame_rate;
+                let (rate, frames) = media_length(info, sequence_rate);
                 let audio = info.audio.as_ref().map_or_else(
                     || "없음".to_string(),
                     |a| format!("{} Hz · {}채널", a.sample_rate, a.channels),
                 );
+                let video = info.video.as_ref().map_or_else(
+                    || "없음".to_string(),
+                    |v| format!("{}×{} · {}", v.width, v.height, v.codec.to_uppercase()),
+                );
+                let frame_rate = match info.kind {
+                    MediaKind::AudioOnly => format!("{} Hz", info.frame_rate.num()),
+                    _ => text::frame_rate(info.frame_rate),
+                };
                 Some((
                     asset.id,
                     [
                         name,
-                        text::frame_rate(rate),
+                        frame_rate,
                         smpte(0, rate),
-                        smpte(info.frame_count - 1, rate),
-                        smpte(info.frame_count, rate),
-                        format!(
-                            "{}×{} · {}",
-                            info.video.width,
-                            info.video.height,
-                            info.video.codec.to_uppercase()
-                        ),
+                        smpte(frames - 1, rate),
+                        smpte(frames, rate),
+                        video,
                         audio,
                     ],
                 ))
@@ -286,9 +290,10 @@ impl Body<'_> {
                 );
             }
             None => {
-                let size = self.asset().map_or(vec2(16.0, 9.0), |a| {
-                    vec2(a.info.video.width as f32, a.info.video.height as f32)
-                });
+                let size = self
+                    .asset()
+                    .and_then(|a| a.info.video.as_ref())
+                    .map_or(vec2(16.0, 9.0), |v| vec2(v.width as f32, v.height as f32));
                 let scale = (inner.width() / size.x).min(inner.height() / size.y);
                 painter.rect_filled(
                     Rect::from_center_size(inner.center(), size * scale),
@@ -521,16 +526,28 @@ impl Body<'_> {
                     .truncate(),
                 );
             }
-            let rate = info.frame_rate;
+            let sequence_rate = self.app.project.sequence().map(|s| s.frame_rate());
+            let (rate, frames) = media_length(&info, sequence_rate);
             section(ui, "비디오");
-            row(ui, "해상도", format!("{} × {}", info.video.width, info.video.height));
-            row(ui, "프레임 속도", text::frame_rate(rate));
-            row(
-                ui,
-                "코덱",
-                format!("{} · {}", info.video.codec.to_uppercase(), info.video.pix_fmt),
-            );
-            row(ui, "미디어 지속 시간", smpte(info.frame_count, rate));
+            match &info.video {
+                Some(video) => {
+                    row(ui, "해상도", format!("{} × {}", video.width, video.height));
+                    if info.kind == MediaKind::Still {
+                        row(ui, "종류", "사진".to_string());
+                    } else {
+                        row(ui, "프레임 속도", text::frame_rate(info.frame_rate));
+                    }
+                    row(
+                        ui,
+                        "코덱",
+                        format!("{} · {}", video.codec.to_uppercase(), video.pix_fmt),
+                    );
+                }
+                None => {
+                    ui.label(RichText::new("비디오 없음").color(theme::TEXT_DIM));
+                }
+            }
+            row(ui, "미디어 지속 시간", smpte(frames, rate));
             section(ui, "오디오");
             match &info.audio {
                 Some(audio) => {
@@ -556,7 +573,13 @@ impl Body<'_> {
             return;
         };
         let rate = sequence.frame_rate();
-        let source_rate = self.app.project.asset(clip.asset).map_or(rate, |a| a.info.frame_rate);
+        // 소리 파일은 시퀀스의 프레임으로 센다(원본의 격자가 샘플이다).
+        let source_rate = self
+            .app
+            .project
+            .asset(clip.asset)
+            .filter(|a| a.info.kind != MediaKind::AudioOnly)
+            .map_or(rate, |a| a.info.frame_rate);
         let (start, source_in, source_out) = (
             clip.start,
             source_rate.tick_to_frame(clip.source_in),
@@ -635,5 +658,18 @@ fn meters(ui: &mut Ui) {
         );
         painter.rect_filled(bar, 0.0, theme::METER_BG);
         painter.rect_stroke(bar, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    }
+}
+
+/// 원본 길이를 보여 줄 격자와 프레임 수. 영상은 원본의 프레임 레이트, 사진은 기본 길이(5초),
+/// 소리 파일은 시퀀스(없으면 30fps)의 프레임으로 센다.
+fn media_length(info: &MediaInfo, sequence_rate: Option<FrameRate>) -> (FrameRate, i64) {
+    match info.kind {
+        MediaKind::Movie => (info.frame_rate, info.frame_count),
+        MediaKind::Still => (info.frame_rate, info.placement_frames(info.frame_rate)),
+        MediaKind::AudioOnly => {
+            let rate = sequence_rate.unwrap_or(FrameRate::new(30, 1).expect("valid"));
+            (rate, info.placement_frames(rate))
+        }
     }
 }

@@ -32,7 +32,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use katarina_core::{AudioSpan, FrameRate, MediaAsset, RenderPlan, Segment};
+use katarina_core::{AudioSpan, FrameRate, MediaAsset, MediaKind, RenderPlan, Segment, VideoStreamInfo};
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
 pub const GLOBAL_ARGS: [&str; 6] = [
@@ -134,15 +134,17 @@ pub fn video_part(
 /// 원본을 `size` 안에 비율을 지켜 맞추고 남는 곳을 검게 채우는 필터.
 /// 색 행렬이 기록되지 않은 파일은 관례대로 HD는 BT.709, 그보다 작으면 BT.601로 본다.
 ///
-/// 인터레이스 원본은 먼저 디인터레이스하고(`bwdif`, 프레임마다 한 장), 정사각형이 아닌 픽셀은
-/// 보이는 크기로 늘린다.
+/// 투명한 부분은 검정 위에 얹고(`premultiply`), 인터레이스 원본은 디인터레이스하고(`bwdif`,
+/// 프레임마다 한 장), 정사각형이 아닌 픽셀은 보이는 크기로 늘린다.
 ///
 /// HDR 원본은 줄인 뒤 RGB로 바꿔 SDR 변환 LUT([`crate::hdr`])를 적용하고 BT.709 SDR로 되돌린다.
 /// 이 필터를 쓰는 FFmpeg는 [`crate::hdr::prepare`]가 돌려준 폴더에서 실행해야 한다.
-pub fn fit(asset: &MediaAsset, size: (u32, u32), flags: &str) -> String {
-    let video = &asset.info.video;
+pub fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str) -> String {
     let (w, h) = size;
     let mut before = String::new();
+    if has_alpha(&video.pix_fmt) {
+        before.push_str("premultiply=inplace=1,");
+    }
     if video.interlaced {
         before.push_str("bwdif=mode=send_frame:parity=auto:deint=interlaced,");
     }
@@ -169,6 +171,29 @@ pub fn fit(asset: &MediaAsset, size: (u32, u32), flags: &str) -> String {
         None => ":in_color_matrix=bt601",
     };
     format!("{before}{scale}{matrix},{pad}")
+}
+
+/// 투명도가 있는 픽셀 형식인지(팔레트는 투명색이 있을 수 있어 포함한다).
+fn has_alpha(pix_fmt: &str) -> bool {
+    ["yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "ya8", "ya16"]
+        .iter()
+        .any(|prefix| pix_fmt.starts_with(prefix))
+        || pix_fmt == "pal8"
+}
+
+/// 영상 구간을 읽을 원본과 그 영상 스트림. 간격이거나 영상이 없는 원본(소리 파일)이면 `None`.
+pub fn video_source<'a>(plan: &'a RenderPlan, segment: &Segment) -> Option<(&'a MediaAsset, &'a VideoStreamInfo)> {
+    let asset = plan.asset(segment.asset?)?;
+    Some((asset, asset.info.video.as_ref()?))
+}
+
+/// 원본의 `first` 프레임부터 읽기 위한 탐색. 사진은 한 장뿐이라 언제나 처음부터 읽고
+/// 프레임 격자가 그 한 장을 되풀이한다.
+pub fn video_seek(asset: &MediaAsset, first: i64, rate: FrameRate) -> InputSeek {
+    match asset.info.kind {
+        MediaKind::Still => InputSeek::before(0, rate),
+        _ => InputSeek::before(first, rate),
+    }
 }
 
 /// 검은 화면 `frames`장(`size`, 시퀀스 프레임 레이트).
@@ -222,22 +247,22 @@ impl Graph {
         let mut labels = Vec::new();
         for (g, group) in group_segments(segments, max_gap, max_inputs).iter().enumerate() {
             let prefix = format!("{out}{g}");
-            let Some(asset) = group[0].asset.and_then(|id| plan.asset(id)) else {
+            let Some((asset, video)) = video_source(plan, &group[0]) else {
                 let label = format!("{prefix}k");
                 self.statements
                     .push(black(&label, group.iter().map(Segment::frames).sum(), size, rate));
                 labels.push(label);
                 continue;
             };
-            let seek = InputSeek::before(group[0].src_in.0, rate);
+            let seek = video_seek(asset, group[0].src_in.0, rate);
             let input = self.add_input(seek.input_args(&asset.info.path));
             let part = video_part(
-                &format!("{input}:{}", asset.info.video.index),
+                &format!("{input}:{}", video.index),
                 &prefix,
                 group,
                 seek,
                 rate,
-                &fit(asset, size, flags),
+                &fit(video, size, flags),
             );
             self.statements.extend(part.statements);
             labels.extend(part.outputs);

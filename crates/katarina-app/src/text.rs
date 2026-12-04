@@ -72,7 +72,7 @@ pub fn notice(notice: &MediaNotice) -> String {
 fn unsupported(reason: &Unsupported) -> String {
     match reason {
         Unsupported::Container(name) => format!("지원하지 않는 파일 형식입니다({name})."),
-        Unsupported::NoVideo => "영상 스트림이 없습니다.".to_string(),
+        Unsupported::NoStreams => "영상이나 소리가 없습니다.".to_string(),
         Unsupported::VideoCodec(name) => format!("지원하지 않는 영상 코덱입니다({name})."),
         Unsupported::PixelFormat => "영상의 픽셀 형식을 알 수 없습니다.".to_string(),
         Unsupported::FrameRate(rate) => format!("프레임레이트를 알 수 없거나 지원 범위(1~240fps) 밖입니다({rate})."),

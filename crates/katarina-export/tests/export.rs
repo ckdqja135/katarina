@@ -806,7 +806,7 @@ fn hdr_clips_are_converted_to_sdr_next_to_sdr_clips() {
     let hlg = fx.path("HLG.mp4");
     kit::make_hdr_clip(&fx.tools, &hlg, "arib-std-b67", &signals, 30);
     let hlg = probe(&fx.tools, &hlg).unwrap();
-    assert_eq!(hlg.video.hdr, Some(Hdr::Hlg));
+    assert_eq!(hlg.video.as_ref().unwrap().hdr, Some(Hdr::Hlg));
 
     let mut project = Project::new();
     project.load_media(sdr);
@@ -850,4 +850,93 @@ fn hdr_clips_are_converted_to_sdr_next_to_sdr_clips() {
         !matches!(streams[0]["color_transfer"].as_str(), "arib-std-b67" | "smpte2084"),
         "{streams:?}"
     );
+}
+
+#[test]
+fn stills_and_sound_files_export_with_video() {
+    let fx = Fixture::new();
+    let movie = fx.clip(
+        "영상.mp4",
+        &ClipSpec {
+            frames: 30,
+            ..ClipSpec::standard()
+        },
+    );
+    let photo = fx.path("사진.png");
+    kit::make_still(&fx.tools, &photo, 77, (320, 180), &[]);
+    let music = fx.path("배경음.wav");
+    kit::make_sound(
+        &fx.tools,
+        &music,
+        &ClipSpec {
+            frames: 90,
+            audio: Some(44_100),
+            ..ClipSpec::standard()
+        },
+        &[],
+    );
+
+    let mut project = Project::new();
+    project.load_media(movie);
+    for path in [&photo, &music] {
+        project
+            .apply(EditCommand::Import(probe(&fx.tools, path).unwrap()))
+            .unwrap();
+    }
+    let (photo, music) = (project.assets()[1].id, project.assets()[2].id);
+    // 영상 1초 뒤에 사진 1초(V1), 1.5초부터 배경음 3초(A2).
+    project
+        .apply(EditCommand::Overwrite {
+            asset: photo,
+            source_in: Tick(0),
+            frames: 30,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    kit::target_only(&mut project, &["A2"]);
+    project
+        .apply(EditCommand::Overwrite {
+            asset: music,
+            source_in: Tick(0),
+            frames: 90,
+            at: SeqFrame(45),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 135);
+
+    let out = fx.path("섞은 결과.mp4");
+    assert_eq!(fx.export(plan, &out), ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+    assert_eq!(frames.len(), 135);
+    for (k, frame) in frames.iter().enumerate() {
+        match k {
+            0..30 => assert_eq!(kit::frame_number(frame, 320, 180, 1), k as u32),
+            30..60 => assert_eq!(kit::frame_number(frame, 320, 180, 1), 77, "frame {k} shows the still"),
+            _ => assert!(frame.iter().all(|&p| p < 40), "frame {k} after the pictures is black"),
+        }
+    }
+    // 영상의 소리(0, 0.5초)와 배경음(1.5초부터 0.5초마다)이 섞여 들린다.
+    let heard: Vec<(i64, i64)> = kit::find_bursts(&kit::decode_audio_by_time(&fx.tools, &out, 48_000), 48_000)
+        .iter()
+        .map(|b| (b.index(), b.onset as i64))
+        .collect();
+    let expected = [
+        (0, 0),
+        (1, 24_000),
+        (0, 72_000),
+        (1, 96_000),
+        (2, 120_000),
+        (3, 144_000),
+        (4, 168_000),
+        (5, 192_000),
+    ];
+    assert_eq!(heard.len(), expected.len(), "{heard:?}");
+    for ((index, onset), (want_index, want_onset)) in heard.iter().zip(expected) {
+        assert_eq!(*index, want_index, "{heard:?}");
+        assert!(
+            ((onset - want_onset) as f64).abs() <= SYNC_TOLERANCE_SAMPLES,
+            "burst {index} at {onset} instead of {want_onset}"
+        );
+    }
 }

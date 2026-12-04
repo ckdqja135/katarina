@@ -11,6 +11,7 @@ Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://
 | 한국어 메뉴·패널 이름 | `crates/ui-egui/src/i18n/ko.tsv` | 화면 전체 |
 | 가져오기 화면의 카드 배치 | `crates/ui-egui/src/panels/import_mode.rs` | `crates/katarina-app/src/app/modes.rs` |
 | 삭제 키 배치(Delete는 지우기, Shift+Delete는 리플 삭제) | `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
+| 사진 기본 길이(5초)와 처음 가져온 원본으로 만드는 시퀀스(사진은 29.97fps, 소리 파일은 1920×1080 23.976fps) | `crates/engine/src/settings/prefs.rs`, `crates/engine/src/autosave.rs`, `crates/engine/src/commands.rs`, `crates/project/src/sequence.rs` | `crates/katarina-core/src/model.rs`, `crates/katarina-core/src/project.rs` |
 | HDR → SDR 변환 방식과 기준값(HLG OOTF, PQ BT.2390, 색역 맞춤, 기준 흰색 203cd/m²) | `crates/color/README.md`, `crates/color/src/transform.rs` | `crates/katarina-media/src/hdr.rs` |
 
 ArtCraft와 FilmCraft의 이름과 로고는 쓰지 않는다.

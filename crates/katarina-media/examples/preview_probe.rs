@@ -44,8 +44,8 @@ fn main() {
     let rate = info.frame_rate;
     println!(
         "source: {}x{} {:.3} fps, {} frames, audio: {}",
-        info.video.width,
-        info.video.height,
+        info.video.as_ref().unwrap().width,
+        info.video.as_ref().unwrap().height,
         rate.as_f64(),
         info.frame_count,
         info.audio

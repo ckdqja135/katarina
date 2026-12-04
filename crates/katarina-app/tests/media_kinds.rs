@@ -1,0 +1,100 @@
+//! 사진과 소리 파일을 실제 앱 코드로 가져와 놓고 미리 본다.
+
+mod common;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Key, Modifiers, Role};
+use egui_kittest::kittest::Queryable;
+use katarina_app::{KatarinaApp, Services};
+use katarina_core::FrameRate;
+use katarina_testkit::{self as kit, ClipSpec};
+
+fn until(harness: &mut egui_kittest::Harness<'static, KatarinaApp>, what: &str, done: impl Fn(&KatarinaApp) -> bool) {
+    let started = Instant::now();
+    loop {
+        harness.step();
+        if done(harness.state()) {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_sound_file_then_a_still() {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = kit::tools();
+    let music = dir.path().join("배경음.wav");
+    kit::make_sound(
+        &tools,
+        &music,
+        &ClipSpec {
+            frames: 90,
+            audio: Some(48_000),
+            ..ClipSpec::standard()
+        },
+        &[],
+    );
+    let photo = dir.path().join("사진.png");
+    kit::make_still(&tools, &photo, 77, (320, 180), &[]);
+
+    let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(VecDeque::from([music, photo])));
+    let services = Services {
+        pick_import: Box::new({
+            let imports = imports.clone();
+            move || imports.borrow_mut().pop_front()
+        }),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+
+    // 소리 파일로 시작하면 1920×1080, 23.976fps 시퀀스의 A1에 놓인다.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    until(&mut harness, "the sound file", |app| app.project().duration() > 0);
+    let seq = harness.state().project().sequence().unwrap();
+    assert_eq!(seq.frame_rate(), FrameRate::new(24_000, 1001).unwrap());
+    assert!(seq.video_tracks()[0].clips().is_empty());
+    assert_eq!(seq.audio_tracks()[0].clips().len(), 1);
+    assert_eq!(harness.state().project().duration(), 71, "3 seconds at 23.976 fps");
+
+    // 사진을 더하고 골라 처음에 덮어쓰면(.) V1에 5초(120프레임)가 놓인다.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    until(&mut harness, "the still", |app| app.project().assets().len() == 2);
+    harness.get_by_role_and_label(Role::ListItem, "사진.png").click();
+    harness.step();
+    harness.step();
+    harness.key_press(Key::Home);
+    harness.step();
+    harness.key_press(Key::Period);
+    harness.step();
+    harness.step();
+    let seq = harness.state().project().sequence().unwrap();
+    let still = &seq.video_tracks()[0].clips()[0];
+    assert_eq!((still.start.0, still.frames), (0, 120));
+    assert_eq!(harness.state().project().duration(), 120);
+    // 속성 패널은 사진이라고 보여 준다.
+    harness.get_by_label("사진");
+
+    // 미리보기에 사진이 보인다.
+    until(&mut harness, "the still on screen", |app| {
+        app.player_snapshot()
+            .and_then(|s| s.frame.clone())
+            .is_some_and(|f| kit::frame_number(&f.rgba, f.width, f.height, 4) == 77)
+    });
+    common::check_names(&harness);
+    if std::env::var_os("KATARINA_UI_SCREENSHOTS").is_some() {
+        let shots = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+        std::fs::create_dir_all(&shots).unwrap();
+        harness.render().unwrap().save(shots.join("media-kinds.png")).unwrap();
+    }
+}

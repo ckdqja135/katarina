@@ -67,6 +67,15 @@ pub struct Services {
     pub native_menu: bool,
 }
 
+/// 가져오기 대화상자에서 고를 수 있는 파일(받는 형식은 FilmCraft와 같다).
+const IMPORT_EXTENSIONS: &[&str] = &[
+    // 영상
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "mxf", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "ogv",
+    // 사진(GIF는 움직이면 영상)
+    "png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif", // 소리
+    "wav", "mp3", "flac", "m4a", "aif", "aiff", "ogg", "oga", "opus",
+];
+
 impl Services {
     /// 운영체제의 파일 대화상자, 기본 오디오 장치, 메뉴 막대.
     pub fn native() -> Self {
@@ -74,7 +83,7 @@ impl Services {
             pick_import: Box::new(|| {
                 rfd::FileDialog::new()
                     .set_title("가져오기")
-                    .add_filter("MP4 영상", &["mp4", "m4v", "mov"])
+                    .add_filter("미디어 파일", IMPORT_EXTENSIONS)
                     .pick_file()
             }),
             pick_export: Box::new(|folder, name| {
@@ -698,8 +707,8 @@ impl KatarinaApp {
         let (Some(asset), Some(sequence)) = (self.chosen_asset(), self.project.sequence()) else {
             return;
         };
-        let rate = sequence.frame_rate();
-        let frames = rate.tick_to_frame(asset.info.duration());
+        // 통째로 놓는다. 사진은 기본 길이(5초)만큼.
+        let frames = asset.info.placement_frames(sequence.frame_rate());
         let (asset, at) = (asset.id, self.project.playhead());
         self.edit(if insert {
             EditCommand::Insert {

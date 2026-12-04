@@ -132,7 +132,8 @@ mod tests {
             path: PathBuf::from("/영상 모음/내 영상 01.mp4"),
             frame_rate: FrameRate::new(30, 1).unwrap(),
             frame_count: frames,
-            video: VideoStreamInfo {
+            kind: katarina_core::MediaKind::Movie,
+            video: Some(VideoStreamInfo {
                 hdr: None,
                 interlaced: false,
                 pixel_aspect: None,
@@ -142,7 +143,7 @@ mod tests {
                 height: 1080,
                 pix_fmt: "yuv420p".into(),
                 color_space: None,
-            },
+            }),
             audio: audio.then(|| AudioStreamInfo {
                 index: 1,
                 codec: "aac".into(),

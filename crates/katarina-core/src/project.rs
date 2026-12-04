@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::edit::{Edge, EditError, Removed, SourceRange};
 use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
 use crate::render::{RenderError, RenderPlan};
-use crate::time::{SeqFrame, Tick};
+use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{Ids, OutputSettings, Sequence};
 
 /// 되돌릴 수 있는 단계 수.
@@ -399,15 +399,14 @@ impl Project {
         self.saved_state = self.state;
     }
 
-    /// 원본 파일의 새 위치를 알려 준다(파일을 옮긴 뒤 다시 찾기). 같은 영상이어야 한다:
-    /// 프레임 레이트, 해상도가 같고 시퀀스가 쓰는 구간보다 짧지 않아야 한다.
+    /// 원본 파일의 새 위치를 알려 준다(파일을 옮긴 뒤 다시 찾기). 같은 원본이어야 한다:
+    /// 종류, 프레임 레이트, 해상도가 같고 시퀀스가 쓰는 구간보다 짧지 않아야 한다.
     /// 되돌리기 기록에는 남지 않지만 바뀐 내용으로 친다.
     pub fn relink(&mut self, asset: AssetId, info: MediaInfo) -> Result<(), RelinkError> {
         let current = self.asset(asset).ok_or(RelinkError::UnknownAsset)?;
         let old = &current.info;
-        if old.frame_rate != info.frame_rate
-            || (old.video.width, old.video.height) != (info.video.width, info.video.height)
-        {
+        let size = |i: &MediaInfo| i.video.as_ref().map(|v| (v.width, v.height));
+        if old.kind != info.kind || old.frame_rate != info.frame_rate || size(old) != size(&info) {
             return Err(RelinkError::DifferentMedia);
         }
         if let Some(seq) = &self.doc.sequence {
@@ -517,6 +516,25 @@ pub enum RelinkError {
     TooShort,
 }
 
+/// 처음 가져온 원본으로 만드는 시퀀스의 영상 설정(FilmCraft의 New Sequence From Clip과 같다).
+/// 영상은 그 크기와 프레임 레이트, 사진은 그 크기에 29.97fps, 소리 파일은 FilmCraft의 기본
+/// 시퀀스(1920×1080, 23.976fps)다. H.264로 내보낼 수 있게 크기는 짝수로 내린다.
+fn first_sequence_output(info: &MediaInfo) -> OutputSettings {
+    let even = |n: u32| (n & !1).max(2);
+    match &info.video {
+        Some(video) => OutputSettings {
+            width: even(video.width),
+            height: even(video.height),
+            frame_rate: info.frame_rate,
+        },
+        None => OutputSettings {
+            width: 1920,
+            height: 1080,
+            frame_rate: FrameRate::new(24_000, 1001).expect("valid"),
+        },
+    }
+}
+
 fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError> {
     let Document { assets, sequence, ids } = doc;
     if let EditCommand::Import(info) = command {
@@ -525,13 +543,10 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         let mut effect = Effect::default();
         if sequence.is_none() {
             let info = &assets.last().expect("just pushed").info;
+            let output = first_sequence_output(info);
             let mut seq = Sequence::new(
                 "시퀀스 01",
-                OutputSettings {
-                    width: info.video.width,
-                    height: info.video.height,
-                    frame_rate: info.frame_rate,
-                },
+                output,
                 info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |a| a.sample_rate),
                 ids,
             );
@@ -539,7 +554,7 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
                 asset,
                 info,
                 source_in: Tick(0),
-                frames: info.frame_count,
+                frames: info.placement_frames(output.frame_rate),
             };
             seq.insert(&source, SeqFrame(0), ids)?;
             *sequence = Some(seq);

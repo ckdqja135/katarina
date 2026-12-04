@@ -3,8 +3,9 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, MediaInfo, Project,
-    ProjectFileError, RelinkError, RenderError, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, MediaInfo, MediaKind,
+    Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange,
+    TrackId, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -14,9 +15,10 @@ fn fps30() -> FrameRate {
 fn media(name: &str, frames: i64, audio: bool) -> MediaInfo {
     MediaInfo {
         path: PathBuf::from(format!("/videos/{name}.mp4")),
+        kind: MediaKind::Movie,
         frame_rate: fps30(),
         frame_count: frames,
-        video: VideoStreamInfo {
+        video: Some(VideoStreamInfo {
             hdr: None,
             interlaced: false,
             pixel_aspect: None,
@@ -26,11 +28,40 @@ fn media(name: &str, frames: i64, audio: bool) -> MediaInfo {
             height: 720,
             pix_fmt: "yuv420p".into(),
             color_space: None,
-        },
+        }),
         audio: audio.then(|| AudioStreamInfo {
             index: 1,
             codec: "aac".into(),
             sample_rate: 48_000,
+            channels: 2,
+        }),
+        notices: Vec::new(),
+    }
+}
+
+/// 사진 한 장(PNG, `width`×`height`).
+fn still(name: &str, width: u32, height: u32) -> MediaInfo {
+    let mut info = media(name, 0, false);
+    info.path = PathBuf::from(format!("/photos/{name}.png"));
+    info.kind = MediaKind::Still;
+    info.frame_rate = FrameRate::new(30_000, 1001).unwrap();
+    let video = info.video.as_mut().unwrap();
+    (video.width, video.height, video.codec) = (width, height, "png".into());
+    info
+}
+
+/// 소리 파일(WAV, `sample_rate`Hz, `samples`개).
+fn sound(name: &str, sample_rate: u32, samples: i64) -> MediaInfo {
+    MediaInfo {
+        path: PathBuf::from(format!("/music/{name}.wav")),
+        kind: MediaKind::AudioOnly,
+        frame_rate: FrameRate::new(sample_rate, 1).unwrap(),
+        frame_count: samples,
+        video: None,
+        audio: Some(AudioStreamInfo {
+            index: 0,
+            codec: "pcm_s16le".into(),
+            sample_rate,
             channels: 2,
         }),
         notices: Vec::new(),
@@ -369,8 +400,8 @@ fn media_with_another_rate_size_or_no_sound_mixes_into_the_sequence() {
     let mut film = media("24fps", 48, true);
     film.frame_rate = FrameRate::new(24, 1).unwrap();
     let mut phone = media("세로", 60, true);
-    phone.video.width = 720;
-    phone.video.height = 1280;
+    let video = phone.video.as_mut().unwrap();
+    (video.width, video.height) = (720, 1280);
     let silent = media("무음", 30, false);
     for info in [film, phone, silent] {
         p.apply(EditCommand::Import(info)).unwrap();
@@ -923,4 +954,98 @@ fn the_playhead_is_clamped_and_selection_ignores_unknown_clips() {
     assert_eq!(empty.duration(), 0);
     assert!(!empty.can_add_edit() && !empty.can_delete() && !empty.can_export());
     assert_eq!(empty.render_plan(), Err(RenderError::Empty));
+}
+
+#[test]
+fn a_still_starts_a_sequence_at_its_size_and_lasts_as_long_as_needed() {
+    let mut p = Project::new();
+    // 홀수 크기 사진: 시퀀스는 짝수로 내린 크기, 29.97fps.
+    p.apply(EditCommand::Import(still("노을", 1001, 667))).unwrap();
+    let seq = p.sequence().unwrap();
+    let out = seq.output();
+    assert_eq!((out.width, out.height), (1000, 666));
+    assert_eq!(out.frame_rate, FrameRate::new(30_000, 1001).unwrap());
+    // 기본 5초(150프레임)를 V1에만 놓는다.
+    let photo = asset(&p, 0);
+    assert_eq!(lane(&p, "V1"), [(0, 150, photo.0, 0)]);
+    assert!(lane(&p, "A1").is_empty());
+    assert_eq!(STILL_DEFAULT_SECONDS, 5);
+    assert_eq!(p.assets()[0].info.placement_frames(fps30()), 150);
+
+    // 원하는 만큼 길게 놓을 수 있다(10분).
+    p.apply(EditCommand::Overwrite {
+        asset: photo,
+        source_in: Tick(0),
+        frames: 17_982,
+        at: SeqFrame(150),
+    })
+    .unwrap();
+    assert_eq!(p.duration(), 150 + 17_982);
+    let plan = p.render_plan().unwrap();
+    assert!(!plan.has_audio(), "a still has no sound");
+}
+
+#[test]
+fn a_sound_file_goes_on_audio_tracks_only() {
+    // 소리 파일로 시작하면 FilmCraft의 기본 시퀀스(1920×1080, 23.976fps)에 그 샘플 레이트.
+    let mut p = Project::new();
+    p.apply(EditCommand::Import(sound("배경음", 44_100, 110_250))).unwrap();
+    let seq = p.sequence().unwrap();
+    let out = seq.output();
+    assert_eq!((out.width, out.height), (1920, 1080));
+    assert_eq!(out.frame_rate, FrameRate::new(24_000, 1001).unwrap());
+    assert_eq!(seq.sample_rate(), 44_100);
+    // 2.5초 = 23.976fps의 59프레임(다 들어가는 프레임만).
+    assert!(lane(&p, "V1").is_empty());
+    assert_eq!(lane(&p, "A1"), [(0, 59, asset(&p, 0).0, 0)]);
+    let plan = p.render_plan().unwrap();
+    assert!(plan.segments.iter().all(|s| s.is_gap()), "nothing to see");
+    assert!(plan.has_audio());
+
+    // 영상 시퀀스에 넣으면 A1에만 놓이고 연결할 영상이 없다.
+    let mut p = loaded();
+    p.apply(EditCommand::Import(sound("배경음", 48_000, 96_000))).unwrap();
+    let music = asset(&p, 1);
+    p.apply(EditCommand::Overwrite {
+        asset: music,
+        source_in: Tick(0),
+        frames: 60,
+        at: SeqFrame(360),
+    })
+    .unwrap();
+    let movie = asset(&p, 0).0;
+    assert_eq!(lane(&p, "V1"), [(0, 360, movie, 0)]);
+    assert_eq!(lane(&p, "A1"), [(0, 360, movie, 0), (360, 420, music.0, 0)]);
+    let placed = ids_on(&p, "A1")[1];
+    assert_eq!(p.sequence().unwrap().linked(placed), [placed]);
+    // 파일보다 길게는 놓지 않는다(2초 = 60프레임).
+    assert_eq!(
+        p.apply(EditCommand::Overwrite {
+            asset: music,
+            source_in: Tick(0),
+            frames: 61,
+            at: SeqFrame(0),
+        }),
+        Err(EditError::SourceRange(music))
+    );
+    // 소리 대상 트랙이 없으면 놓을 곳이 없다.
+    target(&mut p, "A1", false);
+    assert_eq!(
+        p.apply(EditCommand::Overwrite {
+            asset: music,
+            source_in: Tick(0),
+            frames: 30,
+            at: SeqFrame(0),
+        }),
+        Err(EditError::NoTargetTrack)
+    );
+}
+
+#[test]
+fn relinking_needs_the_same_kind_of_media() {
+    let mut p = loaded();
+    let movie = asset(&p, 0);
+    let mut photo = still("해변", 1280, 720);
+    photo.frame_rate = fps30();
+    assert_eq!(p.relink(movie, photo), Err(RelinkError::DifferentMedia));
 }

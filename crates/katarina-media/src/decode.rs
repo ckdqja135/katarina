@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 
 use katarina_core::{RenderPlan, Segment, SeqFrame};
 
-use crate::graph::{self, GLOBAL_ARGS, InputSeek};
+use crate::graph::{self, GLOBAL_ARGS};
 use crate::hdr;
 use crate::process::command;
 use crate::tools::FfmpegTools;
@@ -55,20 +55,19 @@ pub fn video_command(
     group: &[Segment],
     size: (u32, u32),
 ) -> Result<Command, String> {
-    let asset = group
+    let (asset, video) = group
         .first()
-        .and_then(|s| s.asset)
-        .and_then(|id| plan.asset(id))
-        .ok_or("unknown asset")?;
+        .and_then(|s| graph::video_source(plan, s))
+        .ok_or("no video to decode")?;
     let rate = plan.output.frame_rate;
-    let seek = InputSeek::before(group[0].src_in.0, rate);
+    let seek = graph::video_seek(asset, group[0].src_in.0, rate);
     let part = graph::video_part(
-        &format!("0:{}", asset.info.video.index),
+        &format!("0:{}", video.index),
         "g",
         group,
         seek,
         rate,
-        &graph::fit(asset, size, "bilinear"),
+        &graph::fit(video, size, "bilinear"),
     );
     let mut statements = part.statements;
     statements.push(graph::join(&part.outputs, false, "null", "out"));

@@ -194,7 +194,7 @@ fn lut_dir() -> PathBuf {
 pub fn prepare<'a>(assets: impl IntoIterator<Item = &'a MediaAsset>) -> io::Result<Option<PathBuf>> {
     static TEMP: AtomicU64 = AtomicU64::new(0);
     let mut dir = None;
-    for hdr in assets.into_iter().filter_map(|a| a.info.video.hdr) {
+    for hdr in assets.into_iter().filter_map(|a| a.info.video.as_ref()?.hdr) {
         let folder = dir.get_or_insert_with(lut_dir);
         let path = folder.join(lut_name(hdr));
         if path.is_file() {

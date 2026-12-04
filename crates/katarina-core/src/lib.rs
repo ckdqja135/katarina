@@ -13,7 +13,8 @@ mod timeline;
 
 pub use edit::{Edge, EditError, Removed};
 pub use model::{
-    AssetId, AudioStreamInfo, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaNotice, TrackId, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
+    STILL_DEFAULT_SECONDS, TrackId, VideoStreamInfo,
 };
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, HISTORY_LIMIT, HistoryEntry, Project, ProjectFileError, RelinkError,

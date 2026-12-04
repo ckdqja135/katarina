@@ -391,6 +391,53 @@ pub fn make_hdr_clip(tools: &FfmpegTools, path: &Path, transfer: &str, signals: 
     );
 }
 
+/// 프레임 번호 `number`의 무늬를 그린 사진 한 장. `size`로 늘리고(이웃 화소), `args`는 출력 옵션이다.
+pub fn make_still(tools: &FfmpegTools, path: &Path, number: u32, size: (u32, u32), args: &[&str]) {
+    let mut child = Command::new(&tools.ffmpeg)
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+        ])
+        .args(["-s", &format!("{WIDTH}x{HEIGHT}"), "-i", "pipe:0", "-frames:v", "1"])
+        .args(["-vf", &format!("scale={}:{}:flags=neighbor", size.0, size.1)])
+        .args(args)
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start ffmpeg");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&frame_pattern(number))
+        .expect("write frame");
+    assert!(
+        child.wait().expect("wait for ffmpeg").success(),
+        "ffmpeg failed to create {}",
+        path.display()
+    );
+}
+
+/// 신호음만 있는 소리 파일. 신호음은 `spec`의 프레임 레이트로 15프레임마다 들어가고(`spec.audio`의
+/// 샘플 레이트), `args`는 출력 옵션이다(코덱 등).
+pub fn make_sound(tools: &FfmpegTools, path: &Path, spec: &ClipSpec, args: &[&str]) {
+    let sample_rate = spec.audio.expect("a sample rate");
+    let wav = path.with_extension("source.wav");
+    write_wav(&wav, &tone_track(spec, sample_rate), sample_rate);
+    run(Command::new(&tools.ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+        .arg(&wav)
+        .args(args)
+        .arg(path));
+    let _ = std::fs::remove_file(wav);
+}
+
 /// 파일의 영상을 `size` 크기 그레이스케일 프레임으로 디코딩한다(행 순서대로).
 pub fn decode_gray(tools: &FfmpegTools, path: &Path, size: (u32, u32)) -> Vec<Vec<u8>> {
     let raw = run(Command::new(&tools.ffmpeg)

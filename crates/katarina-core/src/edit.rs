@@ -261,7 +261,8 @@ impl Sequence {
         })
     }
 
-    /// 소스 구간을 대상 트랙에 놓을 클립들(영상, 그리고 소리가 있으면 소리). 연결해서 만든다.
+    /// 소스 구간을 대상 트랙에 놓을 클립들. 영상이 있으면 영상 대상 트랙에, 소리가 있으면 소리
+    /// 대상 트랙에 놓고, 둘 다 놓으면 연결한다.
     fn new_clips(
         &self,
         source: &SourceRange<'_>,
@@ -275,10 +276,16 @@ impl Sequence {
             return Err(EditError::BeforeStart);
         }
         let (video, audio) = self.target_tracks();
-        let video = video.ok_or(EditError::NoTargetTrack)?;
+        let video = match source.info.video {
+            Some(_) => Some(video.ok_or(EditError::NoTargetTrack)?),
+            None => None,
+        };
         let audio = audio.filter(|_| source.info.audio.is_some());
-        let link = audio.map(|_| LinkId(ids.fresh()));
-        let mut make = |track: TrackId| {
+        if video.is_none() && audio.is_none() {
+            return Err(EditError::NoTargetTrack);
+        }
+        let link = (video.is_some() && audio.is_some()).then(|| LinkId(ids.fresh()));
+        let make = |track: TrackId| {
             (
                 track,
                 Clip {
@@ -291,9 +298,7 @@ impl Sequence {
                 },
             )
         };
-        let mut out = vec![make(video)];
-        out.extend(audio.map(make));
-        Ok(out)
+        Ok(video.into_iter().chain(audio).map(make).collect())
     }
 
     /// 삽입: `at`에 소스 구간을 넣고, 대상 트랙과 동기화 잠금된 트랙의 뒤쪽을 그 길이만큼 민다.

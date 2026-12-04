@@ -38,6 +38,8 @@ cargo run --release -p katarina-app
 - 파일: MP4·MOV, MKV·WebM, AVI, MXF, MPEG-TS·PS, Ogg
 - 영상: H.264, HEVC, ProRes, DNxHD·DNxHR, VP8, VP9, AV1, MJPEG, MPEG-2·1(8K까지, 크로마 방식·비트 깊이 무관)
 - 오디오: AAC, PCM, MP3, Opus, FLAC, ALAC, Vorbis, AC-3, E-AC-3, MP2, 또는 오디오 없음
+- 사진: PNG, JPEG, TIFF, BMP, WebP, GIF. 기본 5초로 놓고 원하는 만큼 늘린다. 투명한 부분은 검게 보인다
+- 소리 파일: WAV, MP3, FLAC, M4A, AIFF, Ogg. 소리 트랙에만 놓인다
 - 휴대폰으로 세로로 찍은 영상, 프레임 간격이 일정하지 않은 영상, 인터레이스 영상(디인터레이스해서 쓴다), 정사각형이 아닌 픽셀(보이는 비율로 늘린다)도 받는다
 - HDR(HLG·PQ) 영상은 FilmCraft의 자동 톤 매핑과 같은 방식으로 SDR로 바꿔 쓴다. 아이폰 HDR 영상도 된다
 - 출력: H.264 + AAC MP4(SDR). 해상도·프레임레이트·샘플레이트는 시퀀스(처음 가져온 영상)를 따른다
@@ -73,7 +75,7 @@ cargo run --release -p katarina-app
 | 타임라인 확대 / 축소 / 맞춤 | = / - / \\ |
 | 패널 보기 | Shift+1~5 |
 
-아직 없는 것: 사진·소리 파일 가져오기, 화면에서 클립 끌기·다듬기, 자막, 화면 비율 전환, AI 초안, 유튜브 업로드.
+아직 없는 것: 이미지 시퀀스, 화면에서 클립 끌기·다듬기, 자막, 화면 비율 전환, AI 초안, 유튜브 업로드.
 
 ## 테스트
 
