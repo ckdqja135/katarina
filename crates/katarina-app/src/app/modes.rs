@@ -1,12 +1,10 @@
 //! 가져오기·내보내기 모드 화면. 배치는 FilmCraft의 같은 화면
 //! (`crates/ui-egui/src/panels/import_mode.rs`, `export_mode.rs`)을 따른다.
 
-use std::path::Path;
-
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use katarina_export::{ExportJob, ExportStatus};
 
-use super::{Action, KatarinaApp, suggested_name};
+use super::{Action, KatarinaApp};
 use crate::icons::{self, Icon};
 use crate::menu::Command;
 use crate::text::{self, smpte};
@@ -105,8 +103,8 @@ impl KatarinaApp {
         );
 
         // 가운데: 미디어 파일 설정.
-        let plan = self.project.render_plan();
-        let asset = self.project.assets().first();
+        let plan = self.project.render_plan().ok();
+        let suggestion = self.export_suggestion();
         let mut column = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(middle.shrink2(vec2(20.0, 16.0)))
@@ -124,12 +122,9 @@ impl KatarinaApp {
                 ui.add(egui::Label::new(RichText::new(value).color(theme::TEXT)).truncate());
             });
         };
-        match asset {
-            Some(asset) => {
-                let source = &asset.info.path;
-                let folder = source.parent().unwrap_or(Path::new("."));
-                let stem = source.file_stem().unwrap_or_default().to_string_lossy();
-                row(&mut column, "파일 이름", suggested_name(folder, &stem));
+        match suggestion {
+            Some((folder, name)) => {
+                row(&mut column, "파일 이름", name);
                 row(&mut column, "위치", folder.display().to_string());
             }
             None => {

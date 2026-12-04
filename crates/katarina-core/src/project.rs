@@ -1,40 +1,211 @@
-//! 프로젝트 상태와 실행 가능한 편집 명령.
+//! 프로젝트: 문서(원본과 시퀀스), 되돌리기 기록, 재생 헤드와 선택.
 //!
-//! 재생 헤드와 선택도 여기서 관리한다. 편집으로 타임라인이 바뀔 때 재생
-//! 헤드와 선택을 어떻게 옮길지는 편집 규칙이므로 UI가 따로 구현하지 않는다.
+//! 모든 편집은 [`EditCommand`]로만 일어난다. 명령을 실행하기 전의 문서를 기록에 남겨
+//! 되돌리고(최대 200단계), 편집으로 타임라인이 바뀔 때 재생 헤드와 선택을 어떻게
+//! 옮길지도 여기서 정한다. 파일로 저장하는 내용은 문서와 재생 헤드다.
 
-use crate::model::{AssetId, AudioStreamInfo, Clip, ClipId, MediaAsset, MediaInfo};
-use crate::sequence::{EditError, OutputSettings, Segment, Sequence};
-use crate::time::{SeqFrame, SrcFrame};
+use std::fmt;
+use std::path::PathBuf;
 
-/// 타임라인 내용을 바꾸는 명령.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EditCommand {
-    /// `at`을 포함하는 클립을 그 자리에서 둘로 나눈다.
-    Split { at: SeqFrame },
-    /// 클립을 지우고 뒤 클립을 앞으로 당긴다.
-    RippleDelete { clip: ClipId },
-}
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Debug, Default)]
-pub struct Project {
+use crate::edit::{Edge, EditError, Removed, SourceRange};
+use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
+use crate::render::{RenderError, RenderPlan};
+use crate::time::{SeqFrame, Tick};
+use crate::timeline::{Ids, OutputSettings, Sequence};
+
+/// 되돌릴 수 있는 단계 수.
+pub const HISTORY_LIMIT: usize = 200;
+/// 프로젝트 파일 형식 이름과 판.
+pub const FILE_FORMAT: &str = "katarina.project";
+pub const FILE_VERSION: u32 = 1;
+/// 오디오가 없는 원본으로 만든 시퀀스의 샘플 레이트.
+const DEFAULT_SAMPLE_RATE: u32 = 48_000;
+
+/// 저장되는 내용: 원본, 시퀀스, ID 발급기.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Document {
     assets: Vec<MediaAsset>,
     sequence: Option<Sequence>,
-    /// 현재 시퀀스 위치. 소스 시간이 아니다. 유효 범위는 `[0, 시퀀스 길이]`.
-    playhead: SeqFrame,
-    selection: Option<ClipId>,
-    next_id: u64,
+    ids: Ids,
 }
 
-/// 내보내기나 미리보기를 시작할 때 확정하는 시퀀스 스냅샷과 출력 설정.
-/// 이후의 편집은 이미 만든 계획에 영향을 주지 않는다.
+/// 트랙 헤더의 단추들.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackChange {
+    Lock(bool),
+    /// 비디오는 눈, 오디오는 트랙 켜기.
+    Enable(bool),
+    Mute(bool),
+    Solo(bool),
+    SyncLock(bool),
+    Target(bool),
+}
+
+/// 문서를 바꾸는 명령. 실패하면 아무것도 바뀌지 않는다.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenderPlan {
-    pub output: OutputSettings,
-    pub total_frames: i64,
-    /// 시퀀스 순서대로, 빈틈 없이 이어지는 세그먼트.
-    pub segments: Vec<Segment>,
-    pub assets: Vec<MediaAsset>,
+pub enum EditCommand {
+    /// 원본을 프로젝트에 가져온다. 시퀀스가 없으면 그 원본의 설정으로 시퀀스를 만들고 전체를 놓는다.
+    Import(MediaInfo),
+    /// 대상 트랙에서 `at`을 품은 클립을 나눈다.
+    AddEdit {
+        at: SeqFrame,
+    },
+    /// 클립(과 연결 클립)을 `at`에서 나눈다.
+    Razor {
+        clip: ClipId,
+        at: SeqFrame,
+    },
+    /// 클립을 지우고 간격을 남긴다.
+    Clear {
+        clips: Vec<ClipId>,
+    },
+    /// 클립을 지우고 뒤를 당긴다.
+    RippleDelete {
+        clips: Vec<ClipId>,
+    },
+    /// 원본의 `[source_in, source_in + frames)`을 `at`에 삽입한다.
+    Insert {
+        asset: AssetId,
+        source_in: Tick,
+        frames: i64,
+        at: SeqFrame,
+    },
+    /// 원본 구간으로 `at`부터 덮어쓴다.
+    Overwrite {
+        asset: AssetId,
+        source_in: Tick,
+        frames: i64,
+        at: SeqFrame,
+    },
+    /// 대상 트랙의 구간을 지우고 간격을 남긴다.
+    Lift {
+        start: SeqFrame,
+        end: SeqFrame,
+    },
+    /// 구간을 지우고 뒤를 당긴다.
+    Extract {
+        start: SeqFrame,
+        end: SeqFrame,
+    },
+    /// 클립을 옮긴다(놓는 자리는 덮어쓴다).
+    Move {
+        clips: Vec<ClipId>,
+        delta: i64,
+        video_tracks: isize,
+        audio_tracks: isize,
+    },
+    /// 클립의 시작이나 끝을 옮긴다.
+    Trim {
+        clip: ClipId,
+        edge: Edge,
+        delta: i64,
+        ripple: bool,
+    },
+    /// 클립 끝과 바로 뒤 클립 사이의 편집점을 옮긴다.
+    Roll {
+        clip: ClipId,
+        delta: i64,
+    },
+    /// 자리는 그대로 두고 소스 구간을 옮긴다.
+    Slip {
+        clip: ClipId,
+        delta: i64,
+    },
+    /// 클립을 옮기고 붙은 이웃을 맞춘다.
+    Slide {
+        clip: ClipId,
+        delta: i64,
+    },
+    Link {
+        clips: Vec<ClipId>,
+    },
+    Unlink {
+        clips: Vec<ClipId>,
+    },
+    Track {
+        track: TrackId,
+        change: TrackChange,
+    },
+}
+
+impl EditCommand {
+    /// 작업 내역 패널에 보이는 이름(FilmCraft 한국어 용어).
+    pub fn label(&self) -> &'static str {
+        match self {
+            EditCommand::Import(_) => "가져오기",
+            EditCommand::AddEdit { .. } => "편집점 추가",
+            EditCommand::Razor { .. } => "자르기",
+            EditCommand::Clear { .. } => "지우기",
+            EditCommand::RippleDelete { .. } => "리플 삭제",
+            EditCommand::Insert { .. } => "삽입",
+            EditCommand::Overwrite { .. } => "덮어쓰기",
+            EditCommand::Lift { .. } => "구간 삭제 (간격 유지)",
+            EditCommand::Extract { .. } => "구간 삭제 (간격 닫기)",
+            EditCommand::Move { .. } => "클립 이동",
+            EditCommand::Trim { ripple: false, .. } => "다듬기",
+            EditCommand::Trim { ripple: true, .. } => "리플 편집",
+            EditCommand::Roll { .. } => "롤링 편집",
+            EditCommand::Slip { .. } => "밀어넣기",
+            EditCommand::Slide { .. } => "슬라이드",
+            EditCommand::Link { .. } => "연결",
+            EditCommand::Unlink { .. } => "연결 해제",
+            EditCommand::Track { change, .. } => match change {
+                TrackChange::Lock(_) => "트랙 잠금",
+                TrackChange::Enable(_) => "트랙 출력",
+                TrackChange::Mute(_) => "음소거",
+                TrackChange::Solo(_) => "솔로",
+                TrackChange::SyncLock(_) => "동기화 잠금",
+                TrackChange::Target(_) => "트랙 대상",
+            },
+        }
+    }
+}
+
+/// 되돌리기 기록의 한 단계: 명령 이름과 그 명령을 실행하기 **전**의 문서.
+#[derive(Clone, Debug)]
+struct Step {
+    label: &'static str,
+    doc: Document,
+    state: u64,
+}
+
+/// 작업 내역 패널의 한 줄.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub label: &'static str,
+    /// 지금 상태에 반영돼 있는지(되돌린 단계는 `false`).
+    pub applied: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Project {
+    doc: Document,
+    past: Vec<Step>,
+    future: Vec<Step>,
+    /// 지금 문서 상태의 번호. 저장한 상태의 번호와 같으면 바뀐 내용이 없다.
+    state: u64,
+    saved_state: u64,
+    next_state: u64,
+    /// 현재 시퀀스 위치. 유효 범위는 `[0, 시퀀스 길이]`.
+    playhead: SeqFrame,
+    /// 고른 클립(연결 클립 포함).
+    selection: Vec<ClipId>,
+}
+
+impl Default for Project {
+    fn default() -> Self {
+        Self::from_document(Document::default(), SeqFrame(0))
+    }
+}
+
+/// 편집이 재생 헤드와 선택에 주는 영향.
+#[derive(Default)]
+struct Effect {
+    playhead: Option<SeqFrame>,
+    removed: Vec<Removed>,
+    clear_selection: bool,
 }
 
 impl Project {
@@ -42,39 +213,43 @@ impl Project {
         Self::default()
     }
 
-    /// 검사에 통과한 영상을 유일한 소스로 놓고, 전체 길이의 클립 하나로 된
-    /// 시퀀스를 만든다. 1A는 소스가 하나이므로 이전 내용을 대체한다.
+    fn from_document(doc: Document, playhead: SeqFrame) -> Self {
+        let mut project = Self {
+            doc,
+            past: Vec::new(),
+            future: Vec::new(),
+            state: 0,
+            saved_state: 0,
+            next_state: 1,
+            playhead: SeqFrame(0),
+            selection: Vec::new(),
+        };
+        project.set_playhead(playhead);
+        project
+    }
+
+    /// 새 프로젝트에 원본을 가져와 시퀀스를 만든다(테스트와 예제용 지름길).
     pub fn load_media(&mut self, info: MediaInfo) {
-        let asset = AssetId(self.fresh_id());
-        let clip = ClipId(self.fresh_id());
-        let mut sequence = Sequence::new(OutputSettings {
-            width: info.video.width,
-            height: info.video.height,
-            frame_rate: info.frame_rate,
-        });
-        sequence.push(Clip {
-            id: clip,
-            asset,
-            source_in: SrcFrame(0),
-            source_out: SrcFrame(info.frame_count),
-        });
-        self.assets = vec![MediaAsset { id: asset, info }];
-        self.sequence = Some(sequence);
-        self.playhead = SeqFrame(0);
-        self.selection = None;
+        *self = Self::new();
+        self.apply(EditCommand::Import(info))
+            .expect("importing into an empty project cannot fail");
     }
 
     pub fn assets(&self) -> &[MediaAsset] {
-        &self.assets
+        &self.doc.assets
+    }
+
+    pub fn asset(&self, id: AssetId) -> Option<&MediaAsset> {
+        self.doc.assets.iter().find(|a| a.id == id)
     }
 
     pub fn sequence(&self) -> Option<&Sequence> {
-        self.sequence.as_ref()
+        self.doc.sequence.as_ref()
     }
 
     /// 시퀀스 길이(프레임). 시퀀스가 없으면 0.
     pub fn duration(&self) -> i64 {
-        self.sequence.as_ref().map_or(0, Sequence::duration)
+        self.doc.sequence.as_ref().map_or(0, Sequence::duration)
     }
 
     pub fn playhead(&self) -> SeqFrame {
@@ -86,65 +261,399 @@ impl Project {
         self.playhead = SeqFrame(at.0.clamp(0, self.duration()));
     }
 
-    pub fn selection(&self) -> Option<ClipId> {
-        self.selection
+    /// 고른 클립(연결 클립 포함).
+    pub fn selection(&self) -> &[ClipId] {
+        &self.selection
     }
 
-    /// 클립을 선택한다. 시퀀스에 없는 클립은 선택되지 않는다.
+    /// 클립을 고른다. 연결 클립도 함께 고른다. 시퀀스에 없는 클립이나 `None`이면 선택을 비운다.
     pub fn select(&mut self, clip: Option<ClipId>) {
-        self.selection = clip.filter(|id| self.sequence.as_ref().is_some_and(|s| s.clip_start(*id).is_some()));
+        self.selection = match (clip, self.doc.sequence.as_ref()) {
+            (Some(id), Some(seq)) => seq.linked(id),
+            _ => Vec::new(),
+        };
     }
 
-    pub fn can_split(&self) -> bool {
-        self.sequence
-            .as_ref()
-            .is_some_and(|s| s.check_split(self.playhead).is_ok())
-    }
-
-    pub fn can_delete(&self) -> bool {
-        self.selection.is_some()
-    }
-
-    pub fn can_export(&self) -> bool {
-        self.duration() > 0
-    }
-
-    /// 편집 명령을 실행한다. 실패하면 프로젝트는 바뀌지 않는다.
-    pub fn apply(&mut self, command: EditCommand) -> Result<(), EditError> {
-        match command {
-            EditCommand::Split { at } => {
-                let sequence = self.sequence.as_mut().ok_or(EditError::NoClipAt(at))?;
-                sequence.check_split(at)?;
-                self.next_id += 1;
-                sequence.split_at(at, ClipId(self.next_id))
-            }
-            EditCommand::RippleDelete { clip } => {
-                let sequence = self.sequence.as_mut().ok_or(EditError::ClipNotFound(clip))?;
-                let removed = sequence.ripple_delete(clip)?;
-                self.playhead = playhead_after_removal(self.playhead, removed.start, removed.len);
-                if self.selection == Some(clip) {
-                    self.selection = None;
-                }
-                Ok(())
-            }
-        }
-    }
-
-    /// 현재 시퀀스의 스냅샷. 내보낼 내용이 없으면 `None`.
-    pub fn render_plan(&self) -> Option<RenderPlan> {
-        let sequence = self.sequence.as_ref().filter(|s| !s.is_empty())?;
-        Some(RenderPlan {
-            output: sequence.output(),
-            total_frames: sequence.duration(),
-            segments: sequence.segments(),
-            assets: self.assets.clone(),
+    /// 대상 트랙에서 재생 헤드에 편집점을 추가할 수 있는지.
+    pub fn can_add_edit(&self) -> bool {
+        let at = self.playhead;
+        self.doc.sequence.as_ref().is_some_and(|s| {
+            s.tracks()
+                .any(|t| t.targeted && !t.locked && t.clips().iter().any(|c| c.start < at && at < c.end()))
         })
     }
 
-    fn fresh_id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+    pub fn can_delete(&self) -> bool {
+        !self.selection.is_empty()
     }
+
+    pub fn can_export(&self) -> bool {
+        self.render_plan().is_ok()
+    }
+
+    /// 현재 시퀀스의 스냅샷.
+    pub fn render_plan(&self) -> Result<RenderPlan, RenderError> {
+        let sequence = self.doc.sequence.as_ref().ok_or(RenderError::Empty)?;
+        RenderPlan::build(sequence, &self.doc.assets)
+    }
+
+    /// 편집 명령을 실행하고 되돌리기 기록에 남긴다. 실패하면 아무것도 바뀌지 않는다.
+    pub fn apply(&mut self, command: EditCommand) -> Result<(), EditError> {
+        let label = command.label();
+        let mut doc = self.doc.clone();
+        let effect = execute(&mut doc, command)?;
+        let before = std::mem::replace(&mut self.doc, doc);
+        self.past.push(Step {
+            label,
+            doc: before,
+            state: self.state,
+        });
+        if self.past.len() > HISTORY_LIMIT {
+            self.past.remove(0);
+        }
+        self.future.clear();
+        self.state = self.next_state;
+        self.next_state += 1;
+
+        let mut playhead = effect.playhead.unwrap_or(self.playhead);
+        for removed in &effect.removed {
+            playhead = playhead_after_removal(playhead, removed.start, removed.len);
+        }
+        if effect.clear_selection {
+            self.selection.clear();
+        }
+        self.settle(playhead);
+        Ok(())
+    }
+
+    /// 편집이나 되돌리기 뒤에 재생 헤드를 범위 안으로, 선택을 남아 있는 클립으로 맞춘다.
+    fn settle(&mut self, playhead: SeqFrame) {
+        let sequence = self.doc.sequence.as_ref();
+        self.selection
+            .retain(|id| sequence.is_some_and(|s| s.clip(*id).is_some()));
+        self.set_playhead(playhead);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    /// 마지막 편집을 되돌린다. 되돌린 명령 이름을 돌려준다.
+    pub fn undo(&mut self) -> Option<&'static str> {
+        let step = self.past.pop()?;
+        let current = std::mem::replace(&mut self.doc, step.doc);
+        self.future.push(Step {
+            label: step.label,
+            doc: current,
+            state: self.state,
+        });
+        self.state = step.state;
+        self.settle(self.playhead);
+        Some(step.label)
+    }
+
+    /// 되돌린 편집을 다시 실행한다.
+    pub fn redo(&mut self) -> Option<&'static str> {
+        let step = self.future.pop()?;
+        let current = std::mem::replace(&mut self.doc, step.doc);
+        self.past.push(Step {
+            label: step.label,
+            doc: current,
+            state: self.state,
+        });
+        self.state = step.state;
+        self.settle(self.playhead);
+        Some(step.label)
+    }
+
+    /// 작업 내역: 반영된 단계 다음에 되돌린 단계(다시 실행할 순서).
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        let applied = self.past.iter().map(|s| HistoryEntry {
+            label: s.label,
+            applied: true,
+        });
+        let undone = self.future.iter().rev().map(|s| HistoryEntry {
+            label: s.label,
+            applied: false,
+        });
+        applied.chain(undone).collect()
+    }
+
+    /// 작업 내역의 `applied`번째 단계까지 반영된 상태로 간다(0이면 처음 상태).
+    pub fn go_to_history(&mut self, applied: usize) {
+        while self.past.len() > applied && self.undo().is_some() {}
+        while self.past.len() < applied && self.redo().is_some() {}
+    }
+
+    /// 저장한 뒤로 바뀐 내용이 있는지.
+    pub fn is_dirty(&self) -> bool {
+        self.state != self.saved_state
+    }
+
+    /// 지금 상태를 저장한 것으로 표시한다.
+    pub fn mark_saved(&mut self) {
+        self.saved_state = self.state;
+    }
+
+    /// 원본 파일의 새 위치를 알려 준다(파일을 옮긴 뒤 다시 찾기). 같은 영상이어야 한다:
+    /// 프레임 레이트, 해상도가 같고 시퀀스가 쓰는 구간보다 짧지 않아야 한다.
+    /// 되돌리기 기록에는 남지 않지만 바뀐 내용으로 친다.
+    pub fn relink(&mut self, asset: AssetId, info: MediaInfo) -> Result<(), RelinkError> {
+        let current = self.asset(asset).ok_or(RelinkError::UnknownAsset)?;
+        let old = &current.info;
+        if old.frame_rate != info.frame_rate
+            || (old.video.width, old.video.height) != (info.video.width, info.video.height)
+        {
+            return Err(RelinkError::DifferentMedia);
+        }
+        if let Some(seq) = &self.doc.sequence {
+            let rate = seq.frame_rate();
+            let used = seq
+                .clips()
+                .filter(|c| c.asset == asset)
+                .map(|c| c.source_out(rate))
+                .max();
+            if used.is_some_and(|end| end > info.duration()) {
+                return Err(RelinkError::TooShort);
+            }
+        }
+        let slot = self.doc.assets.iter_mut().find(|a| a.id == asset).expect("found above");
+        slot.info = info;
+        for step in self.past.iter_mut().chain(self.future.iter_mut()) {
+            if let Some(a) = step.doc.assets.iter_mut().find(|a| a.id == asset) {
+                a.info = slot.info.clone();
+            }
+        }
+        // 기록에 없는 변경이므로 저장한 상태와 다르다고 표시한다.
+        self.saved_state = u64::MAX;
+        Ok(())
+    }
+
+    /// 프로젝트 파일 내용(JSON).
+    pub fn to_json(&self) -> String {
+        let file = ProjectFile {
+            format: FILE_FORMAT.to_string(),
+            version: FILE_VERSION,
+            document: self.doc.clone(),
+            playhead: self.playhead,
+        };
+        serde_json::to_string_pretty(&file).expect("a project always serializes")
+    }
+
+    /// 프로젝트 파일을 읽는다. 되돌리기 기록은 비어 있고, 바뀐 내용이 없는 상태로 시작한다.
+    pub fn from_json(text: &str) -> Result<Project, ProjectFileError> {
+        let value: serde_json::Value = serde_json::from_str(text).map_err(|_| ProjectFileError::NotAProject)?;
+        if value.get("format").and_then(|f| f.as_str()) != Some(FILE_FORMAT) {
+            return Err(ProjectFileError::NotAProject);
+        }
+        match value.get("version").and_then(|v| v.as_u64()) {
+            Some(v) if v > u64::from(FILE_VERSION) => return Err(ProjectFileError::NewerVersion(v)),
+            Some(_) => {}
+            None => return Err(ProjectFileError::NotAProject),
+        }
+        let file: ProjectFile = serde_json::from_value(value).map_err(|e| ProjectFileError::Damaged(e.to_string()))?;
+        let mut doc = file.document;
+        if let Some(seq) = &doc.sequence {
+            if !seq.is_well_formed() {
+                return Err(ProjectFileError::Damaged("overlapping or unordered clips".into()));
+            }
+            if let Some(clip) = seq.clips().find(|c| !doc.assets.iter().any(|a| a.id == c.asset)) {
+                return Err(ProjectFileError::Damaged(format!(
+                    "clip {} uses a missing asset",
+                    clip.id.0
+                )));
+            }
+            let used = seq.largest_id();
+            doc.ids.at_least(used);
+        }
+        let largest_asset = doc.assets.iter().map(|a| a.id.0).max().unwrap_or(0);
+        doc.ids.at_least(largest_asset);
+        Ok(Self::from_document(doc, file.playhead))
+    }
+
+    /// 원본 파일 경로들(다시 찾기·확인용).
+    pub fn media_paths(&self) -> Vec<(AssetId, PathBuf)> {
+        self.doc.assets.iter().map(|a| (a.id, a.info.path.clone())).collect()
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct ProjectFile {
+    format: String,
+    version: u32,
+    document: Document,
+    #[serde(default)]
+    playhead: SeqFrame,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProjectFileError {
+    /// JSON이 아니거나 Katarina 프로젝트가 아니다.
+    NotAProject,
+    /// 더 새 판의 Katarina가 만든 파일이다.
+    NewerVersion(u64),
+    /// 형식은 맞지만 내용이 망가졌다.
+    Damaged(String),
+}
+
+impl fmt::Display for ProjectFileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for ProjectFileError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelinkError {
+    UnknownAsset,
+    /// 프레임 레이트나 해상도가 다른 영상이다.
+    DifferentMedia,
+    /// 시퀀스가 쓰는 구간보다 짧다.
+    TooShort,
+}
+
+/// 원본을 시퀀스에 넣을 수 있는지. 1B 앞부분에서는 해상도·프레임 레이트·오디오 형식이
+/// 시퀀스(와 이미 놓인 원본)와 같아야 한다. 다른 원본을 섞는 것은 재생·내보내기를
+/// 넓힌 뒤에 허용한다.
+fn compatible(assets: &[MediaAsset], sequence: &Sequence, info: &MediaInfo) -> bool {
+    let output = sequence.output();
+    let same_picture =
+        info.frame_rate == output.frame_rate && (info.video.width, info.video.height) == (output.width, output.height);
+    let audio_of = |i: &MediaInfo| i.audio.as_ref().map(|a| a.sample_rate);
+    let same_sound = sequence
+        .clips()
+        .filter_map(|c| assets.iter().find(|a| a.id == c.asset))
+        .all(|a| audio_of(&a.info) == audio_of(info));
+    same_picture && same_sound
+}
+
+fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError> {
+    let Document { assets, sequence, ids } = doc;
+    if let EditCommand::Import(info) = command {
+        let asset = AssetId(ids.fresh());
+        assets.push(MediaAsset { id: asset, info });
+        let mut effect = Effect::default();
+        if sequence.is_none() {
+            let info = &assets.last().expect("just pushed").info;
+            let mut seq = Sequence::new(
+                "시퀀스 01",
+                OutputSettings {
+                    width: info.video.width,
+                    height: info.video.height,
+                    frame_rate: info.frame_rate,
+                },
+                info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |a| a.sample_rate),
+                ids,
+            );
+            let source = SourceRange {
+                asset,
+                info,
+                source_in: Tick(0),
+                frames: info.frame_count,
+            };
+            seq.insert(&source, SeqFrame(0), ids)?;
+            *sequence = Some(seq);
+            effect.playhead = Some(SeqFrame(0));
+            effect.clear_selection = true;
+        }
+        return Ok(effect);
+    }
+
+    let seq = sequence.as_mut().ok_or(EditError::NoSequence)?;
+    let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(|a| a.info.duration());
+    let mut effect = Effect::default();
+    match command {
+        EditCommand::Import(_) => unreachable!("handled above"),
+        EditCommand::AddEdit { at } => {
+            seq.add_edit(at, ids)?;
+        }
+        EditCommand::Razor { clip, at } => {
+            seq.razor(clip, at, ids)?;
+        }
+        EditCommand::Clear { clips } => {
+            seq.clear(&clips)?;
+            effect.clear_selection = true;
+        }
+        EditCommand::RippleDelete { clips } => {
+            effect.removed = seq.ripple_delete(&clips)?;
+            effect.clear_selection = true;
+        }
+        EditCommand::Insert {
+            asset,
+            source_in,
+            frames,
+            at,
+        }
+        | EditCommand::Overwrite {
+            asset,
+            source_in,
+            frames,
+            at,
+        } => {
+            let insert = matches!(command, EditCommand::Insert { .. });
+            let found = assets
+                .iter()
+                .find(|a| a.id == asset)
+                .ok_or(EditError::UnknownAsset(asset))?;
+            if !compatible(assets, seq, &found.info) {
+                return Err(EditError::Incompatible(asset));
+            }
+            let source = SourceRange {
+                asset,
+                info: &found.info,
+                source_in,
+                frames,
+            };
+            if source_in.0 < 0 || Tick(source_in.0 + seq.frame_rate().frame_to_tick(frames).0) > found.info.duration() {
+                return Err(EditError::SourceRange(asset));
+            }
+            if insert {
+                seq.insert(&source, at, ids)?;
+            } else {
+                seq.overwrite(&source, at, ids)?;
+            }
+            effect.playhead = Some(SeqFrame(at.0 + frames));
+            effect.clear_selection = true;
+        }
+        EditCommand::Lift { start, end } => seq.lift(start, end, ids)?,
+        EditCommand::Extract { start, end } => {
+            effect.removed.push(seq.extract(start, end, ids)?);
+        }
+        EditCommand::Move {
+            clips,
+            delta,
+            video_tracks,
+            audio_tracks,
+        } => seq.move_clips(&clips, delta, video_tracks, audio_tracks, ids)?,
+        EditCommand::Trim {
+            clip,
+            edge,
+            delta,
+            ripple,
+        } => seq.trim(clip, edge, delta, ripple, &lengths)?,
+        EditCommand::Roll { clip, delta } => seq.roll(clip, delta, &lengths)?,
+        EditCommand::Slip { clip, delta } => seq.slip(clip, delta, &lengths)?,
+        EditCommand::Slide { clip, delta } => seq.slide(clip, delta, &lengths)?,
+        EditCommand::Link { clips } => seq.link(&clips, ids)?,
+        EditCommand::Unlink { clips } => seq.unlink(&clips)?,
+        EditCommand::Track { track, change } => {
+            let t = seq.track_mut(track).ok_or(EditError::NoSuchTrack)?;
+            match change {
+                TrackChange::Lock(on) => t.locked = on,
+                TrackChange::Enable(on) => t.enabled = on,
+                TrackChange::Mute(on) => t.muted = on,
+                TrackChange::Solo(on) => t.solo = on,
+                TrackChange::SyncLock(on) => t.sync_lock = on,
+                TrackChange::Target(on) => t.targeted = on,
+            }
+        }
+    }
+    Ok(effect)
 }
 
 /// `[start, start + len)`이 리플 삭제된 뒤의 재생 헤드 위치.
@@ -156,295 +665,5 @@ pub fn playhead_after_removal(playhead: SeqFrame, start: SeqFrame, len: i64) -> 
         start
     } else {
         SeqFrame(playhead.0 - len)
-    }
-}
-
-impl RenderPlan {
-    pub fn asset(&self, id: AssetId) -> Option<&MediaAsset> {
-        self.assets.iter().find(|a| a.id == id)
-    }
-
-    /// 내보낼 오디오. 세그먼트가 가리키는 소스에 오디오가 없으면 `None`.
-    /// (1A는 소스가 하나라 첫 세그먼트의 자산이 곧 전체다.)
-    pub fn audio(&self) -> Option<&AudioStreamInfo> {
-        let first = self.segments.first()?;
-        self.asset(first.asset)?.info.audio.as_ref()
-    }
-
-    /// 시퀀스 위치를 소스 위치로 바꾼다.
-    pub fn to_source(&self, at: SeqFrame) -> Option<(AssetId, SrcFrame)> {
-        self.segments
-            .iter()
-            .find(|s| s.seq_start <= at && at < s.seq_end())
-            .map(|s| (s.asset, SrcFrame(s.src_in.0 + (at.0 - s.seq_start.0))))
-    }
-
-    /// `at`부터 시퀀스 끝까지의 세그먼트. `at`이 세그먼트 중간이면 그 세그먼트의 앞을 잘라낸다.
-    pub fn tail_from(&self, at: SeqFrame) -> Vec<Segment> {
-        self.segments
-            .iter()
-            .filter(|s| s.seq_end() > at)
-            .map(|s| {
-                let skip = (at.0 - s.seq_start.0).max(0);
-                Segment {
-                    asset: s.asset,
-                    src_in: SrcFrame(s.src_in.0 + skip),
-                    src_out: s.src_out,
-                    seq_start: SeqFrame(s.seq_start.0 + skip),
-                }
-            })
-            .collect()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use super::*;
-    use crate::model::VideoStreamInfo;
-    use crate::time::FrameRate;
-
-    fn info(frames: i64, audio: bool) -> MediaInfo {
-        MediaInfo {
-            path: PathBuf::from("/videos/테스트 영상.mp4"),
-            frame_rate: FrameRate::new(30, 1).unwrap(),
-            frame_count: frames,
-            video: VideoStreamInfo {
-                index: 0,
-                codec: "h264".into(),
-                width: 1280,
-                height: 720,
-                pix_fmt: "yuv420p".into(),
-                color_space: None,
-            },
-            audio: audio.then(|| AudioStreamInfo {
-                index: 1,
-                codec: "aac".into(),
-                sample_rate: 48_000,
-                channels: 2,
-            }),
-            notices: Vec::new(),
-        }
-    }
-
-    fn loaded() -> Project {
-        let mut p = Project::new();
-        p.load_media(info(360, true));
-        p
-    }
-
-    fn clip_ids(p: &Project) -> Vec<ClipId> {
-        p.sequence().unwrap().clips().iter().map(|c| c.id).collect()
-    }
-
-    /// 4초와 8초에서 나눈 프로젝트.
-    fn split_twice() -> Project {
-        let mut p = loaded();
-        p.apply(EditCommand::Split { at: SeqFrame(120) }).unwrap();
-        p.apply(EditCommand::Split { at: SeqFrame(240) }).unwrap();
-        p
-    }
-
-    #[test]
-    fn empty_project_allows_nothing() {
-        let mut p = Project::new();
-        assert_eq!(p.duration(), 0);
-        assert!(!p.can_split() && !p.can_delete() && !p.can_export());
-        assert!(p.render_plan().is_none());
-        assert!(p.apply(EditCommand::Split { at: SeqFrame(0) }).is_err());
-        p.set_playhead(SeqFrame(50));
-        assert_eq!(p.playhead(), SeqFrame(0));
-    }
-
-    #[test]
-    fn import_places_one_full_length_clip() {
-        let p = loaded();
-        let seq = p.sequence().unwrap();
-        assert_eq!(seq.clips().len(), 1);
-        assert_eq!(
-            (seq.clips()[0].source_in, seq.clips()[0].source_out),
-            (SrcFrame(0), SrcFrame(360))
-        );
-        assert_eq!(seq.output().width, 1280);
-        assert_eq!(p.playhead(), SeqFrame(0));
-        assert!(p.can_export());
-    }
-
-    #[test]
-    fn playhead_is_clamped_to_the_sequence() {
-        let mut p = loaded();
-        p.set_playhead(SeqFrame(-5));
-        assert_eq!(p.playhead(), SeqFrame(0));
-        p.set_playhead(SeqFrame(9999));
-        assert_eq!(p.playhead(), SeqFrame(360));
-    }
-
-    #[test]
-    fn split_follows_the_playhead_rules() {
-        let mut p = loaded();
-        assert!(!p.can_split(), "start of clip");
-        p.set_playhead(SeqFrame(360));
-        assert!(!p.can_split(), "end of sequence");
-        p.set_playhead(SeqFrame(120));
-        assert!(p.can_split());
-        p.apply(EditCommand::Split { at: p.playhead() }).unwrap();
-        assert_eq!(p.playhead(), SeqFrame(120));
-        assert!(!p.can_split(), "now a clip boundary");
-        assert_eq!(p.duration(), 360);
-        let ids = clip_ids(&p);
-        assert_eq!(ids.len(), 2);
-        assert_ne!(ids[0], ids[1]);
-    }
-
-    #[test]
-    fn spec_example_drops_the_middle() {
-        let mut p = split_twice();
-        let ids = clip_ids(&p);
-        p.select(Some(ids[1]));
-        assert!(p.can_delete());
-        p.apply(EditCommand::RippleDelete { clip: ids[1] }).unwrap();
-        assert_eq!(p.selection(), None);
-        assert_eq!(p.duration(), 240);
-        assert_eq!(clip_ids(&p), [ids[0], ids[2]]);
-
-        let plan = p.render_plan().unwrap();
-        assert_eq!(plan.total_frames, 240);
-        assert_eq!(plan.segments.len(), 2);
-        assert_eq!(
-            (plan.segments[0].src_in, plan.segments[0].src_out),
-            (SrcFrame(0), SrcFrame(120))
-        );
-        assert_eq!(
-            (plan.segments[1].src_in, plan.segments[1].src_out),
-            (SrcFrame(240), SrcFrame(360))
-        );
-        assert_eq!(plan.segments[1].seq_start, SeqFrame(120));
-        // 계획의 매핑은 시퀀스의 매핑과 같다.
-        let seq = p.sequence().unwrap();
-        for f in 0..=240 {
-            assert_eq!(plan.to_source(SeqFrame(f)), seq.to_source(SeqFrame(f)), "frame {f}");
-        }
-    }
-
-    #[test]
-    fn playhead_moves_with_ripple_delete() {
-        for (before, after) in [
-            (60, 60),
-            (120, 120),
-            (200, 120),
-            (239, 120),
-            (240, 120),
-            (300, 180),
-            (360, 240),
-        ] {
-            let mut p = split_twice();
-            let middle = clip_ids(&p)[1];
-            p.set_playhead(SeqFrame(before));
-            p.apply(EditCommand::RippleDelete { clip: middle }).unwrap();
-            assert_eq!(p.playhead(), SeqFrame(after), "playhead {before}");
-        }
-    }
-
-    #[test]
-    fn deleting_everything_disables_export() {
-        let mut p = loaded();
-        let only = clip_ids(&p)[0];
-        p.set_playhead(SeqFrame(200));
-        p.select(Some(only));
-        p.apply(EditCommand::RippleDelete { clip: only }).unwrap();
-        assert!(p.sequence().unwrap().is_empty());
-        assert_eq!(p.playhead(), SeqFrame(0));
-        assert!(!p.can_export() && !p.can_split() && !p.can_delete());
-        assert!(p.render_plan().is_none());
-    }
-
-    #[test]
-    fn failed_commands_leave_the_project_untouched() {
-        let mut p = split_twice();
-        p.set_playhead(SeqFrame(77));
-        let before = (p.sequence().cloned(), p.playhead(), p.selection());
-        assert!(p.apply(EditCommand::Split { at: SeqFrame(120) }).is_err());
-        assert!(p.apply(EditCommand::RippleDelete { clip: ClipId(999) }).is_err());
-        assert_eq!((p.sequence().cloned(), p.playhead(), p.selection()), before);
-        // 실패한 뒤에도 새 클립의 ID는 고유하다.
-        p.apply(EditCommand::Split { at: SeqFrame(60) }).unwrap();
-        let mut ids = clip_ids(&p);
-        ids.sort_by_key(|id| id.0);
-        ids.dedup();
-        assert_eq!(ids.len(), 4);
-    }
-
-    #[test]
-    fn selection_ignores_unknown_clips() {
-        let mut p = loaded();
-        p.select(Some(ClipId(999)));
-        assert_eq!(p.selection(), None);
-        let only = clip_ids(&p)[0];
-        p.select(Some(only));
-        assert_eq!(p.selection(), Some(only));
-        // 다른 클립을 지워도 선택은 유지된다.
-        p.apply(EditCommand::Split { at: SeqFrame(100) }).unwrap();
-        let right = clip_ids(&p)[1];
-        p.apply(EditCommand::RippleDelete { clip: right }).unwrap();
-        assert_eq!(p.selection(), Some(only));
-    }
-
-    #[test]
-    fn plan_is_a_snapshot() {
-        let mut p = split_twice();
-        let plan = p.render_plan().unwrap();
-        let middle = clip_ids(&p)[1];
-        p.apply(EditCommand::RippleDelete { clip: middle }).unwrap();
-        assert_eq!(plan.total_frames, 360);
-        assert_eq!(plan.segments.len(), 1);
-        assert_eq!(plan.audio().map(|a| a.sample_rate), Some(48_000));
-    }
-
-    #[test]
-    fn plan_without_audio() {
-        let mut p = Project::new();
-        p.load_media(info(90, false));
-        assert!(p.render_plan().unwrap().audio().is_none());
-    }
-
-    #[test]
-    fn tail_starts_exactly_at_the_requested_frame() {
-        let mut p = split_twice();
-        let middle = clip_ids(&p)[1];
-        p.apply(EditCommand::RippleDelete { clip: middle }).unwrap();
-        let plan = p.render_plan().unwrap();
-
-        assert_eq!(plan.tail_from(SeqFrame(0)), plan.segments);
-
-        let tail = plan.tail_from(SeqFrame(100));
-        assert_eq!(tail.len(), 2);
-        assert_eq!(
-            (tail[0].seq_start, tail[0].src_in, tail[0].src_out),
-            (SeqFrame(100), SrcFrame(100), SrcFrame(120))
-        );
-        assert_eq!(tail[1], plan.segments[1]);
-
-        let tail = plan.tail_from(SeqFrame(120));
-        assert_eq!(tail, [plan.segments[1]]);
-
-        let tail = plan.tail_from(SeqFrame(130));
-        assert_eq!((tail[0].seq_start, tail[0].src_in), (SeqFrame(130), SrcFrame(250)));
-
-        assert!(plan.tail_from(SeqFrame(240)).is_empty());
-    }
-
-    #[test]
-    fn reimport_replaces_the_previous_sequence() {
-        let mut p = split_twice();
-        let old_ids = clip_ids(&p);
-        p.set_playhead(SeqFrame(200));
-        p.select(Some(old_ids[1]));
-        p.load_media(info(90, false));
-        assert_eq!(p.duration(), 90);
-        assert_eq!(p.assets().len(), 1);
-        assert_eq!(p.playhead(), SeqFrame(0));
-        assert_eq!(p.selection(), None);
-        assert!(!old_ids.contains(&clip_ids(&p)[0]));
     }
 }

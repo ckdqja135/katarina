@@ -1,0 +1,692 @@
+//! 편집 명령. 규칙은 프리미어·FilmCraft를 따른다.
+//!
+//! - **대상 트랙**: 삽입·덮어쓰기는 대상인 첫 비디오·오디오 트랙에 놓고, 편집점 추가와
+//!   구간 삭제는 대상 트랙에 적용한다.
+//! - **동기화 잠금**: 삽입과 리플 편집(리플 삭제, 구간 삭제(간격 닫기), 리플 다듬기)은
+//!   동기화 잠금된 트랙을 함께 밀어 트랙끼리 어긋나지 않게 한다. 당기는 자리에 다른
+//!   트랙의 클립이 있으면 거부한다.
+//! - **연결**: 영상과 그 소리처럼 연결된 클립은 함께 지우고, 옮기고, 다듬는다.
+//! - **잠금**: 잠긴 트랙은 어떤 편집으로도 바뀌지 않는다.
+//!
+//! 모든 명령은 실패하면 시퀀스를 바꾸지 않는다(복사본에서 실행하고 성공하면 바꿔 넣는다).
+
+use std::fmt;
+
+use crate::model::{AssetId, ClipId, LinkId, MediaInfo, TrackId};
+use crate::time::{SeqFrame, Tick};
+use crate::timeline::{Clip, Ids, LinkMap, Sequence, TrackKind};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError {
+    /// 시퀀스가 없다.
+    NoSequence,
+    /// 그 위치에 나눌 클립이 없다.
+    NoClipAt(SeqFrame),
+    /// 클립의 시작·끝 경계라서 나눌 수 없다.
+    AtClipBoundary(SeqFrame),
+    ClipNotFound(ClipId),
+    UnknownAsset(AssetId),
+    /// 고른 클립이 없다.
+    NothingSelected,
+    /// 대상 트랙이 없다(모두 잠겼거나 대상이 꺼져 있다).
+    NoTargetTrack,
+    /// 트랙이 잠겨 있다.
+    TrackLocked(TrackId),
+    /// 당기는 자리에 다른 트랙의 클립이 있다.
+    Blocked(TrackId),
+    /// 다듬거나 옮긴 결과가 이웃 클립과 겹친다.
+    Overlap(ClipId),
+    /// 소스 범위를 벗어난다.
+    OutOfSource(ClipId),
+    /// 클립이 1프레임보다 짧아진다.
+    TooShort(ClipId),
+    /// 시퀀스 앞(0 이전)으로 나간다.
+    BeforeStart,
+    /// 길이가 0이거나 거꾸로 된 구간.
+    EmptyRange,
+    /// 트랙 밖으로 옮긴다.
+    NoSuchTrack,
+    /// 시퀀스와 해상도·프레임 레이트·오디오 형식이 달라 아직 넣을 수 없다.
+    Incompatible(AssetId),
+    /// 원본 밖의 구간을 놓으려 한다.
+    SourceRange(AssetId),
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for EditError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    In,
+    Out,
+}
+
+/// 소스 길이를 알려 준다. 다듬기와 밀어넣기가 소스 밖을 읽지 않게 한다.
+pub type SourceLength<'a> = &'a dyn Fn(AssetId) -> Option<Tick>;
+
+/// 놓을 소스 구간.
+#[derive(Clone, Copy, Debug)]
+pub struct SourceRange<'a> {
+    pub asset: AssetId,
+    pub info: &'a MediaInfo,
+    pub source_in: Tick,
+    /// 시퀀스 프레임 단위 길이.
+    pub frames: i64,
+}
+
+/// 리플 편집으로 사라진 시퀀스 구간 `[start, start + len)`. 재생 헤드를 옮길 때 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Removed {
+    pub start: SeqFrame,
+    pub len: i64,
+}
+
+impl Sequence {
+    /// 복사본에서 편집을 실행하고, 성공했을 때만 바꿔 넣는다.
+    fn transaction<T>(&mut self, edit: impl FnOnce(&mut Sequence) -> Result<T, EditError>) -> Result<T, EditError> {
+        let mut draft = self.clone();
+        let out = edit(&mut draft)?;
+        *self = draft;
+        Ok(out)
+    }
+
+    fn track_of(&self, clip: ClipId) -> Result<TrackId, EditError> {
+        self.clip(clip).map(|(t, _)| t.id).ok_or(EditError::ClipNotFound(clip))
+    }
+
+    fn clip_copy(&self, clip: ClipId) -> Result<Clip, EditError> {
+        self.clip(clip)
+            .map(|(_, c)| c.clone())
+            .ok_or(EditError::ClipNotFound(clip))
+    }
+
+    fn unlocked(&self, track: TrackId) -> Result<(), EditError> {
+        match self.track(track) {
+            Some(t) if t.locked => Err(EditError::TrackLocked(track)),
+            Some(_) => Ok(()),
+            None => Err(EditError::NoSuchTrack),
+        }
+    }
+
+    /// 고른 클립과 그 연결 클립(중복 없이). 모르는 클립이 있으면 거부한다.
+    pub fn with_links(&self, clips: &[ClipId]) -> Result<Vec<ClipId>, EditError> {
+        let mut out = Vec::new();
+        for &id in clips {
+            self.clip(id).ok_or(EditError::ClipNotFound(id))?;
+            for linked in self.linked(id) {
+                if !out.contains(&linked) {
+                    out.push(linked);
+                }
+            }
+        }
+        if out.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        Ok(out)
+    }
+
+    /// 대상인 첫 비디오·오디오 트랙(잠기지 않은 것).
+    pub fn target_tracks(&self) -> (Option<TrackId>, Option<TrackId>) {
+        let first = |kind: TrackKind| {
+            self.tracks()
+                .find(|t| t.kind == kind && t.targeted && !t.locked)
+                .map(|t| t.id)
+        };
+        (first(TrackKind::Video), first(TrackKind::Audio))
+    }
+
+    /// 리플 편집 때 함께 밀리는 트랙: 동기화 잠금되고 잠기지 않은 트랙과 `own`.
+    fn ripple_tracks(&self, own: &[TrackId]) -> Vec<TrackId> {
+        self.tracks()
+            .filter(|t| !t.locked && (t.sync_lock || own.contains(&t.id)))
+            .map(|t| t.id)
+            .collect()
+    }
+
+    /// 편집점 추가: 대상 트랙에서 `at`을 품은 클립을 모두 나눈다. 나눈 오른쪽 조각들을 돌려준다.
+    pub fn add_edit(&mut self, at: SeqFrame, ids: &mut Ids) -> Result<Vec<ClipId>, EditError> {
+        let rate = self.frame_rate();
+        let targets: Vec<TrackId> = self
+            .tracks()
+            .filter(|t| t.targeted && !t.locked)
+            .map(|t| t.id)
+            .collect();
+        if targets.is_empty() {
+            return Err(EditError::NoTargetTrack);
+        }
+        let mut links = LinkMap::default();
+        let mut made = Vec::new();
+        for id in &targets {
+            let track = self.track_mut(*id).expect("listed above");
+            made.extend(track.split(at, rate, ids, &mut links));
+        }
+        if made.is_empty() {
+            let boundary = targets
+                .iter()
+                .filter_map(|id| self.track(*id))
+                .any(|t| t.clips().iter().any(|c| c.start == at || c.end() == at));
+            return Err(if boundary {
+                EditError::AtClipBoundary(at)
+            } else {
+                EditError::NoClipAt(at)
+            });
+        }
+        Ok(made)
+    }
+
+    /// 자르기 도구: 클립과 연결 클립을 `at`에서 나눈다.
+    pub fn razor(&mut self, clip: ClipId, at: SeqFrame, ids: &mut Ids) -> Result<Vec<ClipId>, EditError> {
+        let target = self.clip_copy(clip)?;
+        if !(target.start < at && at < target.end()) {
+            return Err(EditError::AtClipBoundary(at));
+        }
+        self.unlocked(self.track_of(clip)?)?;
+        let rate = self.frame_rate();
+        let group = self.linked(clip);
+        let mut links = LinkMap::default();
+        let mut made = Vec::new();
+        for id in group {
+            let track = self.track_of(id)?;
+            let track = self.track_mut(track).expect("found above");
+            if track.locked || !track.clip(id).is_some_and(|c| c.start < at && at < c.end()) {
+                continue;
+            }
+            made.extend(track.split(at, rate, ids, &mut links));
+        }
+        Ok(made)
+    }
+
+    /// 지우기: 클립과 연결 클립을 지우고 간격을 남긴다.
+    pub fn clear(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+        let group = self.with_links(clips)?;
+        self.transaction(|seq| {
+            for id in group {
+                let track = seq.track_of(id)?;
+                seq.unlocked(track)?;
+                seq.track_mut(track).expect("found").remove(id);
+            }
+            Ok(())
+        })
+    }
+
+    /// 리플 삭제: 클립과 연결 클립을 지우고 뒤를 당긴다. 연결 묶음마다 그 묶음이 차지한
+    /// 구간을 닫는다. 동기화 잠금된 다른 트랙의 그 구간에 클립이 있으면 거부한다.
+    pub fn ripple_delete(&mut self, clips: &[ClipId]) -> Result<Vec<Removed>, EditError> {
+        let all = self.with_links(clips)?;
+        // 연결 묶음별로 나눈다(뒤쪽 묶음부터 지워야 앞쪽 위치가 그대로다).
+        let mut groups: Vec<Vec<ClipId>> = Vec::new();
+        for id in &all {
+            if groups.iter().any(|g| g.contains(id)) {
+                continue;
+            }
+            groups.push(self.linked(*id));
+        }
+        self.transaction(|seq| {
+            let mut spans: Vec<(SeqFrame, SeqFrame, Vec<ClipId>)> = groups
+                .into_iter()
+                .map(|group| {
+                    let clips: Vec<Clip> = group
+                        .iter()
+                        .filter_map(|id| seq.clip(*id).map(|(_, c)| c.clone()))
+                        .collect();
+                    let start = clips.iter().map(|c| c.start).min().expect("group is not empty");
+                    let end = clips.iter().map(|c| c.end()).max().expect("group is not empty");
+                    (start, end, group)
+                })
+                .collect();
+            spans.sort_by_key(|(start, _, _)| std::cmp::Reverse(*start));
+            let mut removed = Vec::new();
+            for (start, end, group) in spans {
+                let mut own = Vec::new();
+                for id in &group {
+                    let track = seq.track_of(*id)?;
+                    seq.unlocked(track)?;
+                    seq.track_mut(track).expect("found").remove(*id);
+                    own.push(track);
+                }
+                let len = end.0 - start.0;
+                for track in seq.ripple_tracks(&own) {
+                    let t = seq.track(track).expect("listed");
+                    if !t.is_free(start, end, &[]) {
+                        return Err(EditError::Blocked(track));
+                    }
+                    seq.track_mut(track).expect("listed").shift(end, -len);
+                }
+                removed.push(Removed { start, len });
+            }
+            Ok(removed)
+        })
+    }
+
+    /// 소스 구간을 대상 트랙에 놓을 클립들(영상, 그리고 소리가 있으면 소리). 연결해서 만든다.
+    fn new_clips(
+        &self,
+        source: &SourceRange<'_>,
+        at: SeqFrame,
+        ids: &mut Ids,
+    ) -> Result<Vec<(TrackId, Clip)>, EditError> {
+        if source.frames <= 0 {
+            return Err(EditError::EmptyRange);
+        }
+        if at.0 < 0 {
+            return Err(EditError::BeforeStart);
+        }
+        let (video, audio) = self.target_tracks();
+        let video = video.ok_or(EditError::NoTargetTrack)?;
+        let audio = audio.filter(|_| source.info.audio.is_some());
+        let link = audio.map(|_| LinkId(ids.fresh()));
+        let mut make = |track: TrackId| {
+            (
+                track,
+                Clip {
+                    id: ClipId(ids.fresh()),
+                    asset: source.asset,
+                    start: at,
+                    frames: source.frames,
+                    source_in: source.source_in,
+                    link,
+                },
+            )
+        };
+        let mut out = vec![make(video)];
+        out.extend(audio.map(make));
+        Ok(out)
+    }
+
+    /// 삽입: `at`에 소스 구간을 넣고, 대상 트랙과 동기화 잠금된 트랙의 뒤쪽을 그 길이만큼 민다.
+    /// 놓은 클립들을 돌려준다.
+    pub fn insert(&mut self, source: &SourceRange<'_>, at: SeqFrame, ids: &mut Ids) -> Result<Vec<ClipId>, EditError> {
+        let placed = self.new_clips(source, at, ids)?;
+        let rate = self.frame_rate();
+        let own: Vec<TrackId> = placed.iter().map(|(t, _)| *t).collect();
+        let mut links = LinkMap::default();
+        for track in self.ripple_tracks(&own) {
+            let t = self.track_mut(track).expect("listed");
+            t.split(at, rate, ids, &mut links);
+            t.shift(at, source.frames);
+        }
+        let made = placed.iter().map(|(_, c)| c.id).collect();
+        for (track, clip) in placed {
+            self.track_mut(track).expect("target").place(clip);
+        }
+        Ok(made)
+    }
+
+    /// 덮어쓰기: 대상 트랙의 `[at, at + 길이)`를 소스 구간으로 바꾼다. 다른 트랙은 그대로다.
+    pub fn overwrite(
+        &mut self,
+        source: &SourceRange<'_>,
+        at: SeqFrame,
+        ids: &mut Ids,
+    ) -> Result<Vec<ClipId>, EditError> {
+        let placed = self.new_clips(source, at, ids)?;
+        let rate = self.frame_rate();
+        let end = SeqFrame(at.0 + source.frames);
+        let mut links = LinkMap::default();
+        let made = placed.iter().map(|(_, c)| c.id).collect();
+        for (track, clip) in placed {
+            let t = self.track_mut(track).expect("target");
+            t.clear(at, end, rate, ids, &mut links);
+            t.place(clip);
+        }
+        Ok(made)
+    }
+
+    /// 구간 삭제(간격 유지): 대상 트랙의 `[start, end)`를 지운다.
+    pub fn lift(&mut self, start: SeqFrame, end: SeqFrame, ids: &mut Ids) -> Result<(), EditError> {
+        if start >= end {
+            return Err(EditError::EmptyRange);
+        }
+        let rate = self.frame_rate();
+        let targets: Vec<TrackId> = self
+            .tracks()
+            .filter(|t| t.targeted && !t.locked)
+            .map(|t| t.id)
+            .collect();
+        if targets.is_empty() {
+            return Err(EditError::NoTargetTrack);
+        }
+        let mut links = LinkMap::default();
+        for track in targets {
+            self.track_mut(track)
+                .expect("listed")
+                .clear(start, end, rate, ids, &mut links);
+        }
+        Ok(())
+    }
+
+    /// 구간 삭제(간격 닫기): 대상 트랙과 동기화 잠금된 트랙에서 `[start, end)`를 지우고 뒤를 당긴다.
+    pub fn extract(&mut self, start: SeqFrame, end: SeqFrame, ids: &mut Ids) -> Result<Removed, EditError> {
+        if start >= end {
+            return Err(EditError::EmptyRange);
+        }
+        let rate = self.frame_rate();
+        let targets: Vec<TrackId> = self
+            .tracks()
+            .filter(|t| t.targeted && !t.locked)
+            .map(|t| t.id)
+            .collect();
+        if targets.is_empty() {
+            return Err(EditError::NoTargetTrack);
+        }
+        let mut links = LinkMap::default();
+        let len = end.0 - start.0;
+        for track in self.ripple_tracks(&targets) {
+            let t = self.track_mut(track).expect("listed");
+            t.clear(start, end, rate, ids, &mut links);
+            t.shift(end, -len);
+        }
+        Ok(Removed { start, len })
+    }
+
+    /// 옮기기(덮어쓰기 방식): 클립과 연결 클립을 `delta`프레임 옮기고, 비디오 클립은
+    /// `video_tracks`만큼, 오디오 클립은 `audio_tracks`만큼 다른 트랙으로 옮긴다
+    /// (비디오는 위로, 오디오는 아래로가 양수). 놓는 자리의 내용은 덮어쓴다.
+    pub fn move_clips(
+        &mut self,
+        clips: &[ClipId],
+        delta: i64,
+        video_tracks: isize,
+        audio_tracks: isize,
+        ids: &mut Ids,
+    ) -> Result<(), EditError> {
+        let group = self.with_links(clips)?;
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            let mut moving = Vec::new();
+            for id in &group {
+                let track = seq.track_of(*id)?;
+                seq.unlocked(track)?;
+                let (kind, index) = seq.position_of(track);
+                let shift = if kind == TrackKind::Video {
+                    video_tracks
+                } else {
+                    audio_tracks
+                };
+                let lane = index.checked_add_signed(shift).ok_or(EditError::NoSuchTrack)?;
+                let dest = seq.lane(kind, lane).ok_or(EditError::NoSuchTrack)?;
+                seq.unlocked(dest)?;
+                let mut clip = seq.track_mut(track).expect("found").remove(*id).expect("found");
+                clip.start.0 += delta;
+                if clip.start.0 < 0 {
+                    return Err(EditError::BeforeStart);
+                }
+                moving.push((dest, clip));
+            }
+            let mut links = LinkMap::default();
+            for (dest, clip) in &moving {
+                seq.track_mut(*dest)
+                    .expect("dest")
+                    .clear(clip.start, clip.end(), rate, ids, &mut links);
+            }
+            for (dest, clip) in moving {
+                seq.track_mut(dest).expect("dest").place(clip);
+            }
+            Ok(())
+        })
+    }
+
+    /// 트랙의 종류와 그 종류 안에서의 순번(V1·A1이 0).
+    fn position_of(&self, track: TrackId) -> (TrackKind, usize) {
+        if let Some(i) = self.video.iter().position(|t| t.id == track) {
+            (TrackKind::Video, i)
+        } else {
+            (
+                TrackKind::Audio,
+                self.audio.iter().position(|t| t.id == track).expect("track exists"),
+            )
+        }
+    }
+
+    fn lane(&self, kind: TrackKind, index: usize) -> Option<TrackId> {
+        match kind {
+            TrackKind::Video => self.video.get(index),
+            TrackKind::Audio => self.audio.get(index),
+        }
+        .map(|t| t.id)
+    }
+
+    /// 다듬기: 클립(과 연결 클립)의 시작(`In`)이나 끝(`Out`)을 `delta`프레임 옮긴다.
+    ///
+    /// - 일반 다듬기(`ripple = false`): 다른 클립은 그대로이고 간격이 생기거나 줄어든다.
+    ///   이웃 클립과 겹치면 거부한다.
+    /// - 리플 다듬기(`ripple = true`): 클립의 시작 위치는 그대로이고, 뒤쪽 클립을
+    ///   (동기화 잠금된 트랙까지) 길이가 바뀐 만큼 민다.
+    pub fn trim(
+        &mut self,
+        clip: ClipId,
+        edge: Edge,
+        delta: i64,
+        ripple: bool,
+        sources: SourceLength<'_>,
+    ) -> Result<(), EditError> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let group = self.with_links(&[clip])?;
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            let mut own = Vec::new();
+            let mut pivot = None;
+            for id in &group {
+                let track = seq.track_of(*id)?;
+                seq.unlocked(track)?;
+                own.push(track);
+                let old = seq.clip_copy(*id)?;
+                let length = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
+                let mut new = old.clone();
+                match edge {
+                    Edge::In => {
+                        new.frames -= delta;
+                        new.source_in = old.source_at(SeqFrame(old.start.0 + delta), rate);
+                        if !ripple {
+                            new.start.0 += delta;
+                        }
+                    }
+                    Edge::Out => new.frames += delta,
+                }
+                if new.frames < 1 {
+                    return Err(EditError::TooShort(*id));
+                }
+                if new.source_in.0 < 0 || new.source_out(rate) > length {
+                    return Err(EditError::OutOfSource(*id));
+                }
+                if new.start.0 < 0 {
+                    return Err(EditError::BeforeStart);
+                }
+                let t = seq.track(track).expect("found");
+                if !ripple && !t.is_free(new.start, new.end(), &[*id]) {
+                    return Err(EditError::Overlap(*id));
+                }
+                pivot.get_or_insert(old.end());
+                *seq.track_mut(track).expect("found").clip_mut(*id).expect("found") = new;
+            }
+            if ripple {
+                // 리플: 원래 끝 이후의 클립을 길이 변화만큼 민다.
+                let at = pivot.expect("group is not empty");
+                let shift = if edge == Edge::Out { delta } else { -delta };
+                for track in seq.ripple_tracks(&own) {
+                    let t = seq.track(track).expect("listed");
+                    if shift < 0 && !t.is_free(SeqFrame(at.0 + shift), at, &group) {
+                        return Err(EditError::Blocked(track));
+                    }
+                    let t = seq.track_mut(track).expect("listed");
+                    for c in t.clips.iter_mut().filter(|c| c.start >= at && !group.contains(&c.id)) {
+                        c.start.0 += shift;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// 롤링 편집: `left` 클립과 바로 뒤에 붙은 클립 사이의 편집점을 `delta`프레임 옮긴다.
+    /// 연결 클립도 같은 자리에 붙은 이웃이 있으면 함께 옮긴다. 시퀀스 길이는 그대로다.
+    pub fn roll(&mut self, left: ClipId, delta: i64, sources: SourceLength<'_>) -> Result<(), EditError> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let group = self.with_links(&[left])?;
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            let mut rolled = false;
+            for id in &group {
+                let track = seq.track_of(*id)?;
+                let l = seq.clip_copy(*id)?;
+                let Some(r) = seq
+                    .track(track)
+                    .expect("found")
+                    .clips()
+                    .iter()
+                    .find(|c| c.start == l.end())
+                    .cloned()
+                else {
+                    if *id == left {
+                        return Err(EditError::NoClipAt(l.end()));
+                    }
+                    continue;
+                };
+                seq.unlocked(track)?;
+                let mut nl = l.clone();
+                nl.frames += delta;
+                let mut nr = r.clone();
+                nr.start.0 += delta;
+                nr.frames -= delta;
+                nr.source_in = r.source_at(SeqFrame(r.start.0 + delta), rate);
+                for (c, before) in [(&nl, &l), (&nr, &r)] {
+                    let length = sources(c.asset).ok_or(EditError::UnknownAsset(c.asset))?;
+                    if c.frames < 1 {
+                        return Err(EditError::TooShort(before.id));
+                    }
+                    if c.source_in.0 < 0 || c.source_out(rate) > length {
+                        return Err(EditError::OutOfSource(before.id));
+                    }
+                }
+                let t = seq.track_mut(track).expect("found");
+                *t.clip_mut(l.id).expect("found") = nl;
+                *t.clip_mut(r.id).expect("found") = nr;
+                rolled = true;
+            }
+            if rolled {
+                Ok(())
+            } else {
+                Err(EditError::NoClipAt(SeqFrame(0)))
+            }
+        })
+    }
+
+    /// 밀어넣기(슬립): 클립의 자리와 길이는 그대로 두고 소스에서 쓰는 구간을 `delta`프레임 옮긴다.
+    pub fn slip(&mut self, clip: ClipId, delta: i64, sources: SourceLength<'_>) -> Result<(), EditError> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let group = self.with_links(&[clip])?;
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            for id in &group {
+                let track = seq.track_of(*id)?;
+                seq.unlocked(track)?;
+                let old = seq.clip_copy(*id)?;
+                let length = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
+                let mut new = old.clone();
+                new.source_in = Tick(old.source_in.0 + rate.frame_to_tick(delta).0);
+                if new.source_in.0 < 0 || new.source_out(rate) > length {
+                    return Err(EditError::OutOfSource(*id));
+                }
+                *seq.track_mut(track).expect("found").clip_mut(*id).expect("found") = new;
+            }
+            Ok(())
+        })
+    }
+
+    /// 슬라이드: 클립을 `delta`프레임 옮기고, 앞에 붙은 클립의 끝과 뒤에 붙은 클립의 시작을
+    /// 함께 옮겨 간격 없이 맞춘다. 클립 자체의 소스 구간은 그대로다.
+    pub fn slide(&mut self, clip: ClipId, delta: i64, sources: SourceLength<'_>) -> Result<(), EditError> {
+        if delta == 0 {
+            return Ok(());
+        }
+        let group = self.with_links(&[clip])?;
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            for id in &group {
+                let track = seq.track_of(*id)?;
+                seq.unlocked(track)?;
+                let c = seq.clip_copy(*id)?;
+                let t = seq.track(track).expect("found");
+                let prev = t.clips().iter().find(|p| p.end() == c.start).cloned();
+                let next = t.clips().iter().find(|n| n.start == c.end()).cloned();
+                let mut moved = c.clone();
+                moved.start.0 += delta;
+                if moved.start.0 < 0 {
+                    return Err(EditError::BeforeStart);
+                }
+                let mut changed = vec![moved.clone()];
+                if let Some(p) = &prev {
+                    let mut np = p.clone();
+                    np.frames += delta;
+                    changed.push(np);
+                }
+                if let Some(n) = &next {
+                    let mut nn = n.clone();
+                    nn.start.0 += delta;
+                    nn.frames -= delta;
+                    nn.source_in = n.source_at(SeqFrame(n.start.0 + delta), rate);
+                    changed.push(nn);
+                }
+                for x in &changed {
+                    let length = sources(x.asset).ok_or(EditError::UnknownAsset(x.asset))?;
+                    if x.frames < 1 {
+                        return Err(EditError::TooShort(x.id));
+                    }
+                    if x.source_in.0 < 0 || x.source_out(rate) > length {
+                        return Err(EditError::OutOfSource(x.id));
+                    }
+                }
+                // 붙은 이웃이 없는 쪽으로는 빈 자리여야 한다.
+                let skip: Vec<ClipId> = changed.iter().map(|x| x.id).collect();
+                if !t.is_free(moved.start, moved.end(), &skip) {
+                    return Err(EditError::Overlap(*id));
+                }
+                let t = seq.track_mut(track).expect("found");
+                for x in changed {
+                    let id = x.id;
+                    *t.clip_mut(id).expect("found") = x;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// 클립들을 한 묶음으로 연결한다.
+    pub fn link(&mut self, clips: &[ClipId], ids: &mut Ids) -> Result<(), EditError> {
+        if clips.len() < 2 {
+            return Err(EditError::NothingSelected);
+        }
+        for id in clips {
+            self.clip(*id).ok_or(EditError::ClipNotFound(*id))?;
+        }
+        let link = LinkId(ids.fresh());
+        for track in self.tracks_mut() {
+            for c in track.clips.iter_mut().filter(|c| clips.contains(&c.id)) {
+                c.link = Some(link);
+            }
+        }
+        Ok(())
+    }
+
+    /// 클립들(과 그 연결 클립)의 연결을 푼다.
+    pub fn unlink(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+        let group = self.with_links(clips)?;
+        for track in self.tracks_mut() {
+            for c in track.clips.iter_mut().filter(|c| group.contains(&c.id)) {
+                c.link = None;
+            }
+        }
+        Ok(())
+    }
+}

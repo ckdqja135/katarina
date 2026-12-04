@@ -8,21 +8,49 @@
 //! - 다른 단위(마이크로초, 오디오 샘플)로 바꿀 때는 구간 길이가 아니라
 //!   **경계 프레임**을 변환한다. 경계마다 한 번만 반올림하므로 컷을 아무리
 //!   반복해도 오차가 쌓이지 않는다.
+//! - 소스 안의 위치는 [`Tick`]으로 둔다. 1초 = 254,016,000,000틱(FilmCraft·프리미어와
+//!   같은 값)이라 흔한 프레임 레이트(23.976~120fps)와 샘플 레이트(44.1·48kHz)의
+//!   한 칸이 모두 정수 틱이다. 프레임 레이트가 다른 소스를 한 시퀀스에 놓을 때 쓴다.
+
+use serde::{Deserialize, Serialize};
 
 /// 시퀀스 타임라인 위의 프레임 위치(편집 결과 기준).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct SeqFrame(pub i64);
 
 /// 원본 미디어 안의 프레임 위치(소스 기준). [`SeqFrame`]과 섞어 쓰지 않는다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SrcFrame(pub i64);
 
+/// 소스 안의 시각. 1초 = [`TICKS_PER_SECOND`]틱.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Tick(pub i64);
+
+pub const TICKS_PER_SECOND: u64 = 254_016_000_000;
+
 /// 초당 `num / den` 프레임. 항상 기약분수이고 0이 아니다.
-/// 29.97fps는 `30000/1001`로 보존한다.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// 29.97fps는 `30000/1001`로 보존한다. 파일에는 `[num, den]`으로 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(into = "(u32, u32)", try_from = "(u32, u32)")]
 pub struct FrameRate {
     num: u32,
     den: u32,
+}
+
+impl From<FrameRate> for (u32, u32) {
+    fn from(rate: FrameRate) -> Self {
+        (rate.num, rate.den)
+    }
+}
+
+impl TryFrom<(u32, u32)> for FrameRate {
+    type Error = String;
+
+    fn try_from((num, den): (u32, u32)) -> Result<Self, Self::Error> {
+        FrameRate::new(num, den).ok_or_else(|| format!("invalid frame rate {num}/{den}"))
+    }
 }
 
 impl FrameRate {
@@ -73,6 +101,16 @@ impl FrameRate {
     /// 반올림하므로 경계 하나의 오차는 최대 0.5샘플이다.
     pub fn sample_at_frame(self, frame: i64, sample_rate: u32) -> i64 {
         self.frame_to_units(frame, u64::from(sample_rate))
+    }
+
+    /// 프레임 경계의 틱 위치.
+    pub fn frame_to_tick(self, frame: i64) -> Tick {
+        Tick(self.frame_to_units(frame, TICKS_PER_SECOND))
+    }
+
+    /// 틱 위치에 표시 중인 프레임, 즉 `floor(시각 × fps)`.
+    pub fn tick_to_frame(self, tick: Tick) -> i64 {
+        self.units_to_frame(tick.0, TICKS_PER_SECOND)
     }
 }
 
@@ -155,6 +193,53 @@ mod tests {
         // 구간 길이를 따로 반올림해 더하는 방식은 같은 조건에서 12000샘플(0.25초) 어긋난다.
         let naive = 30_000 * r.sample_at_frame(1, sr);
         assert_eq!(naive - total, 12_000);
+    }
+
+    #[test]
+    fn common_rates_have_whole_ticks_per_frame_and_per_sample() {
+        for (num, den) in [
+            (24000, 1001),
+            (24, 1),
+            (25, 1),
+            (30000, 1001),
+            (30, 1),
+            (50, 1),
+            (60000, 1001),
+            (60, 1),
+            (120, 1),
+        ] {
+            let rate = FrameRate::new(num, den).unwrap();
+            let one = rate.frame_to_tick(1).0;
+            assert_eq!(
+                i128::from(one) * i128::from(num),
+                i128::from(TICKS_PER_SECOND) * i128::from(den),
+                "{num}/{den}"
+            );
+            // 경계를 틱으로 바꿨다가 되돌리면 같은 프레임이다.
+            for frame in [0, 1, 7, 1799, 1800, 107_892] {
+                assert_eq!(
+                    rate.tick_to_frame(rate.frame_to_tick(frame)),
+                    frame,
+                    "{num}/{den} frame {frame}"
+                );
+                assert_eq!(rate.frame_to_tick(frame).0, one * frame);
+            }
+        }
+        for sample_rate in [44_100_u64, 48_000, 96_000] {
+            assert_eq!(TICKS_PER_SECOND % sample_rate, 0, "{sample_rate}");
+        }
+    }
+
+    #[test]
+    fn frame_rates_round_trip_through_json_and_reject_zero() {
+        let json = serde_json::to_string(&ntsc()).unwrap();
+        assert_eq!(json, "[30000,1001]");
+        assert_eq!(serde_json::from_str::<FrameRate>(&json).unwrap(), ntsc());
+        assert_eq!(
+            serde_json::from_str::<FrameRate>("[60,2]").unwrap(),
+            FrameRate::new(30, 1).unwrap()
+        );
+        assert!(serde_json::from_str::<FrameRate>("[30,0]").is_err());
     }
 
     #[test]

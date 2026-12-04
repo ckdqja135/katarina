@@ -82,19 +82,23 @@ pub fn project_keeping(info: MediaInfo, keep: &[(i64, i64)]) -> Project {
     cuts.sort_unstable();
     cuts.dedup();
     for cut in cuts {
-        project.apply(EditCommand::Split { at: SeqFrame(cut) }).expect("split");
+        project
+            .apply(EditCommand::AddEdit { at: SeqFrame(cut) })
+            .expect("split");
     }
+    // 아직 아무것도 지우지 않았으므로 시퀀스 위치가 곧 소스 위치다. 영상 클립을 지우면
+    // 연결된 소리 클립도 함께 지워진다.
     let kept = |a: i64, b: i64| keep.iter().any(|&(start, end)| start <= a && b <= end);
-    let doomed: Vec<ClipId> = project
-        .sequence()
-        .unwrap()
+    let doomed: Vec<ClipId> = project.sequence().unwrap().video_tracks()[0]
         .clips()
         .iter()
-        .filter(|c| !kept(c.source_in.0, c.source_out.0))
+        .filter(|c| !kept(c.start.0, c.end().0))
         .map(|c| c.id)
         .collect();
     for clip in doomed {
-        project.apply(EditCommand::RippleDelete { clip }).expect("delete");
+        project
+            .apply(EditCommand::RippleDelete { clips: vec![clip] })
+            .expect("delete");
     }
     project
 }

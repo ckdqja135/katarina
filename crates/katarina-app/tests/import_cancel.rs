@@ -6,7 +6,6 @@
 #![cfg(unix)]
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
 use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -15,8 +14,6 @@ use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use katarina_app::{KatarinaApp, Services};
-use katarina_export::ExportSettings;
-use katarina_media::AudioBackend;
 use katarina_testkit::{self as kit, ClipSpec};
 
 mod common;
@@ -72,11 +69,7 @@ fn a_stuck_import_can_be_cancelled_and_retried() {
             let clip = clip.clone();
             move || Some(clip.clone())
         }),
-        pick_export: Box::new(|_: &Path, _: &str| None),
-        audio: AudioBackend::Disabled,
-        export: ExportSettings::default(),
-        check_update: |_| None,
-        native_menu: false,
+        ..common::services()
     };
     let mut harness = common::harness(services);
     for _ in 0..3 {

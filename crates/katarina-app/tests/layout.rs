@@ -4,27 +4,16 @@
 //! 오디오 미터의 너비가 그대로인지, 탭·경계를 끌고 ≡ 메뉴로 패널을 닫았다 다시 여는
 //! 동작, 그리고 전체 화면·도움말·종료 명령을 본다.
 
-use std::path::Path;
-
 use eframe::egui::{self, Key, Modifiers, OutputCommand, Rect, Role, ViewportCommand, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::dock::Panel;
-use katarina_app::{KatarinaApp, Mode, Services};
-use katarina_export::ExportSettings;
-use katarina_media::AudioBackend;
+use katarina_app::{KatarinaApp, Mode};
 
 mod common;
 
 fn app() -> Harness<'static, KatarinaApp> {
-    let mut harness = common::harness(Services {
-        pick_import: Box::new(|| None),
-        pick_export: Box::new(|_: &Path, _: &str| None),
-        audio: AudioBackend::Disabled,
-        export: ExportSettings::default(),
-        check_update: |_| None,
-        native_menu: false,
-    });
+    let mut harness = common::harness(common::services());
     steps(&mut harness, 4);
     harness
 }

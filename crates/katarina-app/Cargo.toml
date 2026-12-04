@@ -29,3 +29,9 @@ tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = "0.22"
+
+# examples/native_menu_check.rs: 실제 macOS 메뉴 막대를 앱 안에서 눌러 본다.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSMenu", "NSMenuItem", "NSResponder", "NSEvent"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

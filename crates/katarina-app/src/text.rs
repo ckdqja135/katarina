@@ -2,7 +2,7 @@
 //!
 //! 코어·미디어·내보내기 계층은 구조화된 오류만 돌려주고, 사람이 읽을 문장은 여기서 만든다.
 
-use katarina_core::{FrameRate, MediaNotice};
+use katarina_core::{EditError, FrameRate, MediaNotice, ProjectFileError, RelinkError};
 use katarina_export::ExportError;
 use katarina_media::{ProbeError, ToolError, Unsupported};
 
@@ -119,6 +119,40 @@ pub fn probe_error(error: &ProbeError) -> String {
             let list: Vec<String> = reasons.iter().map(unsupported).collect();
             format!("이 영상은 가져올 수 없습니다. {}", list.join(" "))
         }
+    }
+}
+
+/// 사용자에게 알릴 편집 실패. 단추가 꺼져 있어 일어날 수 없거나 알릴 필요가 없는 실패는 `None`.
+pub fn edit_error(error: &EditError) -> Option<String> {
+    Some(match error {
+        EditError::Incompatible(_) => {
+            "지금은 시퀀스와 해상도·프레임 속도·오디오 형식이 같은 영상만 시퀀스에 넣을 수 있습니다.".into()
+        }
+        EditError::Blocked(_) => "다른 트랙의 클립과 겹쳐 당길 수 없습니다.".into(),
+        EditError::TrackLocked(_) => "잠긴 트랙은 편집할 수 없습니다.".into(),
+        EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
+        EditError::SourceRange(_) => "원본보다 긴 구간은 넣을 수 없습니다.".into(),
+        _ => return None,
+    })
+}
+
+pub fn project_read_error(error: &crate::project_file::ReadError) -> String {
+    use crate::project_file::ReadError;
+    match error {
+        ReadError::Io(e) => format!("프로젝트 파일을 열 수 없습니다: {e}"),
+        ReadError::Format(ProjectFileError::NotAProject) => "Katarina 프로젝트 파일이 아닙니다.".into(),
+        ReadError::Format(ProjectFileError::NewerVersion(_)) => {
+            "더 새 버전의 Katarina로 만든 프로젝트입니다. Katarina를 업데이트하세요.".into()
+        }
+        ReadError::Format(ProjectFileError::Damaged(_)) => "프로젝트 파일이 손상돼 열 수 없습니다.".into(),
+    }
+}
+
+pub fn relink_error(error: &RelinkError) -> &'static str {
+    match error {
+        RelinkError::UnknownAsset => "프로젝트에 없는 원본입니다.",
+        RelinkError::DifferentMedia => "다른 영상입니다. 프레임 속도와 해상도가 같은 원래 영상을 골라 주세요.",
+        RelinkError::TooShort => "고른 영상이 시퀀스에서 쓰는 구간보다 짧습니다. 원래 영상을 골라 주세요.",
     }
 }
 

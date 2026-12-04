@@ -1,11 +1,13 @@
 //! 타임라인 패널: 타임코드, 눈금자, 트랙 헤더, 클립, 재생 헤드.
 //!
 //! 모양과 치수는 FilmCraft의 타임라인(`crates/ui-egui/src/panels/timeline.rs`)을 따른다.
+//! 비디오 트랙은 V1이 맨 아래, 오디오 트랙은 A1이 맨 위에 오도록 가운데에서 위아래로 쌓는다.
 //! 그리기와 입력 해석만 하고, 무엇이 바뀌어야 하는지는 [`TimelineEvent`]로 돌려준다.
-//! 1B 앞부분의 시퀀스는 트랙 하나에 영상과 소리가 함께 있어서, V1과 A1에 같은 클립을 그린다.
+
+use std::collections::HashMap;
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{ClipId, SeqFrame, Sequence};
+use katarina_core::{AssetId, ClipId, SeqFrame, Sequence, Track, TrackId, TrackKind};
 
 use crate::text::smpte;
 use crate::theme;
@@ -14,8 +16,10 @@ use crate::theme;
 const TOP_HEIGHT: f32 = 34.0;
 const RULER_HEIGHT: f32 = 26.0;
 const HEADER_WIDTH: f32 = 132.0;
-const VIDEO_HEIGHT: f32 = 60.0;
-const AUDIO_HEIGHT: f32 = 56.0;
+const VIDEO_HEIGHT: f32 = 40.0;
+const AUDIO_HEIGHT: f32 = 36.0;
+/// 비디오와 오디오 사이 구분선.
+const DIVIDER: f32 = 3.0;
 /// 시퀀스 끝 뒤에 남기는 여백(점).
 const TAIL: f32 = 40.0;
 /// 확대 한도(프레임당 점).
@@ -40,19 +44,17 @@ pub enum TimelineEvent {
     Seek(SeqFrame),
     /// 클립을 선택한다. 빈 곳을 누르면 `None`.
     Select(Option<ClipId>),
-    /// 자르기 도구로 이 위치를 잘랐다.
-    Razor(SeqFrame),
+    /// 자르기 도구로 이 클립의 이 위치를 잘랐다.
+    Razor { clip: ClipId, at: SeqFrame },
 }
 
 /// 타임라인에 그릴 내용.
 pub struct TimelineInput<'a> {
     pub sequence: Option<&'a Sequence>,
-    /// 클립 이름 띠에 쓰는 원본 파일 이름.
-    pub clip_name: &'a str,
-    /// 원본에 소리가 있으면 A1에도 클립을 그린다.
-    pub has_audio: bool,
+    /// 원본별 파일 이름(클립 이름 띠).
+    pub names: &'a HashMap<AssetId, String>,
     pub playhead: SeqFrame,
-    pub selection: Option<ClipId>,
+    pub selection: &'a [ClipId],
     /// 재생 중이면 재생 헤드가 보이도록 따라간다.
     pub follow_playhead: bool,
     pub tool: Tool,
@@ -67,12 +69,13 @@ pub struct TimelineView {
     layout: Option<Layout>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Layout {
     origin_x: f32,
     px_per_frame: f32,
     ruler: Rect,
-    video: Rect,
+    /// 트랙마다 그린 줄(가로는 내용 전체 폭).
+    lanes: Vec<(TrackId, TrackKind, Rect)>,
 }
 
 impl Layout {
@@ -83,11 +86,38 @@ impl Layout {
     fn frame_at(&self, x: f32, duration: i64) -> SeqFrame {
         SeqFrame((((x - self.origin_x) / self.px_per_frame).floor() as i64).clamp(0, duration))
     }
+
+    fn lane_at(&self, p: Pos2) -> Option<TrackId> {
+        self.lanes
+            .iter()
+            .find(|(_, _, r)| r.y_range().contains(p.y))
+            .map(|(id, _, _)| *id)
+    }
+}
+
+/// 트랙 순서: 위에서부터 V3, V2, V1, A1, A2, A3.
+fn rows(sequence: &Sequence) -> Vec<&Track> {
+    sequence
+        .video_tracks()
+        .iter()
+        .rev()
+        .chain(sequence.audio_tracks())
+        .collect()
+}
+
+fn lane_height(kind: TrackKind) -> f32 {
+    match kind {
+        TrackKind::Video => VIDEO_HEIGHT,
+        TrackKind::Audio => AUDIO_HEIGHT,
+    }
 }
 
 impl TimelineView {
     pub fn zoom_in(&mut self) {
-        let current = self.zoom.or(self.layout.map(|l| l.px_per_frame)).unwrap_or(1.0);
+        let current = self
+            .zoom
+            .or(self.layout.as_ref().map(|l| l.px_per_frame))
+            .unwrap_or(1.0);
         self.zoom = Some((current * 1.5).min(MAX_ZOOM));
     }
 
@@ -104,22 +134,34 @@ impl TimelineView {
         self.zoom.is_none()
     }
 
-    /// V1 트랙 위에서 `frame`의 한가운데에 해당하는 화면 좌표(마지막으로 그린 배치 기준).
+    /// 트랙(이름) 위에서 `frame`의 한가운데에 해당하는 화면 좌표(마지막으로 그린 배치 기준).
+    pub fn lane_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        let layout = self.layout.as_ref()?;
+        let rect = layout.lanes.iter().find(|(t, _, _)| *t == id)?.2;
+        Some(pos2(layout.x(frame as f64 + 0.5), rect.center().y))
+    }
+
+    /// V1 위에서 `frame`의 한가운데.
     pub fn track_point(&self, frame: i64) -> Option<Pos2> {
-        self.layout.map(|l| pos2(l.x(frame as f64 + 0.5), l.video.center().y))
+        let layout = self.layout.as_ref()?;
+        // V1은 비디오 줄 가운데 맨 아래(마지막)에 있다.
+        let video = layout.lanes.iter().rev().find(|(_, k, _)| *k == TrackKind::Video)?.2;
+        Some(pos2(layout.x(frame as f64 + 0.5), video.center().y))
     }
 
     /// 눈금자 위에서 `frame`의 한가운데에 해당하는 화면 좌표.
     pub fn ruler_point(&self, frame: i64) -> Option<Pos2> {
-        self.layout.map(|l| pos2(l.x(frame as f64 + 0.5), l.ruler.center().y))
+        self.layout
+            .as_ref()
+            .map(|l| pos2(l.x(frame as f64 + 0.5), l.ruler.center().y))
     }
 
     /// 타임라인 패널을 그리고 입력을 해석한다.
     pub fn show(&mut self, ui: &mut Ui, input: TimelineInput<'_>) -> Vec<TimelineEvent> {
         let TimelineInput {
             sequence,
-            clip_name,
-            has_audio,
+            names,
             playhead,
             selection,
             follow_playhead,
@@ -129,58 +171,101 @@ impl TimelineView {
         let full = ui.max_rect();
         let painter = ui.painter().clone();
         painter.rect_filled(full, 0.0, theme::PANEL_BG);
-        let duration = sequence.map_or(0, Sequence::duration);
-        let rate = sequence.map(|s| s.output().frame_rate);
+        let Some(sequence) = sequence else {
+            self.layout = None;
+            painter.text(
+                full.center(),
+                Align2::CENTER_CENTER,
+                "미디어를 가져오면 시퀀스가 만들어집니다",
+                theme::ui(12.0),
+                theme::TEXT_FAINT,
+            );
+            return events;
+        };
+        let duration = sequence.duration();
+        let rate = sequence.frame_rate();
 
         // 위: 큰 파란 타임코드.
-        if let Some(rate) = rate {
-            painter.text(
-                pos2(full.left() + 12.0, full.top() + TOP_HEIGHT / 2.0),
-                Align2::LEFT_CENTER,
-                smpte(playhead.0, rate),
-                theme::timecode(),
-                theme::TIMECODE,
-            );
+        painter.text(
+            pos2(full.left() + 12.0, full.top() + TOP_HEIGHT / 2.0),
+            Align2::LEFT_CENTER,
+            smpte(playhead.0, rate),
+            theme::timecode(),
+            theme::TIMECODE,
+        );
+
+        // 트랙 줄의 세로 위치(위에서부터).
+        let tracks = rows(sequence);
+        let mut y = full.top() + TOP_HEIGHT + RULER_HEIGHT;
+        let mut rows_y: Vec<(&Track, f32, f32)> = Vec::new();
+        for (i, track) in tracks.iter().enumerate() {
+            if i > 0 && track.kind == TrackKind::Audio && tracks[i - 1].kind == TrackKind::Video {
+                y += DIVIDER;
+            }
+            let h = lane_height(track.kind);
+            rows_y.push((track, y, y + h));
+            y += h + 1.0;
         }
 
-        // 트랙 헤더.
-        let lanes_top = full.top() + TOP_HEIGHT + RULER_HEIGHT;
-        let video_row = Rect::from_min_size(pos2(full.left(), lanes_top), vec2(full.width(), VIDEO_HEIGHT));
-        let audio_row = Rect::from_min_size(
-            pos2(full.left(), video_row.bottom() + 1.0),
-            vec2(full.width(), AUDIO_HEIGHT),
-        );
-        for (row, id, name) in [(video_row, "V1", "비디오 1"), (audio_row, "A1", "오디오 1")] {
-            let header = Rect::from_min_size(row.min, vec2(HEADER_WIDTH, row.height()));
+        // 트랙 헤더: 라벨(대상이면 파란색)과 이름.
+        for &(track, top, bottom) in &rows_y {
+            let header = Rect::from_min_max(pos2(full.left(), top), pos2(full.left() + HEADER_WIDTH, bottom));
             painter.rect_filled(header, 0.0, theme::PANEL_BG);
             painter.line_segment(
-                [header.left_bottom(), pos2(full.right(), header.bottom())],
+                [pos2(full.left(), bottom + 0.5), pos2(full.right(), bottom + 0.5)],
                 Stroke::new(1.0, theme::APP_BG),
             );
-            let label = Rect::from_min_size(pos2(header.left() + 8.0, header.top() + 6.0), vec2(26.0, 18.0));
-            painter.rect_filled(label, 2.0, theme::TRACK_TARGET);
+            let label = Rect::from_min_size(pos2(header.left() + 8.0, header.center().y - 9.0), vec2(26.0, 18.0));
+            let fill = if track.targeted {
+                theme::TRACK_TARGET
+            } else {
+                Color32::from_rgb(0x2a, 0x2a, 0x2a)
+            };
+            painter.rect_filled(label, 2.0, fill);
             painter.text(
                 label.center(),
                 Align2::CENTER_CENTER,
-                id,
+                &track.name,
                 theme::semibold(11.0),
                 Color32::WHITE,
             );
-            painter.text(
-                pos2(header.left() + 8.0, header.bottom() - 8.0),
-                Align2::LEFT_BOTTOM,
-                name,
-                theme::ui(11.0),
-                theme::TEXT_DIM,
+            let state = [
+                (track.locked, "잠김"),
+                (
+                    !track.enabled,
+                    if track.kind == TrackKind::Video {
+                        "숨김"
+                    } else {
+                        "꺼짐"
+                    },
+                ),
+                (track.muted, "M"),
+                (track.solo, "S"),
+            ]
+            .iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, s)| *s)
+            .collect::<Vec<_>>()
+            .join(" ");
+            if !state.is_empty() {
+                painter.text(
+                    pos2(label.right() + 8.0, header.center().y),
+                    Align2::LEFT_CENTER,
+                    state,
+                    theme::ui(10.5),
+                    theme::TEXT_DIM,
+                );
+            }
+        }
+        if let Some(&(_, _, bottom)) = rows_y.last() {
+            painter.line_segment(
+                [
+                    pos2(full.left() + HEADER_WIDTH, full.top() + TOP_HEIGHT),
+                    pos2(full.left() + HEADER_WIDTH, bottom),
+                ],
+                Stroke::new(1.0, theme::APP_BG),
             );
         }
-        painter.line_segment(
-            [
-                pos2(full.left() + HEADER_WIDTH, full.top() + TOP_HEIGHT),
-                pos2(full.left() + HEADER_WIDTH, audio_row.bottom()),
-            ],
-            Stroke::new(1.0, theme::APP_BG),
-        );
 
         // 눈금자와 트랙(가로로 스크롤한다).
         let area = Rect::from_min_max(
@@ -201,38 +286,39 @@ impl TimelineView {
             }
         };
         let content_width = (duration as f32 * px_per_frame + TAIL + 8.0).max(viewport_width);
-        let mut lanes = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("timeline-lanes"));
-        lanes.set_clip_rect(area.intersect(ui.clip_rect()));
+        let mut lanes_ui = ui.new_child(egui::UiBuilder::new().max_rect(area).id_salt("timeline-lanes"));
+        lanes_ui.set_clip_rect(area.intersect(ui.clip_rect()));
         egui::ScrollArea::horizontal()
             .auto_shrink([false, false])
-            .show(&mut lanes, |ui| {
+            .show(&mut lanes_ui, |ui| {
                 let (response, painter) =
                     ui.allocate_painter(vec2(content_width, area.height() - 14.0), Sense::click_and_drag());
                 let rect = response.rect;
                 let ruler = Rect::from_min_size(rect.min, vec2(rect.width(), RULER_HEIGHT));
-                let video = Rect::from_min_max(
-                    pos2(rect.left(), video_row.top()),
-                    pos2(rect.right(), video_row.bottom()),
-                );
-                let audio = Rect::from_min_max(
-                    pos2(rect.left(), audio_row.top()),
-                    pos2(rect.right(), audio_row.bottom()),
-                );
                 let layout = Layout {
                     origin_x: rect.left() + 4.0,
                     px_per_frame,
                     ruler,
-                    video,
+                    lanes: rows_y
+                        .iter()
+                        .map(|(t, top, bottom)| {
+                            (
+                                t.id,
+                                t.kind,
+                                Rect::from_min_max(pos2(rect.left(), *top), pos2(rect.right(), *bottom)),
+                            )
+                        })
+                        .collect(),
                 };
-                self.layout = Some(layout);
-
-                let Some(sequence) = sequence else { return };
-                let rate = sequence.output().frame_rate;
 
                 // 입력: 누르거나 끌면 재생 헤드가 따라오고, 클립을 누르면 선택한다.
                 // 자르기 도구로 클립을 누르면 그 자리를 자른다.
-                let on_tracks = |p: Pos2| video.contains(p) || audio.contains(p);
-                if tool == Tool::Razor && response.hovered() && response.hover_pos().is_some_and(on_tracks) {
+                let clip_under = |p: Pos2| {
+                    let track = layout.lane_at(p)?;
+                    let at = layout.frame_at(p.x, duration);
+                    sequence.track(track)?.clip_at(at).map(|c| (c.id, at))
+                };
+                if tool == Tool::Razor && response.hovered() && response.hover_pos().and_then(clip_under).is_some() {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 }
                 if let Some(pointer) = response
@@ -240,14 +326,18 @@ impl TimelineView {
                     .filter(|_| response.clicked() || response.dragged())
                 {
                     let at = layout.frame_at(pointer.x, duration);
-                    if tool == Tool::Razor && on_tracks(pointer) {
-                        if response.clicked() {
-                            events.push(TimelineEvent::Razor(at));
+                    let on_lanes = layout.lane_at(pointer).is_some();
+                    match (tool, clip_under(pointer)) {
+                        (Tool::Razor, Some((clip, at))) => {
+                            if response.clicked() {
+                                events.push(TimelineEvent::Razor { clip, at });
+                            }
                         }
-                    } else {
-                        events.push(TimelineEvent::Seek(at));
-                        if response.clicked() && on_tracks(pointer) {
-                            events.push(TimelineEvent::Select(sequence.clip_at(at).map(|(_, clip)| clip.id)));
+                        (_, under) => {
+                            events.push(TimelineEvent::Seek(at));
+                            if response.clicked() && on_lanes {
+                                events.push(TimelineEvent::Select(under.map(|(clip, _)| clip)));
+                            }
                         }
                     }
                 }
@@ -303,33 +393,41 @@ impl TimelineView {
                 );
 
                 // 클립.
-                for (start, clip) in sequence.spans() {
-                    let left = layout.x(start.0 as f64);
-                    let right = layout.x((start.0 + clip.frames()) as f64);
-                    if right < visible.left() || left > visible.right() {
+                for (track_id, kind, lane) in &layout.lanes {
+                    let Some(track) = sequence.track(*track_id) else {
                         continue;
-                    }
-                    let selected = selection == Some(clip.id);
-                    for (lane, color) in [(video, theme::LABEL_VIDEO), (audio, theme::LABEL_AUDIO)] {
-                        if lane == audio && !has_audio {
+                    };
+                    let color = match kind {
+                        TrackKind::Video => theme::LABEL_VIDEO,
+                        TrackKind::Audio => theme::LABEL_AUDIO,
+                    };
+                    for clip in track.clips() {
+                        let left = layout.x(clip.start.0 as f64);
+                        let right = layout.x(clip.end().0 as f64);
+                        if right < visible.left() || left > visible.right() {
                             continue;
                         }
                         let block = Rect::from_min_max(
                             pos2(left, lane.top() + 1.0),
                             pos2((right - 1.0).max(left + 1.0), lane.bottom() - 1.0),
                         );
-                        let fill = if selected { lighten(color, 0.06) } else { color };
+                        let selected = selection.contains(&clip.id);
+                        let mut fill = if selected { lighten(color, 0.06) } else { color };
+                        if !track.enabled || track.muted {
+                            fill = fill.gamma_multiply(0.45);
+                        }
                         painter.rect_filled(block, 2.0, fill);
                         // 이름 띠(16).
-                        let band = Rect::from_min_size(block.min, vec2(block.width(), 16.0));
+                        let band = Rect::from_min_size(block.min, vec2(block.width(), 16.0_f32.min(block.height())));
                         painter.rect_filled(band, 2.0, darken(fill, 0.18));
                         if block.width() > 24.0 {
+                            let name = names.get(&clip.asset).map_or("", String::as_str);
                             painter
                                 .with_clip_rect(band.shrink2(vec2(4.0, 0.0)).intersect(visible))
                                 .text(
                                     pos2(band.left() + 5.0, band.center().y),
                                     Align2::LEFT_CENTER,
-                                    clip_name,
+                                    name,
                                     theme::ui(11.0),
                                     Color32::WHITE,
                                 );
@@ -346,9 +444,10 @@ impl TimelineView {
                 }
 
                 // 재생 헤드.
+                let bottom = layout.lanes.last().map_or(ruler.bottom(), |(_, _, r)| r.bottom());
                 let x = layout.x(playhead.0 as f64);
                 painter.line_segment(
-                    [pos2(x, ruler.top() + 8.0), pos2(x, audio.bottom())],
+                    [pos2(x, ruler.top() + 8.0), pos2(x, bottom)],
                     Stroke::new(1.0, theme::PLAYHEAD),
                 );
                 painter.add(Shape::convex_polygon(
@@ -368,6 +467,7 @@ impl TimelineView {
                         None,
                     );
                 }
+                self.layout = Some(layout);
             });
         events
     }

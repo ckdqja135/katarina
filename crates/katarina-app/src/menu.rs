@@ -11,9 +11,17 @@ use crate::dock::Panel;
 /// 메뉴, 단축키, 상단 바가 실행하는 명령.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
+    NewProject,
+    OpenProject,
+    Save,
+    SaveAs,
     Import,
     ExportMedia,
+    Undo,
+    Redo,
     RippleDelete,
+    Insert,
+    Overwrite,
     AddEdit,
     ZoomIn,
     ZoomOut,
@@ -43,9 +51,17 @@ impl Command {
     /// 메뉴 항목 이름.
     pub fn label(self) -> String {
         match self {
+            Command::NewProject => "프로젝트…".into(),
+            Command::OpenProject => "프로젝트 열기…".into(),
+            Command::Save => "저장".into(),
+            Command::SaveAs => "다른 이름으로 저장…".into(),
             Command::Import => "가져오기…".into(),
             Command::ExportMedia => "미디어…".into(),
+            Command::Undo => "실행 취소".into(),
+            Command::Redo => "다시 실행".into(),
             Command::RippleDelete => "리플 삭제".into(),
+            Command::Insert => "삽입".into(),
+            Command::Overwrite => "덮어쓰기".into(),
             Command::AddEdit => "편집점 추가".into(),
             Command::ZoomIn => "확대".into(),
             Command::ZoomOut => "축소".into(),
@@ -76,9 +92,17 @@ impl Command {
         let key = |modifiers: Modifiers, key: Key| Some(KeyboardShortcut::new(modifiers, key));
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
         match self {
+            Command::NewProject => key(Modifiers::COMMAND | Modifiers::ALT, Key::N),
+            Command::OpenProject => key(Modifiers::COMMAND, Key::O),
+            Command::Save => key(Modifiers::COMMAND, Key::S),
+            Command::SaveAs => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Command::Import => key(Modifiers::COMMAND, Key::I),
             Command::ExportMedia => key(Modifiers::COMMAND, Key::M),
+            Command::Undo => key(Modifiers::COMMAND, Key::Z),
+            Command::Redo => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
             Command::RippleDelete => key(Modifiers::SHIFT, Key::Delete),
+            Command::Insert => key(Modifiers::NONE, Key::Comma),
+            Command::Overwrite => key(Modifiers::NONE, Key::Period),
             Command::AddEdit => key(Modifiers::COMMAND, Key::K),
             Command::ZoomIn => key(Modifiers::NONE, Key::Equals),
             Command::ZoomOut => key(Modifiers::NONE, Key::Minus),
@@ -103,8 +127,8 @@ impl Command {
         }
     }
 
-    /// 단축키 뒤에 덧붙이는 다른 키. 1B 앞부분에는 간격을 남기는 지우기가 없어서
-    /// Delete와 Backspace도 리플 삭제로 받는다.
+    /// 단축키 뒤에 덧붙이는 다른 키. 간격을 재생할 수 있기 전까지는 간격을 남기는 지우기를
+    /// 키에 두지 않고 Delete와 Backspace도 리플 삭제로 받는다.
     pub fn extra_keys(self) -> &'static [(Modifiers, Key)] {
         match self {
             Command::RippleDelete => &[
@@ -137,11 +161,17 @@ pub enum Item {
     Separator,
 }
 
-/// 메뉴 막대. 순서는 FilmCraft와 같고, 항목이 없는 메뉴(클립, 마커, 그래픽)는 아직 넣지 않는다.
+/// 메뉴 막대. 순서는 FilmCraft와 같고, 항목이 없는 메뉴(마커, 그래픽)는 아직 넣지 않는다.
 pub const MENUS: &[Menu] = &[
     Menu {
         title: "파일",
         items: &[
+            Item::Submenu("새로 만들기", &[Item::Command(Command::NewProject)]),
+            Item::Command(Command::OpenProject),
+            Item::Separator,
+            Item::Command(Command::Save),
+            Item::Command(Command::SaveAs),
+            Item::Separator,
             Item::Command(Command::Import),
             Item::Separator,
             Item::Submenu("내보내기", &[Item::Command(Command::ExportMedia)]),
@@ -149,7 +179,16 @@ pub const MENUS: &[Menu] = &[
     },
     Menu {
         title: "편집",
-        items: &[Item::Command(Command::RippleDelete)],
+        items: &[
+            Item::Command(Command::Undo),
+            Item::Command(Command::Redo),
+            Item::Separator,
+            Item::Command(Command::RippleDelete),
+        ],
+    },
+    Menu {
+        title: "클립",
+        items: &[Item::Command(Command::Insert), Item::Command(Command::Overwrite)],
     },
     Menu {
         title: "시퀀스",

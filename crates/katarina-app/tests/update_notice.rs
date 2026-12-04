@@ -10,19 +10,13 @@ use eframe::egui::OutputCommand;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use katarina_app::{CheckUpdate, KatarinaApp, Services};
-use katarina_export::ExportSettings;
-use katarina_media::AudioBackend;
 
 mod common;
 
 fn app(check_update: CheckUpdate) -> Harness<'static, KatarinaApp> {
     let services = Services {
-        pick_import: Box::new(|| None),
-        pick_export: Box::new(|_: &Path, _: &str| None),
-        audio: AudioBackend::Disabled,
-        export: ExportSettings::default(),
         check_update,
-        native_menu: false,
+        ..common::services()
     };
     common::harness(services)
 }

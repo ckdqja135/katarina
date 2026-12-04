@@ -24,7 +24,7 @@ impl PanelBody for Body<'_> {
         match panel {
             Panel::Project => self.project(ui),
             Panel::Info => self.info(ui),
-            Panel::History => empty(ui, "작업 내역이 없습니다."),
+            Panel::History => self.history(ui),
             Panel::Tools => self.tools(ui),
             Panel::Timeline => self.timeline(ui),
             Panel::AudioMeters => meters(ui),
@@ -87,8 +87,29 @@ fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 }
 
 impl Body<'_> {
+    /// 속성 패널에 보일 원본: 고른 클립의 원본, 없으면 프로젝트 패널에서 고른 원본.
     fn asset(&self) -> Option<&MediaAsset> {
-        self.app.project.assets().first()
+        let project = &self.app.project;
+        let from_clip = project
+            .selection()
+            .first()
+            .and_then(|id| project.sequence()?.clip(*id))
+            .and_then(|(_, clip)| project.asset(clip.asset));
+        from_clip.or_else(|| self.app.chosen_asset())
+    }
+
+    /// 고른 클립(영상 쪽을 먼저)과 그 원본 이름.
+    fn selected_clip(&self) -> Option<(katarina_core::Clip, String)> {
+        let project = &self.app.project;
+        let sequence = project.sequence()?;
+        let clip = project
+            .selection()
+            .iter()
+            .filter_map(|id| sequence.clip(*id))
+            .min_by_key(|(track, _)| track.kind == katarina_core::TrackKind::Audio)
+            .map(|(_, clip)| clip.clone())?;
+        let name = project.asset(clip.asset).map(MediaAsset::name).unwrap_or_default();
+        Some((clip, name))
     }
 
     /// 프로젝트 패널: 프로젝트 이름과 항목 수, 검색, 목록(열 머리글과 영상 행).
@@ -100,8 +121,14 @@ impl Body<'_> {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         let count = self.app.project.assets().len();
+        let project_name = self
+            .app
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map_or_else(|| "제목 없음".to_string(), |n| n.to_string_lossy().into_owned());
         ui.horizontal(|ui| {
-            ui.label(RichText::new("제목 없음").size(11.0).color(theme::TEXT_DIM));
+            ui.label(RichText::new(project_name).size(11.0).color(theme::TEXT_DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.label(
                     RichText::new(format!("{count}개 항목"))
@@ -128,7 +155,8 @@ impl Body<'_> {
         ];
         let widths = [180.0, 80.0, 90.0, 90.0, 110.0, 150.0, 150.0];
         let search = self.app.project_search.trim().to_lowercase();
-        let rows: Vec<[String; 7]> = self
+        let chosen = self.app.chosen_asset().map(|a| a.id);
+        let rows: Vec<(katarina_core::AssetId, [String; 7])> = self
             .app
             .project
             .assets()
@@ -144,20 +172,23 @@ impl Body<'_> {
                     || "없음".to_string(),
                     |a| format!("{} Hz · {}채널", a.sample_rate, a.channels),
                 );
-                Some([
-                    name,
-                    text::frame_rate(rate),
-                    smpte(0, rate),
-                    smpte(info.frame_count - 1, rate),
-                    smpte(info.frame_count, rate),
-                    format!(
-                        "{}×{} · {}",
-                        info.video.width,
-                        info.video.height,
-                        info.video.codec.to_uppercase()
-                    ),
-                    audio,
-                ])
+                Some((
+                    asset.id,
+                    [
+                        name,
+                        text::frame_rate(rate),
+                        smpte(0, rate),
+                        smpte(info.frame_count - 1, rate),
+                        smpte(info.frame_count, rate),
+                        format!(
+                            "{}×{} · {}",
+                            info.video.width,
+                            info.video.height,
+                            info.video.codec.to_uppercase()
+                        ),
+                        audio,
+                    ],
+                ))
             })
             .collect();
         egui::ScrollArea::both()
@@ -174,11 +205,21 @@ impl Body<'_> {
                 let line = ui.cursor().top();
                 ui.painter()
                     .hline(ui.max_rect().x_range(), line, Stroke::new(1.0, theme::SEPARATOR));
-                for cells in &rows {
+                for (asset, cells) in &rows {
+                    // 누르면 그 원본을 고른다(삽입·덮어쓰기에 쓴다).
                     let (row_rect, response) =
-                        ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 42.0, 22.0), Sense::hover());
-                    if response.hovered() {
+                        ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 42.0, 22.0), Sense::click());
+                    let selected = chosen == Some(*asset);
+                    response
+                        .widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &cells[0]));
+                    if selected {
+                        ui.painter()
+                            .rect_filled(row_rect, 0.0, theme::ACCENT.gamma_multiply(0.45));
+                    } else if response.hovered() {
                         ui.painter().rect_filled(row_rect, 0.0, theme::ROW_SELECTED);
+                    }
+                    if response.clicked() {
+                        self.actions.push(Action::ChooseAsset(*asset));
                     }
                     let mut x = row_rect.left() + 4.0;
                     for (i, (cell, width)) in cells.iter().zip(widths).enumerate() {
@@ -361,15 +402,14 @@ impl Body<'_> {
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
-        let name = self.app.source_name();
-        let has_audio = self.asset().is_some_and(|a| a.info.audio.is_some());
+        let names: std::collections::HashMap<_, _> =
+            self.app.project.assets().iter().map(|a| (a.id, a.name())).collect();
         let playing = self.app.playing();
         let events = self.app.timeline.show(
             ui,
             TimelineInput {
                 sequence: self.app.project.sequence(),
-                clip_name: &name,
-                has_audio,
+                names: &names,
                 playhead: self.app.project.playhead(),
                 selection: self.app.project.selection(),
                 follow_playhead: playing,
@@ -379,8 +419,47 @@ impl Body<'_> {
         self.actions.extend(events.into_iter().map(|event| match event {
             TimelineEvent::Seek(to) => Action::Seek(to),
             TimelineEvent::Select(clip) => Action::Select(clip),
-            TimelineEvent::Razor(at) => Action::Razor(at),
+            TimelineEvent::Razor { clip, at } => Action::Razor { clip, at },
         }));
+    }
+
+    /// 작업 내역: 처음 상태와 편집 단계들. 누르면 그 단계까지 반영한 상태로 간다.
+    /// 되돌린 단계는 흐리게 보인다.
+    fn history(&mut self, ui: &mut Ui) {
+        let entries = self.app.project.history();
+        let applied = entries.iter().filter(|e| e.applied).count();
+        let rect = ui.max_rect().shrink2(vec2(6.0, 6.0));
+        let mut inner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(&mut inner, |ui| {
+                let rows = std::iter::once(("처음 상태", true)).chain(entries.iter().map(|e| (e.label, e.applied)));
+                for (index, (label, done)) in rows.enumerate() {
+                    let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                    let current = index == applied;
+                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, current, label));
+                    if current {
+                        ui.painter().rect_filled(row, 0.0, theme::ACCENT.gamma_multiply(0.45));
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(row, 0.0, theme::ROW_SELECTED);
+                    }
+                    ui.painter().text(
+                        pos2(row.left() + 8.0, row.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        theme::ui(12.0),
+                        if done { theme::TEXT } else { theme::TEXT_FAINT },
+                    );
+                    if response.clicked() {
+                        self.actions.push(Action::HistoryTo(index));
+                    }
+                }
+            });
     }
 
     /// 도구 패널: 세로로 늘어선 도구 단추.
@@ -472,16 +551,17 @@ impl Body<'_> {
 
     /// 효과 컨트롤: 선택한 클립의 소스·시퀀스 이름과 시간 정보.
     fn effect_controls(&mut self, ui: &mut Ui) {
-        let (Some(sequence), Some(selected)) = (self.app.project.sequence(), self.app.project.selection()) else {
+        let (Some(sequence), Some((clip, name))) = (self.app.project.sequence(), self.selected_clip()) else {
             empty(ui, "선택한 클립이 없습니다.");
             return;
         };
-        let Some((start, clip)) = sequence.spans().find(|(_, clip)| clip.id == selected) else {
-            empty(ui, "선택한 클립이 없습니다.");
-            return;
-        };
-        let (start, clip, rate) = (start, *clip, sequence.output().frame_rate);
-        let name = self.app.source_name();
+        let rate = sequence.frame_rate();
+        let source_rate = self.app.project.asset(clip.asset).map_or(rate, |a| a.info.frame_rate);
+        let (start, source_in, source_out) = (
+            clip.start,
+            source_rate.tick_to_frame(clip.source_in),
+            source_rate.tick_to_frame(clip.source_out(rate)),
+        );
         padded(ui, |ui| {
             ui.horizontal(|ui| {
                 for label in [format!("소스 · {name}"), format!("시퀀스 · {name}")] {
@@ -495,10 +575,10 @@ impl Body<'_> {
             });
             section(ui, "클립");
             row(ui, "시퀀스 시작", smpte(start.0, rate));
-            row(ui, "시퀀스 끝", smpte(start.0 + clip.frames(), rate));
-            row(ui, "지속 시간", smpte(clip.frames(), rate));
-            row(ui, "소스 시작", smpte(clip.source_in.0, rate));
-            row(ui, "소스 끝", smpte(clip.source_out.0, rate));
+            row(ui, "시퀀스 끝", smpte(clip.end().0, rate));
+            row(ui, "지속 시간", smpte(clip.frames, rate));
+            row(ui, "소스 시작", smpte(source_in, source_rate));
+            row(ui, "소스 끝", smpte(source_out, source_rate));
         });
     }
 
@@ -508,28 +588,24 @@ impl Body<'_> {
             empty(ui, "시퀀스가 없습니다.");
             return;
         };
-        let rate = sequence.output().frame_rate;
-        let (duration, clips, playhead) = (
+        let rate = sequence.frame_rate();
+        let (name, duration, clips, playhead) = (
+            sequence.name.clone(),
             sequence.duration(),
-            sequence.clips().len(),
+            sequence.clips().count(),
             self.app.project.playhead().0,
         );
-        let selected = self
-            .app
-            .project
-            .selection()
-            .and_then(|id| sequence.spans().find(|(_, clip)| clip.id == id))
-            .map(|(start, clip)| (start.0, clip.frames()));
+        let selected = self.selected_clip();
         padded(ui, |ui| {
-            section(ui, "시퀀스");
+            section(ui, &name);
             row(ui, "재생 헤드", smpte(playhead, rate));
             row(ui, "지속 시간", smpte(duration, rate));
             row(ui, "클립", format!("{clips}개"));
-            if let Some((start, frames)) = selected {
-                section(ui, "선택한 클립");
-                row(ui, "시작", smpte(start, rate));
-                row(ui, "끝", smpte(start + frames, rate));
-                row(ui, "지속 시간", smpte(frames, rate));
+            if let Some((clip, name)) = selected {
+                section(ui, &name);
+                row(ui, "시작", smpte(clip.start.0, rate));
+                row(ui, "끝", smpte(clip.end().0, rate));
+                row(ui, "지속 시간", smpte(clip.frames, rate));
             }
         });
     }

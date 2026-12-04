@@ -1,10 +1,28 @@
 //! 화면 테스트가 함께 쓰는 하네스.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use eframe::egui;
 use egui_kittest::Harness;
 use katarina_app::{KatarinaApp, Services};
+use katarina_export::ExportSettings;
+use katarina_media::AudioBackend;
+
+/// 대화상자는 모두 취소하고, 소리는 내지 않고, 업데이트는 확인하지 않는 기본값.
+/// 테스트마다 필요한 것만 바꿔 쓴다.
+pub fn services() -> Services {
+    Services {
+        pick_import: Box::new(|| None),
+        pick_export: Box::new(|_: &Path, _: &str| None),
+        pick_open_project: Box::new(|| None),
+        pick_save_project: Box::new(|_: &str| None),
+        audio: AudioBackend::Disabled,
+        export: ExportSettings::default(),
+        check_update: |_| None,
+        native_menu: false,
+    }
+}
 
 /// 실제 앱을 화면 없이 띄운다(1280×820).
 ///

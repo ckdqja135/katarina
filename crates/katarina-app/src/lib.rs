@@ -13,6 +13,7 @@ mod icons;
 pub mod menu;
 #[cfg(target_os = "macos")]
 mod native_menu;
+mod project_file;
 mod text;
 mod theme;
 pub mod timeline;

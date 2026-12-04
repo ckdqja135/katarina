@@ -1,0 +1,829 @@
+//! 편집 명령, 되돌리기, 프로젝트 파일을 공개 API로 확인한다.
+
+use std::path::PathBuf;
+
+use katarina_core::{
+    AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, MediaInfo, Project,
+    ProjectFileError, RelinkError, RenderError, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
+};
+
+fn fps30() -> FrameRate {
+    FrameRate::new(30, 1).unwrap()
+}
+
+fn media(name: &str, frames: i64, audio: bool) -> MediaInfo {
+    MediaInfo {
+        path: PathBuf::from(format!("/videos/{name}.mp4")),
+        frame_rate: fps30(),
+        frame_count: frames,
+        video: VideoStreamInfo {
+            index: 0,
+            codec: "h264".into(),
+            width: 1280,
+            height: 720,
+            pix_fmt: "yuv420p".into(),
+            color_space: None,
+        },
+        audio: audio.then(|| AudioStreamInfo {
+            index: 1,
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+        notices: Vec::new(),
+    }
+}
+
+/// 12초(360프레임) 영상 하나를 가져와 V1·A1에 놓은 프로젝트.
+fn loaded() -> Project {
+    let mut p = Project::new();
+    p.apply(EditCommand::Import(media("해변", 360, true))).unwrap();
+    p
+}
+
+fn track(p: &Project, name: &str) -> TrackId {
+    p.sequence().unwrap().tracks().find(|t| t.name == name).unwrap().id
+}
+
+/// 트랙의 클립 배치: (시작, 끝, 원본 번호, 소스 시작 프레임).
+fn lane(p: &Project, name: &str) -> Vec<(i64, i64, u64, i64)> {
+    let seq = p.sequence().unwrap();
+    let t = seq.tracks().find(|t| t.name == name).unwrap();
+    t.clips()
+        .iter()
+        .map(|c| (c.start.0, c.end().0, c.asset.0, fps30().tick_to_frame(c.source_in)))
+        .collect()
+}
+
+fn ids_on(p: &Project, name: &str) -> Vec<ClipId> {
+    let seq = p.sequence().unwrap();
+    seq.tracks()
+        .find(|t| t.name == name)
+        .unwrap()
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect()
+}
+
+fn asset(p: &Project, n: usize) -> AssetId {
+    p.assets()[n].id
+}
+
+fn ticks(frames: i64) -> Tick {
+    fps30().frame_to_tick(frames)
+}
+
+/// 4초와 8초에서 나눈 프로젝트.
+fn split_twice() -> Project {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(240) }).unwrap();
+    p
+}
+
+fn target(p: &mut Project, name: &str, on: bool) {
+    let t = track(p, name);
+    p.apply(EditCommand::Track {
+        track: t,
+        change: TrackChange::Target(on),
+    })
+    .unwrap();
+}
+
+fn set(p: &mut Project, name: &str, change: TrackChange) {
+    let t = track(p, name);
+    p.apply(EditCommand::Track { track: t, change }).unwrap();
+}
+
+/// V2에 원본 0의 `[0, frames)`를 `at`에 덮어쓴다.
+fn put_on_v2(p: &mut Project, at: i64, frames: i64) {
+    target(p, "V1", false);
+    target(p, "V2", true);
+    target(p, "A1", false);
+    let a = asset(p, 0);
+    p.apply(EditCommand::Overwrite {
+        asset: a,
+        source_in: Tick(0),
+        frames,
+        at: SeqFrame(at),
+    })
+    .unwrap();
+    target(p, "V2", false);
+    target(p, "V1", true);
+    target(p, "A1", true);
+}
+
+#[test]
+fn import_makes_a_sequence_with_linked_video_and_sound() {
+    let p = loaded();
+    let seq = p.sequence().unwrap();
+    assert_eq!(seq.video_tracks().len(), 3);
+    assert_eq!(seq.audio_tracks().len(), 3);
+    assert_eq!(
+        seq.tracks().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["V1", "V2", "V3", "A1", "A2", "A3"]
+    );
+    assert!(seq.tracks().all(|t| t.sync_lock && !t.locked && t.enabled));
+    assert_eq!(
+        seq.tracks()
+            .filter(|t| t.targeted)
+            .map(|t| t.name.as_str())
+            .collect::<Vec<_>>(),
+        ["V1", "A1"]
+    );
+    assert_eq!((seq.output().width, seq.output().frame_rate), (1280, fps30()));
+    assert_eq!(seq.sample_rate(), 48_000);
+    assert_eq!(lane(&p, "V1"), [(0, 360, 1, 0)]);
+    assert_eq!(lane(&p, "A1"), [(0, 360, 1, 0)]);
+    let v = ids_on(&p, "V1")[0];
+    assert_eq!(seq.linked(v), [v, ids_on(&p, "A1")[0]]);
+    assert_eq!(p.duration(), 360);
+    assert_eq!(p.history().iter().map(|h| h.label).collect::<Vec<_>>(), ["가져오기"]);
+    assert!(p.is_dirty());
+    assert!(p.can_export());
+}
+
+#[test]
+fn media_without_sound_goes_on_video_only_and_later_imports_only_join_the_project() {
+    let mut p = Project::new();
+    p.apply(EditCommand::Import(media("무음", 90, false))).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 90, 1, 0)]);
+    assert!(lane(&p, "A1").is_empty());
+    assert!(p.render_plan().unwrap().audio().is_none());
+
+    p.apply(EditCommand::Import(media("두 번째", 60, false))).unwrap();
+    assert_eq!(p.assets().len(), 2);
+    assert_eq!(p.duration(), 90, "importing does not touch the sequence");
+}
+
+#[test]
+fn add_edit_cuts_the_targeted_tracks_and_relinks_the_right_pieces() {
+    let mut p = loaded();
+    assert!(!p.can_add_edit(), "the playhead is at the clip start");
+    p.set_playhead(SeqFrame(120));
+    assert!(p.can_add_edit());
+    p.apply(EditCommand::AddEdit { at: p.playhead() }).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 360, 1, 120)]);
+    assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (120, 360, 1, 120)]);
+    let seq = p.sequence().unwrap();
+    let (v, a) = (ids_on(&p, "V1"), ids_on(&p, "A1"));
+    assert_eq!(seq.linked(v[0]), [v[0], a[0]]);
+    assert_eq!(seq.linked(v[1]), [v[1], a[1]]);
+    assert_eq!(p.duration(), 360);
+    assert!(!p.can_add_edit());
+    assert_eq!(
+        p.apply(EditCommand::AddEdit { at: SeqFrame(120) }),
+        Err(EditError::AtClipBoundary(SeqFrame(120)))
+    );
+    assert_eq!(
+        p.apply(EditCommand::AddEdit { at: SeqFrame(400) }),
+        Err(EditError::NoClipAt(SeqFrame(400)))
+    );
+
+    // 대상이 아닌 트랙은 자르지 않는다.
+    target(&mut p, "A1", false);
+    p.apply(EditCommand::AddEdit { at: SeqFrame(200) }).unwrap();
+    assert_eq!(lane(&p, "V1").len(), 3);
+    assert_eq!(lane(&p, "A1").len(), 2);
+}
+
+#[test]
+fn the_razor_cuts_a_clip_and_its_partner() {
+    let mut p = loaded();
+    let v = ids_on(&p, "V1")[0];
+    p.apply(EditCommand::Razor {
+        clip: v,
+        at: SeqFrame(45),
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 45, 1, 0), (45, 360, 1, 45)]);
+    assert_eq!(lane(&p, "A1"), [(0, 45, 1, 0), (45, 360, 1, 45)]);
+    assert_eq!(p.playhead(), SeqFrame(0), "the razor does not move the playhead");
+    assert_eq!(
+        p.apply(EditCommand::Razor {
+            clip: v,
+            at: SeqFrame(45)
+        }),
+        Err(EditError::AtClipBoundary(SeqFrame(45)))
+    );
+}
+
+#[test]
+fn ripple_delete_closes_the_gap_and_moves_the_playhead() {
+    for (before, after) in [(60, 60), (120, 120), (200, 120), (240, 120), (300, 180), (360, 240)] {
+        let mut p = split_twice();
+        let middle = ids_on(&p, "V1")[1];
+        p.select(Some(middle));
+        assert_eq!(p.selection().len(), 2, "the linked sound is selected too");
+        p.set_playhead(SeqFrame(before));
+        p.apply(EditCommand::RippleDelete {
+            clips: p.selection().to_vec(),
+        })
+        .unwrap();
+        assert_eq!(p.playhead(), SeqFrame(after), "playhead {before}");
+        assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 240, 1, 240)]);
+        assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (120, 240, 1, 240)]);
+        assert!(p.selection().is_empty());
+    }
+}
+
+#[test]
+fn ripple_delete_is_refused_where_another_track_has_clips_unless_it_is_not_sync_locked() {
+    let mut p = split_twice();
+    put_on_v2(&mut p, 150, 20);
+    let middle = ids_on(&p, "V1")[1];
+    let before = (lane(&p, "V1"), lane(&p, "V2"), p.history().len());
+    let v2 = track(&p, "V2");
+    assert_eq!(
+        p.apply(EditCommand::RippleDelete { clips: vec![middle] }),
+        Err(EditError::Blocked(v2))
+    );
+    assert_eq!((lane(&p, "V1"), lane(&p, "V2"), p.history().len()), before);
+
+    set(&mut p, "V2", TrackChange::SyncLock(false));
+    p.apply(EditCommand::RippleDelete { clips: vec![middle] }).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 240, 1, 240)]);
+    assert_eq!(
+        lane(&p, "V2"),
+        [(150, 170, 1, 0)],
+        "a track without sync lock stays put"
+    );
+}
+
+#[test]
+fn clear_leaves_a_gap_that_playback_cannot_show_yet() {
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (240, 360, 1, 240)]);
+    assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (240, 360, 1, 240)]);
+    assert_eq!(p.duration(), 360);
+    assert_eq!(p.render_plan(), Err(RenderError::Gap(SeqFrame(120))));
+    assert!(!p.can_export());
+}
+
+#[test]
+fn insert_pushes_later_clips_on_sync_locked_tracks_but_not_on_locked_ones() {
+    let mut p = loaded();
+    p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
+    put_on_v2(&mut p, 300, 30);
+    set(&mut p, "V2", TrackChange::Lock(true));
+    let cafe = asset(&p, 1);
+    p.set_playhead(SeqFrame(120));
+    p.apply(EditCommand::Insert {
+        asset: cafe,
+        source_in: Tick(0),
+        frames: 60,
+        at: p.playhead(),
+    })
+    .unwrap();
+    let c = cafe.0;
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 180, c, 0), (180, 420, 1, 120)]);
+    assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (120, 180, c, 0), (180, 420, 1, 120)]);
+    assert_eq!(lane(&p, "V2"), [(300, 330, 1, 0)], "a locked track is not pushed");
+    assert_eq!(
+        p.playhead(),
+        SeqFrame(180),
+        "the playhead goes to the end of the inserted clip"
+    );
+    assert_eq!(p.duration(), 420);
+
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.to_source(SeqFrame(119)), Some((AssetId(1), SrcFrame(119))));
+    assert_eq!(plan.to_source(SeqFrame(120)), Some((cafe, SrcFrame(0))));
+    assert_eq!(plan.to_source(SeqFrame(179)), Some((cafe, SrcFrame(59))));
+    // V2가 V1을 가린다.
+    assert_eq!(plan.to_source(SeqFrame(300)), Some((AssetId(1), SrcFrame(0))));
+    assert_eq!(plan.to_source(SeqFrame(330)), Some((AssetId(1), SrcFrame(270))));
+}
+
+#[test]
+fn overwrite_replaces_the_range_without_pushing() {
+    let mut p = loaded();
+    p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
+    let cafe = asset(&p, 1);
+    p.apply(EditCommand::Overwrite {
+        asset: cafe,
+        source_in: ticks(10),
+        frames: 40,
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    let c = cafe.0;
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 140, c, 10), (140, 360, 1, 140)]);
+    assert_eq!(lane(&p, "A1"), [(0, 100, 1, 0), (100, 140, c, 10), (140, 360, 1, 140)]);
+    assert_eq!(p.duration(), 360);
+    assert_eq!(p.playhead(), SeqFrame(140));
+    // 원본보다 긴 구간은 넣지 않는다.
+    assert_eq!(
+        p.apply(EditCommand::Overwrite {
+            asset: cafe,
+            source_in: ticks(30),
+            frames: 40,
+            at: SeqFrame(0),
+        }),
+        Err(EditError::SourceRange(cafe))
+    );
+}
+
+#[test]
+fn media_that_does_not_match_the_sequence_is_refused_for_now() {
+    let mut p = loaded();
+    let mut other_rate = media("24fps", 48, true);
+    other_rate.frame_rate = FrameRate::new(24, 1).unwrap();
+    let mut other_size = media("세로", 60, true);
+    other_size.video.width = 720;
+    other_size.video.height = 1280;
+    let silent = media("무음", 60, false);
+    for info in [other_rate, other_size, silent] {
+        p.apply(EditCommand::Import(info)).unwrap();
+        let id = p.assets().last().unwrap().id;
+        assert_eq!(
+            p.apply(EditCommand::Insert {
+                asset: id,
+                source_in: Tick(0),
+                frames: 10,
+                at: SeqFrame(0),
+            }),
+            Err(EditError::Incompatible(id))
+        );
+    }
+}
+
+#[test]
+fn lift_leaves_a_gap_and_extract_closes_it() {
+    let mut p = loaded();
+    p.apply(EditCommand::Lift {
+        start: SeqFrame(100),
+        end: SeqFrame(150),
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (150, 360, 1, 150)]);
+    assert_eq!(lane(&p, "A1"), [(0, 100, 1, 0), (150, 360, 1, 150)]);
+
+    let mut p = loaded();
+    p.set_playhead(SeqFrame(200));
+    p.apply(EditCommand::Extract {
+        start: SeqFrame(100),
+        end: SeqFrame(150),
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 310, 1, 150)]);
+    assert_eq!(lane(&p, "A1"), [(0, 100, 1, 0), (100, 310, 1, 150)]);
+    assert_eq!(p.playhead(), SeqFrame(150));
+    assert_eq!(
+        p.apply(EditCommand::Extract {
+            start: SeqFrame(10),
+            end: SeqFrame(10),
+        }),
+        Err(EditError::EmptyRange)
+    );
+}
+
+#[test]
+fn moving_overwrites_at_the_destination_and_can_change_tracks() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let first = ids_on(&p, "V1")[0];
+    // [0, 120)을 300으로 옮기면 [300, 360)을 덮어쓴다.
+    p.apply(EditCommand::Move {
+        clips: vec![first],
+        delta: 300,
+        video_tracks: 0,
+        audio_tracks: 0,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
+    assert_eq!(lane(&p, "A1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
+
+    // 영상은 V2로, 소리는 A1에 그대로.
+    p.apply(EditCommand::Move {
+        clips: vec![first],
+        delta: 0,
+        video_tracks: 1,
+        audio_tracks: 0,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V2"), [(300, 420, 1, 0)]);
+    assert_eq!(lane(&p, "V1"), [(120, 300, 1, 120)]);
+    assert_eq!(lane(&p, "A1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
+
+    assert_eq!(
+        p.apply(EditCommand::Move {
+            clips: vec![first],
+            delta: -400,
+            video_tracks: 0,
+            audio_tracks: 0,
+        }),
+        Err(EditError::BeforeStart)
+    );
+    assert_eq!(
+        p.apply(EditCommand::Move {
+            clips: vec![first],
+            delta: 0,
+            video_tracks: 5,
+            audio_tracks: 0,
+        }),
+        Err(EditError::NoSuchTrack)
+    );
+}
+
+#[test]
+fn regular_trims_leave_gaps_and_stop_at_neighbours_and_the_source() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let (first, second) = (ids_on(&p, "V1")[0], ids_on(&p, "V1")[1]);
+    let trim = |p: &mut Project, clip, edge, delta| {
+        p.apply(EditCommand::Trim {
+            clip,
+            edge,
+            delta,
+            ripple: false,
+        })
+    };
+    trim(&mut p, first, Edge::Out, -20).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (120, 360, 1, 120)]);
+    assert_eq!(
+        lane(&p, "A1"),
+        [(0, 100, 1, 0), (120, 360, 1, 120)],
+        "the sound follows"
+    );
+    assert_eq!(trim(&mut p, first, Edge::Out, 30), Err(EditError::Overlap(first)));
+    trim(&mut p, second, Edge::In, 10).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (130, 360, 1, 130)]);
+    assert_eq!(trim(&mut p, second, Edge::Out, 1), Err(EditError::OutOfSource(second)));
+    assert_eq!(trim(&mut p, first, Edge::In, -1), Err(EditError::OutOfSource(first)));
+    assert_eq!(trim(&mut p, first, Edge::In, 100), Err(EditError::TooShort(first)));
+}
+
+#[test]
+fn ripple_trims_push_and_pull_the_clips_after() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let (first, second) = (ids_on(&p, "V1")[0], ids_on(&p, "V1")[1]);
+    p.apply(EditCommand::Trim {
+        clip: first,
+        edge: Edge::Out,
+        delta: -20,
+        ripple: true,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 340, 1, 120)]);
+    assert_eq!(lane(&p, "A1"), [(0, 100, 1, 0), (100, 340, 1, 120)]);
+    // 시작을 리플로 다듬으면 클립 자리는 그대로이고 뒤가 당겨진다.
+    p.apply(EditCommand::Trim {
+        clip: second,
+        edge: Edge::In,
+        delta: 30,
+        ripple: true,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 310, 1, 150)]);
+    assert_eq!(p.duration(), 310);
+}
+
+#[test]
+fn rolling_moves_the_edit_point_and_keeps_the_length() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let first = ids_on(&p, "V1")[0];
+    p.apply(EditCommand::Roll { clip: first, delta: 30 }).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 150, 1, 0), (150, 360, 1, 150)]);
+    assert_eq!(lane(&p, "A1"), [(0, 150, 1, 0), (150, 360, 1, 150)]);
+    assert_eq!(p.duration(), 360);
+    let last = ids_on(&p, "V1")[1];
+    assert_eq!(
+        p.apply(EditCommand::Roll { clip: last, delta: 5 }),
+        Err(EditError::NoClipAt(SeqFrame(360)))
+    );
+    // 뒤 클립(210프레임)을 다 먹으면 너무 짧아진다. 소스 끝을 넘어도 거부한다.
+    assert_eq!(
+        p.apply(EditCommand::Roll {
+            clip: first,
+            delta: 210
+        }),
+        Err(EditError::TooShort(last))
+    );
+    assert_eq!(
+        p.apply(EditCommand::Roll {
+            clip: first,
+            delta: 300
+        }),
+        Err(EditError::OutOfSource(first))
+    );
+}
+
+#[test]
+fn slipping_changes_only_the_source_and_sliding_adjusts_the_neighbours() {
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::Slip {
+        clip: middle,
+        delta: 10,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 240, 1, 130), (240, 360, 1, 240)]);
+    assert_eq!(lane(&p, "A1")[1], (120, 240, 1, 130));
+    assert_eq!(
+        p.apply(EditCommand::Slip {
+            clip: middle,
+            delta: 200
+        }),
+        Err(EditError::OutOfSource(middle))
+    );
+
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::Slide {
+        clip: middle,
+        delta: 20,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 140, 1, 0), (140, 260, 1, 120), (260, 360, 1, 260)]);
+    assert_eq!(lane(&p, "A1"), [(0, 140, 1, 0), (140, 260, 1, 120), (260, 360, 1, 260)]);
+    assert_eq!(p.duration(), 360);
+    let last = ids_on(&p, "V1")[2];
+    assert_eq!(
+        p.apply(EditCommand::Slide {
+            clip: middle,
+            delta: 100
+        }),
+        Err(EditError::TooShort(last))
+    );
+}
+
+#[test]
+fn unlinked_clips_are_edited_alone_and_can_be_linked_again() {
+    let mut p = loaded();
+    let (v, a) = (ids_on(&p, "V1")[0], ids_on(&p, "A1")[0]);
+    p.apply(EditCommand::Unlink { clips: vec![v] }).unwrap();
+    p.select(Some(v));
+    assert_eq!(p.selection(), [v]);
+    p.apply(EditCommand::Trim {
+        clip: v,
+        edge: Edge::Out,
+        delta: -60,
+        ripple: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 300, 1, 0)]);
+    assert_eq!(lane(&p, "A1"), [(0, 360, 1, 0)]);
+    p.apply(EditCommand::Link { clips: vec![v, a] }).unwrap();
+    p.select(Some(a));
+    assert_eq!(p.selection(), [v, a]);
+}
+
+#[test]
+fn locked_tracks_refuse_edits() {
+    let mut p = loaded();
+    set(&mut p, "V1", TrackChange::Lock(true));
+    let v = ids_on(&p, "V1")[0];
+    let v1 = track(&p, "V1");
+    assert_eq!(
+        p.apply(EditCommand::Clear { clips: vec![v] }),
+        Err(EditError::TrackLocked(v1))
+    );
+    // 잠긴 V1은 대상에서 빠지므로 편집점 추가는 A1만 자른다.
+    p.apply(EditCommand::AddEdit { at: SeqFrame(100) }).unwrap();
+    assert_eq!(lane(&p, "V1").len(), 1);
+    assert_eq!(lane(&p, "A1").len(), 2);
+}
+
+#[test]
+fn the_top_visible_video_track_wins() {
+    let mut p = loaded();
+    p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
+    target(&mut p, "V1", false);
+    target(&mut p, "V2", true);
+    target(&mut p, "A1", false);
+    let cafe = asset(&p, 1);
+    p.apply(EditCommand::Overwrite {
+        asset: cafe,
+        source_in: Tick(0),
+        frames: 60,
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.segments.len(), 3);
+    assert_eq!(plan.to_source(SeqFrame(130)), Some((cafe, SrcFrame(30))));
+    assert_eq!(plan.to_source(SeqFrame(160)), Some((AssetId(1), SrcFrame(160))));
+
+    set(&mut p, "V2", TrackChange::Enable(false));
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.segments.len(), 1, "a hidden track does not show");
+    assert_eq!(plan.to_source(SeqFrame(130)), Some((AssetId(1), SrcFrame(130))));
+}
+
+#[test]
+fn failed_commands_leave_everything_untouched_and_ids_stay_unique() {
+    let mut p = split_twice();
+    p.set_playhead(SeqFrame(77));
+    let before = (
+        p.sequence().cloned(),
+        p.playhead(),
+        p.history().len(),
+        p.selection().to_vec(),
+    );
+    assert!(p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).is_err());
+    assert!(
+        p.apply(EditCommand::RippleDelete {
+            clips: vec![ClipId(999)]
+        })
+        .is_err()
+    );
+    assert!(p.apply(EditCommand::RippleDelete { clips: vec![] }).is_err());
+    assert_eq!(
+        (
+            p.sequence().cloned(),
+            p.playhead(),
+            p.history().len(),
+            p.selection().to_vec()
+        ),
+        before
+    );
+    p.apply(EditCommand::AddEdit { at: SeqFrame(60) }).unwrap();
+    let mut ids: Vec<u64> = p.sequence().unwrap().clips().map(|c| c.id.0).collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), count);
+}
+
+#[test]
+fn undo_and_redo_walk_the_history() {
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::RippleDelete { clips: vec![middle] }).unwrap();
+    let labels = |p: &Project| p.history().iter().map(|h| (h.label, h.applied)).collect::<Vec<_>>();
+    assert_eq!(
+        labels(&p),
+        [
+            ("가져오기", true),
+            ("편집점 추가", true),
+            ("편집점 추가", true),
+            ("리플 삭제", true)
+        ]
+    );
+    assert_eq!(p.undo(), Some("리플 삭제"));
+    assert_eq!(p.duration(), 360);
+    assert_eq!(lane(&p, "V1").len(), 3);
+    assert_eq!(p.undo(), Some("편집점 추가"));
+    assert_eq!(lane(&p, "V1").len(), 2);
+    assert_eq!(
+        labels(&p),
+        [
+            ("가져오기", true),
+            ("편집점 추가", true),
+            ("편집점 추가", false),
+            ("리플 삭제", false)
+        ]
+    );
+    assert_eq!(p.redo(), Some("편집점 추가"));
+    assert_eq!(lane(&p, "V1").len(), 3);
+
+    // 되돌린 뒤 새로 편집하면 다시 실행할 단계는 사라진다.
+    p.apply(EditCommand::AddEdit { at: SeqFrame(30) }).unwrap();
+    assert!(!p.can_redo());
+    assert_eq!(p.history().len(), 4);
+
+    // 작업 내역의 처음으로 가면 빈 프로젝트다.
+    p.go_to_history(0);
+    assert!(p.sequence().is_none());
+    assert_eq!(p.playhead(), SeqFrame(0));
+    p.go_to_history(4);
+    assert_eq!(lane(&p, "V1").len(), 4);
+}
+
+#[test]
+fn saving_marks_the_state_and_undo_back_to_it_is_clean() {
+    let mut p = loaded();
+    assert!(p.is_dirty());
+    p.mark_saved();
+    assert!(!p.is_dirty());
+    p.apply(EditCommand::AddEdit { at: SeqFrame(100) }).unwrap();
+    assert!(p.is_dirty());
+    p.undo();
+    assert!(!p.is_dirty(), "undoing back to the saved state");
+    p.redo();
+    assert!(p.is_dirty());
+}
+
+#[test]
+fn history_keeps_the_last_two_hundred_steps() {
+    let mut p = loaded();
+    for n in 0..(HISTORY_LIMIT + 5) {
+        set(&mut p, "V3", TrackChange::Mute(n % 2 == 0));
+    }
+    assert_eq!(p.history().len(), HISTORY_LIMIT);
+    while p.undo().is_some() {}
+    assert!(
+        p.sequence().is_some(),
+        "the oldest steps were dropped, so the import stays"
+    );
+}
+
+#[test]
+fn project_files_round_trip_and_bad_files_are_refused() {
+    let mut p = split_twice();
+    p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
+    set(&mut p, "A2", TrackChange::Solo(true));
+    p.set_playhead(SeqFrame(77));
+    let json = p.to_json();
+    let mut q = Project::from_json(&json).unwrap();
+    assert_eq!(q.sequence(), p.sequence());
+    assert_eq!(q.assets(), p.assets());
+    assert_eq!(q.playhead(), SeqFrame(77));
+    assert!(!q.is_dirty());
+    assert!(q.history().is_empty());
+    assert_eq!(q.render_plan(), p.render_plan());
+
+    // 읽은 프로젝트에서 새로 만든 ID는 겹치지 않는다.
+    q.apply(EditCommand::AddEdit { at: SeqFrame(60) }).unwrap();
+    let mut ids: Vec<u64> = q.sequence().unwrap().clips().map(|c| c.id.0).collect();
+    let count = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), count);
+    assert!(
+        q.sequence()
+            .unwrap()
+            .clips()
+            .all(|c| q.assets().iter().all(|a| a.id.0 != c.id.0))
+    );
+
+    assert_eq!(
+        Project::from_json("not json").unwrap_err(),
+        ProjectFileError::NotAProject
+    );
+    assert_eq!(
+        Project::from_json("{\"format\":\"other\"}").unwrap_err(),
+        ProjectFileError::NotAProject
+    );
+    let newer = json.replacen("\"version\": 1", "\"version\": 7", 1);
+    assert_eq!(
+        Project::from_json(&newer).unwrap_err(),
+        ProjectFileError::NewerVersion(7)
+    );
+    let broken = json.replacen("\"frames\": 120", "\"frames\": 999", 1);
+    assert!(
+        matches!(Project::from_json(&broken), Err(ProjectFileError::Damaged(_))),
+        "overlapping clips"
+    );
+}
+
+#[test]
+fn moved_media_can_be_found_again_if_it_is_the_same_video() {
+    let mut p = loaded();
+    p.mark_saved();
+    let id = asset(&p, 0);
+    let mut moved = media("해변", 360, true);
+    moved.path = PathBuf::from("/새 폴더/해변.mp4");
+    p.relink(id, moved.clone()).unwrap();
+    assert_eq!(p.asset(id).unwrap().info.path, moved.path);
+    assert!(p.is_dirty());
+
+    let mut other_rate = moved.clone();
+    other_rate.frame_rate = FrameRate::new(25, 1).unwrap();
+    assert_eq!(p.relink(id, other_rate), Err(RelinkError::DifferentMedia));
+    assert_eq!(p.relink(id, media("짧은", 100, true)), Err(RelinkError::TooShort));
+    assert_eq!(p.relink(AssetId(99), moved), Err(RelinkError::UnknownAsset));
+}
+
+#[test]
+fn the_render_plan_is_a_snapshot() {
+    let mut p = split_twice();
+    let plan = p.render_plan().unwrap();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::RippleDelete { clips: vec![middle] }).unwrap();
+    assert_eq!(plan.total_frames, 360);
+    assert_eq!(plan.segments.len(), 1, "cuts without deletions keep one segment");
+    assert_eq!(plan.audio().map(|a| a.sample_rate), Some(48_000));
+
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.tail_from(SeqFrame(0)), plan.segments);
+    let tail = plan.tail_from(SeqFrame(100));
+    assert_eq!(
+        (tail[0].seq_start, tail[0].src_in, tail[0].src_out),
+        (SeqFrame(100), SrcFrame(100), SrcFrame(120))
+    );
+    let tail = plan.tail_from(SeqFrame(130));
+    assert_eq!((tail[0].seq_start, tail[0].src_in), (SeqFrame(130), SrcFrame(250)));
+    assert!(plan.tail_from(SeqFrame(240)).is_empty());
+}
+
+#[test]
+fn the_playhead_is_clamped_and_selection_ignores_unknown_clips() {
+    let mut p = loaded();
+    p.set_playhead(SeqFrame(-5));
+    assert_eq!(p.playhead(), SeqFrame(0));
+    p.set_playhead(SeqFrame(9999));
+    assert_eq!(p.playhead(), SeqFrame(360));
+    p.select(Some(ClipId(999)));
+    assert!(p.selection().is_empty());
+    let empty = Project::new();
+    assert_eq!(empty.duration(), 0);
+    assert!(!empty.can_add_edit() && !empty.can_delete() && !empty.can_export());
+    assert_eq!(empty.render_plan(), Err(RenderError::Empty));
+}

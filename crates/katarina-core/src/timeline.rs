@@ -1,0 +1,367 @@
+//! 시퀀스: 비디오·오디오 트랙과 그 위의 클립.
+//!
+//! 시퀀스 쪽 위치와 길이는 시퀀스 프레임(정수)이고, 소스 쪽 시작점은 틱이다. 클립은
+//! 트랙마다 시작 위치 순서로 놓이고 서로 겹치지 않는다. 빈 구간(간격)은 있을 수 있다.
+//! 편집 명령은 `edit.rs`에 있다.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{AssetId, ClipId, LinkId, TrackId};
+use crate::time::{FrameRate, SeqFrame, Tick};
+
+/// 시퀀스의 출력 설정.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputSettings {
+    pub width: u32,
+    pub height: u32,
+    pub frame_rate: FrameRate,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrackKind {
+    Video,
+    Audio,
+}
+
+/// 트랙 위의 클립: 자산의 한 구간을 시퀀스의 `[start, start + frames)`에 놓는다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clip {
+    pub id: ClipId,
+    pub asset: AssetId,
+    pub start: SeqFrame,
+    /// 길이(시퀀스 프레임). 항상 1 이상이다.
+    pub frames: i64,
+    /// 소스에서 읽기 시작하는 시각.
+    pub source_in: Tick,
+    /// 같은 묶음의 클립(영상과 그 소리)은 함께 선택되고 함께 움직인다.
+    pub link: Option<LinkId>,
+}
+
+impl Clip {
+    pub fn end(&self) -> SeqFrame {
+        SeqFrame(self.start.0 + self.frames)
+    }
+
+    /// `at`이 클립 안에 있는지(끝은 제외).
+    pub fn contains(&self, at: SeqFrame) -> bool {
+        self.start <= at && at < self.end()
+    }
+
+    /// 시퀀스 위치 `at`에 해당하는 소스 시각. `rate`는 시퀀스 프레임 레이트.
+    pub fn source_at(&self, at: SeqFrame, rate: FrameRate) -> Tick {
+        Tick(self.source_in.0 + rate.frame_to_tick(at.0 - self.start.0).0)
+    }
+
+    /// 소스에서 쓰는 구간의 끝 시각.
+    pub fn source_out(&self, rate: FrameRate) -> Tick {
+        self.source_at(self.end(), rate)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Track {
+    pub id: TrackId,
+    pub kind: TrackKind,
+    pub name: String,
+    /// 시작 위치 순서이고 서로 겹치지 않는다.
+    pub(crate) clips: Vec<Clip>,
+    /// 잠긴 트랙은 어떤 편집으로도 바뀌지 않는다.
+    pub locked: bool,
+    /// 비디오는 눈(보이기), 오디오는 트랙 켜기.
+    pub enabled: bool,
+    pub muted: bool,
+    pub solo: bool,
+    /// 삽입과 리플 편집 때 다른 트랙과 함께 밀린다.
+    pub sync_lock: bool,
+    /// 삽입·덮어쓰기·편집점 추가의 대상.
+    pub targeted: bool,
+}
+
+impl Track {
+    pub fn new(id: TrackId, kind: TrackKind, name: impl Into<String>) -> Self {
+        Self {
+            id,
+            kind,
+            name: name.into(),
+            clips: Vec::new(),
+            locked: false,
+            enabled: true,
+            muted: false,
+            solo: false,
+            sync_lock: true,
+            targeted: false,
+        }
+    }
+
+    pub fn clips(&self) -> &[Clip] {
+        &self.clips
+    }
+
+    /// `at`을 포함하는 클립.
+    pub fn clip_at(&self, at: SeqFrame) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.contains(at))
+    }
+
+    pub fn clip(&self, id: ClipId) -> Option<&Clip> {
+        self.clips.iter().find(|c| c.id == id)
+    }
+
+    pub(crate) fn clip_mut(&mut self, id: ClipId) -> Option<&mut Clip> {
+        self.clips.iter_mut().find(|c| c.id == id)
+    }
+
+    /// 마지막 클립의 끝.
+    pub fn end(&self) -> SeqFrame {
+        self.clips.last().map_or(SeqFrame(0), Clip::end)
+    }
+
+    /// `[start, end)`에 `except`를 뺀 클립이 하나도 없는지.
+    pub fn is_free(&self, start: SeqFrame, end: SeqFrame, except: &[ClipId]) -> bool {
+        self.clips
+            .iter()
+            .all(|c| except.contains(&c.id) || c.end() <= start || c.start >= end)
+    }
+
+    /// 클립을 놓는다. 그 자리는 비어 있어야 한다.
+    pub(crate) fn place(&mut self, clip: Clip) {
+        debug_assert!(clip.frames > 0, "empty clip {clip:?}");
+        debug_assert!(
+            self.is_free(clip.start, clip.end(), &[]),
+            "{clip:?} overlaps on {:?}",
+            self.id
+        );
+        let index = self.clips.partition_point(|c| c.start < clip.start);
+        self.clips.insert(index, clip);
+    }
+
+    pub(crate) fn remove(&mut self, id: ClipId) -> Option<Clip> {
+        let index = self.clips.iter().position(|c| c.id == id)?;
+        Some(self.clips.remove(index))
+    }
+
+    /// `at`을 안쪽에 품은 클립을 둘로 나눈다. 왼쪽이 원래 ID를 유지하고, 오른쪽은 새 ID와
+    /// (연결돼 있었으면) `links`가 정한 새 연결을 받는다. 나눴으면 오른쪽 ID를 돌려준다.
+    pub(crate) fn split(
+        &mut self,
+        at: SeqFrame,
+        rate: FrameRate,
+        ids: &mut Ids,
+        links: &mut LinkMap,
+    ) -> Option<ClipId> {
+        let index = self.clips.iter().position(|c| c.start < at && at < c.end())?;
+        let left = &mut self.clips[index];
+        let right = Clip {
+            id: ClipId(ids.fresh()),
+            asset: left.asset,
+            start: at,
+            frames: left.end().0 - at.0,
+            source_in: left.source_at(at, rate),
+            link: links.relink(left.link, ids),
+        };
+        left.frames = at.0 - left.start.0;
+        let id = right.id;
+        self.clips.insert(index + 1, right);
+        Some(id)
+    }
+
+    /// `[start, end)`의 내용을 지운다(간격이 남는다). 걸친 클립은 잘라 남긴다.
+    pub(crate) fn clear(
+        &mut self,
+        start: SeqFrame,
+        end: SeqFrame,
+        rate: FrameRate,
+        ids: &mut Ids,
+        links: &mut LinkMap,
+    ) {
+        if start >= end {
+            return;
+        }
+        self.split(start, rate, ids, links);
+        self.split(end, rate, ids, links);
+        self.clips.retain(|c| c.end() <= start || c.start >= end);
+    }
+
+    /// `from` 이후에 시작하는 클립을 `delta`만큼 옮긴다.
+    pub(crate) fn shift(&mut self, from: SeqFrame, delta: i64) {
+        for clip in self.clips.iter_mut().filter(|c| c.start >= from) {
+            clip.start.0 += delta;
+        }
+    }
+
+    /// 순서와 겹침 규칙을 지키는지(파일에서 읽은 트랙 검사용).
+    pub(crate) fn is_well_formed(&self) -> bool {
+        self.clips.iter().all(|c| c.frames > 0 && c.start.0 >= 0)
+            && self.clips.windows(2).all(|w| w[0].end() <= w[1].start)
+    }
+}
+
+/// 새 ID를 나눠 주는 곳. 문서 안의 모든 ID(자산, 클립, 트랙, 연결)가 여기서 나온다.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Ids {
+    last: u64,
+}
+
+impl Ids {
+    pub fn fresh(&mut self) -> u64 {
+        self.last += 1;
+        self.last
+    }
+
+    /// 읽어 들인 문서의 ID보다 큰 값부터 나눠 주게 한다.
+    pub(crate) fn at_least(&mut self, used: u64) {
+        self.last = self.last.max(used);
+    }
+}
+
+/// 한 편집 안에서 클립을 나눌 때 오른쪽 조각들의 새 연결. 같은 묶음의 영상과 소리를
+/// 같은 자리에서 나누면 오른쪽 조각끼리 다시 한 묶음이 된다.
+#[derive(Default)]
+pub(crate) struct LinkMap(HashMap<LinkId, LinkId>);
+
+impl LinkMap {
+    pub fn relink(&mut self, old: Option<LinkId>, ids: &mut Ids) -> Option<LinkId> {
+        old.map(|old| *self.0.entry(old).or_insert_with(|| LinkId(ids.fresh())))
+    }
+}
+
+/// 시퀀스. 트랙은 비디오 V1(맨 아래)부터, 오디오 A1(맨 위)부터 차례로 있다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sequence {
+    pub name: String,
+    output: OutputSettings,
+    /// 오디오 샘플 레이트. 첫 영상을 따른다.
+    sample_rate: u32,
+    pub(crate) video: Vec<Track>,
+    pub(crate) audio: Vec<Track>,
+}
+
+/// 새 시퀀스의 트랙 수(프리미어·FilmCraft와 같다).
+const DEFAULT_TRACKS: usize = 3;
+
+impl Sequence {
+    /// 비디오 3개, 오디오 3개 트랙을 가진 빈 시퀀스. V1과 A1이 대상 트랙이다.
+    pub fn new(name: impl Into<String>, output: OutputSettings, sample_rate: u32, ids: &mut Ids) -> Self {
+        let mut make = |kind: TrackKind, prefix: char| -> Vec<Track> {
+            (1..=DEFAULT_TRACKS)
+                .map(|n| {
+                    let mut track = Track::new(TrackId(ids.fresh()), kind, format!("{prefix}{n}"));
+                    track.targeted = n == 1;
+                    track
+                })
+                .collect()
+        };
+        let video = make(TrackKind::Video, 'V');
+        let audio = make(TrackKind::Audio, 'A');
+        Self {
+            name: name.into(),
+            output,
+            sample_rate,
+            video,
+            audio,
+        }
+    }
+
+    pub fn output(&self) -> OutputSettings {
+        self.output
+    }
+
+    pub fn frame_rate(&self) -> FrameRate {
+        self.output.frame_rate
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    /// 비디오 트랙(V1부터).
+    pub fn video_tracks(&self) -> &[Track] {
+        &self.video
+    }
+
+    /// 오디오 트랙(A1부터).
+    pub fn audio_tracks(&self) -> &[Track] {
+        &self.audio
+    }
+
+    /// 모든 트랙(비디오, 오디오 순).
+    pub fn tracks(&self) -> impl Iterator<Item = &Track> {
+        self.video.iter().chain(&self.audio)
+    }
+
+    pub(crate) fn tracks_mut(&mut self) -> impl Iterator<Item = &mut Track> {
+        self.video.iter_mut().chain(&mut self.audio)
+    }
+
+    pub fn track(&self, id: TrackId) -> Option<&Track> {
+        self.tracks().find(|t| t.id == id)
+    }
+
+    pub(crate) fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
+        self.tracks_mut().find(|t| t.id == id)
+    }
+
+    /// 모든 클립.
+    pub fn clips(&self) -> impl Iterator<Item = &Clip> {
+        self.tracks().flat_map(|t| t.clips.iter())
+    }
+
+    /// 클립과 그 트랙.
+    pub fn clip(&self, id: ClipId) -> Option<(&Track, &Clip)> {
+        self.tracks().find_map(|t| t.clip(id).map(|c| (t, c)))
+    }
+
+    /// 시퀀스 길이: 가장 늦게 끝나는 클립의 끝(프레임).
+    pub fn duration(&self) -> i64 {
+        self.tracks().map(|t| t.end().0).max().unwrap_or(0)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.clips().next().is_none()
+    }
+
+    /// 클립과 같은 묶음에 있는 클립들(자기 자신 포함, 트랙 순서).
+    pub fn linked(&self, id: ClipId) -> Vec<ClipId> {
+        match self.clip(id).and_then(|(_, c)| c.link) {
+            Some(link) => self.clips().filter(|c| c.link == Some(link)).map(|c| c.id).collect(),
+            None if self.clip(id).is_some() => vec![id],
+            None => Vec::new(),
+        }
+    }
+
+    /// 편집 지점: 모든 클립의 시작과 끝, 오름차순.
+    pub fn edit_points(&self) -> Vec<SeqFrame> {
+        let mut points: Vec<SeqFrame> = self.clips().flat_map(|c| [c.start, c.end()]).collect();
+        points.sort_unstable();
+        points.dedup();
+        points
+    }
+
+    /// 파일에서 읽은 시퀀스가 규칙(트랙마다 순서·겹침 없음, ID 중복 없음)을 지키는지.
+    pub(crate) fn is_well_formed(&self) -> bool {
+        let mut ids: Vec<u64> = self.clips().map(|c| c.id.0).collect();
+        let count = ids.len();
+        ids.sort_unstable();
+        ids.dedup();
+        ids.len() == count
+            && self.video.iter().all(|t| t.kind == TrackKind::Video)
+            && self.audio.iter().all(|t| t.kind == TrackKind::Audio)
+            && self.tracks().all(Track::is_well_formed)
+    }
+
+    /// 문서 안에서 쓰인 가장 큰 ID.
+    pub(crate) fn largest_id(&self) -> u64 {
+        self.tracks()
+            .flat_map(|t| {
+                std::iter::once(t.id.0).chain(
+                    t.clips
+                        .iter()
+                        .flat_map(|c| [c.id.0, c.asset.0, c.link.map_or(0, |l| l.0)]),
+                )
+            })
+            .max()
+            .unwrap_or(0)
+    }
+}

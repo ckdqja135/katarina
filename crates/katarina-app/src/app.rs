@@ -9,6 +9,8 @@
 //!
 //! **재생 중 편집 정책**: 편집(분할·삭제)과 재생 헤드 이동, 가져오기·내보내기
 //! 대화상자는 모두 재생을 먼저 멈춘 뒤 실행한다.
+//!
+//! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
 
 mod modes;
 mod panels;
@@ -20,7 +22,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
-use katarina_core::{ClipId, EditCommand, MediaInfo, Project, SeqFrame};
+use katarina_core::{AssetId, ClipId, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, Tick};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
     AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
@@ -29,6 +31,7 @@ use katarina_media::{
 use crate::dock::{self, Panel};
 use crate::header::{self, Header, Mode};
 use crate::menu::{self, Command};
+use crate::project_file;
 use crate::text;
 use crate::theme;
 use crate::timeline::{TimelineView, Tool};
@@ -38,6 +41,10 @@ use crate::update;
 pub type PickImport = Box<dyn FnMut() -> Option<PathBuf>>;
 /// 저장할 위치를 사용자가 고른다. 인자는 제안하는 폴더와 파일 이름.
 pub type PickExport = Box<dyn FnMut(&Path, &str) -> Option<PathBuf>>;
+/// 열 프로젝트 파일을 사용자가 고른다.
+pub type PickProject = Box<dyn FnMut() -> Option<PathBuf>>;
+/// 프로젝트를 저장할 곳을 사용자가 고른다. 인자는 제안하는 파일 이름.
+pub type PickProjectDestination = Box<dyn FnMut(&str) -> Option<PathBuf>>;
 /// 새 버전이 있으면 그 태그를 돌려준다. 시작할 때 작업 스레드에서 한 번 부른다.
 /// 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
 pub type CheckUpdate = fn(&AtomicBool) -> Option<String>;
@@ -51,6 +58,8 @@ const STATUS_HEIGHT: f32 = 20.0;
 pub struct Services {
     pub pick_import: PickImport,
     pub pick_export: PickExport,
+    pub pick_open_project: PickProject,
+    pub pick_save_project: PickProjectDestination,
     pub audio: AudioBackend,
     pub export: ExportSettings,
     pub check_update: CheckUpdate,
@@ -73,6 +82,19 @@ impl Services {
                     .set_title("내보내기")
                     .add_filter("MP4 영상", &["mp4"])
                     .set_directory(folder)
+                    .set_file_name(name)
+                    .save_file()
+            }),
+            pick_open_project: Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title("프로젝트 열기")
+                    .add_filter("Katarina 프로젝트", &[project_file::EXTENSION])
+                    .pick_file()
+            }),
+            pick_save_project: Box::new(|name| {
+                rfd::FileDialog::new()
+                    .set_title("다른 이름으로 저장")
+                    .add_filter("Katarina 프로젝트", &[project_file::EXTENSION])
                     .set_file_name(name)
                     .save_file()
             }),
@@ -108,10 +130,43 @@ enum Action {
     Seek(SeqFrame),
     Step(i64),
     Select(Option<ClipId>),
-    Razor(SeqFrame),
+    Razor {
+        clip: ClipId,
+        at: SeqFrame,
+    },
+    /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
+    ChooseAsset(AssetId),
+    /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
+    HistoryTo(usize),
+    Answer(Answer),
     DismissMessage,
     RetryTools,
-    Replace(bool),
+}
+
+/// 저장하지 않은 변경을 물은 뒤 할 일.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    NewProject,
+    OpenProject,
+    Quit,
+}
+
+/// 화면 가운데의 질문 창.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Prompt {
+    /// 저장하지 않은 변경이 있다.
+    Unsaved(Then),
+    /// 열어 본 프로젝트의 원본 파일이 없다.
+    Missing(Vec<AssetId>),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Save,
+    DontSave,
+    Cancel,
+    Locate(AssetId),
+    SkipMissing,
 }
 
 /// 진행 중인 영상 확인(ffprobe) 작업.
@@ -120,6 +175,8 @@ struct Import {
     /// 켜면 작업 스레드가 ffprobe를 종료시키고 끝난다.
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+    /// 옮겨진 원본을 다시 찾는 중이면 그 원본.
+    relink: Option<AssetId>,
 }
 
 /// 진행 중인 새 버전 확인.
@@ -143,8 +200,6 @@ pub struct KatarinaApp {
     /// 지금 텍스처에 올라가 있는 프레임.
     shown: Option<Arc<VideoFrame>>,
     importing: Option<Import>,
-    /// 검사는 통과했고, 현재 편집을 대체해도 되는지 확인을 기다리는 영상.
-    pending_replace: Option<MediaInfo>,
     export: Option<ExportJob>,
     message: Option<Message>,
     timeline: TimelineView,
@@ -156,6 +211,13 @@ pub struct KatarinaApp {
     tool: Tool,
     /// 프로젝트 패널의 검색어.
     project_search: String,
+    /// 저장한(또는 연) 프로젝트 파일.
+    project_path: Option<PathBuf>,
+    /// 프로젝트 패널에서 고른 원본.
+    chosen_asset: Option<AssetId>,
+    prompt: Option<Prompt>,
+    /// 저장할지 물은 뒤 창을 닫는 중이다.
+    closing: bool,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::native_menu::NativeMenu>,
 }
@@ -193,7 +255,6 @@ impl KatarinaApp {
             texture: None,
             shown: None,
             importing: None,
-            pending_replace: None,
             export: None,
             message: None,
             timeline: TimelineView::default(),
@@ -203,6 +264,10 @@ impl KatarinaApp {
             layout: dock::Layout::default(),
             tool: Tool::Selection,
             project_search: String::new(),
+            project_path: None,
+            chosen_asset: None,
+            prompt: None,
+            closing: false,
             #[cfg(target_os = "macos")]
             native_menu,
         };
@@ -233,6 +298,38 @@ impl KatarinaApp {
 
     pub fn timeline(&self) -> &TimelineView {
         &self.timeline
+    }
+
+    /// 저장한(또는 연) 프로젝트 파일.
+    pub fn project_path(&self) -> Option<&Path> {
+        self.project_path.as_deref()
+    }
+
+    /// 질문 창이 떠 있는지.
+    pub fn is_asking(&self) -> bool {
+        self.prompt.is_some()
+    }
+
+    /// 상단 바의 프로젝트 이름. 저장하지 않은 변경이 있으면 "- 편집됨"을 붙인다.
+    pub fn title(&self) -> String {
+        let name = self
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or_else(|| "제목 없음".to_string(), |s| s.to_string_lossy().into_owned());
+        if self.project.is_dirty() {
+            format!("{name} - 편집됨")
+        } else {
+            name
+        }
+    }
+
+    /// 삽입·덮어쓰기에 쓸 원본: 프로젝트 패널에서 고른 원본, 없으면 하나뿐인 원본.
+    fn chosen_asset(&self) -> Option<&MediaAsset> {
+        let assets = self.project.assets();
+        self.chosen_asset
+            .and_then(|id| assets.iter().find(|a| a.id == id))
+            .or(if assets.len() == 1 { assets.first() } else { None })
     }
 
     pub fn mode(&self) -> Mode {
@@ -287,7 +384,7 @@ impl KatarinaApp {
         let player = Player::new(tools.clone(), self.services.audio.clone(), move || {
             ctx.request_repaint()
         });
-        player.set_plan(self.project.render_plan().map(Arc::new), self.project.playhead());
+        player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
         self.player = Some(player);
 
         // ffmpeg를 한 번 실행하므로 UI 스레드 밖에서 한다.
@@ -320,25 +417,15 @@ impl KatarinaApp {
         let has_sequence = self.project.duration() > 0;
         match command {
             Command::Import => self.can_import(),
+            Command::Undo => self.project.can_undo(),
+            Command::Redo => self.project.can_redo(),
             Command::RippleDelete => self.project.can_delete(),
-            Command::AddEdit => self.project.can_split(),
+            Command::Insert | Command::Overwrite => self.chosen_asset().is_some() && self.project.sequence().is_some(),
+            Command::AddEdit => self.project.can_add_edit(),
             Command::ZoomIn => has_sequence,
             Command::ZoomOut | Command::ZoomToSequence => has_sequence && !self.timeline.is_fit(),
             _ => true,
         }
-    }
-
-    /// 원본 파일 이름. 영상이 없으면 빈 문자열.
-    fn source_name(&self) -> String {
-        self.project.assets().first().map_or_else(String::new, |asset| {
-            asset
-                .info
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned()
-        })
     }
 
     fn say(&mut self, kind: MessageKind, text: impl Into<String>) {
@@ -365,14 +452,18 @@ impl KatarinaApp {
             self.new_version = result;
         }
 
-        if let Some(result) = self.importing.as_ref().and_then(|import| import.result.try_recv().ok()) {
+        if let Some((result, relink)) = self
+            .importing
+            .as_ref()
+            .and_then(|import| import.result.try_recv().ok().map(|r| (r, import.relink)))
+        {
             self.importing = None;
-            match result {
-                Err(ProbeError::Cancelled) => {}
-                // 실패하면 기존 시퀀스는 그대로 둔다.
-                Err(error) => self.say(MessageKind::Error, text::probe_error(&error)),
-                Ok(info) if self.project.sequence().is_some() => self.pending_replace = Some(info),
-                Ok(info) => self.load(info),
+            match (result, relink) {
+                (Err(ProbeError::Cancelled), _) => {}
+                // 실패하면 프로젝트는 그대로 둔다.
+                (Err(error), _) => self.say(MessageKind::Error, text::probe_error(&error)),
+                (Ok(info), Some(asset)) => self.relink(asset, info),
+                (Ok(info), None) => self.add_media(info),
             }
         }
 
@@ -424,19 +515,136 @@ impl KatarinaApp {
         }
     }
 
-    /// 검사에 통과한 영상으로 프로젝트를 새로 시작하고 편집 화면으로 간다.
-    fn load(&mut self, info: MediaInfo) {
-        self.project.load_media(info);
-        self.timeline.fit();
+    /// 검사에 통과한 영상을 프로젝트에 더하고 편집 화면으로 간다. 시퀀스가 없으면 그 영상으로
+    /// 시퀀스를 만들어 전체를 놓는다. 이미 있으면 프로젝트 패널에만 더한다.
+    fn add_media(&mut self, info: MediaInfo) {
+        self.pause();
+        let had_sequence = self.project.sequence().is_some();
+        let name = info.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if self.project.apply(EditCommand::Import(info)).is_err() {
+            return;
+        }
+        self.chosen_asset = self.project.assets().last().map(|a| a.id);
+        self.mode = Mode::Edit;
+        if had_sequence {
+            self.say(
+                MessageKind::Info,
+                format!("‘{name}’을(를) 프로젝트에 더했습니다. 프로젝트 패널에서 고른 뒤 ,(삽입)나 .(덮어쓰기)로 시퀀스에 넣으세요."),
+            );
+        } else {
+            self.message = None;
+            self.timeline.fit();
+        }
+        self.sync_player();
+    }
+
+    /// 다시 찾은 원본 파일을 프로젝트에 알린다.
+    fn relink(&mut self, asset: AssetId, info: MediaInfo) {
+        match self.project.relink(asset, info) {
+            Ok(()) => {
+                if let Some(Prompt::Missing(list)) = &mut self.prompt {
+                    list.retain(|a| *a != asset);
+                    if list.is_empty() {
+                        self.prompt = None;
+                    }
+                }
+                self.say(MessageKind::Success, "원본 파일을 다시 찾았습니다.");
+                self.sync_player();
+            }
+            Err(error) => self.say(MessageKind::Error, text::relink_error(&error)),
+        }
+    }
+
+    /// 프로젝트를 바꿔 넣는다(새 프로젝트, 프로젝트 열기).
+    fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
+        self.pause();
+        self.project = project;
+        self.project_path = path;
+        self.chosen_asset = None;
         self.message = None;
         self.mode = Mode::Edit;
+        self.timeline.fit();
         self.sync_player();
+    }
+
+    /// 저장하지 않은 변경이 있으면 먼저 묻고, 없으면 바로 한다.
+    fn after_saving(&mut self, then: Then) {
+        if self.project.is_dirty() {
+            self.prompt = Some(Prompt::Unsaved(then));
+        } else {
+            self.proceed(then);
+        }
+    }
+
+    fn proceed(&mut self, then: Then) {
+        match then {
+            Then::NewProject => self.replace_project(Project::new(), None),
+            Then::OpenProject => self.open_project(),
+            Then::Quit => {
+                self.closing = true;
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn open_project(&mut self) {
+        self.pause();
+        let Some(path) = (self.services.pick_open_project)() else {
+            return;
+        };
+        match project_file::read(&path) {
+            Ok(project) => {
+                let missing: Vec<AssetId> = project
+                    .media_paths()
+                    .into_iter()
+                    .filter(|(_, p)| !p.is_file())
+                    .map(|(id, _)| id)
+                    .collect();
+                self.replace_project(project, Some(path));
+                if !missing.is_empty() {
+                    self.prompt = Some(Prompt::Missing(missing));
+                }
+            }
+            Err(error) => self.say(MessageKind::Error, text::project_read_error(&error)),
+        }
+    }
+
+    /// 프로젝트를 저장한다. `choose`면(또는 아직 저장한 적이 없으면) 저장할 곳을 묻는다.
+    /// 저장했으면 `true`.
+    fn save(&mut self, choose: bool) -> bool {
+        self.pause();
+        let path = match self.project_path.clone().filter(|_| !choose) {
+            Some(path) => path,
+            None => {
+                let name = self.project_path.as_ref().and_then(|p| p.file_name()).map_or_else(
+                    || format!("제목 없음.{}", project_file::EXTENSION),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                match (self.services.pick_save_project)(&name) {
+                    Some(path) => project_file::with_extension(path),
+                    None => return false,
+                }
+            }
+        };
+        match project_file::write(&path, &self.project) {
+            Ok(()) => {
+                self.project.mark_saved();
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.project_path = Some(path);
+                self.say(MessageKind::Success, format!("저장했습니다: {name}"));
+                true
+            }
+            Err(error) => {
+                self.say(MessageKind::Error, format!("저장하지 못했습니다: {error}"));
+                false
+            }
+        }
     }
 
     /// 편집 결과를 플레이어에 알린다.
     fn sync_player(&mut self) {
         if let Some(player) = &self.player {
-            player.set_plan(self.project.render_plan().map(Arc::new), self.project.playhead());
+            player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
         }
     }
 
@@ -461,30 +669,72 @@ impl KatarinaApp {
         }
     }
 
-    /// 재생을 멈추고 편집 명령을 실행한다.
+    /// 재생을 멈추고 편집 명령을 실행한다. 사용자에게 알릴 실패는 알린다.
     fn edit(&mut self, command: EditCommand) {
         self.pause();
-        if self.project.apply(command).is_ok() {
-            self.sync_player();
+        match self.project.apply(command) {
+            Ok(()) => self.sync_player(),
+            Err(error) => {
+                if let Some(message) = text::edit_error(&error) {
+                    self.say(MessageKind::Error, message);
+                }
+            }
         }
     }
 
-    /// 재생 헤드 앞(또는 뒤)의 가장 가까운 편집 지점: 클립 경계와 시퀀스 끝.
+    /// 재생 헤드 앞(또는 뒤)의 가장 가까운 편집 지점: 클립 경계.
     fn edit_point(&self, forward: bool) -> Option<SeqFrame> {
-        let sequence = self.project.sequence()?;
-        let at = self.project.playhead().0;
-        let points = sequence
-            .spans()
-            .map(|(start, _)| start.0)
-            .chain(std::iter::once(sequence.duration()));
+        let points = self.project.sequence()?.edit_points();
+        let at = self.project.playhead();
         if forward {
-            points.filter(|&p| p > at).min().map(SeqFrame)
+            points.into_iter().find(|&p| p > at)
         } else {
-            points.filter(|&p| p < at).max().map(SeqFrame)
+            points.into_iter().rev().find(|&p| p < at)
         }
     }
 
-    fn start_import(&mut self) {
+    /// 고른 원본 전체를 재생 헤드 위치에 삽입하거나 덮어쓴다.
+    fn place_chosen(&mut self, insert: bool) {
+        let (Some(asset), Some(sequence)) = (self.chosen_asset(), self.project.sequence()) else {
+            return;
+        };
+        let rate = sequence.frame_rate();
+        let frames = rate.tick_to_frame(asset.info.duration());
+        let (asset, at) = (asset.id, self.project.playhead());
+        self.edit(if insert {
+            EditCommand::Insert {
+                asset,
+                source_in: Tick(0),
+                frames,
+                at,
+            }
+        } else {
+            EditCommand::Overwrite {
+                asset,
+                source_in: Tick(0),
+                frames,
+                at,
+            }
+        });
+    }
+
+    /// 내보낼 파일의 제안 폴더와 이름: 저장한 프로젝트가 있으면 그 이름, 없으면 첫 원본의 이름.
+    fn export_suggestion(&self) -> Option<(PathBuf, String)> {
+        let base = match &self.project_path {
+            Some(path) => path.clone(),
+            None => {
+                let plan = self.project.render_plan().ok()?;
+                let first = plan.segments.first()?.asset;
+                plan.asset(first)?.info.path.clone()
+            }
+        };
+        let folder = base.parent().unwrap_or(Path::new(".")).to_path_buf();
+        let stem = base.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let name = suggested_name(&folder, &stem);
+        Some((folder, name))
+    }
+
+    fn start_import(&mut self, relink: Option<AssetId>) {
         let Ok(tools) = self.tools.clone() else { return };
         if self.importing.is_some() {
             return;
@@ -500,7 +750,12 @@ impl KatarinaApp {
             let _ = tx.send(probe_cancellable(&tools, &path, &worker_cancel));
             ctx.request_repaint();
         });
-        self.importing = Some(Import { result, cancel, thread });
+        self.importing = Some(Import {
+            result,
+            cancel,
+            thread,
+            relink,
+        });
     }
 
     /// 영상 확인을 그만둔다. 작업 스레드가 ffprobe를 종료시키며, 기다리지 않고 바로 다음 가져오기를 받을 수 있다.
@@ -514,14 +769,13 @@ impl KatarinaApp {
         if !self.can_export() {
             return;
         }
-        let (Ok(tools), Some(plan)) = (self.tools.clone(), self.project.render_plan()) else {
+        let (Ok(tools), Ok(plan), Some((folder, name))) =
+            (self.tools.clone(), self.project.render_plan(), self.export_suggestion())
+        else {
             return;
         };
         self.pause();
-        let source = &plan.assets[0].info.path;
-        let folder = source.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let stem = source.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let Some(mut destination) = (self.services.pick_export)(&folder, &suggested_name(&folder, &stem)) else {
+        let Some(mut destination) = (self.services.pick_export)(&folder, &name) else {
             return;
         };
         if destination.extension().is_none_or(|e| !e.eq_ignore_ascii_case("mp4")) {
@@ -544,14 +798,35 @@ impl KatarinaApp {
             return;
         }
         match command {
-            Command::Import => self.start_import(),
+            Command::NewProject => self.after_saving(Then::NewProject),
+            Command::OpenProject => self.after_saving(Then::OpenProject),
+            Command::Save => {
+                self.save(false);
+            }
+            Command::SaveAs => {
+                self.save(true);
+            }
+            Command::Import => self.start_import(None),
             Command::ExportMedia => self.mode = Mode::Export,
-            Command::RippleDelete => {
-                if let Some(clip) = self.project.selection() {
-                    self.edit(EditCommand::RippleDelete { clip });
+            Command::Undo | Command::Redo => {
+                self.pause();
+                let (done, what) = if command == Command::Undo {
+                    (self.project.undo(), "실행 취소")
+                } else {
+                    (self.project.redo(), "다시 실행")
+                };
+                if let Some(label) = done {
+                    self.sync_player();
+                    self.say(MessageKind::Info, format!("{what}: {label}"));
                 }
             }
-            Command::AddEdit => self.edit(EditCommand::Split {
+            Command::RippleDelete => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::RippleDelete { clips });
+            }
+            Command::Insert => self.place_chosen(true),
+            Command::Overwrite => self.place_chosen(false),
+            Command::AddEdit => self.edit(EditCommand::AddEdit {
                 at: self.project.playhead(),
             }),
             Command::ZoomIn => self.timeline.zoom_in(),
@@ -568,7 +843,7 @@ impl KatarinaApp {
             }
             Command::ReportIssue => self.ctx.open_url(egui::OpenUrl::new_tab(ISSUES_PAGE)),
             Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
-            Command::Quit => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Command::Quit => self.after_saving(Then::Quit),
             Command::PlayStop => {
                 if let Some(player) = &self.player {
                     if self.playing() { player.pause() } else { player.play() }
@@ -610,21 +885,48 @@ impl KatarinaApp {
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
             Action::Select(clip) => self.project.select(clip),
-            Action::Razor(at) => self.edit(EditCommand::Split { at }),
+            Action::Razor { clip, at } => self.edit(EditCommand::Razor { clip, at }),
+            Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
+            Action::HistoryTo(applied) => {
+                self.pause();
+                self.project.go_to_history(applied);
+                self.sync_player();
+            }
+            Action::Answer(answer) => self.answer(answer),
             Action::DismissMessage => self.message = None,
             Action::RetryTools => self.find_tools(),
-            Action::Replace(accepted) => {
-                if let Some(info) = self.pending_replace.take().filter(|_| accepted) {
-                    self.load(info);
+        }
+    }
+
+    fn answer(&mut self, answer: Answer) {
+        match (self.prompt.clone(), answer) {
+            (Some(Prompt::Unsaved(then)), Answer::Save) => {
+                self.prompt = None;
+                if self.save(false) {
+                    self.proceed(then);
                 }
             }
+            (Some(Prompt::Unsaved(then)), Answer::DontSave) => {
+                self.prompt = None;
+                self.proceed(then);
+            }
+            (Some(Prompt::Missing(_)), Answer::Locate(asset)) => self.start_import(Some(asset)),
+            (Some(Prompt::Missing(_)), Answer::SkipMissing) => {
+                self.prompt = None;
+                self.say(
+                    MessageKind::Info,
+                    "원본 파일을 찾지 못한 클립은 재생하거나 내보낼 수 없습니다.",
+                );
+            }
+            (_, Answer::Cancel) => self.prompt = None,
+            _ => {}
         }
     }
 
     /// 단축키. 입력란에 글자를 치는 중에는 수식 키 없는 단축키를 건너뛴다. macOS 메뉴 막대가
     /// 받는 단축키(⌘·⌥ 조합)는 메뉴가 처리한다.
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
-        if self.pending_replace.is_some() {
+        if self.prompt.is_some() {
             return;
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
@@ -760,29 +1062,63 @@ impl KatarinaApp {
         });
     }
 
-    fn replace_dialog(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let Some(info) = &self.pending_replace else { return };
+    /// 질문 창: 저장하지 않은 변경, 찾을 수 없는 원본.
+    fn prompt_dialog(&self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let Some(prompt) = &self.prompt else { return };
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
-        egui::Modal::new(egui::Id::unique("replace-project"))
+        let modal = egui::Modal::new(egui::Id::unique("prompt"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.label(RichText::new("새 영상으로 바꿀까요?").size(15.0).strong());
-                ui.add_space(6.0);
-                ui.label(format!(
-                    "‘{}’을(를) 가져오면 지금 편집 중인 내용이 사라집니다. 지금은 영상 한 개만 편집할 수 있습니다.",
-                    info.path.file_name().unwrap_or_default().to_string_lossy()
-                ));
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui.button("바꾸기").clicked() {
-                        actions.push(Action::Replace(true));
+                ui.set_width(400.0);
+                match prompt {
+                    Prompt::Unsaved(_) => {
+                        ui.label(RichText::new("변경 내용을 저장할까요?").font(theme::semibold(15.0)));
+                        ui.add_space(6.0);
+                        let name = self
+                            .project_path
+                            .as_ref()
+                            .and_then(|p| p.file_stem())
+                            .map_or_else(|| "제목 없음".to_string(), |s| s.to_string_lossy().into_owned());
+                        ui.label(format!("저장하지 않으면 ‘{name}’의 변경 사항이 사라집니다."));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            for (label, answer) in [
+                                ("저장", Answer::Save),
+                                ("저장 안 함", Answer::DontSave),
+                                ("취소", Answer::Cancel),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    actions.push(Action::Answer(answer));
+                                }
+                            }
+                        });
                     }
-                    if ui.button("취소").clicked() {
-                        actions.push(Action::Replace(false));
+                    Prompt::Missing(assets) => {
+                        ui.label(RichText::new("원본 파일을 찾을 수 없습니다").font(theme::semibold(15.0)));
+                        ui.add_space(6.0);
+                        ui.label("파일을 옮겼거나 지운 것 같습니다. 옮긴 곳에서 같은 파일을 찾아 주세요.");
+                        ui.add_space(8.0);
+                        for asset in assets.iter().filter_map(|id| self.project.asset(*id)) {
+                            ui.horizontal(|ui| {
+                                ui.add(egui::Label::new(asset.name()).truncate());
+                                if ui
+                                    .add_enabled(self.importing.is_none(), egui::Button::new("찾기…"))
+                                    .clicked()
+                                {
+                                    actions.push(Action::Answer(Answer::Locate(asset.id)));
+                                }
+                            });
+                        }
+                        ui.add_space(12.0);
+                        if ui.button("건너뛰기").clicked() {
+                            actions.push(Action::Answer(Answer::SkipMissing));
+                        }
                     }
-                });
+                }
             });
+        if modal.should_close() {
+            actions.push(Action::Answer(Answer::Cancel));
+        }
     }
 }
 
@@ -813,6 +1149,11 @@ impl eframe::App for KatarinaApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump();
         let mut actions = Vec::new();
+        // 창 닫기 단추나 ⌘Q로 닫을 때도 저장하지 않은 변경을 묻는다.
+        if ui.ctx().input(|i| i.viewport().close_requested()) && !self.closing && self.project.is_dirty() {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.prompt = Some(Prompt::Unsaved(Then::Quit));
+        }
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.native_menu {
             actions.extend(menu.take_commands().into_iter().map(Action::Command));
@@ -822,10 +1163,7 @@ impl eframe::App for KatarinaApp {
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0.0, theme::APP_BG);
         let header_rect = Rect::from_min_size(full.min, vec2(full.width(), header::HEIGHT));
-        let title = match self.source_name() {
-            name if name.is_empty() => "제목 없음".to_string(),
-            name => name,
-        };
+        let title = self.title();
         let events = Header {
             mode: self.mode,
             title: &title,
@@ -862,7 +1200,7 @@ impl eframe::App for KatarinaApp {
 
         let status = Rect::from_min_max(pos2(full.min.x, full.max.y - STATUS_HEIGHT), full.max);
         self.status_bar(ui, status, &mut actions);
-        self.replace_dialog(ui.ctx(), &mut actions);
+        self.prompt_dialog(ui.ctx(), &mut actions);
 
         for action in actions {
             self.apply(action);

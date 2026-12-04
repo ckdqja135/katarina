@@ -171,11 +171,19 @@ mod tests {
         let mut project = Project::new();
         project.load_media(info);
         for cut in cuts {
-            project.apply(EditCommand::Split { at: SeqFrame(*cut) }).unwrap();
+            project.apply(EditCommand::AddEdit { at: SeqFrame(*cut) }).unwrap();
         }
-        let ids: Vec<ClipId> = project.sequence().unwrap().clips().iter().map(|c| c.id).collect();
+        let ids: Vec<ClipId> = project.sequence().unwrap().video_tracks()[0]
+            .clips()
+            .iter()
+            .map(|c| c.id)
+            .collect();
         for index in delete {
-            project.apply(EditCommand::RippleDelete { clip: ids[*index] }).unwrap();
+            project
+                .apply(EditCommand::RippleDelete {
+                    clips: vec![ids[*index]],
+                })
+                .unwrap();
         }
         project.render_plan().unwrap()
     }

@@ -25,7 +25,6 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::dock::Panel;
 use katarina_app::timeline::Tool;
 use katarina_app::{KatarinaApp, MessageKind, Mode, Services};
-use katarina_export::ExportSettings;
 use katarina_media::{AudioBackend, SimulatedAudio};
 use katarina_testkit::{self as kit, ClipSpec};
 
@@ -144,7 +143,10 @@ impl Flow {
     }
 
     fn clip_count(&self) -> usize {
-        self.app().project().sequence().map_or(0, |s| s.clips().len())
+        self.app()
+            .project()
+            .sequence()
+            .map_or(0, |s| s.video_tracks()[0].clips().len())
     }
 
     /// 화면에 표시 중인 프레임의 (시퀀스 위치, 그려진 소스 프레임 번호).
@@ -158,6 +160,16 @@ impl Flow {
             shown(app).is_some_and(|(at, _)| at == seq)
         });
         self.shown().unwrap().1
+    }
+}
+
+impl Flow {
+    /// 화면이 시퀀스 위치 `seq`에서 소스 프레임 `number`를 보여 줄 때까지 기다린다.
+    /// 재생 헤드가 그대로인 편집 뒤에는 새 프레임이 올 때까지 직전 프레임이 남아 있다.
+    fn wait_for_picture(&mut self, seq: i64, number: u32) {
+        self.until(&format!("source frame {number} at {seq}"), |app| {
+            shown(app) == Some((seq, number))
+        });
     }
 }
 
@@ -179,6 +191,15 @@ fn import_edit_preview_export() {
     let tools = kit::tools();
     let source = dir.path().join("여행 영상 원본.mp4");
     kit::make_clip(&tools, &source, &ClipSpec::standard());
+    let cafe = dir.path().join("카페.mp4");
+    kit::make_clip(
+        &tools,
+        &cafe,
+        &ClipSpec {
+            frames: 90,
+            ..ClipSpec::standard()
+        },
+    );
     let junk = dir.path().join("영상 아님.mp4");
     std::fs::write(&junk, b"not a video").unwrap();
     let output = dir.path().join("결과 영상.mp4");
@@ -188,6 +209,7 @@ fn import_edit_preview_export() {
     let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(VecDeque::new()));
     let suggested: Rc<RefCell<Option<(PathBuf, String)>>> = Rc::default();
     let captured: Arc<Mutex<Vec<Vec<f32>>>> = Arc::default();
+    let project_file = dir.path().join("편집.katarina");
     let services = Services {
         pick_import: Box::new({
             let imports = imports.clone();
@@ -200,13 +222,19 @@ fn import_edit_preview_export() {
                 Some(output.clone())
             }
         }),
+        pick_open_project: Box::new({
+            let project_file = project_file.clone();
+            move || Some(project_file.clone())
+        }),
+        pick_save_project: Box::new({
+            let project_file = project_file.clone();
+            move |_: &str| Some(project_file.clone())
+        }),
         audio: AudioBackend::Simulated(SimulatedAudio {
             sample_rate: 48_000,
             captured: captured.clone(),
         }),
-        export: ExportSettings::default(),
-        check_update: |_| None,
-        native_menu: false,
+        ..common::services()
     };
 
     let shots = std::env::var_os("KATARINA_UI_SCREENSHOTS").map(|_| {
@@ -270,7 +298,7 @@ fn import_edit_preview_export() {
     assert_eq!(flow.clip_count(), 1);
     assert!(flow.app().message().is_none(), "the earlier error is cleared");
     assert_eq!(flow.wait_for_frame(0), 0);
-    flow.harness.get_by_label("여행 영상 원본.mp4");
+    flow.harness.get_by_role_and_label(Role::ListItem, "여행 영상 원본.mp4");
     flow.screenshot("imported");
 
     // 타임라인 확대(=)·축소(-)·맞춤(\).
@@ -332,11 +360,11 @@ fn import_edit_preview_export() {
     // ── 두 지점 분할: 시퀀스 ▸ 편집점 추가, 그리고 자르기 도구 ─────────
     flow.click_at(flow.ruler(120));
     assert_eq!(flow.position(), 120);
-    assert!(flow.app().project().can_split());
+    assert!(flow.app().project().can_add_edit());
     flow.menu(&["시퀀스", "편집점 추가"]);
     assert_eq!(flow.clip_count(), 2);
     assert!(
-        !flow.app().project().can_split(),
+        !flow.app().project().can_add_edit(),
         "the playhead is now on a clip boundary"
     );
     flow.chord(Modifiers::COMMAND, Key::K);
@@ -368,15 +396,20 @@ fn import_edit_preview_export() {
     // ── 가운데 구간 선택 후 삭제 ─────────────────────────────────
     assert!(!flow.app().project().can_delete());
     flow.click_at(flow.track(180));
-    let middle = flow.app().project().sequence().unwrap().clips()[1].id;
-    assert_eq!(flow.app().project().selection(), Some(middle));
+    let middle = flow.app().project().sequence().unwrap().video_tracks()[0].clips()[1].id;
+    assert_eq!(flow.app().project().selection().first(), Some(&middle));
+    assert_eq!(
+        flow.app().project().selection().len(),
+        2,
+        "the linked sound is selected too"
+    );
     assert_eq!(flow.position(), 180);
     flow.screenshot("middle-selected");
 
     flow.press(Key::Delete);
     assert_eq!(flow.clip_count(), 2);
     assert_eq!(flow.app().project().duration(), 240);
-    assert_eq!(flow.app().project().selection(), None);
+    assert!(flow.app().project().selection().is_empty());
     assert_eq!(flow.position(), 120, "the playhead moves to the seam");
     // 이음매의 프레임은 이제 소스 240이다.
     assert_eq!(flow.wait_for_frame(120), 240);
@@ -474,7 +507,7 @@ fn import_edit_preview_export() {
     assert_eq!(std::fs::read(&output).unwrap(), exported_bytes);
     flow.screenshot("export-refused");
 
-    // ── 편집 화면에서 가져오기가 실패해도 기존 시퀀스는 그대로다 ──────────
+    // ── 편집 화면에서 가져오기가 실패해도 시퀀스는 그대로다 ──────────────
     flow.mode_tab("편집");
     assert_eq!(flow.app().mode(), Mode::Edit);
     imports.borrow_mut().push_back(junk.clone());
@@ -486,23 +519,99 @@ fn import_edit_preview_export() {
     assert_eq!(flow.clip_count(), 2);
     assert_eq!(flow.wait_for_frame(flow.position()), flow.position() as u32 + 120);
 
-    // ── 다른 영상 가져오기: 확인을 받고, 취소하면 편집이 그대로다 ─────
-    imports.borrow_mut().push_back(source.clone());
+    // ── 두 번째 영상은 프로젝트에 더해지고, 고른 뒤 ,(삽입)로 재생 헤드에 넣는다 ──
+    imports.borrow_mut().push_back(cafe.clone());
     flow.chord(Modifiers::COMMAND, Key::I);
-    flow.until("the confirmation", |app| !app.is_importing());
+    flow.until("the second clip in the project", |app| {
+        app.project().assets().len() == 2
+    });
+    assert_eq!(
+        flow.app().project().duration(),
+        240,
+        "importing does not touch the sequence"
+    );
+    assert!(flow.app().message().unwrap().text.contains("프로젝트에 더했습니다"));
+    flow.click_at(flow.ruler(60));
+    flow.harness.get_by_role_and_label(Role::ListItem, "카페.mp4").click();
     flow.steps(2);
-    flow.screenshot("replace-confirmation");
-    flow.click("취소");
-    assert_eq!(flow.app().project().duration(), 240);
-    assert_eq!(flow.clip_count(), 2);
+    flow.press(Key::Comma);
+    assert_eq!(flow.app().project().duration(), 330);
+    assert_eq!(
+        flow.position(),
+        150,
+        "the playhead goes to the end of the inserted clip"
+    );
+    assert_eq!(flow.clip_count(), 4);
+    assert_eq!(flow.wait_for_frame(150), 60, "the clips after the insert moved");
+    flow.click_at(flow.ruler(60));
+    assert_eq!(
+        flow.wait_for_frame(60),
+        0,
+        "the inserted clip starts at its first frame"
+    );
+    flow.screenshot("inserted");
 
-    // ── 남은 클립을 모두 지우면(편집 ▸ 리플 삭제, Shift+Delete) 빈 시퀀스가 된다 ───
-    flow.click_at(flow.track(5));
-    assert!(flow.app().project().can_delete());
-    flow.menu(&["편집", "리플 삭제"]);
-    flow.click_at(flow.track(5));
-    assert!(flow.app().project().can_delete());
-    flow.chord(Modifiers::SHIFT, Key::Delete);
+    // ⌘Z와 ⇧⌘Z, 그리고 작업 내역 패널.
+    flow.chord(Modifiers::COMMAND, Key::Z);
+    assert_eq!(flow.app().project().duration(), 240);
+    flow.wait_for_picture(60, 60);
+    flow.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    assert_eq!(flow.app().project().duration(), 330);
+    flow.menu(&["창", "작업 내역"]);
+    assert_eq!(flow.app().focused_panel(), Some(Panel::History));
+    flow.harness.get_by_role_and_label(Role::ListItem, "리플 삭제").click();
+    flow.steps(2);
+    assert_eq!(
+        flow.app().project().duration(),
+        240,
+        "back to the state after the ripple delete"
+    );
+    flow.screenshot("history");
+    flow.harness.get_by_role_and_label(Role::ListItem, "삽입").click();
+    flow.steps(2);
+    assert_eq!(flow.app().project().duration(), 330);
+
+    // ── 저장하고, 바꾸고, 저장하지 않은 채 다시 연다 ──────────────────────
+    flow.chord(Modifiers::COMMAND, Key::S);
+    assert_eq!(flow.app().project_path(), Some(project_file.as_path()));
+    assert_eq!(flow.app().title(), "편집");
+    assert!(project_file.is_file());
+    flow.click_at(flow.ruler(20));
+    flow.chord(Modifiers::COMMAND, Key::K);
+    assert_eq!(flow.clip_count(), 5);
+    assert_eq!(flow.app().title(), "편집 - 편집됨");
+    flow.menu(&["파일", "프로젝트 열기…"]);
+    assert!(flow.app().is_asking(), "unsaved changes are asked about first");
+    flow.screenshot("unsaved-changes");
+    flow.click("저장 안 함");
+    assert!(!flow.app().is_asking());
+    assert_eq!(flow.clip_count(), 4, "the saved project is open again");
+    assert_eq!(flow.app().project().duration(), 330);
+    assert_eq!(flow.app().title(), "편집");
+    flow.wait_for_picture(60, 0);
+
+    // ── 원본을 옮긴 뒤 열면 다시 찾게 한다 ──────────────────────────
+    let moved = dir.path().join("옮긴 카페.mp4");
+    std::fs::rename(&cafe, &moved).unwrap();
+    flow.menu(&["파일", "프로젝트 열기…"]);
+    assert!(flow.app().is_asking(), "the missing file is reported");
+    flow.screenshot("missing-media");
+    imports.borrow_mut().push_back(moved.clone());
+    flow.click("찾기…");
+    flow.until("the relink", |app| !app.is_importing() && !app.is_asking());
+    assert_eq!(flow.app().project().assets()[1].info.path, moved);
+    assert_eq!(flow.app().title(), "편집 - 편집됨");
+    // 옮긴 파일에서 실제로 디코딩한다.
+    flow.click_at(flow.ruler(70));
+    flow.wait_for_picture(70, 10);
+    assert!(flow.app().player_snapshot().unwrap().error.is_none());
+
+    // ── 클립을 모두 지우면 빈 시퀀스가 되고 내보낼 수 없다 ─────────────────
+    while flow.clip_count() > 0 {
+        flow.click_at(flow.track(0));
+        assert!(flow.app().project().can_delete());
+        flow.press(Key::Delete);
+    }
     assert!(flow.app().project().sequence().unwrap().is_empty());
     assert_eq!(flow.position(), 0);
     assert!(!flow.app().project().can_export());
@@ -510,17 +619,58 @@ fn import_edit_preview_export() {
     assert!(flow.shown().is_none(), "the preview is cleared");
     flow.screenshot("empty-sequence");
 
-    // 다시 가져오면(확인 후) 새로 시작한다.
-    imports.borrow_mut().push_back(source.clone());
-    flow.chord(Modifiers::COMMAND, Key::I);
-    flow.until("the confirmation", |app| !app.is_importing());
-    flow.steps(2);
-    flow.click("바꾸기");
-    assert_eq!(flow.app().project().duration(), 360);
-    assert_eq!(flow.wait_for_frame(0), 0);
+    // ── 새 프로젝트(⌥⌘N): 저장하지 않은 변경을 묻고, 빈 프로젝트로 시작한다 ──────
+    flow.chord(Modifiers::COMMAND | Modifiers::ALT, Key::N);
+    assert!(flow.app().is_asking());
+    flow.click("저장 안 함");
+    assert!(flow.app().project().sequence().is_none());
+    assert!(flow.app().project().assets().is_empty());
+    assert_eq!(flow.app().project_path(), None);
+    assert_eq!(flow.app().title(), "제목 없음");
 
     // ── 창 ▸ 작업 영역 ▸ 저장된 레이아웃으로 재설정 ─────────────────
     flow.menu(&["창", "작업 영역", "저장된 레이아웃으로 재설정"]);
     assert_eq!(flow.app().panels().len(), 10);
     assert_eq!(flow.app().mode(), Mode::Edit);
+
+    // ── 창을 닫을 때도 저장하지 않은 변경을 묻는다 ─────────────────────
+    imports.borrow_mut().push_back(source.clone());
+    flow.chord(Modifiers::COMMAND, Key::I);
+    flow.until("the import", |app| app.project().sequence().is_some());
+    let commands = |flow: &Flow| {
+        flow.harness
+            .output()
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or_else(Vec::new, |v| v.commands.clone())
+    };
+    let request_close = |flow: &mut Flow| {
+        flow.harness
+            .input_mut()
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .events
+            .push(egui::ViewportEvent::Close);
+        flow.harness.step();
+    };
+    request_close(&mut flow);
+    assert!(
+        commands(&flow).contains(&egui::ViewportCommand::CancelClose),
+        "the window stays open"
+    );
+    flow.steps(1);
+    assert!(flow.app().is_asking());
+    flow.click("취소");
+    assert!(!flow.app().is_asking());
+    request_close(&mut flow);
+    flow.steps(1);
+    // 누른 프레임의 출력을 본다(하네스는 입력 하나마다 한 프레임을 돌린다).
+    flow.harness.get_by_label("저장 안 함").click();
+    flow.harness.step();
+    assert!(
+        commands(&flow).contains(&egui::ViewportCommand::Close),
+        "{:?}",
+        commands(&flow)
+    );
 }

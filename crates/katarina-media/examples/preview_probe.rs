@@ -58,11 +58,9 @@ fn main() {
         // 조각마다 가운데에서 나누고 뒤쪽 절반을 지운다.
         let piece = project.duration() / (cuts + 1);
         for at in (1..2 * (cuts + 1)).map(|i| i * piece / 2) {
-            project.apply(EditCommand::Split { at: SeqFrame(at) }).expect("split");
+            project.apply(EditCommand::AddEdit { at: SeqFrame(at) }).expect("split");
         }
-        let doomed: Vec<ClipId> = project
-            .sequence()
-            .unwrap()
+        let doomed: Vec<ClipId> = project.sequence().unwrap().video_tracks()[0]
             .clips()
             .iter()
             .skip(1)
@@ -70,11 +68,13 @@ fn main() {
             .map(|c| c.id)
             .collect();
         for clip in doomed {
-            project.apply(EditCommand::RippleDelete { clip }).expect("delete");
+            project
+                .apply(EditCommand::RippleDelete { clips: vec![clip] })
+                .expect("delete");
         }
         println!(
             "edited: {} clips, {} frames",
-            project.sequence().unwrap().clips().len(),
+            project.sequence().unwrap().video_tracks()[0].clips().len(),
             project.duration()
         );
     }
