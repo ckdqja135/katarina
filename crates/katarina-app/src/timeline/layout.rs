@@ -1,0 +1,135 @@
+//! 타임라인의 배치: 시간 ↔ 가로 좌표, 트랙 줄의 위치.
+//!
+//! FilmCraft(`crates/ui-egui/src/panels/timeline/layout.rs`)와 같이 비디오 트랙은 위쪽 칸의
+//! 아래에 V1부터 위로 쌓고(맨 위 트랙 위에 빈 줄 하나), 오디오 트랙은 아래쪽 칸의 위에 A1부터
+//! 쌓는다. 두 칸은 따로 세로로 스크롤한다.
+
+use eframe::egui::{Pos2, Rect, pos2};
+use katarina_core::{FrameRate, SeqFrame, TrackId, TrackKind};
+
+/// 트랙 한 줄.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Row {
+    pub track: TrackId,
+    pub kind: TrackKind,
+    /// 같은 종류 안의 순번(V1·A1이 0).
+    pub index: usize,
+    /// 내용 칸 안의 줄(가로는 내용 칸 전체).
+    pub rect: Rect,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Layout {
+    /// 패널 전체.
+    pub panel: Rect,
+    /// 클립이 그려지는 칸(눈금자 아래, 스크롤 막대 안쪽).
+    pub content: Rect,
+    pub ruler: Rect,
+    /// 비디오 칸과 오디오 칸(헤더 열 포함).
+    pub video_area: Rect,
+    pub audio_area: Rect,
+    pub rows: Vec<Row>,
+    pub rate: FrameRate,
+    /// 초당 점.
+    pub pps: f64,
+    /// 내용 칸 왼쪽 끝의 시간(초).
+    pub scroll: f64,
+}
+
+impl Layout {
+    pub fn fps(&self) -> f64 {
+        self.rate.as_f64()
+    }
+
+    /// 프레임(소수 가능)의 가로 좌표.
+    pub fn x_of(&self, frame: f64) -> f32 {
+        self.content.left() + ((frame / self.fps() - self.scroll) * self.pps) as f32
+    }
+
+    /// 가로 좌표의 시간(프레임, 소수).
+    pub fn frame_f(&self, x: f32) -> f64 {
+        (f64::from(x - self.content.left()) / self.pps + self.scroll) * self.fps()
+    }
+
+    /// 가로 좌표가 가리키는 프레임(그 프레임 칸 안).
+    pub fn frame_at(&self, x: f32) -> SeqFrame {
+        SeqFrame(self.frame_f(x).floor().max(0.0) as i64)
+    }
+
+    /// 가로 좌표에 가장 가까운 프레임 경계.
+    pub fn edge_at(&self, x: f32) -> SeqFrame {
+        SeqFrame(self.frame_f(x).round().max(0.0) as i64)
+    }
+
+    pub fn row_at(&self, p: Pos2) -> Option<&Row> {
+        if !self.content.contains(p) {
+            return None;
+        }
+        let area = |kind| match kind {
+            TrackKind::Video => self.video_area,
+            TrackKind::Audio => self.audio_area,
+        };
+        self.rows
+            .iter()
+            .find(|r| r.rect.y_range().contains(p.y) && area(r.kind).y_range().contains(p.y))
+    }
+
+    pub fn row(&self, track: TrackId) -> Option<&Row> {
+        self.rows.iter().find(|r| r.track == track)
+    }
+
+    /// 줄이 보이는 부분(자기 칸으로 잘라 낸 것).
+    pub fn visible(&self, row: &Row) -> Rect {
+        let area = match row.kind {
+            TrackKind::Video => self.video_area,
+            TrackKind::Audio => self.audio_area,
+        };
+        row.rect
+            .intersect(Rect::from_x_y_ranges(self.panel.x_range(), area.y_range()))
+    }
+
+    /// 트랙 줄의 가운데 높이에서 `frame`의 한가운데.
+    pub fn point(&self, track: TrackId, frame: i64) -> Option<Pos2> {
+        let row = self.row(track)?;
+        Some(pos2(self.x_of(frame as f64 + 0.5), row.rect.center().y))
+    }
+}
+
+/// 비디오 줄들의 위쪽 좌표(V1부터)와 스크롤 한도. 맨 위 트랙 위에 빈 줄 하나를 둔다.
+/// `scroll`은 아래쪽(V1)에서부터 올라간 양이다.
+pub(super) fn video_tops(area: Rect, n: usize, height: f32, scroll: &mut f32) -> Vec<f32> {
+    let total = (n + 1) as f32 * height;
+    let offset = (area.height() - total).max(0.0);
+    let max = (total - area.height()).max(0.0);
+    *scroll = scroll.clamp(0.0, max);
+    (0..n)
+        .map(|i| area.top() + offset + (n - i) as f32 * height - (max - *scroll))
+        .collect()
+}
+
+/// 오디오 줄들의 위쪽 좌표(A1부터)와 스크롤 한도.
+pub(super) fn audio_tops(area: Rect, n: usize, height: f32, scroll: &mut f32) -> Vec<f32> {
+    let max = (n as f32 * height - area.height()).max(0.0);
+    *scroll = scroll.clamp(0.0, max);
+    (0..n).map(|i| area.top() + i as f32 * height - *scroll).collect()
+}
+
+/// 세로 스크롤 한도.
+pub(super) fn video_scroll_max(area: Rect, n: usize, height: f32) -> f32 {
+    ((n + 1) as f32 * height - area.height()).max(0.0)
+}
+
+pub(super) fn audio_scroll_max(area: Rect, n: usize, height: f32) -> f32 {
+    (n as f32 * height - area.height()).max(0.0)
+}
+
+/// 타임라인이 닿는 범위(초): 시퀀스 끝에서 10분 더(FilmCraft·프리미어와 같다).
+pub(super) fn extent(sequence_seconds: f64) -> f64 {
+    sequence_seconds.max(0.0) + 600.0
+}
+
+/// 확대 한도: 범위 전체가 보일 때부터 초당 24000점까지.
+pub(super) fn zoom_range(width: f32, sequence_seconds: f64) -> (f64, f64) {
+    let min = f64::from(width.max(1.0)) / extent(sequence_seconds);
+    (min, super::MAX_PPS.max(min))
+}

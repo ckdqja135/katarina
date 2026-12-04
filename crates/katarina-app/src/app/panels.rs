@@ -14,6 +14,19 @@ use crate::text::{self, smpte};
 use crate::theme;
 use crate::timeline::{TimelineEvent, TimelineInput, Tool};
 
+/// 도구 이름과 단축키("선택 도구 (V)").
+fn shortcut_tip(tool: Tool) -> String {
+    match tool.command().shortcut() {
+        Some(s) => format!("{} ({})", tool.name(), shortcut_text(s)),
+        None => tool.name().to_string(),
+    }
+}
+
+fn shortcut_text(s: egui::KeyboardShortcut) -> String {
+    let shift = if s.modifiers.shift { "⇧" } else { "" };
+    format!("{shift}{}", s.logical_key.name())
+}
+
 pub(super) struct Body<'a> {
     pub app: &'a mut KatarinaApp,
     pub actions: &'a mut Vec<Action>,
@@ -407,24 +420,19 @@ impl Body<'_> {
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
-        let names: std::collections::HashMap<_, _> =
-            self.app.project.assets().iter().map(|a| (a.id, a.name())).collect();
         let playing = self.app.playing();
         let events = self.app.timeline.show(
             ui,
             TimelineInput {
-                sequence: self.app.project.sequence(),
-                names: &names,
-                playhead: self.app.project.playhead(),
-                selection: self.app.project.selection(),
-                follow_playhead: playing,
+                project: &self.app.project,
+                playing,
                 tool: self.app.tool,
             },
         );
         self.actions.extend(events.into_iter().map(|event| match event {
             TimelineEvent::Seek(to) => Action::Seek(to),
-            TimelineEvent::Select(clip) => Action::Select(clip),
-            TimelineEvent::Razor { clip, at } => Action::Razor { clip, at },
+            TimelineEvent::Select(clips) => Action::Select(clips),
+            TimelineEvent::Edit(command) => Action::Edit(command),
         }));
     }
 
@@ -467,38 +475,71 @@ impl Body<'_> {
             });
     }
 
-    /// 도구 패널: 세로로 늘어선 도구 단추.
+    /// 도구 패널: 세로로 늘어선 도구 묶음 단추(32점, 4점 간격). 둘 이상인 묶음은 오른쪽 아래에
+    /// 작은 삼각형이 있고, 오른쪽 단추로 누르거나 길게 누르면 펼쳐서 고른다(FilmCraft와 같다).
     fn tools(&mut self, ui: &mut Ui) {
         let full = ui.max_rect();
-        let tools = [
-            (
-                Tool::Selection,
-                Icon::Selection,
-                Command::SelectionTool,
-                "선택 도구 (V)",
-            ),
-            (Tool::Razor, Icon::Razor, Command::RazorTool, "자르기 도구 (C)"),
-        ];
-        for (i, (tool, icon, command, tip)) in tools.into_iter().enumerate() {
-            let r = icons::square(pos2(full.center().x, full.min.y + 22.0 + 36.0 * i as f32), 30.0);
+        let current = self.app.tool;
+        for (i, group) in Tool::GROUPS.iter().enumerate() {
+            // 묶음에서 보이는 도구: 고른 도구가 이 묶음에 있으면 그것, 아니면 마지막으로 쓴 것.
+            let memory = eframe::egui::Id::unique(("tool-group", i));
+            let remembered = ui.ctx().memory(|m| m.data.get_temp::<usize>(memory)).unwrap_or(0);
+            let shown = group
+                .iter()
+                .position(|t| *t == current)
+                .unwrap_or(remembered.min(group.len() - 1));
+            if group.contains(&current) {
+                ui.ctx().memory_mut(|m| m.data.insert_temp(memory, shown));
+            }
+            let tool = group[shown];
+            let r = icons::square(pos2(full.center().x, full.min.y + 22.0 + 36.0 * i as f32), 32.0);
+            let tip = shortcut_tip(tool);
             let response = ui
                 .interact(r, egui::Id::unique(("tool", i)), Sense::click())
-                .on_hover_text(tip);
-            let active = self.app.tool == tool;
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
+                .on_hover_text(&tip);
+            let active = current == tool;
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, &tip));
             if active {
-                ui.painter().rect_filled(r, 4.0, theme::ACCENT);
+                ui.painter()
+                    .rect_filled(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), 4.0, theme::ACCENT);
             } else if response.hovered() {
-                ui.painter().rect_filled(r, 4.0, theme::HOVER);
+                ui.painter()
+                    .rect_filled(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), 4.0, theme::HOVER);
             }
             icons::paint(
                 ui.painter(),
-                r.shrink(7.0),
-                icon,
-                if active { Color32::WHITE } else { theme::TEXT },
+                Rect::from_center_size(r.center(), vec2(17.0, 17.0)),
+                tool.icon(),
+                if active { Color32::WHITE } else { theme::TEXT_DIM },
             );
+            if group.len() > 1 {
+                let corner = pos2(r.right() - 4.0, r.bottom() - 4.0);
+                ui.painter().add(egui::Shape::convex_polygon(
+                    vec![corner, pos2(corner.x - 5.0, corner.y), pos2(corner.x, corner.y - 5.0)],
+                    theme::TEXT_DIM,
+                    Stroke::NONE,
+                ));
+                let long_press = response.is_pointer_button_down_on()
+                    && ui.input(|i| i.pointer.press_start_time().is_some_and(|t| i.time - t > 0.35));
+                if long_press || response.secondary_clicked() {
+                    egui::Popup::open_id(ui.ctx(), memory.with("flyout"));
+                }
+                egui::Popup::menu(&response)
+                    .id(memory.with("flyout"))
+                    .open_memory(None)
+                    .show(|ui| {
+                        crate::theme::menu_style(ui.style_mut());
+                        for (k, t) in group.iter().enumerate() {
+                            let label = format!("{}  {}", if *t == current { "✓" } else { "  " }, shortcut_tip(*t));
+                            if ui.button(label).clicked() {
+                                ui.ctx().memory_mut(|m| m.data.insert_temp(memory, k));
+                                self.actions.push(Action::Command(Command::Tool(*t)));
+                            }
+                        }
+                    });
+            }
             if response.clicked() {
-                self.actions.push(Action::Command(command));
+                self.actions.push(Action::Command(Command::Tool(tool)));
             }
         }
     }

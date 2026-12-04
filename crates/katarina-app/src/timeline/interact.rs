@@ -1,0 +1,847 @@
+//! 타임라인의 마우스 조작: 누르기, 끌기, 스냅.
+//!
+//! 규칙은 FilmCraft(`crates/ui-egui/src/panels/timeline/interact.rs`, `timeline_hit.rs`,
+//! `timeline/snap.rs`)와 같다.
+//!
+//! - 선택 도구로 클립을 누르면 클립과 연결 클립을 고른다. ⌥는 한쪽만, ⇧는 더하거나 뺀다.
+//! - 클립을 끌면 옮긴다. 놓을 때 ⌘는 삽입, ⌥는 복사다.
+//! - 편집점(클립 끝 안팎 7점)을 끌면 다듬는다. ⌘는 리플, ⌘⇧는 롤링, ⌥는 연결 클립 없이.
+//! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 푼다.
+//! - 눈금자를 누르거나 끌면 재생 헤드가 따라온다.
+//! - Esc는 진행 중인 끌기를 취소한다.
+
+use eframe::egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui};
+use katarina_core::{ClipId, Edge, EditCommand, Project, SeqFrame, Sequence, TrackId, TrackKind};
+
+use super::layout::Layout;
+use super::{EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool};
+use crate::theme;
+
+/// 진행 중인 끌기.
+#[derive(Clone, Debug)]
+pub(crate) enum Drag {
+    /// 눈금자를 눌렀다: 재생 헤드가 따라온다.
+    Scrub,
+    Move {
+        clips: Vec<ClipId>,
+        /// 잡은 클립의 트랙(줄 차이로 트랙 이동을 센다).
+        from_track: TrackId,
+        grab_frame: f64,
+        delta: i64,
+        tracks: isize,
+        locked: bool,
+    },
+    Trim {
+        clip: ClipId,
+        edge: Edge,
+        mode: TrimMode,
+        linked: bool,
+        /// 끌기 시작 때 편집점 위치.
+        at: SeqFrame,
+        grab_frame: f64,
+        delta: i64,
+    },
+    Slip {
+        clip: ClipId,
+        grab_frame: f64,
+        delta: i64,
+    },
+    Slide {
+        clip: ClipId,
+        grab_frame: f64,
+        delta: i64,
+    },
+    Marquee {
+        origin: Pos2,
+        /// 끌기 전 선택(⇧·⌘로 더할 때 유지).
+        base: Vec<ClipId>,
+    },
+    Hand {
+        origin_x: f32,
+        scroll: f64,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrimMode {
+    Regular,
+    Ripple,
+    Roll,
+}
+
+/// 포인터 아래에 있는 것.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hit {
+    Ruler,
+    Edge { clip: ClipId, edge: Edge },
+    Body { clip: ClipId },
+    Empty { track: TrackId },
+    Nothing,
+}
+
+/// 이번 프레임에 그릴 조작 결과.
+#[derive(Default)]
+pub(super) struct Outcome {
+    /// 끌기 중인 편집을 반영한 시퀀스.
+    pub preview: Option<Sequence>,
+    pub snap_x: Option<f32>,
+    pub marquee: Option<Rect>,
+    /// 편집점 괄호: (x, 줄, 색, 괄호가 여는 쪽이 오른쪽인지).
+    pub bracket: Option<(f32, Rect, Color32, bool)>,
+    /// 자르기 도구가 자를 자리.
+    pub razor: Option<(f32, Rect)>,
+}
+
+/// 누르기·끌기·놓기를 해석해 사건을 만들고, 그릴 것을 돌려준다.
+pub(super) fn handle(
+    view: &mut TimelineView,
+    ui: &Ui,
+    response: &Response,
+    layout: &Layout,
+    input: &TimelineInput<'_>,
+    events: &mut Vec<TimelineEvent>,
+) -> Outcome {
+    let project = input.project;
+    let Some(sequence) = project.sequence() else {
+        return Outcome::default();
+    };
+    let tool = input.tool;
+    let mut out = Outcome::default();
+    let modifiers = ui.input(|i| i.modifiers);
+    let pointer = response.hover_pos().or_else(|| ui.input(|i| i.pointer.latest_pos()));
+
+    // Esc는 끌기를 취소한다. 버튼을 놓을 때까지 아무것도 하지 않는다.
+    if view.drag.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
+        view.drag = None;
+        view.cancelled = true;
+    }
+    if view.cancelled {
+        if !ui.input(|i| i.pointer.any_down()) {
+            view.cancelled = false;
+        }
+        return out;
+    }
+
+    // 누른 순간: 선택과 눈금자.
+    if response.is_pointer_button_down_on()
+        && ui.input(|i| i.pointer.primary_pressed())
+        && let Some(p) = ui.input(|i| i.pointer.press_origin())
+    {
+        press(view, layout, sequence, project, tool, modifiers, p, events);
+    }
+
+    // 끌기 시작.
+    if response.drag_started_by(PointerButton::Primary)
+        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+    {
+        view.drag = start_drag(view, layout, sequence, project, tool, modifiers, origin, events);
+    }
+
+    // 끄는 중.
+    if let (Some(drag), Some(p)) = (view.drag.clone(), pointer) {
+        let updated = update_drag(view, layout, sequence, project, drag, p, modifiers, &mut out, events);
+        view.drag = Some(updated);
+        auto_scroll(view, layout, p);
+    }
+
+    // 끌기 중 미리 보기.
+    if let Some(drag) = &view.drag {
+        if let Some(command) = command_of(drag, sequence, modifiers) {
+            match project.preview(command) {
+                Ok(seq) => out.preview = Some(seq),
+                Err(_) => ui.ctx().set_cursor_icon(CursorIcon::NotAllowed),
+            }
+        }
+        if let Drag::Move { locked: true, .. } = drag {
+            ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        }
+        if let Drag::Marquee { origin, .. } = drag
+            && let Some(p) = pointer
+        {
+            out.marquee = Some(Rect::from_two_pos(*origin, p).intersect(layout.content));
+        }
+    }
+
+    // 놓음.
+    if response.drag_stopped() {
+        if let Some(drag) = view.drag.take()
+            && let Some(command) = command_of(&drag, sequence, modifiers)
+        {
+            events.push(TimelineEvent::Edit(Box::new(command)));
+        }
+    } else if response.clicked()
+        && view.drag.is_none()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        click(view, layout, sequence, tool, modifiers, p, events);
+    }
+
+    // 끌기가 없을 때: 커서와 편집점 괄호, 자르기 자리.
+    if view.drag.is_none()
+        && let Some(p) = response.hover_pos()
+    {
+        hover(view, layout, sequence, tool, modifiers, p, ui, &mut out);
+    }
+    if let Some(Drag::Trim { clip, edge, mode, .. }) = &view.drag {
+        let shown = out.preview.as_ref().unwrap_or(sequence);
+        out.bracket = bracket(layout, shown, *clip, *edge, *mode);
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
+    }
+    out
+}
+
+/// 누르는 순간의 일: 눈금자는 재생 헤드를 옮기고, 클립은 고른다.
+#[allow(clippy::too_many_arguments)]
+fn press(
+    view: &mut TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    project: &Project,
+    tool: Tool,
+    modifiers: Modifiers,
+    p: Pos2,
+    events: &mut Vec<TimelineEvent>,
+) {
+    match hit(layout, sequence, p, tool) {
+        Hit::Ruler => {
+            let at = snapped_playhead(view, layout, sequence, p.x);
+            events.push(TimelineEvent::Seek(at));
+        }
+        Hit::Body { clip } | Hit::Edge { clip, .. }
+            if matches!(
+                tool,
+                Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide
+            ) =>
+        {
+            let selection = project.selection();
+            let group = group_of(view, sequence, clip, modifiers.alt);
+            let next = if modifiers.shift {
+                // ⇧: 더하거나 뺀다.
+                if selection.contains(&clip) {
+                    selection.iter().copied().filter(|c| !group.contains(c)).collect()
+                } else {
+                    selection.iter().copied().chain(group).collect()
+                }
+            } else if selection.contains(&clip) && !modifiers.alt {
+                // 이미 고른 클립을 누르면 묶음을 그대로 둔다(끌어서 같이 옮긴다).
+                selection.to_vec()
+            } else {
+                group
+            };
+            if next != selection {
+                events.push(TimelineEvent::Select(next));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 클립과(연결 선택이 켜져 있고 ⌥가 아니면) 그 연결 클립.
+fn group_of(view: &TimelineView, sequence: &Sequence, clip: ClipId, alone: bool) -> Vec<ClipId> {
+    if view.linked_selection && !alone {
+        sequence.linked(clip)
+    } else {
+        vec![clip]
+    }
+}
+
+/// 누르기만 하고 놓았을 때.
+fn click(
+    view: &mut TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    tool: Tool,
+    modifiers: Modifiers,
+    p: Pos2,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let target = hit(layout, sequence, p, tool);
+    match tool {
+        Tool::Razor => {
+            if let Hit::Body { clip } | Hit::Edge { clip, .. } = target {
+                let at = razor_frame(view, layout, sequence, p.x);
+                events.push(TimelineEvent::Edit(Box::new(if modifiers.shift {
+                    EditCommand::AddEditAllTracks { at }
+                } else {
+                    EditCommand::Razor { clip, at }
+                })));
+            }
+        }
+        Tool::Zoom => {
+            let factor = if modifiers.alt { 0.5 } else { 2.0 };
+            view.zoom_about(layout, p.x, view.pps * factor);
+        }
+        Tool::TrackSelectForward | Tool::TrackSelectBackward => {
+            if target == Hit::Ruler || target == Hit::Nothing {
+                return;
+            }
+            let at = layout.frame_f(p.x);
+            let only = if modifiers.shift {
+                layout.row_at(p).map(|r| r.track)
+            } else {
+                None
+            };
+            let forward = tool == Tool::TrackSelectForward;
+            let mut picked = Vec::new();
+            for track in sequence
+                .tracks()
+                .filter(|t| !t.locked && only.is_none_or(|o| o == t.id))
+            {
+                for clip in track.clips() {
+                    let hit = if forward {
+                        clip.end().0 as f64 > at
+                    } else {
+                        (clip.start.0 as f64) < at
+                    };
+                    if hit {
+                        for c in group_of(view, sequence, clip.id, modifiers.alt) {
+                            if !picked.contains(&c) {
+                                picked.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+            events.push(TimelineEvent::Select(picked));
+        }
+        Tool::Hand => {}
+        Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide => {
+            if let Hit::Empty { .. } = target
+                && !modifiers.shift
+                && !modifiers.command
+            {
+                events.push(TimelineEvent::Select(Vec::new()));
+            }
+        }
+    }
+}
+
+/// 끌기를 시작한다.
+#[allow(clippy::too_many_arguments)]
+fn start_drag(
+    view: &TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    project: &Project,
+    tool: Tool,
+    modifiers: Modifiers,
+    origin: Pos2,
+    events: &mut Vec<TimelineEvent>,
+) -> Option<Drag> {
+    let grab_frame = layout.frame_f(origin.x);
+    match hit(layout, sequence, origin, tool) {
+        Hit::Ruler => Some(Drag::Scrub),
+        _ if tool == Tool::Hand => Some(Drag::Hand {
+            origin_x: origin.x,
+            scroll: view.scroll,
+        }),
+        Hit::Edge { clip, edge } if matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling) => {
+            let mode = match tool {
+                Tool::Ripple => TrimMode::Ripple,
+                Tool::Rolling => TrimMode::Roll,
+                _ if modifiers.command && modifiers.shift => TrimMode::Roll,
+                _ if modifiers.command => TrimMode::Ripple,
+                _ => TrimMode::Regular,
+            };
+            let (_, c) = sequence.clip(clip)?;
+            let at = if edge == Edge::In { c.start } else { c.end() };
+            Some(Drag::Trim {
+                clip,
+                edge,
+                mode,
+                linked: !modifiers.alt,
+                at,
+                grab_frame,
+                delta: 0,
+            })
+        }
+        Hit::Body { clip } | Hit::Edge { clip, .. } => match tool {
+            Tool::Slip => Some(Drag::Slip {
+                clip,
+                grab_frame,
+                delta: 0,
+            }),
+            Tool::Slide => Some(Drag::Slide {
+                clip,
+                grab_frame,
+                delta: 0,
+            }),
+            Tool::Razor | Tool::Zoom | Tool::Hand => None,
+            _ => {
+                // 누를 때 고른 묶음을 옮긴다(이번 프레임의 선택은 아직 반영 전일 수 있다).
+                let selection = project.selection();
+                let track_select = matches!(tool, Tool::TrackSelectForward | Tool::TrackSelectBackward);
+                let clips = if (selection.contains(&clip) && !modifiers.alt) || track_select {
+                    selection.to_vec()
+                } else {
+                    group_of(view, sequence, clip, modifiers.alt)
+                };
+                let from_track = sequence.clip(clip)?.0.id;
+                Some(Drag::Move {
+                    clips,
+                    from_track,
+                    grab_frame,
+                    delta: 0,
+                    tracks: 0,
+                    locked: false,
+                })
+            }
+        },
+        Hit::Empty { .. }
+            if matches!(
+                tool,
+                Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide
+            ) =>
+        {
+            let additive = modifiers.shift || modifiers.command;
+            let base = if additive {
+                project.selection().to_vec()
+            } else {
+                events.push(TimelineEvent::Select(Vec::new()));
+                Vec::new()
+            };
+            Some(Drag::Marquee { origin, base })
+        }
+        _ => None,
+    }
+}
+
+/// 포인터를 따라 끌기 상태를 바꾼다.
+#[allow(clippy::too_many_arguments)]
+fn update_drag(
+    view: &mut TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    project: &Project,
+    drag: Drag,
+    p: Pos2,
+    modifiers: Modifiers,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) -> Drag {
+    let here = layout.frame_f(p.x);
+    match drag {
+        Drag::Scrub => {
+            let at = snapped_playhead(view, layout, sequence, p.x);
+            if at != project.playhead() {
+                events.push(TimelineEvent::Seek(at));
+            }
+            if view.snapping
+                && let Some(x) = snap_x_of(view, layout, sequence, at)
+            {
+                out.snap_x = Some(x);
+            }
+            Drag::Scrub
+        }
+        Drag::Move {
+            clips,
+            from_track,
+            grab_frame,
+            ..
+        } => {
+            let raw = (here - grab_frame).round() as i64;
+            let (first, last) = span(sequence, &clips);
+            let mut delta = raw;
+            if view.snapping {
+                if let Some((frame, x)) = snap(view, layout, sequence, first + raw, &clips, true) {
+                    delta = frame - first;
+                    out.snap_x = Some(x);
+                } else if let Some((frame, x)) = snap(view, layout, sequence, last + raw, &clips, true) {
+                    delta = frame - last;
+                    out.snap_x = Some(x);
+                }
+            }
+            let delta = delta.max(-first);
+            let tracks = track_delta(layout, sequence, &clips, from_track, p);
+            let locked = move_touches_lock(sequence, &clips, tracks, modifiers.alt);
+            Drag::Move {
+                clips,
+                from_track,
+                grab_frame,
+                delta: if locked { 0 } else { delta },
+                tracks: if locked { 0 } else { tracks },
+                locked,
+            }
+        }
+        Drag::Trim {
+            clip,
+            edge,
+            mode,
+            linked,
+            at,
+            grab_frame,
+            ..
+        } => {
+            let raw = (here - grab_frame).round() as i64;
+            let mut delta = raw;
+            if view.snapping
+                && let Some((frame, x)) = snap(view, layout, sequence, at.0 + raw, &[clip], true)
+            {
+                delta = frame - at.0;
+                out.snap_x = Some(x);
+            }
+            Drag::Trim {
+                clip,
+                edge,
+                mode,
+                linked,
+                at,
+                grab_frame,
+                delta,
+            }
+        }
+        // 밀어넣기와 슬라이드는 스냅하지 않는다(FilmCraft와 같다).
+        Drag::Slip { clip, grab_frame, .. } => Drag::Slip {
+            clip,
+            grab_frame,
+            delta: (here - grab_frame).round() as i64,
+        },
+        Drag::Slide { clip, grab_frame, .. } => Drag::Slide {
+            clip,
+            grab_frame,
+            delta: (here - grab_frame).round() as i64,
+        },
+        Drag::Marquee { origin, base } => {
+            let rect = Rect::from_two_pos(origin, p);
+            let mut picked = base.clone();
+            for row in &layout.rows {
+                let lane = layout.visible(row);
+                if !lane.intersects(rect) {
+                    continue;
+                }
+                let Some(track) = sequence.track(row.track) else {
+                    continue;
+                };
+                for clip in track.clips() {
+                    let body = Rect::from_x_y_ranges(
+                        layout.x_of(clip.start.0 as f64)..=layout.x_of(clip.end().0 as f64),
+                        lane.y_range(),
+                    );
+                    if body.intersects(rect) {
+                        for c in group_of(view, sequence, clip.id, modifiers.alt) {
+                            if !picked.contains(&c) {
+                                picked.push(c);
+                            }
+                        }
+                    }
+                }
+            }
+            if picked != project.selection() {
+                events.push(TimelineEvent::Select(picked));
+            }
+            Drag::Marquee { origin, base }
+        }
+        Drag::Hand { origin_x, scroll } => {
+            view.scroll = scroll - f64::from(p.x - origin_x) / view.pps;
+            view.fitted = false;
+            view.clamp_scroll(layout.content.width());
+            Drag::Hand { origin_x, scroll }
+        }
+    }
+}
+
+/// 끌기가 만들 편집 명령. 바뀐 것이 없으면 `None`.
+fn command_of(drag: &Drag, sequence: &Sequence, modifiers: Modifiers) -> Option<EditCommand> {
+    match drag {
+        Drag::Move {
+            clips,
+            delta,
+            tracks,
+            locked: false,
+            ..
+        } if *delta != 0 || *tracks != 0 => Some(EditCommand::Move {
+            clips: clips.clone(),
+            delta: *delta,
+            video_tracks: *tracks,
+            audio_tracks: *tracks,
+            insert: modifiers.command,
+            copy: modifiers.alt,
+        }),
+        Drag::Trim {
+            clip,
+            edge,
+            mode,
+            linked,
+            delta,
+            ..
+        } if *delta != 0 => Some(match mode {
+            TrimMode::Roll => match roll_pair(sequence, *clip, *edge) {
+                Some(left) => EditCommand::Roll {
+                    clip: left,
+                    delta: *delta,
+                },
+                // 붙은 이웃이 없으면 그냥 다듬는다.
+                None => trim(*clip, *edge, *delta, false, *linked),
+            },
+            TrimMode::Ripple => trim(*clip, *edge, *delta, true, *linked),
+            TrimMode::Regular => trim(*clip, *edge, *delta, false, *linked),
+        }),
+        // 밀어넣기: 끈 방향으로 화면이 따라가도록 소스는 반대로 움직인다.
+        Drag::Slip { clip, delta, .. } if *delta != 0 => Some(EditCommand::Slip {
+            clip: *clip,
+            delta: -*delta,
+        }),
+        Drag::Slide { clip, delta, .. } if *delta != 0 => Some(EditCommand::Slide {
+            clip: *clip,
+            delta: *delta,
+        }),
+        _ => None,
+    }
+}
+
+fn trim(clip: ClipId, edge: Edge, delta: i64, ripple: bool, linked: bool) -> EditCommand {
+    EditCommand::Trim {
+        clip,
+        edge,
+        delta,
+        ripple,
+        linked,
+    }
+}
+
+/// 롤링할 편집점의 왼쪽 클립: 끝을 잡았으면 그 클립, 시작을 잡았으면 바로 앞에 붙은 클립.
+fn roll_pair(sequence: &Sequence, clip: ClipId, edge: Edge) -> Option<ClipId> {
+    let (track, c) = sequence.clip(clip)?;
+    match edge {
+        Edge::Out => track.clips().iter().any(|n| n.start == c.end()).then_some(clip),
+        Edge::In => track.clips().iter().find(|n| n.end() == c.start).map(|n| n.id),
+    }
+}
+
+/// 묶음의 첫 시작과 마지막 끝.
+fn span(sequence: &Sequence, clips: &[ClipId]) -> (i64, i64) {
+    let found = clips
+        .iter()
+        .filter_map(|c| sequence.clip(*c).map(|(_, c)| (c.start.0, c.end().0)));
+    found.fold((i64::MAX, i64::MIN), |(a, b), (s, e)| (a.min(s), b.max(e)))
+}
+
+/// 잡은 클립의 줄에서 포인터가 있는 줄까지(같은 종류 안의 순번 차). 모든 클립이 트랙 범위 안에
+/// 남도록 줄인다.
+fn track_delta(layout: &Layout, sequence: &Sequence, clips: &[ClipId], from: TrackId, p: Pos2) -> isize {
+    let (Some(start), Some(here)) = (layout.row(from), layout.row_at(p)) else {
+        return 0;
+    };
+    if start.kind != here.kind {
+        return 0;
+    }
+    let wanted = here.index as isize - start.index as isize;
+    let mut range = (isize::MIN, isize::MAX);
+    for clip in clips {
+        let Some((track, _)) = sequence.clip(*clip) else {
+            continue;
+        };
+        let Some(row) = layout.row(track.id) else { continue };
+        let count = match row.kind {
+            TrackKind::Video => sequence.video_tracks().len(),
+            TrackKind::Audio => sequence.audio_tracks().len(),
+        } as isize;
+        range.0 = range.0.max(-(row.index as isize));
+        range.1 = range.1.min(count - 1 - row.index as isize);
+    }
+    wanted.clamp(range.0.min(0), range.1.max(0))
+}
+
+/// 옮기는 클립이나 놓을 트랙이 잠겨 있는지. 복사는 원래 트랙이 잠겨 있어도 된다.
+fn move_touches_lock(sequence: &Sequence, clips: &[ClipId], tracks: isize, copy: bool) -> bool {
+    clips.iter().any(|c| {
+        let Some((track, _)) = sequence.clip(*c) else {
+            return false;
+        };
+        let lane = match track.kind {
+            TrackKind::Video => sequence.video_tracks(),
+            TrackKind::Audio => sequence.audio_tracks(),
+        };
+        let index = lane.iter().position(|t| t.id == track.id).unwrap_or(0) as isize;
+        let dest = lane.get((index + tracks).max(0) as usize);
+        (track.locked && !copy) || dest.is_some_and(|t| t.locked)
+    })
+}
+
+/// 포인터 아래에 있는 것. 편집점은 클립 끝 안팎 `EDGE_PX`(클립 폭의 1/3까지)이고, 안쪽이
+/// 바깥쪽보다, 같으면 뒤 클립의 시작이 이긴다.
+fn hit(layout: &Layout, sequence: &Sequence, p: Pos2, tool: Tool) -> Hit {
+    if layout.ruler.contains(p) {
+        return Hit::Ruler;
+    }
+    let Some(row) = layout.row_at(p) else {
+        return Hit::Nothing;
+    };
+    let Some(track) = sequence.track(row.track) else {
+        return Hit::Nothing;
+    };
+    let edges_matter = matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling);
+    if edges_matter {
+        // (거리, 안쪽인지, 뒤 클립의 시작인지)로 가장 나은 편집점을 고른다.
+        let mut best: Option<((f32, bool, bool), ClipId, Edge)> = None;
+        for clip in track.clips() {
+            let (left, right) = (layout.x_of(clip.start.0 as f64), layout.x_of(clip.end().0 as f64));
+            let reach = EDGE_PX.min((right - left) / 3.0);
+            for (edge, x) in [(Edge::In, left), (Edge::Out, right)] {
+                let d = (p.x - x).abs();
+                if d > reach {
+                    continue;
+                }
+                let inside = (left..=right).contains(&p.x);
+                let key = (d, !inside, edge == Edge::Out);
+                if best.as_ref().is_none_or(|(k, _, _)| key < *k) {
+                    best = Some((key, clip.id, edge));
+                }
+            }
+        }
+        if let Some((_, clip, edge)) = best {
+            return Hit::Edge { clip, edge };
+        }
+    }
+    let at = layout.frame_f(p.x);
+    match track
+        .clips()
+        .iter()
+        .find(|c| (c.start.0 as f64) <= at && at < c.end().0 as f64)
+    {
+        Some(clip) => Hit::Body { clip: clip.id },
+        None => Hit::Empty { track: track.id },
+    }
+}
+
+/// 스냅할 자리: 모든 트랙의 클립 시작·끝(옮기는 클립 빼고)과, 원하면 재생 헤드.
+fn snap_targets(sequence: &Sequence, playhead: Option<SeqFrame>, except: &[ClipId]) -> Vec<i64> {
+    let mut targets: Vec<i64> = sequence
+        .clips()
+        .filter(|c| !except.contains(&c.id))
+        .flat_map(|c| [c.start.0, c.end().0])
+        .collect();
+    targets.extend(playhead.map(|p| p.0));
+    targets
+}
+
+/// `frame`에서 `SNAP_PX` 안에 있는 가장 가까운 스냅 자리와 그 x.
+fn snap(
+    view: &TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    frame: i64,
+    except: &[ClipId],
+    with_playhead: bool,
+) -> Option<(i64, f32)> {
+    let x = layout.x_of(frame as f64);
+    let playhead = with_playhead.then_some(view.last_playhead);
+    snap_targets(sequence, playhead, except)
+        .into_iter()
+        .map(|t| (t, layout.x_of(t as f64)))
+        .filter(|(_, tx)| (tx - x).abs() < SNAP_PX)
+        .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
+}
+
+/// 눈금자를 누르거나 끈 자리의 재생 헤드 위치(스냅이 켜져 있으면 클립 끝에 붙는다).
+fn snapped_playhead(view: &TimelineView, layout: &Layout, sequence: &Sequence, x: f32) -> SeqFrame {
+    let at = layout.frame_at(x);
+    if view.snapping
+        && let Some((frame, _)) = snap(view, layout, sequence, layout.edge_at(x).0, &[], false)
+    {
+        return SeqFrame(frame);
+    }
+    at
+}
+
+fn snap_x_of(view: &TimelineView, layout: &Layout, sequence: &Sequence, at: SeqFrame) -> Option<f32> {
+    snap_targets(sequence, None, &[])
+        .contains(&at.0)
+        .then(|| layout.x_of(at.0 as f64))
+        .filter(|_| view.snapping)
+}
+
+/// 자르기 도구가 자를 자리: 포인터 아래 프레임의 시작(스냅 포함).
+fn razor_frame(view: &TimelineView, layout: &Layout, sequence: &Sequence, x: f32) -> SeqFrame {
+    let at = layout.frame_at(x);
+    if view.snapping
+        && let Some((frame, _)) = snap(view, layout, sequence, at.0, &[], true)
+    {
+        return SeqFrame(frame);
+    }
+    at
+}
+
+/// 끌기 없이 포인터가 올라가 있을 때: 커서와 편집점 괄호, 자르기 자리.
+#[allow(clippy::too_many_arguments)]
+fn hover(
+    view: &TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    tool: Tool,
+    modifiers: Modifiers,
+    p: Pos2,
+    ui: &Ui,
+    out: &mut Outcome,
+) {
+    let target = hit(layout, sequence, p, tool);
+    let cursor = match (tool, target) {
+        (_, Hit::Ruler) => None,
+        (Tool::Hand, _) => Some(CursorIcon::Grab),
+        (Tool::Zoom, _) => Some(if modifiers.alt {
+            CursorIcon::ZoomOut
+        } else {
+            CursorIcon::ZoomIn
+        }),
+        (Tool::Razor, Hit::Body { .. } | Hit::Edge { .. }) => {
+            let at = razor_frame(view, layout, sequence, p.x);
+            if let Some(row) = layout.row_at(p) {
+                out.razor = Some((layout.x_of(at.0 as f64), layout.visible(row)));
+            }
+            Some(CursorIcon::Crosshair)
+        }
+        (Tool::Slip | Tool::Slide, Hit::Body { .. } | Hit::Edge { .. }) => Some(CursorIcon::ResizeHorizontal),
+        (_, Hit::Edge { clip, edge }) => {
+            let mode = match tool {
+                Tool::Ripple => TrimMode::Ripple,
+                Tool::Rolling => TrimMode::Roll,
+                _ if modifiers.command && modifiers.shift => TrimMode::Roll,
+                _ if modifiers.command => TrimMode::Ripple,
+                _ => TrimMode::Regular,
+            };
+            out.bracket = bracket(layout, sequence, clip, edge, mode)
+                .map(|(x, r, c, right)| (x, r, c.gamma_multiply(0.5), right));
+            Some(CursorIcon::ResizeColumn)
+        }
+        _ => None,
+    };
+    if let Some(cursor) = cursor {
+        ui.ctx().set_cursor_icon(cursor);
+    }
+}
+
+/// 편집점 괄호의 자리와 색.
+fn bracket(
+    layout: &Layout,
+    sequence: &Sequence,
+    clip: ClipId,
+    edge: Edge,
+    mode: TrimMode,
+) -> Option<(f32, Rect, Color32, bool)> {
+    let (track, c) = sequence.clip(clip)?;
+    let row = layout.row(track.id)?;
+    let x = layout.x_of(if edge == Edge::In { c.start.0 } else { c.end().0 } as f64);
+    let color = if mode == TrimMode::Ripple {
+        theme::TRIM_RIPPLE
+    } else {
+        theme::TRIM_ROLL
+    };
+    Some((x, layout.visible(row), color, edge == Edge::In))
+}
+
+/// 끄는 중 포인터가 내용 칸 끝 가까이 있으면 그쪽으로 스크롤한다(오른쪽 20점, 왼쪽 10점 안).
+fn auto_scroll(view: &mut TimelineView, layout: &Layout, p: Pos2) {
+    if matches!(view.drag, Some(Drag::Hand { .. }) | None) {
+        return;
+    }
+    let step = if p.x > layout.content.right() - 20.0 {
+        6.0
+    } else if p.x < layout.content.left() + 10.0 {
+        -6.0
+    } else {
+        return;
+    };
+    view.scroll += step / view.pps;
+    view.fitted = false;
+    view.clamp_scroll(layout.content.width());
+}

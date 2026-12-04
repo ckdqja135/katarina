@@ -893,7 +893,7 @@ fn stills_and_sound_files_export_with_video() {
             at: SeqFrame(30),
         })
         .unwrap();
-    kit::target_only(&mut project, &["A2"]);
+    kit::patch_only(&mut project, &["A2"]);
     project
         .apply(EditCommand::Overwrite {
             asset: music,

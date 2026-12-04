@@ -8,45 +8,87 @@ use std::sync::mpsc::{Receiver, channel};
 
 use eframe::egui;
 use muda::accelerator::Accelerator;
-use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
 use crate::menu::{Command, Item, MENUS};
 
 pub struct NativeMenu {
     events: Receiver<Command>,
-    items: Vec<(Command, MenuItem)>,
+    items: Vec<(Command, Native)>,
     enabled: HashMap<Command, bool>,
+    checked: HashMap<Command, bool>,
+}
+
+/// 메뉴 항목: 보통 항목이나 ✓ 항목.
+#[derive(Clone)]
+enum Native {
+    Plain(MenuItem),
+    Check(CheckMenuItem),
+}
+
+impl Native {
+    fn as_item(&self) -> &dyn IsMenuItem {
+        match self {
+            Native::Plain(item) => item,
+            Native::Check(item) => item,
+        }
+    }
+
+    fn set_enabled(&self, on: bool) {
+        match self {
+            Native::Plain(item) => item.set_enabled(on),
+            Native::Check(item) => item.set_enabled(on),
+        }
+    }
 }
 
 impl NativeMenu {
     /// 메뉴 막대를 설치한다. 앱이 만들어질 때(이벤트 루프가 돈 뒤) 한 번 부른다.
     pub fn install(ctx: egui::Context) -> Self {
         let bar = Menu::new();
-        let mut items: Vec<(Command, MenuItem)> = Vec::new();
+        let mut items: Vec<(Command, Native)> = Vec::new();
         let mut ids: HashMap<String, Command> = HashMap::new();
-        let mut item = |command: Command| {
+        let mut item = |command: Command, check: bool| {
             let id = format!("{command:?}");
-            let native = MenuItem::with_id(id.clone(), command.label(), true, accelerator(command));
+            let native = if check {
+                Native::Check(CheckMenuItem::with_id(
+                    id.clone(),
+                    command.label(),
+                    true,
+                    false,
+                    accelerator(command),
+                ))
+            } else {
+                Native::Plain(MenuItem::with_id(
+                    id.clone(),
+                    command.label(),
+                    true,
+                    accelerator(command),
+                ))
+            };
             ids.insert(id, command);
             items.push((command, native.clone()));
             native
         };
 
         let app = Submenu::new("Katarina", true);
-        let quit = item(Command::Quit);
+        let quit = item(Command::Quit, false);
         let _ = app.append_items(&[
             &PredefinedMenuItem::hide(Some("Katarina 가리기")),
             &PredefinedMenuItem::hide_others(Some("기타 가리기")),
             &PredefinedMenuItem::separator(),
-            &quit,
+            quit.as_item(),
         ]);
         let _ = bar.append(&app);
 
-        fn fill(parent: &Submenu, list: &[Item], item: &mut dyn FnMut(Command) -> MenuItem) {
+        fn fill(parent: &Submenu, list: &[Item], item: &mut dyn FnMut(Command, bool) -> Native) {
             for entry in list {
                 match entry {
                     Item::Command(command) => {
-                        let _ = parent.append(&item(*command));
+                        let _ = parent.append(item(*command, false).as_item());
+                    }
+                    Item::Check(command) => {
+                        let _ = parent.append(item(*command, true).as_item());
                     }
                     Item::Submenu(title, sub) => {
                         let child = Submenu::new(*title, true);
@@ -88,6 +130,7 @@ impl NativeMenu {
             events,
             items,
             enabled: HashMap::new(),
+            checked: HashMap::new(),
         }
     }
 
@@ -96,12 +139,18 @@ impl NativeMenu {
         self.events.try_iter().collect()
     }
 
-    /// 항목을 쓸 수 있는지 반영한다. 바뀐 항목만 건드린다.
-    pub fn update(&mut self, enabled: &dyn Fn(Command) -> bool) {
+    /// 항목을 쓸 수 있는지와 ✓를 반영한다. 바뀐 항목만 건드린다.
+    pub fn update(&mut self, state: &crate::menu::MenuState<'_>) {
         for (command, native) in &self.items {
-            let now = enabled(*command);
+            let now = (state.enabled)(*command);
             if self.enabled.insert(*command, now) != Some(now) {
                 native.set_enabled(now);
+            }
+            if let Native::Check(check) = native {
+                let on = (state.checked)(*command);
+                if self.checked.insert(*command, on) != Some(on) {
+                    check.set_checked(on);
+                }
             }
         }
     }

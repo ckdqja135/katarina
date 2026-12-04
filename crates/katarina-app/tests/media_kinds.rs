@@ -70,7 +70,9 @@ fn a_sound_file_then_a_still() {
     // 사진을 더하고 골라 처음에 덮어쓰면(.) V1에 5초(120프레임)가 놓인다.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
     until(&mut harness, "the still", |app| app.project().assets().len() == 2);
-    harness.get_by_role_and_label(Role::ListItem, "사진.png").click();
+    harness
+        .get_by_role_and_label(Role::ListItem, "사진.png")
+        .click_accesskit();
     harness.step();
     harness.step();
     harness.key_press(Key::Home);

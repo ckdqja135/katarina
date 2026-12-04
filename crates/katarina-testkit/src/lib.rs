@@ -106,29 +106,32 @@ pub fn project_keeping(info: MediaInfo, keep: &[(i64, i64)]) -> Project {
     project
 }
 
-/// 이름이 `names`에 있는 트랙만 대상으로 둔다.
-pub fn target_only(project: &mut Project, names: &[&str]) {
+/// 이름이 `names`에 있는 트랙에만 소스를 패치한다(비디오·오디오 하나씩). 나머지는 패치를 푼다.
+pub fn patch_only(project: &mut Project, names: &[&str]) {
     let tracks: Vec<_> = project
         .sequence()
         .expect("a sequence")
         .tracks()
         .map(|t| (t.id, names.contains(&t.name.as_str())))
         .collect();
-    for (track, on) in tracks {
-        project
-            .apply(EditCommand::Track {
-                track,
-                change: TrackChange::Target(on),
-            })
-            .expect("target");
+    // 켜기는 같은 종류의 다른 패치를 풀므로 끄기를 먼저 한다.
+    for on in [false, true] {
+        for &(track, patched) in tracks.iter().filter(|(_, p)| *p == on) {
+            project
+                .apply(EditCommand::Track {
+                    track,
+                    change: TrackChange::Patch(patched),
+                })
+                .expect("patch");
+        }
     }
 }
 
 /// `asset`의 소리만 `[source, source + frames)`(시퀀스 프레임 격자) 구간을 `track`의 `at`에 덮어쓴다.
-/// 대상 트랙은 V1·A1로 되돌린다.
+/// 패치는 V1·A1로 되돌린다.
 pub fn overwrite_sound(project: &mut Project, asset: AssetId, track: &str, source: i64, frames: i64, at: i64) {
-    // 덮어쓰기는 영상 트랙이 있어야 하므로 비어 있는 V3에 함께 놓았다가 지운다.
-    target_only(project, &["V3", track]);
+    // 비디오 패치를 풀면 소리만 놓인다.
+    patch_only(project, &[track]);
     let rate = project.sequence().expect("a sequence").frame_rate();
     project
         .apply(EditCommand::Overwrite {
@@ -138,21 +141,7 @@ pub fn overwrite_sound(project: &mut Project, asset: AssetId, track: &str, sourc
             at: SeqFrame(at),
         })
         .expect("overwrite");
-    let v3: Vec<ClipId> = project
-        .sequence()
-        .unwrap()
-        .tracks()
-        .find(|t| t.name == "V3")
-        .unwrap()
-        .clips()
-        .iter()
-        .map(|c| c.id)
-        .collect();
-    project
-        .apply(EditCommand::Unlink { clips: v3.clone() })
-        .expect("unlink");
-    project.apply(EditCommand::Clear { clips: v3 }).expect("clear");
-    target_only(project, &["V1", "A1"]);
+    patch_only(project, &["V1", "A1"]);
 }
 
 /// 프레임 번호가 그려진 그레이스케일 프레임.

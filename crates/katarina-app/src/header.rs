@@ -29,7 +29,7 @@ pub struct Header<'a> {
     pub title: &'a str,
     /// macOS: 창 단추(신호등) 자리를 비우고, 메뉴는 시스템 메뉴 막대에 있다.
     pub integrated_titlebar: bool,
-    pub enabled: &'a dyn Fn(Command) -> bool,
+    pub menu: menu::MenuState<'a>,
 }
 
 impl Header<'_> {
@@ -124,7 +124,7 @@ impl Header<'_> {
             row.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
             row.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
             row.style_mut().visuals.override_text_color = Some(theme::TEXT_DIM);
-            if let Some(command) = menu::menu_bar(&mut row, self.enabled) {
+            if let Some(command) = menu::menu_bar(&mut row, &self.menu) {
                 events.push(Event::Command(command));
             }
             left_end = row.min_rect().max.x;

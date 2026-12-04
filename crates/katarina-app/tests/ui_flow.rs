@@ -327,21 +327,22 @@ fn import_edit_preview_export() {
     assert!((20..60).contains(&paused_at), "paused at {paused_at}");
     assert_eq!(i64::from(flow.wait_for_frame(paused_at)), paused_at);
 
-    // ── 반복 스크러빙: 끌고 다니다 놓은 자리의 프레임이 남는다 ────────
-    let start = flow.track(30);
+    // ── 반복 스크러빙: 눈금자를 끌고 다니다 놓은 자리의 프레임이 남는다 ────────
+    let start = flow.ruler(30);
     flow.harness.hover_at(start);
     flow.steps(1);
     flow.harness.drag_at(start);
     flow.steps(1);
+    assert_eq!(flow.position(), 30, "pressing the ruler moves the playhead");
     for _ in 0..3 {
         for target in [300, 80, 250, 10, 200] {
-            flow.harness.hover_at(flow.track(target));
+            flow.harness.hover_at(flow.ruler(target));
             flow.steps(1);
             assert_eq!(flow.position(), target, "the playhead follows the pointer");
             sleep(Duration::from_millis(15));
         }
     }
-    flow.harness.drop_at(flow.track(200));
+    flow.harness.drop_at(flow.ruler(200));
     flow.steps(2);
     assert_eq!(flow.wait_for_frame(200), 200);
     assert!(!playing(flow.app()));
@@ -403,7 +404,7 @@ fn import_edit_preview_export() {
         2,
         "the linked sound is selected too"
     );
-    assert_eq!(flow.position(), 180);
+    assert_eq!(flow.position(), 240, "selecting a clip does not move the playhead");
     flow.screenshot("middle-selected");
 
     // Delete는 지우기: 자리를 비워 두고 간격은 검은 화면이다.
@@ -411,7 +412,7 @@ fn import_edit_preview_export() {
     assert_eq!(flow.clip_count(), 2);
     assert_eq!(flow.app().project().duration(), 360);
     assert!(flow.app().project().selection().is_empty());
-    assert_eq!(flow.position(), 180, "the playhead stays");
+    assert_eq!(flow.position(), 240, "the playhead stays");
     flow.click_at(flow.ruler(181));
     flow.until("the black gap", |app| {
         app.player_snapshot()
@@ -551,7 +552,9 @@ fn import_edit_preview_export() {
     );
     assert!(flow.app().message().unwrap().text.contains("프로젝트에 더했습니다"));
     flow.click_at(flow.ruler(60));
-    flow.harness.get_by_role_and_label(Role::ListItem, "카페.mp4").click();
+    flow.harness
+        .get_by_role_and_label(Role::ListItem, "카페.mp4")
+        .click_accesskit();
     flow.steps(2);
     flow.press(Key::Comma);
     assert_eq!(flow.app().project().duration(), 330);

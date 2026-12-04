@@ -1,0 +1,347 @@
+//! 트랙 헤더: 소스 패치, 잠금, 트랙 대상, 동기화 잠금, 눈(비디오), M·S(오디오), 이름.
+//!
+//! 자리와 크기는 FilmCraft(`crates/ui-egui/src/panels/timeline/headers.rs`)와 같다. 헤더 왼쪽
+//! 끝에서 소스 패치 13–37, 잠금은 49가 가운데, 트랙 대상 61–85이고, 윗줄(위에서 16)에 동기화
+//! 잠금(102), 눈 또는 M(126)·S(146)가 있다.
+
+use eframe::egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use katarina_core::{EditCommand, Sequence, Track, TrackChange, TrackKind};
+
+use super::layout::{Layout, Row};
+use super::{HEADER_W, TimelineEvent};
+use crate::icons::{self, Icon};
+use crate::theme;
+
+pub(super) fn show(ui: &mut Ui, layout: &Layout, sequence: &Sequence, events: &mut Vec<TimelineEvent>) {
+    let painter = ui.painter().clone();
+    for row in &layout.rows {
+        let Some(track) = sequence.track(row.track) else {
+            continue;
+        };
+        let header = Rect::from_min_max(
+            pos2(layout.panel.left(), row.rect.top()),
+            pos2(layout.panel.left() + HEADER_W, row.rect.bottom()),
+        );
+        let area = match row.kind {
+            TrackKind::Video => layout.video_area,
+            TrackKind::Audio => layout.audio_area,
+        };
+        let visible = header.intersect(area);
+        if !visible.is_positive() {
+            continue;
+        }
+        let p = painter.with_clip_rect(visible);
+        p.rect_filled(header, 0.0, theme::PANEL_BG);
+        p.line_segment(
+            [
+                pos2(header.left(), header.bottom() - 0.5),
+                pos2(header.right(), header.bottom() - 0.5),
+            ],
+            Stroke::new(1.0, theme::SEPARATOR),
+        );
+        let top_video = row.kind == TrackKind::Video && row.index + 1 == sequence.video_tracks().len();
+        if top_video {
+            p.line_segment(
+                [
+                    pos2(header.left(), header.top() + 0.5),
+                    pos2(header.right(), header.top() + 0.5),
+                ],
+                Stroke::new(1.0, theme::SEPARATOR),
+            );
+        }
+        let mut change = |change: TrackChange| {
+            events.push(TimelineEvent::Edit(Box::new(EditCommand::Track {
+                track: track.id,
+                change,
+            })));
+        };
+        let id = |what: &str| eframe::egui::Id::unique(("track-header", track.id, what));
+        // 화면 읽기와 테스트에 쓰는 이름("V1 트랙 잠금").
+        let name = |what: &str| format!("{} {what}", track.name);
+        let tall = |x0: f32| {
+            Rect::from_min_max(
+                pos2(header.left() + x0, header.top() + 1.0),
+                pos2(header.left() + x0 + 24.0, header.bottom() - 2.0),
+            )
+        };
+        let small = |x: f32, y: f32| Rect::from_center_size(pos2(header.left() + x, y), vec2(18.0, 18.0));
+
+        // 1. 소스 패치: 켜져 있을 때만 보인다.
+        if patch_button(
+            ui,
+            tall(13.0),
+            visible,
+            &track.name,
+            &name("소스 패치"),
+            track.patched,
+            false,
+            id("patch"),
+        )
+        .on_hover_text("소스 패치")
+        .clicked()
+        {
+            change(TrackChange::Patch(!track.patched));
+        }
+        // 2. 트랙 잠금.
+        let lock = small(49.0, header.center().y);
+        let icon = if track.locked { Icon::Lock } else { Icon::Unlock };
+        let color = if track.locked { theme::TEXT } else { theme::TEXT_DIM };
+        if icon_toggle(
+            ui,
+            lock,
+            visible,
+            icon,
+            color,
+            &name("트랙 잠금"),
+            track.locked,
+            id("lock"),
+        )
+        .on_hover_text("트랙 잠금 전환")
+        .clicked()
+        {
+            change(TrackChange::Lock(!track.locked));
+        }
+        if track.locked {
+            p.rect_filled(
+                Rect::from_min_max(pos2(header.right() - 4.0, header.top()), header.max),
+                0.0,
+                theme::PRESSED,
+            );
+        }
+        // 3. 트랙 대상.
+        if patch_button(
+            ui,
+            tall(61.0),
+            visible,
+            &track.name,
+            &name("트랙 대상"),
+            track.targeted,
+            true,
+            id("target"),
+        )
+        .on_hover_text("트랙 대상 전환")
+        .clicked()
+        {
+            change(TrackChange::Target(!track.targeted));
+        }
+        // 4. 윗줄: 동기화 잠금, 눈 또는 M·S.
+        let upper = header.top() + 16.0_f32.min(header.height() / 2.0);
+        let color = if track.sync_lock {
+            theme::TEXT_DIM
+        } else {
+            theme::TEXT_FAINT
+        };
+        if icon_toggle(
+            ui,
+            small(102.0, upper),
+            visible,
+            Icon::SyncLock,
+            color,
+            &name("동기화 잠금"),
+            track.sync_lock,
+            id("sync"),
+        )
+        .on_hover_text("동기화 잠금 전환")
+        .clicked()
+        {
+            change(TrackChange::SyncLock(!track.sync_lock));
+        }
+        match track.kind {
+            TrackKind::Video => {
+                let icon = if track.enabled { Icon::Eye } else { Icon::EyeOff };
+                if icon_toggle(
+                    ui,
+                    small(126.0, upper),
+                    visible,
+                    icon,
+                    theme::TEXT_DIM,
+                    &name("트랙 출력"),
+                    track.enabled,
+                    id("eye"),
+                )
+                .on_hover_text("트랙 출력 전환")
+                .clicked()
+                {
+                    change(TrackChange::Enable(!track.enabled));
+                }
+            }
+            TrackKind::Audio => {
+                let m = Rect::from_center_size(pos2(header.left() + 126.0, upper), vec2(14.0, 14.0));
+                if letter_toggle(
+                    ui,
+                    m,
+                    visible,
+                    "M",
+                    &name("음소거"),
+                    track.muted,
+                    theme::MUTE_ON,
+                    id("mute"),
+                )
+                .on_hover_text("트랙 음소거")
+                .clicked()
+                {
+                    change(TrackChange::Mute(!track.muted));
+                }
+                let s = Rect::from_center_size(pos2(header.left() + 146.0, upper), vec2(14.0, 14.0));
+                if letter_toggle(
+                    ui,
+                    s,
+                    visible,
+                    "S",
+                    &name("솔로"),
+                    track.solo,
+                    theme::SOLO_ON,
+                    id("solo"),
+                )
+                .on_hover_text("트랙 솔로")
+                .clicked()
+                {
+                    change(TrackChange::Solo(!track.solo));
+                }
+            }
+        }
+        // 5. 이름(아랫줄).
+        if header.height() >= 40.0 {
+            p.text(
+                pos2(header.left() + 94.0, header.top() + 34.0),
+                Align2::LEFT_CENTER,
+                &track.name,
+                theme::ui(11.0),
+                theme::TEXT_DIM,
+            );
+        }
+        hatch_if_locked(&painter, layout, row, track);
+    }
+    // 헤더 열과 내용 칸 사이 세로선.
+    painter.line_segment(
+        [
+            pos2(layout.panel.left() + HEADER_W, layout.content.top()),
+            pos2(layout.panel.left() + HEADER_W, layout.content.bottom()),
+        ],
+        Stroke::new(1.0, theme::APP_BG),
+    );
+}
+
+/// 잠긴 트랙의 줄에 45° 빗금을 친다(8점 간격).
+fn hatch_if_locked(painter: &eframe::egui::Painter, layout: &Layout, row: &Row, track: &Track) {
+    if !track.locked {
+        return;
+    }
+    let lane = layout.visible(row).intersect(layout.content);
+    if !lane.is_positive() {
+        return;
+    }
+    let p = painter.with_clip_rect(lane);
+    let color = Color32::from_rgba_unmultiplied(0xd1, 0xd1, 0xd1, 64);
+    let h = row.rect.height();
+    let mut x = lane.left() - h;
+    while x < lane.right() {
+        p.line_segment(
+            [pos2(x, row.rect.bottom()), pos2(x + h, row.rect.top())],
+            Stroke::new(1.0, color),
+        );
+        x += 8.0;
+    }
+}
+
+/// 소스 패치·트랙 대상 단추. 켜지면 파랗게 채운다. `show_off`가 아니면 꺼졌을 때 글자도 없다.
+#[allow(clippy::too_many_arguments)]
+fn patch_button(
+    ui: &mut Ui,
+    rect: Rect,
+    clip: Rect,
+    label: &str,
+    name: &str,
+    on: bool,
+    show_off: bool,
+    id: eframe::egui::Id,
+) -> eframe::egui::Response {
+    let visible = rect.intersect(clip);
+    let response = ui.interact(visible, id, Sense::click());
+    response.widget_info(|| eframe::egui::WidgetInfo::selected(eframe::egui::Role::Button, true, on, name));
+    let p = ui.painter().with_clip_rect(clip);
+    if on {
+        p.rect_filled(rect, 2.0, theme::TRACK_TARGET);
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            theme::semibold(10.0),
+            Color32::from_rgb(0xeb, 0xeb, 0xeb),
+        );
+    } else if show_off {
+        if response.hovered() {
+            p.rect_filled(rect, 2.0, theme::HOVER);
+        }
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            theme::semibold(10.0),
+            theme::TEXT_DIM,
+        );
+    } else if response.hovered() {
+        p.rect_stroke(rect, 2.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    }
+    response
+}
+
+/// 아이콘 단추(18×18). 아이콘은 16% 안쪽에 그린다.
+#[allow(clippy::too_many_arguments)]
+fn icon_toggle(
+    ui: &mut Ui,
+    rect: Rect,
+    clip: Rect,
+    icon: Icon,
+    color: Color32,
+    name: &str,
+    on: bool,
+    id: eframe::egui::Id,
+) -> eframe::egui::Response {
+    let visible = rect.intersect(clip);
+    let response = ui.interact(visible, id, Sense::click());
+    response.widget_info(|| eframe::egui::WidgetInfo::selected(eframe::egui::Role::Button, true, on, name));
+    let p = ui.painter().with_clip_rect(clip);
+    if response.hovered() {
+        p.rect_filled(rect, 2.0, theme::HOVER);
+    }
+    icons::paint(&p, rect.shrink(rect.width() * 0.16), icon, color);
+    response
+}
+
+/// 글자 단추(M·S, 14×14). 켜지면 색으로 채우고 검은 글자.
+#[allow(clippy::too_many_arguments)]
+fn letter_toggle(
+    ui: &mut Ui,
+    rect: Rect,
+    clip: Rect,
+    letter: &str,
+    name: &str,
+    on: bool,
+    on_color: Color32,
+    id: eframe::egui::Id,
+) -> eframe::egui::Response {
+    let visible = rect.intersect(clip);
+    let response = ui.interact(visible, id, Sense::click());
+    response.widget_info(|| eframe::egui::WidgetInfo::selected(eframe::egui::Role::Button, true, on, name));
+    let p = ui.painter().with_clip_rect(clip);
+    let fill = if on {
+        on_color
+    } else if response.hovered() {
+        theme::HOVER
+    } else {
+        Color32::TRANSPARENT
+    };
+    p.rect_filled(rect, 2.0, fill);
+    if !on {
+        p.rect_stroke(rect, 2.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+    }
+    p.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        letter,
+        theme::semibold(10.5),
+        if on { Color32::BLACK } else { theme::TEXT_DIM },
+    );
+    response
+}

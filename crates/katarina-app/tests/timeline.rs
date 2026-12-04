@@ -1,0 +1,393 @@
+//! 타임라인을 실제 앱 코드로 누르고 끌어 본다. 조작 규칙은 FilmCraft와 같다.
+//!
+//! 트랙 헤더 단추, 클립 끌기(⌘ 삽입, ⌥ 복사), 스냅, 편집점 다듬기(⌘ 리플, ⌘⇧ 롤링,
+//! ⌥ 한쪽만), 사각형 선택, Esc 취소, 그리고 도구들(자르기, 트랙 선택, 리플, 롤링,
+//! 밀어넣기, 밀기, 손, 확대/축소).
+
+mod common;
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Event, Key, Modifiers, Pos2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use katarina_app::timeline::Tool;
+use katarina_app::{KatarinaApp, Services};
+use katarina_core::SeqFrame;
+use katarina_testkit::{self as kit, ClipSpec};
+
+struct Editor {
+    harness: Harness<'static, KatarinaApp>,
+    _dir: tempfile::TempDir,
+}
+
+/// 12초(360프레임) 영상 하나를 가져온 편집 화면.
+fn editor() -> Editor {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("원본.mp4");
+    kit::make_clip(&kit::tools(), &source, &ClipSpec::standard());
+    let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(VecDeque::from([source])));
+    let services = Services {
+        pick_import: Box::new(move || imports.borrow_mut().pop_front()),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    let started = Instant::now();
+    while harness.state().project().duration() != 360 {
+        harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the clip did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.step();
+    harness.step();
+    Editor { harness, _dir: dir }
+}
+
+impl Editor {
+    fn app(&self) -> &KatarinaApp {
+        self.harness.state()
+    }
+
+    fn steps(&mut self, n: usize) {
+        for _ in 0..n {
+            self.harness.step();
+        }
+    }
+
+    /// 트랙의 클립: (시작, 끝, 소스 시작 프레임).
+    fn lane(&self, name: &str) -> Vec<(i64, i64, i64)> {
+        let seq = self.app().project().sequence().unwrap();
+        let rate = seq.frame_rate();
+        let track = seq.tracks().find(|t| t.name == name).unwrap();
+        track
+            .clips()
+            .iter()
+            .map(|c| (c.start.0, c.end().0, rate.tick_to_frame(c.source_in)))
+            .collect()
+    }
+
+    fn labels(&self) -> Vec<&'static str> {
+        self.app().project().history().iter().map(|h| h.label).collect()
+    }
+
+    /// 트랙 줄에서 프레임 `frame`의 한가운데.
+    fn at(&self, track: &str, frame: i64) -> Pos2 {
+        let seq = self.app().project().sequence().unwrap();
+        self.app().timeline().lane_point(seq, track, frame).unwrap()
+    }
+
+    /// 트랙 줄에서 프레임 경계 `frame`에서 `dx`점 떨어진 곳.
+    fn edge(&self, track: &str, frame: i64, dx: f32) -> Pos2 {
+        let seq = self.app().project().sequence().unwrap();
+        let p = self.app().timeline().edge_point(seq, track, frame).unwrap();
+        Pos2::new(p.x + dx, p.y)
+    }
+
+    fn ruler(&self, frame: i64) -> Pos2 {
+        self.app().timeline().ruler_point(frame).unwrap()
+    }
+
+    fn modifiers(&mut self, modifiers: Modifiers) {
+        self.harness.event(Event::ModifiersChanged(modifiers));
+        self.steps(1);
+    }
+
+    fn click(&mut self, p: Pos2) {
+        self.harness.hover_at(p);
+        self.steps(1);
+        self.harness.drag_at(p);
+        self.steps(1);
+        self.harness.drop_at(p);
+        self.steps(2);
+    }
+
+    /// `from`에서 눌러 `to`까지 끌고 놓는다. `press`는 누르기 전부터, `drop`은 놓기 직전부터
+    /// 누르고 있는 수식 키다.
+    fn drag(&mut self, from: Pos2, to: Pos2, press: Modifiers, drop: Modifiers) {
+        self.modifiers(press);
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.drag_at(from);
+        self.steps(1);
+        let mid = from + (to - from) * 0.5;
+        self.harness.hover_at(mid);
+        self.steps(1);
+        self.harness.hover_at(to);
+        self.steps(1);
+        self.modifiers(drop);
+        self.harness.drop_at(to);
+        self.steps(2);
+        self.modifiers(Modifiers::NONE);
+    }
+
+    fn press(&mut self, key: Key) {
+        self.harness.key_press(key);
+        self.steps(2);
+    }
+
+    fn chord(&mut self, modifiers: Modifiers, key: Key) {
+        self.harness.key_press_modifiers(modifiers, key);
+        self.steps(2);
+    }
+
+    /// 재생 헤드를 옮긴 뒤 편집점을 추가한다.
+    fn cut_at(&mut self, frame: i64) {
+        let p = self.ruler(frame);
+        self.click(p);
+        assert_eq!(self.app().project().playhead(), SeqFrame(frame));
+        self.chord(Modifiers::COMMAND, Key::K);
+    }
+
+    fn click_button(&mut self, name: &str) {
+        self.harness.get_by_label(name).click();
+        self.steps(2);
+    }
+
+    fn track_flag(&self, name: &str, flag: impl Fn(&katarina_core::Track) -> bool) -> bool {
+        let seq = self.app().project().sequence().unwrap();
+        flag(seq.tracks().find(|t| t.name == name).unwrap())
+    }
+}
+
+#[test]
+fn track_header_buttons_toggle_the_track() {
+    let mut e = editor();
+    e.click_button("A1 음소거");
+    assert!(e.track_flag("A1", |t| t.muted));
+    e.click_button("A1 솔로");
+    assert!(e.track_flag("A1", |t| t.solo));
+    e.click_button("V1 트랙 출력");
+    assert!(!e.track_flag("V1", |t| t.enabled));
+    e.click_button("V1 동기화 잠금");
+    assert!(!e.track_flag("V1", |t| t.sync_lock));
+    e.click_button("V1 트랙 잠금");
+    assert!(e.track_flag("V1", |t| t.locked));
+    assert_eq!(
+        e.labels(),
+        ["가져오기", "음소거", "솔로", "트랙 출력", "동기화 잠금", "트랙 잠금"]
+    );
+
+    // 소스 패치와 트랙 대상은 작업 내역에 남지 않는다.
+    e.click_button("V2 소스 패치");
+    assert!(e.track_flag("V2", |t| t.patched));
+    assert!(!e.track_flag("V1", |t| t.patched), "one video patch at a time");
+    e.click_button("A2 트랙 대상");
+    assert!(!e.track_flag("A2", |t| t.targeted));
+    assert_eq!(e.labels().len(), 6);
+
+    // 잠긴 트랙의 클립은 끌어도 움직이지 않는다.
+    let (from, to) = (e.at("V1", 100), e.at("V1", 200));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 360, 0)]);
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn clips_move_snap_insert_copy_and_cancel() {
+    let mut e = editor();
+    e.cut_at(120);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 360, 120)]);
+
+    // 클립을 누르면 연결 클립까지 고르고, 재생 헤드는 그대로다.
+    let p = e.at("V1", 200);
+    e.click(p);
+    assert_eq!(e.app().project().selection().len(), 2);
+    assert_eq!(e.app().project().playhead(), SeqFrame(120));
+
+    // 끌어서 옮기면 소리도 같이 간다.
+    let (from, to) = (e.at("V1", 200), e.at("V1", 260));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (180, 420, 120)]);
+    assert_eq!(e.lane("A1"), e.lane("V1"));
+    assert_eq!(e.labels().last(), Some(&"클립 이동"));
+
+    // 앞 클립 끝 3프레임 앞까지 끌면 끝에 붙는다(스냅).
+    let (from, to) = (e.at("V1", 300), e.at("V1", 243));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 360, 120)]);
+
+    // S로 스냅을 끄면 놓은 자리 그대로다. 3프레임이 끌기로 보이도록(6점 넘게) 확대한다.
+    e.press(Key::S);
+    assert!(!e.app().timeline().snapping());
+    e.press(Key::Equals);
+    e.press(Key::Equals);
+    let (from, to) = (e.at("V1", 150), e.at("V1", 153));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (123, 363, 120)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
+    e.press(Key::S);
+    assert!(e.app().timeline().snapping());
+    e.press(Key::Backslash);
+
+    // ⌘를 누르고 놓으면 삽입: 원래 자리는 비고 놓은 자리부터 뒤가 밀린다.
+    let (from, to) = (e.at("V1", 60), e.at("V1", 300));
+    e.drag(from, to, Modifiers::NONE, Modifiers::COMMAND);
+    assert_eq!(e.lane("V1"), [(120, 240, 120), (240, 360, 0), (360, 480, 240)]);
+    assert_eq!(e.lane("A1"), e.lane("V1"));
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // ⌥를 누르고 놓으면 복사: 원래 클립은 그대로 있고 V2·A2에 복사본이 생긴다.
+    let (from, to) = (e.at("V1", 60), e.at("V2", 300));
+    e.drag(from, to, Modifiers::NONE, Modifiers::ALT);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 360, 120)]);
+    assert_eq!(e.lane("V2"), [(240, 360, 0)]);
+    assert_eq!(e.lane("A2"), [(240, 360, 0)]);
+    assert_eq!(e.labels().last(), Some(&"클립 복사"));
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // Esc는 끌기를 취소한다.
+    let history = e.labels().len();
+    let (from, to) = (e.at("V1", 60), e.at("V1", 200));
+    e.harness.hover_at(from);
+    e.steps(1);
+    e.harness.drag_at(from);
+    e.steps(1);
+    e.harness.hover_at(to);
+    e.steps(1);
+    e.press(Key::Escape);
+    e.harness.drop_at(to);
+    e.steps(2);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 360, 120)]);
+    assert_eq!(e.labels().len(), history);
+
+    // 빈 곳(V2)에서 끌어 내리면 지나간 클립과 연결 클립을 고른다.
+    let (from, to) = (e.at("V2", 100), e.at("V1", 140));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.app().project().selection().len(), 4);
+    // 빈 곳을 누르면 선택이 풀린다.
+    let p = e.at("V2", 30);
+    e.click(p);
+    assert!(e.app().project().selection().is_empty());
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn edges_trim_ripple_and_roll() {
+    let mut e = editor();
+    e.cut_at(120);
+
+    // 끝을 끌면 다듬는다: 간격이 생기고 소리도 따라간다.
+    let (from, to) = (e.edge("V1", 120, -3.0), e.edge("V1", 90, -3.0));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 90, 0), (120, 360, 120)]);
+    assert_eq!(e.lane("A1"), e.lane("V1"));
+    assert_eq!(e.labels().last(), Some(&"다듬기"));
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // ⌘는 리플: 뒤 클립이 당겨진다.
+    let (from, to) = (e.edge("V1", 120, -3.0), e.edge("V1", 90, -3.0));
+    e.drag(from, to, Modifiers::COMMAND, Modifiers::COMMAND);
+    assert_eq!(e.lane("V1"), [(0, 90, 0), (90, 330, 120)]);
+    assert_eq!(e.labels().last(), Some(&"리플 편집"));
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // ⌘⇧는 롤링: 두 클립 사이 편집점이 옮겨지고 길이는 그대로다.
+    let both = Modifiers::COMMAND | Modifiers::SHIFT;
+    let (from, to) = (e.edge("V1", 120, 0.0), e.edge("V1", 150, 0.0));
+    e.drag(from, to, both, both);
+    assert_eq!(e.lane("V1"), [(0, 150, 0), (150, 360, 150)]);
+    assert_eq!(e.labels().last(), Some(&"롤링 편집"));
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // ⌥는 한쪽만: 소리는 그대로다.
+    let (from, to) = (e.edge("V1", 120, -3.0), e.edge("V1", 100, -3.0));
+    e.drag(from, to, Modifiers::ALT, Modifiers::ALT);
+    assert_eq!(e.lane("V1"), [(0, 100, 0), (120, 360, 120)]);
+    assert_eq!(e.lane("A1"), [(0, 120, 0), (120, 360, 120)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn tools_cut_select_and_reshape() {
+    let mut e = editor();
+    e.cut_at(120);
+    e.cut_at(240);
+
+    // 자르기(C): 누른 프레임에서 자르고, ⇧는 모든 트랙을 자른다.
+    e.press(Key::C);
+    assert_eq!(e.app().tool(), Tool::Razor);
+    let p = e.at("V1", 60);
+    e.click(p);
+    assert_eq!(e.lane("V1").len(), 4);
+    assert_eq!(e.lane("A1").len(), 4, "the linked sound is cut too");
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // 앞으로 트랙 선택(A): 누른 자리 뒤의 클립을 모두 고른다.
+    e.press(Key::A);
+    assert_eq!(e.app().tool(), Tool::TrackSelectForward);
+    let p = e.at("V1", 200);
+    e.click(p);
+    assert_eq!(e.app().project().selection().len(), 4, "two clips and their sound");
+    // 뒤로 트랙 선택(⇧A).
+    e.chord(Modifiers::SHIFT, Key::A);
+    assert_eq!(e.app().tool(), Tool::TrackSelectBackward);
+    let p = e.at("V1", 100);
+    e.click(p);
+    assert_eq!(e.app().project().selection().len(), 2);
+
+    // 잔물결 편집(B): 끝을 끌면 뒤가 따라온다.
+    e.press(Key::B);
+    let (from, to) = (e.edge("V1", 120, -3.0), e.edge("V1", 100, -3.0));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 100, 0), (100, 220, 120), (220, 340, 240)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // 롤링 편집(N).
+    e.press(Key::N);
+    let (from, to) = (e.edge("V1", 240, 0.0), e.edge("V1", 270, 0.0));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 270, 120), (270, 360, 270)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // 밀어넣기(Y): 가운데 클립을 오른쪽으로 끌면 더 앞의 소스가 보인다.
+    e.press(Key::Y);
+    let (from, to) = (e.at("V1", 180), e.at("V1", 200));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 240, 100), (240, 360, 240)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // 밀기(U): 가운데 클립을 옮기고 앞뒤 클립 길이를 맞춘다.
+    e.press(Key::U);
+    let (from, to) = (e.at("V1", 180), e.at("V1", 200));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 140, 0), (140, 260, 120), (260, 360, 260)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 240, 120), (240, 360, 240)]);
+
+    // 확대/축소(Z): 누르면 확대하고 ⌥를 누르고 누르면 되돌아간다.
+    e.press(Key::Z);
+    let before = e.ruler(240).x - e.ruler(120).x;
+    let p = e.at("V1", 120);
+    e.click(p);
+    let zoomed = e.ruler(240).x - e.ruler(120).x;
+    assert!((zoomed / before - 2.0).abs() < 0.01, "{before} → {zoomed}");
+    e.modifiers(Modifiers::ALT);
+    let p = e.at("V1", 120);
+    e.click(p);
+    e.modifiers(Modifiers::NONE);
+    let back = e.ruler(240).x - e.ruler(120).x;
+    assert!((back - before).abs() < 0.5, "{before} → {back}");
+
+    // 손(H): 끌면 타임라인이 옆으로 간다.
+    e.press(Key::Equals);
+    e.press(Key::Equals);
+    e.press(Key::H);
+    // 재생 헤드(240) 둘레를 확대했으므로 그 근처를 잡는다.
+    let x0 = e.ruler(240).x;
+    let (from, to) = (e.at("V1", 240), e.at("V1", 240) + eframe::egui::vec2(-80.0, 0.0));
+    e.drag(from, to, Modifiers::NONE, Modifiers::NONE);
+    let moved = e.ruler(240).x - x0;
+    assert!((moved + 80.0).abs() < 1.0, "moved {moved}");
+    assert_eq!(e.lane("V1").len(), 3, "the hand does not edit");
+
+    e.press(Key::V);
+    assert_eq!(e.app().tool(), Tool::Selection);
+    common::check_names(&e.harness);
+}

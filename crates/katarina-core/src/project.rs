@@ -40,7 +40,17 @@ pub enum TrackChange {
     Mute(bool),
     Solo(bool),
     SyncLock(bool),
+    /// 트랙 대상. 되돌리기 기록에 남지 않는다(FilmCraft와 같다).
     Target(bool),
+    /// 소스 패치. 켜면 같은 종류의 다른 트랙에서는 꺼진다. 되돌리기 기록에 남지 않는다.
+    Patch(bool),
+}
+
+impl TrackChange {
+    /// 문서 내용이 아니라 편집할 자리를 고르는 설정이라 되돌리기와 저장 여부에 들어가지 않는다.
+    fn is_targeting(self) -> bool {
+        matches!(self, TrackChange::Target(_) | TrackChange::Patch(_))
+    }
 }
 
 /// 문서를 바꾸는 명령. 실패하면 아무것도 바뀌지 않는다.
@@ -50,6 +60,10 @@ pub enum EditCommand {
     Import(MediaInfo),
     /// 대상 트랙에서 `at`을 품은 클립을 나눈다.
     AddEdit {
+        at: SeqFrame,
+    },
+    /// 잠기지 않은 모든 트랙에서 `at`을 품은 클립을 나눈다(⇧ 자르기, ⌘⇧K).
+    AddEditAllTracks {
         at: SeqFrame,
     },
     /// 클립(과 연결 클립)을 `at`에서 나눈다.
@@ -89,19 +103,23 @@ pub enum EditCommand {
         start: SeqFrame,
         end: SeqFrame,
     },
-    /// 클립을 옮긴다(놓는 자리는 덮어쓴다).
+    /// 클립을 옮긴다. 연결 클립은 `clips`에 넣어야 함께 옮겨진다. 놓는 자리는 덮어쓰거나
+    /// (`insert`이면) 밀어낸다. `copy`이면 원래 클립을 두고 복사본을 놓는다.
     Move {
         clips: Vec<ClipId>,
         delta: i64,
         video_tracks: isize,
         audio_tracks: isize,
+        insert: bool,
+        copy: bool,
     },
-    /// 클립의 시작이나 끝을 옮긴다.
+    /// 클립의 시작이나 끝을 옮긴다. `linked`이면 연결 클립도 함께 옮긴다.
     Trim {
         clip: ClipId,
         edge: Edge,
         delta: i64,
         ripple: bool,
+        linked: bool,
     },
     /// 클립 끝과 바로 뒤 클립 사이의 편집점을 옮긴다.
     Roll {
@@ -136,6 +154,7 @@ impl EditCommand {
         match self {
             EditCommand::Import(_) => "가져오기",
             EditCommand::AddEdit { .. } => "편집점 추가",
+            EditCommand::AddEditAllTracks { .. } => "모든 트랙에 편집점 추가",
             EditCommand::Razor { .. } => "자르기",
             EditCommand::Clear { .. } => "지우기",
             EditCommand::RippleDelete { .. } => "리플 삭제",
@@ -143,7 +162,8 @@ impl EditCommand {
             EditCommand::Overwrite { .. } => "덮어쓰기",
             EditCommand::Lift { .. } => "구간 삭제 (간격 유지)",
             EditCommand::Extract { .. } => "구간 삭제 (간격 닫기)",
-            EditCommand::Move { .. } => "클립 이동",
+            EditCommand::Move { copy: false, .. } => "클립 이동",
+            EditCommand::Move { copy: true, .. } => "클립 복사",
             EditCommand::Trim { ripple: false, .. } => "다듬기",
             EditCommand::Trim { ripple: true, .. } => "리플 편집",
             EditCommand::Roll { .. } => "롤링 편집",
@@ -158,6 +178,7 @@ impl EditCommand {
                 TrackChange::Solo(_) => "솔로",
                 TrackChange::SyncLock(_) => "동기화 잠금",
                 TrackChange::Target(_) => "트랙 대상",
+                TrackChange::Patch(_) => "소스 패치",
             },
         }
     }
@@ -206,6 +227,8 @@ struct Effect {
     playhead: Option<SeqFrame>,
     removed: Vec<Removed>,
     clear_selection: bool,
+    /// 편집 뒤에 고를 클립(옮기거나 복사해 놓은 클립).
+    select: Option<Vec<ClipId>>,
 }
 
 impl Project {
@@ -274,12 +297,40 @@ impl Project {
         };
     }
 
+    /// 편집 명령을 실행했을 때의 시퀀스. 프로젝트는 바뀌지 않는다(끌기 중 미리 보기에 쓴다).
+    pub fn preview(&self, command: EditCommand) -> Result<Sequence, EditError> {
+        let mut doc = self.doc.clone();
+        execute(&mut doc, command)?;
+        doc.sequence.ok_or(EditError::NoSequence)
+    }
+
+    /// 고른 클립을 그대로 정한다(연결 클립을 더하지 않는다). 시퀀스에 없는 클립은 뺀다.
+    pub fn set_selection(&mut self, clips: Vec<ClipId>) {
+        let sequence = self.doc.sequence.as_ref();
+        let mut selection: Vec<ClipId> = Vec::new();
+        for id in clips {
+            if sequence.is_some_and(|s| s.clip(id).is_some()) && !selection.contains(&id) {
+                selection.push(id);
+            }
+        }
+        self.selection = selection;
+    }
+
     /// 대상 트랙에서 재생 헤드에 편집점을 추가할 수 있는지.
     pub fn can_add_edit(&self) -> bool {
         let at = self.playhead;
         self.doc.sequence.as_ref().is_some_and(|s| {
             s.tracks()
                 .any(|t| t.targeted && !t.locked && t.clips().iter().any(|c| c.start < at && at < c.end()))
+        })
+    }
+
+    /// 잠기지 않은 트랙 어디에서든 재생 헤드에 편집점을 추가할 수 있는지.
+    pub fn can_add_edit_all_tracks(&self) -> bool {
+        let at = self.playhead;
+        self.doc.sequence.as_ref().is_some_and(|s| {
+            s.tracks()
+                .any(|t| !t.locked && t.clips().iter().any(|c| c.start < at && at < c.end()))
         })
     }
 
@@ -298,7 +349,21 @@ impl Project {
     }
 
     /// 편집 명령을 실행하고 되돌리기 기록에 남긴다. 실패하면 아무것도 바뀌지 않는다.
+    /// 트랙 대상과 소스 패치는 기록에 남기지 않고, 되돌려도 그대로 둔다.
     pub fn apply(&mut self, command: EditCommand) -> Result<(), EditError> {
+        if let EditCommand::Track { track, change } = command
+            && change.is_targeting()
+        {
+            let docs = std::iter::once(&mut self.doc)
+                .chain(self.past.iter_mut().map(|s| &mut s.doc))
+                .chain(self.future.iter_mut().map(|s| &mut s.doc));
+            for doc in docs {
+                if let Some(seq) = doc.sequence.as_mut() {
+                    seq.retarget(track, change)?;
+                }
+            }
+            return Ok(());
+        }
         let label = command.label();
         let mut doc = self.doc.clone();
         let effect = execute(&mut doc, command)?;
@@ -321,6 +386,9 @@ impl Project {
         }
         if effect.clear_selection {
             self.selection.clear();
+        }
+        if let Some(clips) = effect.select {
+            self.selection = clips;
         }
         self.settle(playhead);
         Ok(())
@@ -570,7 +638,10 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
     match command {
         EditCommand::Import(_) => unreachable!("handled above"),
         EditCommand::AddEdit { at } => {
-            seq.add_edit(at, ids)?;
+            seq.add_edit(at, false, ids)?;
+        }
+        EditCommand::AddEditAllTracks { at } => {
+            seq.add_edit(at, true, ids)?;
         }
         EditCommand::Razor { clip, at } => {
             seq.razor(clip, at, ids)?;
@@ -626,13 +697,19 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             delta,
             video_tracks,
             audio_tracks,
-        } => seq.move_clips(&clips, delta, video_tracks, audio_tracks, ids)?,
+            insert,
+            copy,
+        } => {
+            let placed = seq.move_clips(&clips, delta, video_tracks, audio_tracks, insert, copy, ids)?;
+            effect.select = Some(placed);
+        }
         EditCommand::Trim {
             clip,
             edge,
             delta,
             ripple,
-        } => seq.trim(clip, edge, delta, ripple, &lengths)?,
+            linked,
+        } => seq.trim(clip, edge, delta, ripple, linked, &lengths)?,
         EditCommand::Roll { clip, delta } => seq.roll(clip, delta, &lengths)?,
         EditCommand::Slip { clip, delta } => seq.slip(clip, delta, &lengths)?,
         EditCommand::Slide { clip, delta } => seq.slide(clip, delta, &lengths)?,
@@ -646,7 +723,9 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
                 TrackChange::Mute(on) => t.muted = on,
                 TrackChange::Solo(on) => t.solo = on,
                 TrackChange::SyncLock(on) => t.sync_lock = on,
-                TrackChange::Target(on) => t.targeted = on,
+                TrackChange::Target(_) | TrackChange::Patch(_) => {
+                    unreachable!("handled by Project::apply without history")
+                }
             }
         }
     }

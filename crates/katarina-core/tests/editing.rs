@@ -125,6 +125,15 @@ fn target(p: &mut Project, name: &str, on: bool) {
     .unwrap();
 }
 
+fn patch(p: &mut Project, name: &str, on: bool) {
+    let t = track(p, name);
+    p.apply(EditCommand::Track {
+        track: t,
+        change: TrackChange::Patch(on),
+    })
+    .unwrap();
+}
+
 fn set(p: &mut Project, name: &str, change: TrackChange) {
     let t = track(p, name);
     p.apply(EditCommand::Track { track: t, change }).unwrap();
@@ -132,9 +141,8 @@ fn set(p: &mut Project, name: &str, change: TrackChange) {
 
 /// V2에 원본 0의 `[0, frames)`를 `at`에 덮어쓴다.
 fn put_on_v2(p: &mut Project, at: i64, frames: i64) {
-    target(p, "V1", false);
-    target(p, "V2", true);
-    target(p, "A1", false);
+    patch(p, "V2", true);
+    patch(p, "A1", false);
     let a = asset(p, 0);
     p.apply(EditCommand::Overwrite {
         asset: a,
@@ -143,17 +151,14 @@ fn put_on_v2(p: &mut Project, at: i64, frames: i64) {
         at: SeqFrame(at),
     })
     .unwrap();
-    target(p, "V2", false);
-    target(p, "V1", true);
-    target(p, "A1", true);
+    patch(p, "V1", true);
+    patch(p, "A1", true);
 }
 
-/// A2에 원본 0의 소리 `[0, frames)`를 `at`에 덮어쓴다(영상 없이).
+/// A2에 원본 0의 소리 `[0, frames)`를 `at`에 덮어쓴다(영상 패치를 끄면 소리만 놓인다).
 fn put_on_a2(p: &mut Project, at: i64, frames: i64) {
-    target(p, "A1", false);
-    target(p, "A2", true);
-    target(p, "V1", false);
-    target(p, "V3", true);
+    patch(p, "A2", true);
+    patch(p, "V1", false);
     let a = asset(p, 0);
     p.apply(EditCommand::Overwrite {
         asset: a,
@@ -162,14 +167,8 @@ fn put_on_a2(p: &mut Project, at: i64, frames: i64) {
         at: SeqFrame(at),
     })
     .unwrap();
-    // 함께 놓인 V3의 영상은 지운다.
-    let v3 = ids_on(p, "V3");
-    p.apply(EditCommand::Unlink { clips: v3.clone() }).unwrap();
-    p.apply(EditCommand::Clear { clips: v3 }).unwrap();
-    target(p, "A2", false);
-    target(p, "V3", false);
-    target(p, "A1", true);
-    target(p, "V1", true);
+    patch(p, "A1", true);
+    patch(p, "V1", true);
 }
 
 #[test]
@@ -183,9 +182,10 @@ fn import_makes_a_sequence_with_linked_video_and_sound() {
         ["V1", "V2", "V3", "A1", "A2", "A3"]
     );
     assert!(seq.tracks().all(|t| t.sync_lock && !t.locked && t.enabled));
+    assert!(seq.tracks().all(|t| t.targeted), "every track is targeted");
     assert_eq!(
         seq.tracks()
-            .filter(|t| t.targeted)
+            .filter(|t| t.patched)
             .map(|t| t.name.as_str())
             .collect::<Vec<_>>(),
         ["V1", "A1"]
@@ -244,6 +244,76 @@ fn add_edit_cuts_the_targeted_tracks_and_relinks_the_right_pieces() {
     p.apply(EditCommand::AddEdit { at: SeqFrame(200) }).unwrap();
     assert_eq!(lane(&p, "V1").len(), 3);
     assert_eq!(lane(&p, "A1").len(), 2);
+}
+
+#[test]
+fn add_edit_to_all_tracks_ignores_targets_and_preview_changes_nothing() {
+    let mut p = loaded();
+    target(&mut p, "V1", false);
+    target(&mut p, "A1", false);
+    p.set_playhead(SeqFrame(90));
+    assert!(!p.can_add_edit());
+    assert!(p.can_add_edit_all_tracks());
+    // 미리 보기는 결과만 돌려주고 프로젝트는 그대로다.
+    let preview = p.preview(EditCommand::AddEditAllTracks { at: SeqFrame(90) }).unwrap();
+    assert_eq!(preview.video_tracks()[0].clips().len(), 2);
+    assert_eq!(lane(&p, "V1").len(), 1);
+    assert_eq!(p.history().len(), 1);
+    p.apply(EditCommand::AddEditAllTracks { at: SeqFrame(90) }).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 90, 1, 0), (90, 360, 1, 90)]);
+    assert_eq!(lane(&p, "A1"), [(0, 90, 1, 0), (90, 360, 1, 90)]);
+    assert_eq!(p.history().last().unwrap().label, "모든 트랙에 편집점 추가");
+    set(&mut p, "A1", TrackChange::Lock(true));
+    p.set_playhead(SeqFrame(200));
+    p.apply(EditCommand::AddEditAllTracks { at: SeqFrame(200) }).unwrap();
+    assert_eq!(lane(&p, "V1").len(), 3);
+    assert_eq!(lane(&p, "A1").len(), 2, "locked tracks are not cut");
+}
+
+#[test]
+fn source_patches_choose_where_media_lands_and_stay_out_of_history() {
+    let mut p = loaded();
+    let patched = |p: &Project| -> Vec<String> {
+        let seq = p.sequence().unwrap();
+        seq.tracks().filter(|t| t.patched).map(|t| t.name.clone()).collect()
+    };
+    // 패치는 비디오와 오디오에 하나씩: V2를 패치하면 V1은 풀린다.
+    patch(&mut p, "V2", true);
+    assert_eq!(patched(&p), ["V2", "A1"]);
+    // 영상 패치를 끄면 소리만 놓인다.
+    patch(&mut p, "V2", false);
+    let a = asset(&p, 0);
+    p.apply(EditCommand::Overwrite {
+        asset: a,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(400),
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 360, a.0, 0)]);
+    assert_eq!(lane(&p, "A1"), [(0, 360, a.0, 0), (400, 430, a.0, 0)]);
+    // 패치와 대상은 작업 내역에 없고, 되돌려도 그대로다.
+    target(&mut p, "A2", false);
+    assert_eq!(
+        p.history().iter().map(|h| h.label).collect::<Vec<_>>(),
+        ["가져오기", "덮어쓰기"]
+    );
+    p.undo();
+    assert_eq!(patched(&p), ["A1"]);
+    assert!(!p.sequence().unwrap().tracks().any(|t| t.name == "A2" && t.targeted));
+    p.redo();
+    assert_eq!(patched(&p), ["A1"]);
+    // 둘 다 패치가 없으면 놓을 곳이 없다.
+    patch(&mut p, "A1", false);
+    assert_eq!(
+        p.apply(EditCommand::Insert {
+            asset: a,
+            source_in: Tick(0),
+            frames: 30,
+            at: SeqFrame(0),
+        }),
+        Err(EditError::NoSourcePatch)
+    );
 }
 
 #[test]
@@ -513,12 +583,15 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
     let mut p = loaded();
     p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
     let first = ids_on(&p, "V1")[0];
+    let pair = p.sequence().unwrap().linked(first);
     // [0, 120)을 300으로 옮기면 [300, 360)을 덮어쓴다.
     p.apply(EditCommand::Move {
-        clips: vec![first],
+        clips: pair.clone(),
         delta: 300,
         video_tracks: 0,
         audio_tracks: 0,
+        insert: false,
+        copy: false,
     })
     .unwrap();
     assert_eq!(lane(&p, "V1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
@@ -526,10 +599,12 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
 
     // 영상은 V2로, 소리는 A1에 그대로.
     p.apply(EditCommand::Move {
-        clips: vec![first],
+        clips: pair,
         delta: 0,
         video_tracks: 1,
         audio_tracks: 0,
+        insert: false,
+        copy: false,
     })
     .unwrap();
     assert_eq!(lane(&p, "V2"), [(300, 420, 1, 0)]);
@@ -542,6 +617,8 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
             delta: -400,
             video_tracks: 0,
             audio_tracks: 0,
+            insert: false,
+            copy: false,
         }),
         Err(EditError::BeforeStart)
     );
@@ -551,9 +628,82 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
             delta: 0,
             video_tracks: 5,
             audio_tracks: 0,
+            insert: false,
+            copy: false,
         }),
         Err(EditError::NoSuchTrack)
     );
+}
+
+#[test]
+fn moves_can_insert_copy_or_leave_the_partner_behind() {
+    let mut p = split_twice();
+    let seq = p.sequence().unwrap();
+    let last = ids_on(&p, "V1")[2];
+    let pair = seq.linked(last);
+    // ⌘를 누르고 놓으면 삽입: [240, 360)을 0으로 옮기면 원래 자리는 비고, 0부터 뒤가 밀린다.
+    p.apply(EditCommand::Move {
+        clips: pair.clone(),
+        delta: -240,
+        video_tracks: 0,
+        audio_tracks: 0,
+        insert: true,
+        copy: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 240), (120, 240, 1, 0), (240, 360, 1, 120)]);
+    assert_eq!(lane(&p, "A1"), lane(&p, "V1"));
+    assert_eq!(p.selection(), pair, "the moved clips stay selected");
+    assert_eq!(p.history().last().unwrap().label, "클립 이동");
+
+    // ⌥를 누르고 놓으면 복사: 원래 클립은 그대로이고 복사본끼리 연결된다.
+    p.apply(EditCommand::Move {
+        clips: pair.clone(),
+        delta: 360,
+        video_tracks: 1,
+        audio_tracks: 1,
+        insert: false,
+        copy: true,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1").len(), 3);
+    assert_eq!(lane(&p, "V2"), [(360, 480, 1, 240)]);
+    assert_eq!(lane(&p, "A2"), [(360, 480, 1, 240)]);
+    let copies = p.selection().to_vec();
+    assert_eq!(copies.len(), 2);
+    assert!(copies.iter().all(|c| !pair.contains(c)));
+    assert_eq!(p.sequence().unwrap().linked(copies[0]), copies);
+    assert_eq!(p.history().last().unwrap().label, "클립 복사");
+
+    // 영상만 옮기면 소리는 남는다(연결은 그대로).
+    let video = ids_on(&p, "V2")[0];
+    p.apply(EditCommand::Move {
+        clips: vec![video],
+        delta: 30,
+        video_tracks: 0,
+        audio_tracks: 0,
+        insert: false,
+        copy: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V2"), [(390, 510, 1, 240)]);
+    assert_eq!(lane(&p, "A2"), [(360, 480, 1, 240)]);
+}
+
+#[test]
+fn an_unlinked_trim_changes_only_one_side() {
+    let mut p = loaded();
+    let v = ids_on(&p, "V1")[0];
+    p.apply(EditCommand::Trim {
+        clip: v,
+        edge: Edge::Out,
+        delta: -60,
+        ripple: false,
+        linked: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 300, 1, 0)]);
+    assert_eq!(lane(&p, "A1"), [(0, 360, 1, 0)]);
 }
 
 #[test]
@@ -567,6 +717,7 @@ fn regular_trims_leave_gaps_and_stop_at_neighbours_and_the_source() {
             edge,
             delta,
             ripple: false,
+            linked: true,
         })
     };
     trim(&mut p, first, Edge::Out, -20).unwrap();
@@ -594,6 +745,7 @@ fn ripple_trims_push_and_pull_the_clips_after() {
         edge: Edge::Out,
         delta: -20,
         ripple: true,
+        linked: true,
     })
     .unwrap();
     assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 340, 1, 120)]);
@@ -604,6 +756,7 @@ fn ripple_trims_push_and_pull_the_clips_after() {
         edge: Edge::In,
         delta: 30,
         ripple: true,
+        linked: true,
     })
     .unwrap();
     assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 310, 1, 150)]);
@@ -692,6 +845,7 @@ fn unlinked_clips_are_edited_alone_and_can_be_linked_again() {
         edge: Edge::Out,
         delta: -60,
         ripple: false,
+        linked: true,
     })
     .unwrap();
     assert_eq!(lane(&p, "V1"), [(0, 300, 1, 0)]);
@@ -721,9 +875,8 @@ fn locked_tracks_refuse_edits() {
 fn the_top_visible_video_track_wins() {
     let mut p = loaded();
     p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
-    target(&mut p, "V1", false);
-    target(&mut p, "V2", true);
-    target(&mut p, "A1", false);
+    patch(&mut p, "V2", true);
+    patch(&mut p, "A1", false);
     let cafe = asset(&p, 1);
     p.apply(EditCommand::Overwrite {
         asset: cafe,
@@ -1028,8 +1181,8 @@ fn a_sound_file_goes_on_audio_tracks_only() {
         }),
         Err(EditError::SourceRange(music))
     );
-    // 소리 대상 트랙이 없으면 놓을 곳이 없다.
-    target(&mut p, "A1", false);
+    // 오디오 패치가 없으면 놓을 곳이 없다.
+    patch(&mut p, "A1", false);
     assert_eq!(
         p.apply(EditCommand::Overwrite {
             asset: music,
@@ -1037,7 +1190,7 @@ fn a_sound_file_goes_on_audio_tracks_only() {
             frames: 30,
             at: SeqFrame(0),
         }),
-        Err(EditError::NoTargetTrack)
+        Err(EditError::NoSourcePatch)
     );
 }
 

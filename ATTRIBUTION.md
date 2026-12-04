@@ -10,6 +10,8 @@ Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://
 | 메뉴 구성과 기본 단축키 | `crates/ui-egui/src/menus.rs`, `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
 | 한국어 메뉴·패널 이름 | `crates/ui-egui/src/i18n/ko.tsv` | 화면 전체 |
 | 가져오기 화면의 카드 배치 | `crates/ui-egui/src/panels/import_mode.rs` | `crates/katarina-app/src/app/modes.rs` |
+| 타임라인의 배치와 치수(헤더 폭, 트랙 높이, 눈금자, 스크롤 막대), 트랙 헤더 단추의 자리와 색, 클립 색과 표시, 마우스 조작 규칙(편집점 거리, 스냅 거리와 대상, 수식 키), 도구 묶음 | `crates/ui-egui/src/panels/timeline.rs`, `crates/ui-egui/src/panels/timeline/`, `crates/ui-egui/src/panels/timeline_hit.rs`, `crates/ui-egui/src/panels/tools.rs`, `crates/ui-egui/src/state.rs` | `crates/katarina-app/src/timeline/`, `crates/katarina-app/src/app/panels.rs` |
+| 소스 패치와 트랙 대상(기본값, 되돌리기 기록에 넣지 않음), 끌어서 삽입·복사하는 규칙, 클립 라벨 기본 색 | `crates/engine/src/lib.rs`, `crates/engine/src/commands.rs`, `crates/edit/src/lib.rs`, `crates/engine/src/settings/labels.rs`, `crates/project/src/label.rs` | `crates/katarina-core/src/edit.rs`, `crates/katarina-core/src/project.rs` |
 | 삭제 키 배치(Delete는 지우기, Shift+Delete는 리플 삭제) | `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
 | 사진 기본 길이(5초)와 처음 가져온 원본으로 만드는 시퀀스(사진은 29.97fps, 소리 파일은 1920×1080 23.976fps) | `crates/engine/src/settings/prefs.rs`, `crates/engine/src/autosave.rs`, `crates/engine/src/commands.rs`, `crates/project/src/sequence.rs` | `crates/katarina-core/src/model.rs`, `crates/katarina-core/src/project.rs` |
 | HDR → SDR 변환 방식과 기준값(HLG OOTF, PQ BT.2390, 색역 맞춤, 기준 흰색 203cd/m²) | `crates/color/README.md`, `crates/color/src/transform.rs` | `crates/katarina-media/src/hdr.rs` |

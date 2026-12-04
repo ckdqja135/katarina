@@ -37,10 +37,23 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(0x58, 0x95, 0xec);
 /// 트랙 헤더의 대상 지정 단추가 켜졌을 때.
 pub const TRACK_TARGET: Color32 = Color32::from_rgb(0x26, 0x5b, 0xc1);
 pub const CLIP_SELECTED_BORDER: Color32 = Color32::from_rgb(0xeb, 0xeb, 0xeb);
-/// 클립 라벨 색: 영상(Violet), 오디오(Caribbean), 동영상 파일(Iris).
+pub const CLIP_NAME: Color32 = Color32::from_rgb(0xd9, 0xd9, 0xd9);
+/// 클립 라벨 색: 영상만(Violet), 소리만(Caribbean), 영상과 소리(Iris), 사진(Lavender).
 pub const LABEL_VIDEO: Color32 = Color32::from_rgb(0x38, 0x0e, 0xa7);
 pub const LABEL_AUDIO: Color32 = Color32::from_rgb(0x35, 0x54, 0x18);
 pub const LABEL_MOVIE: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x64);
+pub const LABEL_STILL: Color32 = Color32::from_rgb(0x6b, 0x1c, 0x82);
+/// 트랙 헤더의 M(음소거)과 S(솔로)가 켜졌을 때.
+pub const MUTE_ON: Color32 = Color32::from_rgb(0x2d, 0x9d, 0x78);
+pub const SOLO_ON: Color32 = Color32::from_rgb(0xf0, 0xf0, 0x4f);
+/// 스냅 표시선.
+pub const SNAP_LINE: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
+/// 편집점 괄호: 리플은 빨강, 다듬기·롤링은 노랑.
+pub const TRIM_RIPPLE: Color32 = Color32::from_rgb(0xe5, 0x3e, 0x3e);
+pub const TRIM_ROLL: Color32 = Color32::from_rgb(0xf2, 0xc4, 0x3d);
+/// 가로 스크롤 막대의 손잡이.
+pub const SCROLL_THUMB: Color32 = Color32::from_rgb(0x4b, 0x4b, 0x4b);
+pub const SCROLL_THUMB_HOVER: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6a);
 pub const METER_BG: Color32 = Color32::BLACK;
 pub const MONITOR_BG: Color32 = Color32::BLACK;
 

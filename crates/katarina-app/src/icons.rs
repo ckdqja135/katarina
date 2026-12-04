@@ -16,6 +16,21 @@ pub enum Icon {
     Selection,
     Razor,
     Folder,
+    TrackSelectForward,
+    TrackSelectBackward,
+    Ripple,
+    Rolling,
+    Slip,
+    Slide,
+    Hand,
+    Zoom,
+    Lock,
+    Unlock,
+    SyncLock,
+    Eye,
+    EyeOff,
+    Magnet,
+    Link,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -97,6 +112,129 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 (3.0, 18.5),
             ]);
             line(&[(3.0, 11.0), (21.0, 11.0)]);
+        }
+        Icon::TrackSelectForward | Icon::TrackSelectBackward => {
+            // 화살표와 그 앞(뒤)으로 늘어선 클립 줄.
+            let flip = icon == Icon::TrackSelectBackward;
+            let x = |v: f32| if flip { 24.0 - v } else { v };
+            fill(&[(x(4.0), 7.0), (x(4.0), 17.0), (x(9.0), 12.0)]);
+            for y in [6.0, 11.0, 16.0] {
+                let (a, b) = (x(11.0), x(21.0));
+                painter.rect_filled(Rect::from_two_pos(p(a, y), p(b, y + 3.0)), 0.5 * k, color);
+            }
+        }
+        Icon::Ripple | Icon::Rolling => {
+            // 편집점 괄호: 리플은 한쪽, 롤링은 양쪽.
+            line(&[(10.0, 4.0), (6.0, 4.0), (6.0, 20.0), (10.0, 20.0)]);
+            line(&[(10.0, 12.0), (19.0, 12.0)]);
+            fill(&[(19.0, 8.5), (23.0, 12.0), (19.0, 15.5)]);
+            if icon == Icon::Rolling {
+                line(&[(14.0, 4.0), (18.0, 4.0), (18.0, 8.0)]);
+                line(&[(18.0, 16.0), (18.0, 20.0), (14.0, 20.0)]);
+                fill(&[(5.0, 8.5), (1.0, 12.0), (5.0, 15.5)]);
+            }
+        }
+        Icon::Slip | Icon::Slide => {
+            // 클립과 양쪽 화살표: 밀어넣기는 클립 안, 슬라이드는 클립째.
+            let inner = icon == Icon::Slip;
+            painter.rect_stroke(
+                Rect::from_min_max(p(6.0, 7.0), p(18.0, 17.0)),
+                1.0 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            let (l, r) = if inner { (8.5, 15.5) } else { (1.0, 23.0) };
+            let y = if inner { 12.0 } else { 20.5 };
+            line(&[(l + 2.0, y), (r - 2.0, y)]);
+            fill(&[(l + 2.5, y - 2.5), (l, y), (l + 2.5, y + 2.5)]);
+            fill(&[(r - 2.5, y - 2.5), (r, y), (r - 2.5, y + 2.5)]);
+        }
+        Icon::Hand => {
+            for (x, top) in [(7.0, 8.0), (10.5, 5.0), (14.0, 5.5), (17.5, 8.5)] {
+                line(&[(x, 14.0), (x, top)]);
+            }
+            line(&[
+                (7.0, 14.0),
+                (7.0, 17.0),
+                (10.0, 21.0),
+                (16.0, 21.0),
+                (17.5, 17.0),
+                (17.5, 8.5),
+            ]);
+            line(&[(7.0, 14.0), (4.5, 11.5)]);
+        }
+        Icon::Zoom => {
+            painter.circle_stroke(p(10.0, 10.0), 6.0 * k, stroke);
+            line(&[(14.5, 14.5), (20.0, 20.0)]);
+            line(&[(7.0, 10.0), (13.0, 10.0)]);
+            line(&[(10.0, 7.0), (10.0, 13.0)]);
+        }
+        Icon::Lock | Icon::Unlock => {
+            painter.rect_filled(Rect::from_min_max(p(5.0, 11.0), p(19.0, 20.0)), 1.5 * k, color);
+            if icon == Icon::Lock {
+                line(&[
+                    (8.0, 11.0),
+                    (8.0, 8.0),
+                    (10.0, 5.0),
+                    (14.0, 5.0),
+                    (16.0, 8.0),
+                    (16.0, 11.0),
+                ]);
+            } else {
+                line(&[(8.0, 11.0), (8.0, 8.0), (10.0, 5.0), (14.0, 5.0), (16.0, 8.0)]);
+            }
+        }
+        Icon::SyncLock => {
+            // 서로 맞물린 두 고리.
+            painter.rect_stroke(
+                Rect::from_min_max(p(3.0, 9.0), p(13.0, 15.0)),
+                3.0 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(p(11.0, 9.0), p(21.0, 15.0)),
+                3.0 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+        }
+        Icon::Eye | Icon::EyeOff => {
+            line(&[(2.5, 12.0), (7.0, 7.5), (12.0, 6.0), (17.0, 7.5), (21.5, 12.0)]);
+            line(&[(2.5, 12.0), (7.0, 16.5), (12.0, 18.0), (17.0, 16.5), (21.5, 12.0)]);
+            painter.circle_filled(p(12.0, 12.0), 2.8 * k, color);
+            if icon == Icon::EyeOff {
+                line(&[(4.0, 20.0), (20.0, 4.0)]);
+            }
+        }
+        Icon::Magnet => {
+            line(&[
+                (6.0, 4.0),
+                (6.0, 13.0),
+                (8.0, 17.5),
+                (12.0, 19.5),
+                (16.0, 17.5),
+                (18.0, 13.0),
+                (18.0, 4.0),
+            ]);
+            line(&[(10.0, 4.0), (10.0, 13.0), (12.0, 15.0), (14.0, 13.0), (14.0, 4.0)]);
+            line(&[(6.0, 7.5), (10.0, 7.5)]);
+            line(&[(14.0, 7.5), (18.0, 7.5)]);
+        }
+        Icon::Link => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(2.5, 9.0), p(12.5, 15.0)),
+                3.0 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            painter.rect_stroke(
+                Rect::from_min_max(p(11.5, 9.0), p(21.5, 15.0)),
+                3.0 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            line(&[(8.0, 12.0), (16.0, 12.0)]);
         }
     }
 }

@@ -131,6 +131,7 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::Blocked(_) => "다른 트랙의 클립과 겹쳐 당길 수 없습니다.".into(),
         EditError::TrackLocked(_) => "잠긴 트랙은 편집할 수 없습니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
+        EditError::NoSourcePatch => "소스를 놓을 트랙이 없습니다. 트랙 헤더 왼쪽에서 소스 패치를 켜세요.".into(),
         EditError::SourceRange(_) => "원본보다 긴 구간은 넣을 수 없습니다.".into(),
         _ => return None,
     })

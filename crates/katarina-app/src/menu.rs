@@ -7,6 +7,7 @@
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 
 use crate::dock::Panel;
+use crate::timeline::Tool;
 
 /// 메뉴, 단축키, 상단 바가 실행하는 명령.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +25,9 @@ pub enum Command {
     Insert,
     Overwrite,
     AddEdit,
+    AddEditAllTracks,
+    ToggleSnap,
+    ToggleLinkedSelection,
     ZoomIn,
     ZoomOut,
     ZoomToSequence,
@@ -43,8 +47,7 @@ pub enum Command {
     NextEdit,
     GoToStart,
     GoToEnd,
-    SelectionTool,
-    RazorTool,
+    Tool(Tool),
     Deselect,
 }
 
@@ -65,6 +68,9 @@ impl Command {
             Command::Insert => "삽입".into(),
             Command::Overwrite => "덮어쓰기".into(),
             Command::AddEdit => "편집점 추가".into(),
+            Command::AddEditAllTracks => "모든 트랙에 편집점 추가".into(),
+            Command::ToggleSnap => "타임라인에 스냅".into(),
+            Command::ToggleLinkedSelection => "연결된 선택".into(),
             Command::ZoomIn => "확대".into(),
             Command::ZoomOut => "축소".into(),
             Command::ZoomToSequence => "시퀀스에 맞게 확대/축소".into(),
@@ -83,8 +89,7 @@ impl Command {
             Command::NextEdit => "다음 편집 지점으로 이동".into(),
             Command::GoToStart => "시퀀스 시작으로 이동".into(),
             Command::GoToEnd => "시퀀스 끝으로 이동".into(),
-            Command::SelectionTool => "선택 도구".into(),
-            Command::RazorTool => "자르기 도구".into(),
+            Command::Tool(tool) => tool.name().into(),
             Command::Deselect => "모두 선택 해제".into(),
         }
     }
@@ -107,6 +112,9 @@ impl Command {
             Command::Insert => key(Modifiers::NONE, Key::Comma),
             Command::Overwrite => key(Modifiers::NONE, Key::Period),
             Command::AddEdit => key(Modifiers::COMMAND, Key::K),
+            Command::AddEditAllTracks => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K),
+            Command::ToggleSnap => key(Modifiers::NONE, Key::S),
+            Command::ToggleLinkedSelection => None,
             Command::ZoomIn => key(Modifiers::NONE, Key::Equals),
             Command::ZoomOut => key(Modifiers::NONE, Key::Minus),
             Command::ZoomToSequence => key(Modifiers::NONE, Key::Backslash),
@@ -124,8 +132,18 @@ impl Command {
             Command::NextEdit => key(Modifiers::NONE, Key::ArrowDown),
             Command::GoToStart => key(Modifiers::NONE, Key::Home),
             Command::GoToEnd => key(Modifiers::NONE, Key::End),
-            Command::SelectionTool => key(Modifiers::NONE, Key::V),
-            Command::RazorTool => key(Modifiers::NONE, Key::C),
+            Command::Tool(tool) => match tool {
+                Tool::Selection => key(Modifiers::NONE, Key::V),
+                Tool::TrackSelectForward => key(Modifiers::NONE, Key::A),
+                Tool::TrackSelectBackward => key(Modifiers::SHIFT, Key::A),
+                Tool::Ripple => key(Modifiers::NONE, Key::B),
+                Tool::Rolling => key(Modifiers::NONE, Key::N),
+                Tool::Razor => key(Modifiers::NONE, Key::C),
+                Tool::Slip => key(Modifiers::NONE, Key::Y),
+                Tool::Slide => key(Modifiers::NONE, Key::U),
+                Tool::Hand => key(Modifiers::NONE, Key::H),
+                Tool::Zoom => key(Modifiers::NONE, Key::Z),
+            },
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
         }
     }
@@ -156,6 +174,8 @@ pub struct Menu {
 
 pub enum Item {
     Command(Command),
+    /// 켜고 끄는 항목(켜져 있으면 ✓).
+    Check(Command),
     Submenu(&'static str, &'static [Item]),
     Separator,
 }
@@ -192,7 +212,13 @@ pub const MENUS: &[Menu] = &[
     },
     Menu {
         title: "시퀀스",
-        items: &[Item::Command(Command::AddEdit)],
+        items: &[
+            Item::Command(Command::AddEdit),
+            Item::Command(Command::AddEditAllTracks),
+            Item::Separator,
+            Item::Check(Command::ToggleSnap),
+            Item::Check(Command::ToggleLinkedSelection),
+        ],
     },
     Menu {
         title: "보기",
@@ -240,7 +266,7 @@ pub fn menu_commands() -> Vec<Command> {
     fn walk(items: &[Item], out: &mut Vec<Command>) {
         for item in items {
             match item {
-                Item::Command(command) => out.push(*command),
+                Item::Command(command) | Item::Check(command) => out.push(*command),
                 Item::Submenu(_, items) => walk(items, out),
                 Item::Separator => {}
             }
@@ -267,10 +293,9 @@ pub fn shortcut_commands() -> Vec<Command> {
         Command::NextEdit,
         Command::GoToStart,
         Command::GoToEnd,
-        Command::SelectionTool,
-        Command::RazorTool,
         Command::Deselect,
     ]);
+    commands.extend(Tool::GROUPS.iter().flat_map(|g| g.iter()).map(|t| Command::Tool(*t)));
     // Shift+←처럼 수식 키가 더 많은 단축키를 먼저 확인해야 ←가 가로채지 않는다.
     commands.sort_by_key(|c| {
         std::cmp::Reverse(c.shortcut().map_or(0, |s| {
@@ -281,13 +306,19 @@ pub fn shortcut_commands() -> Vec<Command> {
     commands
 }
 
+/// 메뉴 항목의 상태: 쓸 수 있는지, 켜져 있는지.
+pub struct MenuState<'a> {
+    pub enabled: &'a dyn Fn(Command) -> bool,
+    pub checked: &'a dyn Fn(Command) -> bool,
+}
+
 /// 메뉴 막대를 창 안에 그린다(macOS가 아닌 운영체제). 고른 명령을 돌려준다.
-pub fn menu_bar(ui: &mut egui::Ui, enabled: &dyn Fn(Command) -> bool) -> Option<Command> {
+pub fn menu_bar(ui: &mut egui::Ui, state: &MenuState<'_>) -> Option<Command> {
     let mut chosen = None;
     for menu in MENUS {
         ui.menu_button(menu.title, |ui| {
             theme_menu(ui);
-            if let Some(command) = items(ui, menu.items, enabled) {
+            if let Some(command) = items(ui, menu.items, state) {
                 chosen = Some(command);
                 ui.close();
             }
@@ -301,23 +332,27 @@ fn theme_menu(ui: &mut egui::Ui) {
     ui.set_min_width(220.0);
 }
 
-fn items(ui: &mut egui::Ui, items: &[Item], enabled: &dyn Fn(Command) -> bool) -> Option<Command> {
+fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Command> {
     let mut chosen = None;
     for item in items {
         match item {
-            Item::Command(command) => {
-                let mut button = egui::Button::new(command.label());
+            Item::Command(command) | Item::Check(command) => {
+                let label = match item {
+                    Item::Check(_) if (state.checked)(*command) => format!("✓ {}", command.label()),
+                    _ => command.label(),
+                };
+                let mut button = egui::Button::new(label);
                 if let Some(shortcut) = command.shortcut() {
                     button = button.shortcut_text(ui.ctx().format_shortcut(&shortcut));
                 }
-                if ui.add_enabled(enabled(*command), button).clicked() {
+                if ui.add_enabled((state.enabled)(*command), button).clicked() {
                     chosen = Some(*command);
                 }
             }
             Item::Submenu(title, sub) => {
                 ui.menu_button(*title, |ui| {
                     theme_menu(ui);
-                    if let Some(command) = self::items(ui, sub, enabled) {
+                    if let Some(command) = self::items(ui, sub, state) {
                         chosen = Some(command);
                         ui.close();
                     }

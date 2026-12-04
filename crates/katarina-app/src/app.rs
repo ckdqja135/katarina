@@ -138,11 +138,10 @@ enum Action {
     CancelExport,
     Seek(SeqFrame),
     Step(i64),
-    Select(Option<ClipId>),
-    Razor {
-        clip: ClipId,
-        at: SeqFrame,
-    },
+    /// 고른 클립을 이것으로 바꾼다.
+    Select(Vec<ClipId>),
+    /// 타임라인에서 끌거나 누른 편집.
+    Edit(Box<EditCommand>),
     /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
     ChooseAsset(AssetId),
     /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
@@ -431,9 +430,19 @@ impl KatarinaApp {
             Command::Clear | Command::RippleDelete => self.project.can_delete(),
             Command::Insert | Command::Overwrite => self.chosen_asset().is_some() && self.project.sequence().is_some(),
             Command::AddEdit => self.project.can_add_edit(),
-            Command::ZoomIn => has_sequence,
-            Command::ZoomOut | Command::ZoomToSequence => has_sequence && !self.timeline.is_fit(),
+            Command::AddEditAllTracks => self.project.can_add_edit_all_tracks(),
+            Command::ZoomIn | Command::ZoomToSequence => has_sequence,
+            Command::ZoomOut => has_sequence && self.timeline.can_zoom_out(),
             _ => true,
+        }
+    }
+
+    /// 켜고 끄는 메뉴 항목이 켜져 있는지.
+    fn checked(&self, command: Command) -> bool {
+        match command {
+            Command::ToggleSnap => self.timeline.snapping(),
+            Command::ToggleLinkedSelection => self.timeline.linked_selection(),
+            _ => false,
         }
     }
 
@@ -843,8 +852,13 @@ impl KatarinaApp {
             Command::AddEdit => self.edit(EditCommand::AddEdit {
                 at: self.project.playhead(),
             }),
-            Command::ZoomIn => self.timeline.zoom_in(),
-            Command::ZoomOut => self.timeline.zoom_out(),
+            Command::AddEditAllTracks => self.edit(EditCommand::AddEditAllTracks {
+                at: self.project.playhead(),
+            }),
+            Command::ToggleSnap => self.timeline.toggle_snapping(),
+            Command::ToggleLinkedSelection => self.timeline.toggle_linked_selection(),
+            Command::ZoomIn => self.timeline.zoom_in(self.project.playhead()),
+            Command::ZoomOut => self.timeline.zoom_out(self.project.playhead()),
             Command::ZoomToSequence => self.timeline.fit(),
             Command::WorkspaceEditing => self.mode = Mode::Edit,
             Command::ResetWorkspace => {
@@ -879,8 +893,7 @@ impl KatarinaApp {
             }
             Command::GoToStart => self.seek(SeqFrame(0)),
             Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
-            Command::SelectionTool => self.tool = Tool::Selection,
-            Command::RazorTool => self.tool = Tool::Razor,
+            Command::Tool(tool) => self.tool = tool,
             Command::Deselect => self.project.select(None),
         }
     }
@@ -898,8 +911,8 @@ impl KatarinaApp {
             }
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
-            Action::Select(clip) => self.project.select(clip),
-            Action::Razor { clip, at } => self.edit(EditCommand::Razor { clip, at }),
+            Action::Select(clips) => self.project.set_selection(clips),
+            Action::Edit(command) => self.edit(*command),
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
             Action::HistoryTo(applied) => {
                 self.pause();
@@ -955,6 +968,10 @@ impl KatarinaApp {
                     .map(|s| (s.modifiers, s.logical_key))
                     .into_iter()
                     .chain(command.extra_keys().iter().copied());
+                // 타임라인에서 끄는 중이면 Esc는 끌기를 취소한다(타임라인이 받는다).
+                if command == Command::Deselect && self.timeline.is_dragging() {
+                    continue;
+                }
                 for (modifiers, key) in keys {
                     let plain = !(modifiers.command || modifiers.ctrl || modifiers.alt);
                     if typing && plain {
@@ -1064,13 +1081,7 @@ impl KatarinaApp {
                     ));
                 }
                 _ => {
-                    let hint = match self.tool {
-                        Tool::Selection => {
-                            "선택 도구: 클립을 눌러 선택하고, 눈금자나 트랙을 끌어 재생 헤드를 옮깁니다."
-                        }
-                        Tool::Razor => "자르기 도구: 클립을 누른 자리에서 자릅니다.",
-                    };
-                    ui.label(small(hint, theme::TEXT_DIM));
+                    ui.label(small(self.tool.hint(), theme::TEXT_DIM));
                 }
             }
         });
@@ -1182,7 +1193,10 @@ impl eframe::App for KatarinaApp {
             mode: self.mode,
             title: &title,
             integrated_titlebar: self.integrated_titlebar(),
-            enabled: &|command| self.enabled(command),
+            menu: menu::MenuState {
+                enabled: &|command| self.enabled(command),
+                checked: &|command| self.checked(command),
+            },
         }
         .show(ui, header_rect);
         actions.extend(events.into_iter().map(|event| match event {
@@ -1221,7 +1235,10 @@ impl eframe::App for KatarinaApp {
         }
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.native_menu.take() {
-            menu.update(&|command| self.enabled(command));
+            menu.update(&menu::MenuState {
+                enabled: &|command| self.enabled(command),
+                checked: &|command| self.checked(command),
+            });
             self.native_menu = Some(menu);
         }
     }

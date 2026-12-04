@@ -75,8 +75,12 @@ pub struct Track {
     pub solo: bool,
     /// 삽입과 리플 편집 때 다른 트랙과 함께 밀린다.
     pub sync_lock: bool,
-    /// 삽입·덮어쓰기·편집점 추가의 대상.
+    /// 트랙 대상: 편집점 추가와 구간 삭제가 적용된다. 처음에는 모든 트랙이 대상이다.
     pub targeted: bool,
+    /// 소스 패치: 삽입·덮어쓰기가 놓이는 트랙. 비디오와 오디오에 하나씩만 있다.
+    /// 이 값이 없던 때 저장한 프로젝트는 패치 없이 열린다.
+    #[serde(default)]
+    pub patched: bool,
 }
 
 impl Track {
@@ -91,7 +95,8 @@ impl Track {
             muted: false,
             solo: false,
             sync_lock: true,
-            targeted: false,
+            targeted: true,
+            patched: false,
         }
     }
 
@@ -242,13 +247,14 @@ pub struct Sequence {
 const DEFAULT_TRACKS: usize = 3;
 
 impl Sequence {
-    /// 비디오 3개, 오디오 3개 트랙을 가진 빈 시퀀스. V1과 A1이 대상 트랙이다.
+    /// 비디오 3개, 오디오 3개 트랙을 가진 빈 시퀀스. 모든 트랙이 대상이고 V1과 A1에 소스가
+    /// 패치된다(FilmCraft와 같다).
     pub fn new(name: impl Into<String>, output: OutputSettings, sample_rate: u32, ids: &mut Ids) -> Self {
         let mut make = |kind: TrackKind, prefix: char| -> Vec<Track> {
             (1..=DEFAULT_TRACKS)
                 .map(|n| {
                     let mut track = Track::new(TrackId(ids.fresh()), kind, format!("{prefix}{n}"));
-                    track.targeted = n == 1;
+                    track.patched = n == 1;
                     track
                 })
                 .collect()

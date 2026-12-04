@@ -1,0 +1,444 @@
+//! 타임라인 패널: 타임코드와 도구 단추, 눈금자, 트랙 헤더, 클립, 재생 헤드, 스크롤 막대.
+//!
+//! 배치, 치수, 색, 조작은 FilmCraft의 타임라인(`crates/ui-egui/src/panels/timeline.rs`와
+//! `timeline/`)을 따른다. 그리기와 입력 해석만 하고, 바꿀 것은 [`TimelineEvent`]로 돌려준다.
+
+mod draw;
+mod headers;
+mod interact;
+mod layout;
+mod scrollbars;
+
+use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
+use katarina_core::{ClipId, EditCommand, Project, SeqFrame, Sequence, TrackKind};
+
+use crate::icons::Icon;
+use crate::menu::Command;
+use crate::theme;
+use layout::Layout;
+
+/// 위쪽 칸(타임코드와 도구 단추 / 눈금자)의 높이.
+const TOP_H: f32 = 58.0;
+const RULER_H: f32 = 44.0;
+const SCROLLBAR: f32 = 17.0;
+/// 비디오 칸과 오디오 칸 사이.
+const DIVIDER: f32 = 5.0;
+const HEADER_W: f32 = 204.0;
+const VIDEO_H: f32 = 60.0;
+const AUDIO_H: f32 = 56.0;
+/// 스냅되는 거리(점).
+const SNAP_PX: f32 = 9.0;
+/// 편집점을 잡는 거리(점). 클립 폭의 1/3을 넘지 않는다.
+const EDGE_PX: f32 = 7.0;
+/// 처음 확대 정도(초당 점)와 한도.
+const DEFAULT_PPS: f64 = 40.0;
+const MAX_PPS: f64 = 24_000.0;
+/// `=`·`-` 한 번의 배율과 `\`가 시퀀스를 맞추는 폭의 비율.
+const ZOOM_STEP: f64 = 1.6;
+const FIT_FRACTION: f64 = 0.94;
+/// 마우스 휠 한 줄(점).
+const WHEEL_LINE: f32 = 40.0;
+
+/// 타임라인에서 쓰는 도구(FilmCraft의 도구 패널과 같은 순서).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tool {
+    #[default]
+    Selection,
+    TrackSelectForward,
+    TrackSelectBackward,
+    Ripple,
+    Rolling,
+    Razor,
+    Slip,
+    Slide,
+    Hand,
+    Zoom,
+}
+
+impl Tool {
+    /// 도구 패널의 묶음. 둘 이상인 묶음은 펼침 메뉴로 고른다.
+    pub const GROUPS: &[&[Tool]] = &[
+        &[Tool::Selection],
+        &[Tool::TrackSelectForward, Tool::TrackSelectBackward],
+        &[Tool::Ripple, Tool::Rolling],
+        &[Tool::Razor],
+        &[Tool::Slip, Tool::Slide],
+        &[Tool::Hand, Tool::Zoom],
+    ];
+
+    pub fn icon(self) -> Icon {
+        match self {
+            Tool::Selection => Icon::Selection,
+            Tool::TrackSelectForward => Icon::TrackSelectForward,
+            Tool::TrackSelectBackward => Icon::TrackSelectBackward,
+            Tool::Ripple => Icon::Ripple,
+            Tool::Rolling => Icon::Rolling,
+            Tool::Razor => Icon::Razor,
+            Tool::Slip => Icon::Slip,
+            Tool::Slide => Icon::Slide,
+            Tool::Hand => Icon::Hand,
+            Tool::Zoom => Icon::Zoom,
+        }
+    }
+
+    /// 도구를 고르는 명령(단축키가 붙어 있다).
+    pub fn command(self) -> Command {
+        Command::Tool(self)
+    }
+
+    /// FilmCraft의 한국어 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Selection => "선택 도구",
+            Tool::TrackSelectForward => "앞으로 트랙 선택 도구",
+            Tool::TrackSelectBackward => "뒤로 트랙 선택 도구",
+            Tool::Ripple => "잔물결 편집 도구",
+            Tool::Rolling => "롤링 편집 도구",
+            Tool::Razor => "자르기 도구",
+            Tool::Slip => "밀어넣기 도구",
+            Tool::Slide => "밀기 도구",
+            Tool::Hand => "손 도구",
+            Tool::Zoom => "확대/축소 도구",
+        }
+    }
+
+    /// 상태 표시줄의 사용법.
+    pub fn hint(self) -> &'static str {
+        match self {
+            Tool::Selection => {
+                "선택 도구: 클립을 눌러 선택하고 끌어서 옮깁니다. 끝을 끌면 다듬고, ⌘는 리플, ⌘⇧는 롤링, ⌥는 복사입니다."
+            }
+            Tool::TrackSelectForward => {
+                "앞으로 트랙 선택 도구: 누른 자리부터 뒤쪽 클립을 모두 고릅니다. ⇧는 그 트랙만."
+            }
+            Tool::TrackSelectBackward => "뒤로 트랙 선택 도구: 누른 자리까지 앞쪽 클립을 모두 고릅니다. ⇧는 그 트랙만.",
+            Tool::Ripple => "잔물결 편집 도구: 클립 끝을 끌면 뒤쪽 클립이 따라 움직입니다.",
+            Tool::Rolling => "롤링 편집 도구: 붙은 두 클립 사이 편집점을 옮깁니다.",
+            Tool::Razor => "자르기 도구: 클립을 누른 자리에서 자릅니다. ⇧는 모든 트랙을 자릅니다.",
+            Tool::Slip => "밀어넣기 도구: 자리는 그대로 두고 클립에 보이는 구간을 옮깁니다.",
+            Tool::Slide => "밀기 도구: 클립을 옮기고 앞뒤 클립 길이를 맞춥니다.",
+            Tool::Hand => "손 도구: 끌어서 타임라인을 옆으로 옮깁니다.",
+            Tool::Zoom => "확대/축소 도구: 누르면 확대하고, ⌥를 누르고 누르면 축소합니다.",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TimelineEvent {
+    /// 재생 헤드를 이 위치로 옮긴다.
+    Seek(SeqFrame),
+    /// 고른 클립을 이것으로 바꾼다(연결 클립은 이미 들어 있다).
+    Select(Vec<ClipId>),
+    /// 편집 명령을 실행한다.
+    Edit(Box<EditCommand>),
+}
+
+/// 타임라인에 그릴 내용.
+pub struct TimelineInput<'a> {
+    pub project: &'a Project,
+    /// 재생 중이면 재생 헤드가 보이도록 따라간다.
+    pub playing: bool,
+    pub tool: Tool,
+}
+
+/// 타임라인의 보기 상태와 진행 중인 끌기.
+pub struct TimelineView {
+    /// 초당 점.
+    pps: f64,
+    /// 내용 칸 왼쪽 끝의 시간(초).
+    scroll: f64,
+    /// 비디오 칸(아래에서부터)과 오디오 칸의 세로 스크롤.
+    v_scroll: f32,
+    a_scroll: f32,
+    /// 비디오 칸이 차지하는 비율.
+    split: f32,
+    /// 다음에 그릴 때 시퀀스를 폭에 맞춘다.
+    fit_pending: bool,
+    /// 마지막 맞춤 뒤로 확대·스크롤하지 않았다.
+    fitted: bool,
+    snapping: bool,
+    linked_selection: bool,
+    drag: Option<interact::Drag>,
+    /// Esc로 끌기를 취소했다. 버튼을 놓을 때까지 입력을 무시한다.
+    cancelled: bool,
+    /// 이번에 그리는 재생 헤드(스냅 자리).
+    last_playhead: SeqFrame,
+    /// 마지막으로 그린 시퀀스의 길이(초).
+    duration_seconds: f64,
+    /// 마지막으로 그린 배치.
+    layout: Option<Layout>,
+}
+
+impl Default for TimelineView {
+    fn default() -> Self {
+        Self {
+            pps: DEFAULT_PPS,
+            scroll: 0.0,
+            v_scroll: 0.0,
+            a_scroll: 0.0,
+            split: 0.5,
+            fit_pending: false,
+            fitted: false,
+            snapping: true,
+            linked_selection: true,
+            drag: None,
+            cancelled: false,
+            last_playhead: SeqFrame(0),
+            duration_seconds: 0.0,
+            layout: None,
+        }
+    }
+}
+
+impl TimelineView {
+    /// 재생 헤드를 중심으로 확대한다.
+    pub fn zoom_in(&mut self, playhead: SeqFrame) {
+        self.zoom_about_playhead(ZOOM_STEP, playhead);
+    }
+
+    pub fn zoom_out(&mut self, playhead: SeqFrame) {
+        self.zoom_about_playhead(1.0 / ZOOM_STEP, playhead);
+    }
+
+    /// 시퀀스 전체를 폭의 94%에 맞춘다(다음에 그릴 때).
+    pub fn fit(&mut self) {
+        self.fit_pending = true;
+    }
+
+    pub fn is_fit(&self) -> bool {
+        self.fit_pending || self.fitted
+    }
+
+    /// 더 축소할 수 있는지.
+    pub fn can_zoom_out(&self) -> bool {
+        self.layout.as_ref().is_none_or(|l| {
+            let (min, _) = layout::zoom_range(l.content.width(), self.duration_seconds);
+            self.pps > min * 1.0001
+        })
+    }
+
+    pub fn snapping(&self) -> bool {
+        self.snapping
+    }
+
+    pub fn toggle_snapping(&mut self) {
+        self.snapping = !self.snapping;
+    }
+
+    pub fn linked_selection(&self) -> bool {
+        self.linked_selection
+    }
+
+    pub fn toggle_linked_selection(&mut self) {
+        self.linked_selection = !self.linked_selection;
+    }
+
+    /// 끌기 중인지(끌기 중에는 Esc가 끌기를 취소한다).
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    /// 트랙(이름) 줄의 가운데 높이에서 `frame`의 한가운데에 해당하는 화면 좌표.
+    pub fn lane_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        self.layout.as_ref()?.point(id, frame)
+    }
+
+    /// 트랙(이름) 줄의 가운데 높이에서 프레임 경계 `frame`(클립 끝)의 화면 좌표.
+    pub fn edge_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        let layout = self.layout.as_ref()?;
+        let row = layout.row(id)?;
+        Some(pos2(layout.x_of(frame as f64), row.rect.center().y))
+    }
+
+    /// V1 위에서 `frame`의 한가운데.
+    pub fn track_point(&self, frame: i64) -> Option<Pos2> {
+        let layout = self.layout.as_ref()?;
+        let row = layout
+            .rows
+            .iter()
+            .find(|r| r.kind == TrackKind::Video && r.index == 0)?;
+        layout.point(row.track, frame)
+    }
+
+    /// 눈금자 위에서 `frame`의 한가운데에 해당하는 화면 좌표.
+    pub fn ruler_point(&self, frame: i64) -> Option<Pos2> {
+        let layout = self.layout.as_ref()?;
+        Some(pos2(layout.x_of(frame as f64 + 0.5), layout.ruler.center().y + 8.0))
+    }
+
+    fn zoom_about_playhead(&mut self, factor: f64, playhead: SeqFrame) {
+        let Some(layout) = self.layout.clone() else {
+            self.pps *= factor;
+            return;
+        };
+        let x = layout.x_of(playhead.0 as f64);
+        // 재생 헤드가 보이지 않으면 가운데를 중심으로.
+        let anchor = if layout.content.x_range().contains(x) {
+            x
+        } else {
+            layout.content.center().x
+        };
+        self.zoom_about(&layout, anchor, self.pps * factor);
+    }
+
+    /// 화면의 `anchor` 자리를 고정한 채 확대 정도를 바꾼다.
+    fn zoom_about(&mut self, layout: &Layout, anchor: f32, pps: f64) {
+        let (min, max) = layout::zoom_range(layout.content.width(), self.duration_seconds);
+        let pps = pps.clamp(min, max);
+        let seconds = layout.frame_f(anchor) / layout.fps();
+        self.pps = pps;
+        self.scroll = seconds - f64::from(anchor - layout.content.left()) / pps;
+        self.fitted = false;
+        self.clamp_scroll(layout.content.width());
+    }
+
+    fn clamp_scroll(&mut self, width: f32) {
+        let view = f64::from(width) / self.pps;
+        let max = (layout::extent(self.duration_seconds) - view).max(0.0);
+        self.scroll = self.scroll.clamp(0.0, max);
+    }
+
+    /// 타임라인 패널을 그리고 입력을 해석한다.
+    pub fn show(&mut self, ui: &mut Ui, input: TimelineInput<'_>) -> Vec<TimelineEvent> {
+        let mut events = Vec::new();
+        let panel = ui.max_rect();
+        let painter = ui.painter().clone();
+        painter.rect_filled(panel, 0.0, theme::PANEL_BG);
+        let Some(sequence) = input.project.sequence() else {
+            self.layout = None;
+            self.drag = None;
+            painter.text(
+                panel.center(),
+                Align2::CENTER_CENTER,
+                "미디어를 가져오면 시퀀스가 만들어집니다",
+                theme::ui(12.0),
+                theme::TEXT_FAINT,
+            );
+            return events;
+        };
+        let rate = sequence.frame_rate();
+        self.duration_seconds = sequence.duration() as f64 / rate.as_f64();
+
+        let content = Rect::from_min_max(
+            pos2(panel.left() + HEADER_W, panel.top() + TOP_H),
+            pos2(panel.right() - SCROLLBAR, panel.bottom() - SCROLLBAR),
+        );
+        if content.width() < 20.0 || content.height() < 20.0 {
+            self.layout = None;
+            return events;
+        }
+        let ruler = Rect::from_min_max(
+            pos2(content.left(), panel.top() + TOP_H - RULER_H),
+            pos2(content.right(), content.top()),
+        );
+
+        // 확대·스크롤 정리.
+        if self.fit_pending {
+            self.fit_pending = false;
+            self.fitted = true;
+            let seconds = self.duration_seconds.max(1.0 / rate.as_f64());
+            self.pps = f64::from(content.width()) * FIT_FRACTION / seconds;
+            self.scroll = 0.0;
+        }
+        let (min, max) = layout::zoom_range(content.width(), self.duration_seconds);
+        self.pps = self.pps.clamp(min, max);
+        self.clamp_scroll(content.width());
+
+        // 트랙 줄.
+        let split_y = content.top() + (content.height() - DIVIDER) * self.split;
+        let video_area = Rect::from_min_max(pos2(panel.left(), content.top()), pos2(content.right(), split_y));
+        let audio_area = Rect::from_min_max(
+            pos2(panel.left(), split_y + DIVIDER),
+            pos2(content.right(), content.bottom()),
+        );
+        let mut rows = Vec::new();
+        let video = sequence.video_tracks();
+        let tops = layout::video_tops(video_area, video.len(), VIDEO_H, &mut self.v_scroll);
+        for (index, (track, top)) in video.iter().zip(tops).enumerate() {
+            rows.push(layout::Row {
+                track: track.id,
+                kind: TrackKind::Video,
+                index,
+                rect: Rect::from_min_max(pos2(content.left(), top), pos2(content.right(), top + VIDEO_H)),
+            });
+        }
+        let audio = sequence.audio_tracks();
+        let tops = layout::audio_tops(audio_area, audio.len(), AUDIO_H, &mut self.a_scroll);
+        for (index, (track, top)) in audio.iter().zip(tops).enumerate() {
+            rows.push(layout::Row {
+                track: track.id,
+                kind: TrackKind::Audio,
+                index,
+                rect: Rect::from_min_max(pos2(content.left(), top), pos2(content.right(), top + AUDIO_H)),
+            });
+        }
+        let mut layout = Layout {
+            panel,
+            content,
+            ruler,
+            video_area,
+            audio_area,
+            rows,
+            rate,
+            pps: self.pps,
+            scroll: self.scroll,
+        };
+
+        // 휠: 세로·가로 스크롤과 확대.
+        if scrollbars::wheel(self, ui, &layout) {
+            layout.pps = self.pps;
+            layout.scroll = self.scroll;
+            self.reflow(&mut layout);
+        }
+        // 재생 중이면 재생 헤드를 따라 한 쪽씩 넘긴다.
+        if input.playing {
+            let x = layout.x_of(input.project.playhead().0 as f64);
+            let width = content.width();
+            if x > content.left() + width * 0.95 || x < content.left() {
+                self.scroll = input.project.playhead().0 as f64 / rate.as_f64() - f64::from(width * 0.05) / self.pps;
+                self.fitted = false;
+                self.clamp_scroll(width);
+                layout.scroll = self.scroll;
+            }
+        }
+
+        // 마우스 조작(끌기 중이면 그 결과를 미리 보여 줄 시퀀스도 만든다).
+        self.last_playhead = input.project.playhead();
+        let response = ui.interact(
+            Rect::from_min_max(ruler.min, content.max),
+            eframe::egui::Id::unique("timeline-content"),
+            Sense::click_and_drag(),
+        );
+        let outcome = interact::handle(self, ui, &response, &layout, &input, &mut events);
+        let shown = outcome.preview.as_ref().unwrap_or(sequence);
+
+        draw::lanes(&painter, &layout, shown);
+        draw::clips(&painter, &layout, shown, input.project, &outcome);
+        headers::show(ui, &layout, shown, &mut events);
+        draw::divider(ui, self, &layout);
+        draw::top(ui, self, &layout, input.project, rate);
+        draw::playhead(&painter, &layout, input.project.playhead());
+        draw::overlays(&painter, &layout, &outcome);
+        scrollbars::show(ui, self, &layout);
+
+        self.layout = Some(layout);
+        events
+    }
+
+    /// 확대·스크롤이 바뀐 뒤 줄 배치를 다시 맞춘다(세로 스크롤만 반영).
+    fn reflow(&mut self, layout: &mut Layout) {
+        let video_n = layout.rows.iter().filter(|r| r.kind == TrackKind::Video).count();
+        let video = layout::video_tops(layout.video_area, video_n, VIDEO_H, &mut self.v_scroll);
+        let audio_n = layout.rows.len() - video_n;
+        let audio = layout::audio_tops(layout.audio_area, audio_n, AUDIO_H, &mut self.a_scroll);
+        for row in &mut layout.rows {
+            let (top, h) = match row.kind {
+                TrackKind::Video => (video[row.index], VIDEO_H),
+                TrackKind::Audio => (audio[row.index], AUDIO_H),
+            };
+            row.rect = Rect::from_min_max(pos2(row.rect.left(), top), pos2(row.rect.right(), top + h));
+        }
+    }
+}
