@@ -8,6 +8,7 @@ mod audio_out;
 pub mod decode;
 pub mod graph;
 pub mod hdr;
+pub mod loudness;
 pub mod overview;
 mod player;
 pub mod probe;

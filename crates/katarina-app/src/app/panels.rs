@@ -3,7 +3,7 @@
 //! 모양은 FilmCraft의 패널(`crates/ui-egui/src/panels/`)을 따른다. 1B에서 아직 채우지 않은
 //! 패널(소스 모니터, 작업 내역, 오디오 미터)은 내용이 없을 때의 모습으로 그린다.
 
-use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use katarina_core::{FrameRate, Marks, MediaAsset, MediaInfo, MediaKind};
 
 use super::{Action, KatarinaApp};
@@ -41,7 +41,7 @@ impl PanelBody for Body<'_> {
             Panel::History => self.history(ui),
             Panel::Tools => self.tools(ui),
             Panel::Timeline => self.timeline(ui),
-            Panel::AudioMeters => meters(ui),
+            Panel::AudioMeters => self.app.meters.show(ui),
             Panel::Source => self.source(ui),
             Panel::EffectControls => self.effect_controls(ui),
             Panel::Program => self.program(ui),
@@ -593,33 +593,6 @@ impl Body<'_> {
                 row(ui, "지속 시간", smpte(clip.frames, rate));
             }
         });
-    }
-}
-
-/// 오디오 미터: 왼쪽에 dB 눈금, 오른쪽에 좌우 두 줄. 재생 레벨은 1B 뒷부분에서 연결한다.
-fn meters(ui: &mut Ui) {
-    let full = ui.max_rect().shrink2(vec2(8.0, 10.0));
-    let painter = ui.painter();
-    let scale = Rect::from_min_max(full.min, pos2(full.min.x + 26.0, full.max.y - 16.0));
-    for db in (0..=60).step_by(6) {
-        let y = scale.top() + scale.height() * db as f32 / 60.0;
-        painter.text(
-            pos2(scale.right() - 2.0, y),
-            Align2::RIGHT_CENTER,
-            if db == 0 { "0".to_string() } else { format!("-{db}") },
-            theme::ui(9.0),
-            theme::TEXT_FAINT,
-        );
-    }
-    let bars = Rect::from_min_max(pos2(scale.right() + 6.0, scale.top()), pos2(full.max.x, scale.bottom()));
-    let width = (bars.width() - 4.0) / 2.0;
-    for i in 0..2 {
-        let bar = Rect::from_min_size(
-            pos2(bars.left() + i as f32 * (width + 4.0), bars.top()),
-            vec2(width, bars.height()),
-        );
-        painter.rect_filled(bar, 0.0, theme::METER_BG);
-        painter.rect_stroke(bar, 0.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
     }
 }
 

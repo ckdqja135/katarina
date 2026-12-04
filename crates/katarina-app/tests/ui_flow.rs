@@ -320,6 +320,14 @@ fn import_edit_preview_export() {
         captured.lock().unwrap().iter().map(Vec::len).sum::<usize>() > 0,
         "audio reached the output device"
     );
+    // 오디오 미터: 장치로 나간 신호음(−6dBFS, 0.5초마다)이 막대의 최고점에 보이고,
+    // 통합 음량이 잡힌다.
+    flow.until("the meters to move", |app| {
+        app.meter_levels().iter().all(|m| m[1] > -12.0) && app.loudness()[2].is_finite()
+    });
+    let [_, _, integrated, true_peak] = flow.app().loudness();
+    assert!((-30.0..-6.0).contains(&integrated), "{integrated} LUFS");
+    assert!((-7.0..-5.0).contains(&true_peak), "{true_peak} dBTP");
     flow.screenshot("playing");
     flow.press(Key::Space);
     flow.until("pause", |app| !playing(app));

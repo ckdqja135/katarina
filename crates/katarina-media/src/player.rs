@@ -93,6 +93,8 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     /// 재생 중에 디코딩하는 크기의 나눗수(1 = 전체, 2 = 1/2 …).
     playback_divisor: AtomicU32,
+    /// 장치로 나간 소리(오디오 미터용)와 그 샘플 레이트.
+    meter: Mutex<Option<(rtrb::Consumer<f32>, u32)>>,
 }
 
 struct State {
@@ -221,6 +223,7 @@ impl Player {
             }),
             wake: Box::new(wake),
             playback_divisor: AtomicU32::new(1),
+            meter: Mutex::new(None),
         });
         let (events, inbox) = mpsc::channel();
         let engine = Engine {
@@ -265,6 +268,21 @@ impl Player {
             s.error = None;
         }
         self.notify();
+    }
+
+    /// 지난번 이후 장치로 나간 소리(스테레오 인터리브)를 `out`에 덧붙이고 그 샘플 레이트를
+    /// 돌려준다. 장치가 없으면 `None`.
+    pub fn drain_meter(&self, out: &mut Vec<f32>) -> Option<u32> {
+        let mut meter = self.shared.meter.lock().unwrap();
+        let (consumer, rate) = meter.as_mut()?;
+        let n = consumer.slots() & !1;
+        if let Ok(chunk) = consumer.read_chunk(n) {
+            let (a, b) = chunk.as_slices();
+            out.extend_from_slice(a);
+            out.extend_from_slice(b);
+            chunk.commit_all();
+        }
+        Some(*rate)
     }
 
     /// 재생 중 화면의 해상도를 정한다(1 = 전체, 2 = 1/2, 4 = 1/4 …). 정지 화면은 늘 전체
@@ -483,7 +501,10 @@ impl Engine {
             AudioBackend::Simulated(config) => Ok(AudioOutput::simulated(config.clone())),
         };
         let error = match opened {
-            Ok(output) => {
+            Ok(mut output) => {
+                if let Some(meter) = output.take_meter() {
+                    *self.shared.meter.lock().unwrap() = Some((meter, output.sample_rate));
+                }
                 self.audio = Some(output);
                 None
             }

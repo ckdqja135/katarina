@@ -32,6 +32,7 @@ use katarina_media::{
 use crate::dock::{self, Panel};
 use crate::header::{self, Header, Mode};
 use crate::menu::{self, Command};
+use crate::meters::AudioMeters;
 use crate::monitor::{MonitorEvent, MonitorKind, MonitorView};
 use crate::overview::OverviewCache;
 use crate::project_file;
@@ -222,6 +223,7 @@ pub struct KatarinaApp {
     timeline: TimelineView,
     /// 타임라인 클립의 썸네일과 파형.
     overview: OverviewCache,
+    meters: AudioMeters,
     update_check: Option<UpdateCheck>,
     /// 받을 수 있는 새 버전의 태그.
     new_version: Option<String>,
@@ -282,6 +284,7 @@ impl KatarinaApp {
             message: None,
             timeline: TimelineView::default(),
             overview: OverviewCache::new(cc.egui_ctx.clone()),
+            meters: AudioMeters::default(),
             update_check: Some(update_check),
             new_version: None,
             mode: Mode::Edit,
@@ -313,6 +316,16 @@ impl KatarinaApp {
 
     pub fn message(&self) -> Option<&Message> {
         self.message.as_ref()
+    }
+
+    /// 오디오 미터의 채널별 (레벨, 최고점) dB.
+    pub fn meter_levels(&self) -> [[f32; 2]; 2] {
+        self.meters.levels()
+    }
+
+    /// 오디오 미터의 음량: (순간, 단기, 통합 LUFS, 트루 피크 dBTP).
+    pub fn loudness(&self) -> [f64; 4] {
+        self.meters.loudness()
     }
 
     /// 소스 모니터에 연 원본과 그 위치(원본 프레임 격자).
@@ -560,6 +573,15 @@ impl KatarinaApp {
             }
         }
         self.pump_source();
+
+        // 오디오 미터: 두 모니터 가운데 재생 중인 쪽의 소리.
+        let source_player = self.source.as_ref().and_then(|s| s.player.as_ref());
+        let players: Vec<&Player> = self.player.iter().chain(source_player).collect();
+        let playing = self.playing() || self.source.as_ref().is_some_and(|s| s.playing());
+        let dt = self.ctx.input(|i| i.stable_dt);
+        if self.meters.update(&players, playing, dt) {
+            self.ctx.request_repaint();
+        }
     }
 
     /// 검사에 통과한 영상을 프로젝트에 더하고 편집 화면으로 간다. 시퀀스가 없으면 그 영상으로

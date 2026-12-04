@@ -58,6 +58,8 @@ pub const IN_OUT_RULER: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x5c);
 pub const SCROLL_THUMB: Color32 = Color32::from_rgb(0x4b, 0x4b, 0x4b);
 pub const SCROLL_THUMB_HOVER: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6a);
 pub const METER_BG: Color32 = Color32::BLACK;
+/// 오디오 미터 아래 음량 수치 칸.
+pub const METER_READOUT_BG: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
 /// 모니터 화면 칸(FilmCraft와 같이 패널과 같은 색, 검은 테두리 없음).
 pub const MONITOR_BG: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
 

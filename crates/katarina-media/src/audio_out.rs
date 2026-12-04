@@ -91,6 +91,8 @@ struct Renderer {
     active: Arc<AtomicU64>,
     /// 지금까지 받은 세션 수.
     sessions: u64,
+    /// 장치로 넘긴 소리를 오디오 미터에 보내는 통로. 가득 차면 버린다.
+    tap: rtrb::Producer<f32>,
 }
 
 impl Renderer {
@@ -118,6 +120,11 @@ impl Renderer {
                 out[a.len()..a.len() + b.len()].copy_from_slice(b);
                 chunk.commit_all();
                 taken = available;
+            }
+            // 미터로 보낸다. 콜백 안이므로 기다리거나 할당하지 않는다.
+            let room = self.tap.slots().min(taken);
+            if let Ok(chunk) = self.tap.write_chunk_uninit(room) {
+                chunk.fill_from_iter(out[..room].iter().copied());
             }
             let frames = (taken / 2) as u64;
             let played_end = session.clock.played.fetch_add(frames, Ordering::AcqRel) + frames;
@@ -160,6 +167,8 @@ pub(crate) struct AudioOutput {
     control: Control,
     pub sample_rate: u32,
     failed: Arc<AtomicBool>,
+    /// 장치로 넘긴 스테레오 인터리브 샘플(오디오 미터용). 한 번만 꺼내 간다.
+    meter: Option<rtrb::Consumer<f32>>,
 }
 
 /// 제어 스레드가 콜백에 세션을 넘기고 재생 대상을 지정하는 쪽.
@@ -205,7 +214,7 @@ impl AudioOutput {
             .ok_or("no default output device")?;
         let supported = device.default_output_config().map_err(|e| e.to_string())?;
         let config = supported.config();
-        let (control, renderer) = channels();
+        let (control, renderer, meter) = channels();
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match supported.sample_format() {
             SampleFormat::F32 => build::<f32>(&device, config, renderer, failed.clone()),
@@ -225,12 +234,13 @@ impl AudioOutput {
             control,
             sample_rate: config.sample_rate,
             failed,
+            meter: Some(meter),
         })
     }
 
     /// 실제 장치 대신 10ms마다 콜백을 부르는 스레드를 쓴다.
     pub fn simulated(config: SimulatedAudio) -> Self {
-        let (control, mut renderer) = channels();
+        let (control, mut renderer, meter) = channels();
         let running = Arc::new(AtomicBool::new(false));
         let quit = Arc::new(AtomicBool::new(false));
         let (running_flag, quit_flag) = (running.clone(), quit.clone());
@@ -266,7 +276,13 @@ impl AudioOutput {
             control,
             sample_rate: config.sample_rate,
             failed: Arc::new(AtomicBool::new(false)),
+            meter: Some(meter),
         }
+    }
+
+    /// 오디오 미터가 읽을 샘플 통로를 꺼낸다.
+    pub fn take_meter(&mut self) -> Option<rtrb::Consumer<f32>> {
+        self.meter.take()
     }
 
     /// 새 세션으로 바꾸고 장치를 돌린다. 세션의 `started`가 켜질 때까지는 무음이다.
@@ -314,9 +330,13 @@ impl Drop for AudioOutput {
     }
 }
 
-fn channels() -> (Control, Renderer) {
+/// 미터 통로의 크기(샘플). 192kHz 스테레오로도 1초가 넘는다.
+const METER_CAPACITY: usize = 1 << 19;
+
+fn channels() -> (Control, Renderer, rtrb::Consumer<f32>) {
     let (mailbox_tx, mailbox_rx) = rtrb::RingBuffer::new(16);
     let (trash_tx, trash_rx) = rtrb::RingBuffer::new(16);
+    let (tap, meter) = rtrb::RingBuffer::new(METER_CAPACITY);
     let active = Arc::new(AtomicU64::new(0));
     (
         Control {
@@ -331,7 +351,9 @@ fn channels() -> (Control, Renderer) {
             current: None,
             active,
             sessions: 0,
+            tap,
         },
+        meter,
     )
 }
 
@@ -409,7 +431,7 @@ mod tests {
 
     #[test]
     fn silent_until_started_then_plays_in_order() {
-        let (mut control, mut renderer) = channels();
+        let (mut control, mut renderer, _meter) = channels();
         assert_eq!(render(&mut renderer, 2), (vec![0.0; 4], 0));
 
         let (s, clock) = session(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
@@ -430,7 +452,7 @@ mod tests {
 
     #[test]
     fn a_new_session_discards_what_was_left_of_the_old_one() {
-        let (mut control, mut renderer) = channels();
+        let (mut control, mut renderer, _meter) = channels();
         let (old, old_clock) = session(&[1.0; 8]);
         old_clock.started.store(true, Ordering::Release);
         control.start(old).unwrap();
@@ -447,7 +469,7 @@ mod tests {
 
     #[test]
     fn stopping_silences_the_very_next_callback() {
-        let (mut control, mut renderer) = channels();
+        let (mut control, mut renderer, _meter) = channels();
         let (s, clock) = session(&[3.0; 8]);
         clock.started.store(true, Ordering::Release);
         control.start(s).unwrap();
@@ -460,7 +482,7 @@ mod tests {
     #[test]
     fn rapid_start_stop_without_callbacks_never_plays_a_stale_session() {
         // 장치가 한 번도 콜백을 부르지 못한 사이에 재생/정지가 여러 번 오간 경우.
-        let (mut control, mut renderer) = channels();
+        let (mut control, mut renderer, _meter) = channels();
         let mut clocks = Vec::new();
         for value in 1..=5 {
             let (s, clock) = session(&[value as f32; 4]);
@@ -482,7 +504,7 @@ mod tests {
 
     #[test]
     fn a_dead_callback_is_reported_instead_of_queueing_forever() {
-        let (mut control, _renderer) = channels();
+        let (mut control, _renderer, _meter) = channels();
         let results: Vec<bool> = (0..20).map(|_| control.start(session(&[0.0; 2]).0).is_ok()).collect();
         assert!(results[..16].iter().all(|ok| *ok));
         assert!(results[16..].iter().all(|ok| !*ok));
