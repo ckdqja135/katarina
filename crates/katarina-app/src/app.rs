@@ -172,6 +172,16 @@ enum Action {
     RetryTools,
 }
 
+/// 타임라인으로 끄는 원본. 소스 모니터에서는 비디오만이나 오디오만 끌 수 있고, 그때는 그 종류의
+/// 트랙에만 놓인다(FilmCraft와 같다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AssetDrag {
+    asset: AssetId,
+    video: bool,
+    audio: bool,
+    from_source: bool,
+}
+
 /// 저장하지 않은 변경을 물은 뒤 할 일.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Then {
@@ -249,8 +259,8 @@ pub struct KatarinaApp {
     project_path: Option<PathBuf>,
     /// 프로젝트 패널에서 고른 원본.
     chosen_asset: Option<AssetId>,
-    /// 프로젝트 패널에서 타임라인으로 끄는 원본.
-    asset_drag: Option<AssetId>,
+    /// 프로젝트 패널이나 소스 모니터에서 타임라인으로 끄는 원본.
+    asset_drag: Option<AssetDrag>,
     /// 소스 모니터에 연 원본.
     source: Option<source::SourceMonitor>,
     source_view: MonitorView,
@@ -1018,6 +1028,17 @@ impl KatarinaApp {
                     MonitorKind::Source => self.set_source_marks(marks),
                     MonitorKind::Program => self.set_sequence_marks(marks),
                 },
+                MonitorEvent::DragSource { video, audio } => {
+                    if let Some(asset) = self.source.as_ref().map(|s| s.asset) {
+                        self.pause_source();
+                        self.asset_drag = Some(AssetDrag {
+                            asset,
+                            video,
+                            audio,
+                            from_source: true,
+                        });
+                    }
+                }
                 MonitorEvent::Resolution(divisor) => {
                     let player = match kind {
                         MonitorKind::Source => self.source.as_ref().and_then(|s| s.player.as_ref()),
@@ -1032,7 +1053,12 @@ impl KatarinaApp {
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
             Action::DragAsset(asset) => {
                 self.chosen_asset = Some(asset);
-                self.asset_drag = Some(asset);
+                self.asset_drag = Some(AssetDrag {
+                    asset,
+                    video: true,
+                    audio: true,
+                    from_source: false,
+                });
             }
             Action::HistoryTo(applied) => {
                 self.pause();

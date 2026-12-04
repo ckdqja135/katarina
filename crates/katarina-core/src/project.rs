@@ -14,7 +14,7 @@ use crate::edit::{Edge, EditError, Removed, SourceRange};
 use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
-use crate::timeline::{Ids, Marks, OutputSettings, Sequence};
+use crate::timeline::{Ids, Marks, OutputSettings, Sequence, TrackKind};
 
 /// 되돌릴 수 있는 단계 수.
 pub const HISTORY_LIMIT: usize = 200;
@@ -57,6 +57,14 @@ impl TrackChange {
     }
 }
 
+/// 끌어 놓은 원본이 갈 트랙: 있는 트랙이거나, 맨 위 비디오 트랙 위·맨 아래 오디오 트랙 아래에
+/// 새로 만드는 트랙.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlaceTrack {
+    Track(TrackId),
+    New,
+}
+
 /// 문서를 바꾸는 명령. 실패하면 아무것도 바뀌지 않는다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditCommand {
@@ -97,15 +105,15 @@ pub enum EditCommand {
         frames: i64,
         at: SeqFrame,
     },
-    /// 원본 구간을 정한 트랙의 `at`에 놓는다(프로젝트 패널에서 타임라인으로 끌어 놓기).
-    /// 영상은 `video` 트랙에, 소리는 `audio` 트랙에 간다. `insert`면 뒤를 밀고, 아니면 덮어쓴다.
+    /// 원본 구간을 정한 트랙의 `at`에 놓는다(타임라인으로 끌어 놓기). 영상은 `video` 트랙에,
+    /// 소리는 `audio` 트랙에 간다. `insert`면 뒤를 밀고, 아니면 덮어쓴다.
     Place {
         asset: AssetId,
         source_in: Tick,
         frames: i64,
         at: SeqFrame,
-        video: Option<TrackId>,
-        audio: Option<TrackId>,
+        video: Option<PlaceTrack>,
+        audio: Option<PlaceTrack>,
         insert: bool,
     },
     /// 대상 트랙의 구간을 지우고 간격을 남긴다.
@@ -749,6 +757,14 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             insert,
         } => {
             let source = source_range(assets, seq, asset, source_in, frames)?;
+            // 새 트랙은 원본에 그 종류가 있을 때만 만든다.
+            let mut resolve = |dest: Option<PlaceTrack>, kind: TrackKind, has: bool| match dest.filter(|_| has) {
+                Some(PlaceTrack::Track(track)) => Some(track),
+                Some(PlaceTrack::New) => Some(seq.add_track(kind, ids)),
+                None => None,
+            };
+            let video = resolve(video, TrackKind::Video, source.info.video.is_some());
+            let audio = resolve(audio, TrackKind::Audio, source.info.audio.is_some());
             // 놓은 클립이 선택되고 재생 헤드는 그대로다(FilmCraft와 같다).
             effect.select = Some(seq.place(&source, at, (video, audio), insert, ids)?);
         }

@@ -126,6 +126,20 @@ impl Editor {
         self.modifiers(Modifiers::NONE);
     }
 
+    /// `at`에서 휠을 굴린다(양수면 내용이 아래로 내려가 위쪽이 보인다).
+    fn wheel(&mut self, at: Pos2, dy: f32) {
+        self.harness.hover_at(at);
+        self.steps(1);
+        self.harness.event(Event::MouseWheel {
+            unit: eframe::egui::MouseWheelUnit::Point,
+            delta: eframe::egui::vec2(0.0, dy),
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        self.steps(2);
+    }
+
     fn press(&mut self, key: Key) {
         self.harness.key_press(key);
         self.steps(2);
@@ -456,6 +470,14 @@ fn a_project_item_dragged_onto_the_timeline_lands_where_it_is_dropped() {
     );
     assert_eq!(e.labels().len(), steps);
     assert!(e.lane("V3").is_empty());
+
+    // 맨 위 비디오 트랙 위의 빈 곳에 놓으면 V4를, 같은 번호의 오디오 트랙이 없으니 A4도 만든다.
+    let v1 = e.edge("V1", 30, 0.0);
+    e.wheel(v1, 400.0);
+    let above = e.edge("V3", 30, 0.0) - eframe::egui::vec2(0.0, 50.0);
+    e.drag(item, above, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V4"), [(30, 390, 0)]);
+    assert_eq!(e.lane("A4"), [(30, 390, 0)]);
 }
 
 #[test]

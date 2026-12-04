@@ -4,8 +4,8 @@ use std::path::PathBuf;
 
 use katarina_core::{
     AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, Marks, MediaInfo,
-    MediaKind, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick,
-    TrackChange, TrackId, VideoStreamInfo,
+    MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS, SeqFrame,
+    SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -478,8 +478,8 @@ fn placing_on_chosen_tracks_overwrites_or_inserts_there_and_keeps_the_playhead()
         source_in: ticks(10),
         frames: 40,
         at: SeqFrame(100),
-        video: Some(track(&p, "V2")),
-        audio: Some(track(&p, "A2")),
+        video: Some(PlaceTrack::Track(track(&p, "V2"))),
+        audio: Some(PlaceTrack::Track(track(&p, "A2"))),
         insert: false,
     })
     .unwrap();
@@ -499,8 +499,8 @@ fn placing_on_chosen_tracks_overwrites_or_inserts_there_and_keeps_the_playhead()
         source_in: Tick(0),
         frames: 30,
         at: SeqFrame(200),
-        video: Some(track(&p, "V1")),
-        audio: Some(track(&p, "A1")),
+        video: Some(PlaceTrack::Track(track(&p, "V1"))),
+        audio: Some(PlaceTrack::Track(track(&p, "A1"))),
         insert: true,
     })
     .unwrap();
@@ -517,14 +517,48 @@ fn placing_on_chosen_tracks_overwrites_or_inserts_there_and_keeps_the_playhead()
         source_in: Tick(0),
         frames: 30,
         at: SeqFrame(0),
-        video: Some(track(p, video)),
-        audio: Some(track(p, audio)),
+        video: Some(PlaceTrack::Track(track(p, video))),
+        audio: Some(PlaceTrack::Track(track(p, audio))),
         insert: false,
     };
     let locked = on("V3", "A3", &p);
     assert_eq!(p.apply(locked), Err(EditError::TrackLocked(track(&p, "V3"))));
     let swapped = on("A3", "V3", &p);
     assert_eq!(p.apply(swapped), Err(EditError::NoSuchTrack));
+
+    // 새 트랙: 영상은 V3 위에 V4를, 소리는 A3 아래에 A4를 만들어 놓는다. 되돌리면 트랙도 없어진다.
+    p.apply(EditCommand::Place {
+        asset: cafe,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(50),
+        video: Some(PlaceTrack::New),
+        audio: Some(PlaceTrack::New),
+        insert: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V4"), [(50, 80, c, 0)]);
+    assert_eq!(lane(&p, "A4"), [(50, 80, c, 0)]);
+    let seq = p.sequence().unwrap();
+    assert_eq!((seq.video_tracks().len(), seq.audio_tracks().len()), (4, 4));
+    // 소리만 있는 원본은 새 비디오 트랙을 만들지 않는다.
+    p.apply(EditCommand::Place {
+        asset: bell,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(0),
+        video: Some(PlaceTrack::New),
+        audio: Some(PlaceTrack::New),
+        insert: false,
+    })
+    .unwrap();
+    let seq = p.sequence().unwrap();
+    assert_eq!((seq.video_tracks().len(), seq.audio_tracks().len()), (4, 5));
+    assert_eq!(lane(&p, "A5"), [(0, 30, b, 0)]);
+    p.undo();
+    p.undo();
+    let seq = p.sequence().unwrap();
+    assert_eq!((seq.video_tracks().len(), seq.audio_tracks().len()), (3, 3));
 }
 
 #[test]

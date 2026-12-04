@@ -1,7 +1,8 @@
 //! 소스 모니터와 프로그램 모니터를 실제 앱 코드로 써 본다. 규칙은 FilmCraft와 같다.
 //!
 //! 두 번 눌러 소스 모니터에 열기, 포커스에 따라 나뉘는 재생·이동·표시, 원본 표시 구간의
-//! 삽입·덮어쓰기(시퀀스 시작 표시가 있으면 거기에), 시퀀스 표시로 구간 삭제.
+//! 삽입·덮어쓰기(시퀀스 시작 표시가 있으면 거기에), 시퀀스 표시로 구간 삭제, 소스 모니터에서
+//! 타임라인으로 끌어 놓기.
 
 mod common;
 
@@ -118,6 +119,26 @@ impl Editor {
         self.steps(1);
         self.harness.drop_at(p);
         self.steps(2);
+    }
+
+    /// `from`에서 눌러 `to`까지 끌고 놓는다.
+    fn drag(&mut self, from: eframe::egui::Pos2, to: eframe::egui::Pos2) {
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.drag_at(from);
+        self.steps(1);
+        self.harness.hover_at(from + (to - from) * 0.5);
+        self.steps(1);
+        self.harness.hover_at(to);
+        self.steps(1);
+        self.harness.drop_at(to);
+        self.steps(2);
+    }
+
+    /// 타임라인 트랙 줄에서 프레임 경계 `frame`.
+    fn lane_edge(&self, track: &str, frame: i64) -> eframe::egui::Pos2 {
+        let seq = self.app().project().sequence().unwrap();
+        self.app().timeline().edge_point(seq, track, frame).unwrap()
     }
 
     /// 눈금자를 눌러 시퀀스 재생 헤드를 옮긴다(타임라인에 포커스가 간다).
@@ -292,4 +313,44 @@ fn j_k_l_shuttle_the_focused_monitor() {
     assert_eq!(speed(&e), Some(-0.25));
     e.press(Key::K);
     assert_eq!(speed(&e), None);
+}
+
+#[test]
+fn the_source_monitor_drags_its_marked_range_onto_the_timeline() {
+    use egui_kittest::kittest::Queryable;
+    let mut e = editor();
+    common::double_click_item(&mut e.harness, "카페.mp4");
+    e.wait_source(0);
+    for _ in 0..10 {
+        e.press(Key::ArrowRight);
+    }
+    e.wait_source(10);
+    e.press(Key::I);
+    for _ in 0..4 {
+        e.chord(Modifiers::SHIFT, Key::ArrowRight);
+    }
+    e.wait_source(30);
+    e.press(Key::O);
+
+    // 화면을 끌면 표시한 구간(10~30프레임)의 비디오와 오디오가 놓인 트랙과 시점에 들어간다.
+    let picture = e.harness.get_by_label("화면을 끌어 타임라인에 놓기").rect().center();
+    let to = e.lane_edge("V2", 60);
+    e.drag(picture, to);
+    assert_eq!(e.lane("V2"), [(60, 81, 10)]);
+    assert_eq!(e.lane("A2"), [(60, 81, 10)]);
+
+    // 오디오만 끌면 비디오 트랙 위에는 놓이지 않고, 오디오 트랙에는 오디오만 놓인다.
+    let audio_only = e
+        .harness
+        .get_by_role_and_label(eframe::egui::Role::Button, "오디오만 끌기")
+        .rect()
+        .center();
+    let steps = e.app().project().history().len();
+    let to = e.lane_edge("V2", 200);
+    e.drag(audio_only, to);
+    assert_eq!(e.app().project().history().len(), steps);
+    let to = e.lane_edge("A1", 200);
+    e.drag(audio_only, to);
+    assert_eq!(e.lane("A1"), [(0, 200, 0), (200, 221, 10), (221, 360, 221)]);
+    assert_eq!(e.lane("V1"), [(0, 360, 0)]);
 }

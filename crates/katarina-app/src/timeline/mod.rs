@@ -144,11 +144,11 @@ pub struct TimelineInput<'a> {
     /// 재생 중이면 재생 헤드가 보이도록 따라간다.
     pub playing: bool,
     pub tool: Tool,
-    /// 프로젝트 패널에서 끌어 오는 원본.
+    /// 프로젝트 패널이나 소스 모니터에서 끌어 오는 원본.
     pub dropping: Option<Dropping>,
 }
 
-/// 프로젝트 패널에서 끌어 오는 원본: 놓을 원본 구간과 영상·소리가 있는지.
+/// 끌어 오는 원본: 놓을 원본 구간과 놓을 것(비디오, 오디오).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dropping {
     pub asset: AssetId,
@@ -157,6 +157,8 @@ pub struct Dropping {
     pub frames: i64,
     pub video: bool,
     pub audio: bool,
+    /// 소스 모니터에서 비디오만·오디오만 끌었다: 그 종류의 트랙에만 놓는다.
+    pub strict: bool,
 }
 
 /// 타임라인의 보기 상태와 진행 중인 끌기.

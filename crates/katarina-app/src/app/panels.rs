@@ -147,6 +147,7 @@ impl Body<'_> {
             error: error.as_deref(),
             empty: "(시퀀스 없음)",
             enabled: &|command| app.enabled(command),
+            drag: None,
         };
         let events = view.show(ui, &input);
         self.app.program_view = view;
@@ -175,6 +176,10 @@ impl Body<'_> {
                 Command::Insert | Command::Overwrite => app.project.sequence().is_some(),
                 _ => true,
             },
+            drag: source
+                .filter(|_| app.project.sequence().is_some())
+                .and_then(|s| app.project.asset(s.asset))
+                .map(|a| (a.info.video.is_some(), a.info.audio.is_some())),
         };
         let events = view.show(ui, &input);
         self.app.source_view = view;
@@ -184,7 +189,7 @@ impl Body<'_> {
 
     fn timeline(&mut self, ui: &mut Ui) {
         let playing = self.app.playing();
-        let dropping = self.app.asset_drag.and_then(|asset| self.app.dropping(asset));
+        let dropping = self.app.asset_drag.and_then(|drag| self.app.dropping(drag));
         let events = self.app.timeline.show(
             ui,
             TimelineInput {

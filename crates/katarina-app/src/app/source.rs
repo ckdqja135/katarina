@@ -15,7 +15,7 @@ use eframe::egui::{self, TextureHandle, TextureOptions};
 use katarina_core::{AssetId, ClipId, EditCommand, FrameRate, Marks, RenderPlan, SeqFrame, Tick};
 use katarina_media::{Player, Snapshot, VideoFrame};
 
-use super::{KatarinaApp, MessageKind};
+use super::{AssetDrag, KatarinaApp, MessageKind};
 use crate::dock::Panel;
 use crate::menu::Command;
 use crate::monitor::MonitorKind;
@@ -421,16 +421,17 @@ impl KatarinaApp {
         Some((start, sequence.frame_rate().tick_to_frame(Tick(end.0 - start.0)).max(1)))
     }
 
-    /// 프로젝트 패널에서 타임라인으로 끄는 원본이 놓일 구간과 담긴 것.
-    pub(super) fn dropping(&self, asset: AssetId) -> Option<Dropping> {
-        let (source_in, frames) = self.source_span(asset)?;
-        let info = &self.project.asset(asset)?.info;
+    /// 타임라인으로 끄는 원본이 놓일 구간과 놓을 것.
+    pub(super) fn dropping(&self, drag: AssetDrag) -> Option<Dropping> {
+        let (source_in, frames) = self.source_span(drag.asset)?;
+        let info = &self.project.asset(drag.asset)?.info;
         Some(Dropping {
-            asset,
+            asset: drag.asset,
             source_in,
             frames,
-            video: info.video.is_some(),
-            audio: info.audio.is_some(),
+            video: drag.video && info.video.is_some(),
+            audio: drag.audio && info.audio.is_some(),
+            strict: drag.from_source,
         })
     }
 }

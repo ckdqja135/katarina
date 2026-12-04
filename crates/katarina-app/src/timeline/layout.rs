@@ -74,6 +74,34 @@ impl Layout {
             .find(|r| r.rect.y_range().contains(p.y) && area(r.kind).y_range().contains(p.y))
     }
 
+    /// 맨 위 비디오 트랙 위나 맨 아래 오디오 트랙 아래의 빈 곳: 끌어 놓으면 새 트랙이 생기는 자리의
+    /// 종류와 그 줄(FilmCraft와 같다).
+    pub fn new_track_at(&self, p: Pos2, video_h: f32, audio_h: f32) -> Option<(TrackKind, Rect)> {
+        if !self.content.contains(p) || self.row_at(p).is_some() {
+            return None;
+        }
+        let band = |y0: f32, y1: f32| Rect::from_min_max(pos2(self.content.left(), y0), pos2(self.content.right(), y1));
+        let rows = |kind| self.rows.iter().filter(move |r| r.kind == kind);
+        if self.video_area.y_range().contains(p.y) {
+            let top = rows(TrackKind::Video)
+                .map(|r| r.rect.top())
+                .fold(self.video_area.bottom(), f32::min);
+            (p.y < top).then(|| (TrackKind::Video, band((top - video_h).max(self.video_area.top()), top)))
+        } else if self.audio_area.y_range().contains(p.y) {
+            let bottom = rows(TrackKind::Audio)
+                .map(|r| r.rect.bottom())
+                .fold(self.audio_area.top(), f32::max);
+            (p.y >= bottom).then(|| {
+                (
+                    TrackKind::Audio,
+                    band(bottom, (bottom + audio_h).min(self.audio_area.bottom())),
+                )
+            })
+        } else {
+            None
+        }
+    }
+
     pub fn row(&self, track: TrackId) -> Option<&Row> {
         self.rows.iter().find(|r| r.track == track)
     }

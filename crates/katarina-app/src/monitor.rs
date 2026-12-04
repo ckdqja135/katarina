@@ -74,6 +74,8 @@ pub struct MonitorInput<'a> {
     /// 비어 있을 때 가운데에 쓰는 말.
     pub empty: &'a str,
     pub enabled: &'a dyn Fn(Command) -> bool,
+    /// 소스 모니터에서 타임라인으로 끌어 낼 수 있는 것(비디오, 오디오). 프로그램 모니터는 `None`.
+    pub drag: Option<(bool, bool)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +84,11 @@ pub enum MonitorEvent {
     Command(Command),
     Marks(Marks<i64>),
     Resolution(u32),
+    /// 표시한 구간을 타임라인으로 끌기 시작했다(비디오, 오디오 중 끄는 것).
+    DragSource {
+        video: bool,
+        audio: bool,
+    },
 }
 
 impl MonitorView {
@@ -130,6 +137,14 @@ impl MonitorView {
         .shrink(4.0);
 
         self.picture(&painter, picture_area, input);
+        // 소스 모니터는 화면을 끌면 표시한 구간의 비디오와 오디오를 타임라인으로 가져간다(FilmCraft와 같다).
+        if let Some((video, audio)) = input.drag.filter(|_| input.total > 0) {
+            let response = ui.interact(picture_area, Id::unique(("monitor-picture", self.kind)), Sense::drag());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "화면을 끌어 타임라인에 놓기"));
+            if response.drag_started_by(egui::PointerButton::Primary) {
+                events.push(MonitorEvent::DragSource { video, audio });
+            }
+        }
 
         // 1줄: 타임코드, 확대, 해상도, 길이.
         let row_top = full.bottom() - controls + 2.0;
@@ -193,6 +208,16 @@ impl MonitorView {
         if let Some(r) = chosen {
             self.resolution = r;
             events.push(MonitorEvent::Resolution(r));
+        }
+        // 확대와 해상도 사이에 끌기 단추(자리가 있을 때).
+        if let Some((video, audio)) = input.drag.filter(|_| input.total > 0)
+            && res_rect.left() > zoom_rect.right() + 12.0
+        {
+            let room = Rect::from_min_max(
+                pos2(zoom_rect.right() + 6.0, zoom_rect.top()),
+                pos2(res_rect.left() - 6.0, zoom_rect.bottom()),
+            );
+            drag_buttons(ui, room, video, audio, &mut events);
         }
 
         // 작은 눈금자와 확대 막대.
@@ -605,6 +630,73 @@ impl MonitorView {
             if response.clicked() && enabled {
                 events.push(MonitorEvent::Command(command));
             }
+        }
+    }
+}
+
+/// 소스 모니터의 끌기 단추: 비디오만, 오디오만, 둘 다. 끌면 표시한 구간을 타임라인으로 가져간다
+/// (FilmCraft의 `source_drag.rs`와 같다).
+fn drag_buttons(ui: &mut Ui, row: Rect, video: bool, audio: bool, events: &mut Vec<MonitorEvent>) {
+    let buttons = [
+        ("비디오만 끌기", true, false, video),
+        ("오디오만 끌기", false, true, audio),
+        ("비디오와 오디오 끌기", true, true, video && audio),
+    ];
+    let gap = 4.0_f32.min(row.width() / 12.0);
+    let width = ((row.width() - gap * 2.0) / 3.0).clamp(1.0, 32.0);
+    let left = row.center().x - (width * 3.0 + gap * 2.0) * 0.5;
+    let painter = ui.painter().clone();
+    for (i, (label, v, a, enabled)) in buttons.into_iter().enumerate() {
+        let rect = Rect::from_min_size(
+            pos2(left + i as f32 * (width + gap), row.top()),
+            vec2(width, row.height()),
+        );
+        let response = ui
+            .add_enabled_ui(enabled, |ui| {
+                ui.interact(rect, Id::unique(("source-drag", i)), Sense::drag())
+            })
+            .inner;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+        if response.hovered() || response.dragged() {
+            painter.rect_filled(rect, 2.0, theme::HOVER);
+        }
+        let color = if !enabled {
+            theme::TEXT_FAINT
+        } else if response.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_DIM
+        };
+        let icon = rect.shrink(4.0);
+        if v && a {
+            let half = icon.width() * 0.5;
+            icons::paint(
+                &painter,
+                Rect::from_min_size(icon.min, vec2(half, icon.height())),
+                Icon::Film,
+                color,
+            );
+            icons::paint(
+                &painter,
+                Rect::from_min_size(pos2(icon.left() + half, icon.top()), vec2(half, icon.height())),
+                Icon::Audio,
+                color,
+            );
+        } else {
+            icons::paint(&painter, icon, if v { Icon::Film } else { Icon::Audio }, color);
+        }
+        // Windows는 잡기 커서가 십자 화살표라 손가락 커서를 쓴다(FilmCraft와 같다).
+        let (hover, grabbing) = if cfg!(windows) {
+            (CursorIcon::PointingHand, CursorIcon::PointingHand)
+        } else {
+            (CursorIcon::Grab, CursorIcon::Grabbing)
+        };
+        let response = response.on_hover_cursor(hover).on_hover_text(label);
+        if response.dragged() {
+            ui.ctx().set_cursor_icon(grabbing);
+        }
+        if response.drag_started_by(egui::PointerButton::Primary) {
+            events.push(MonitorEvent::DragSource { video: v, audio: a });
         }
     }
 }

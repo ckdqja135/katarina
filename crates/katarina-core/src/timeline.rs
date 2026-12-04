@@ -328,6 +328,17 @@ impl Sequence {
         self.video.iter().chain(&self.audio)
     }
 
+    /// 맨 위 비디오 트랙 위나 맨 아래 오디오 트랙 아래에 새 트랙(V4, A4…)을 더한다.
+    pub(crate) fn add_track(&mut self, kind: TrackKind, ids: &mut Ids) -> TrackId {
+        let (tracks, prefix) = match kind {
+            TrackKind::Video => (&mut self.video, 'V'),
+            TrackKind::Audio => (&mut self.audio, 'A'),
+        };
+        let id = TrackId(ids.fresh());
+        tracks.push(Track::new(id, kind, format!("{prefix}{}", tracks.len() + 1)));
+        id
+    }
+
     pub(crate) fn tracks_mut(&mut self) -> impl Iterator<Item = &mut Track> {
         self.video.iter_mut().chain(&mut self.audio)
     }

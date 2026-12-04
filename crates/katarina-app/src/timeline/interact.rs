@@ -9,13 +9,14 @@
 //! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 푼다.
 //! - 눈금자를 누르거나 끌면 재생 헤드가 따라온다.
 //! - Esc는 진행 중인 끌기를 취소한다.
-//! - 프로젝트 패널에서 끌어 온 원본은 포인터 아래 트랙과 시점에 덮어쓰고, ⌘는 삽입한다.
+//! - 프로젝트 패널이나 소스 모니터에서 끌어 온 원본은 포인터 아래 트랙과 시점에 덮어쓰고, ⌘는
+//!   삽입한다. 트랙 위아래의 빈 곳에 놓으면 새 트랙을 만든다.
 
 use eframe::egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
-use katarina_core::{ClipId, Edge, EditCommand, Project, SeqFrame, Sequence, TrackId, TrackKind};
+use katarina_core::{ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind};
 
 use super::layout::Layout;
-use super::{Dropping, EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool};
+use super::{AUDIO_H, Dropping, EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool, VIDEO_H};
 use crate::theme;
 
 /// 진행 중인 끌기.
@@ -203,10 +204,12 @@ pub(super) fn handle(
     out
 }
 
-/// 프로젝트 패널에서 끌어 온 원본: 포인터가 트랙 위에 있으면 놓일 자리를 보여 주고, 버튼을
-/// 놓으면 놓는다. FilmCraft와 같이 영상은 포인터 아래 비디오 트랙(소리 줄이면 같은 번호의 비디오
-/// 트랙, 없으면 V1)에, 소리는 같은 번호의 오디오 트랙(없으면 A1)에 간다. 시작은 포인터 자리의
-/// 프레임 경계이고 스냅이 켜져 있으면 클립 끝과 재생 헤드에 붙는다. ⌘는 삽입, 아니면 덮어쓰기다.
+/// 끌어 온 원본: 포인터가 트랙 위에 있으면 놓일 자리를 보여 주고, 버튼을 놓으면 놓는다.
+/// FilmCraft와 같이 영상은 포인터 아래 비디오 트랙(소리 줄이면 같은 번호의 비디오 트랙, 없으면
+/// V1)에, 소리는 같은 번호의 오디오 트랙(없으면 A1)에 간다. 맨 위 비디오 트랙 위나 맨 아래 오디오
+/// 트랙 아래의 빈 곳이면 새 트랙을 만들고, 다른 종류는 같은 번호의 트랙(없으면 그것도 새로)에
+/// 간다. 시작은 포인터 자리의 프레임 경계이고 스냅이 켜져 있으면 클립 끝과 재생 헤드에 붙는다.
+/// ⌘는 삽입, 아니면 덮어쓰기다.
 pub(super) fn drop_target(
     view: &TimelineView,
     ui: &Ui,
@@ -219,13 +222,44 @@ pub(super) fn drop_target(
     let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
         return;
     };
-    let Some(row) = layout.row_at(p) else {
-        return;
+    let carries = |kind| match kind {
+        TrackKind::Video => dropping.video,
+        TrackKind::Audio => dropping.audio,
     };
-    let same = |tracks: &[katarina_core::Track]| tracks.get(row.index).or(tracks.first()).map(|t| t.id);
-    let (video, audio) = match row.kind {
-        TrackKind::Video => (Some(row.track), same(sequence.audio_tracks())),
-        TrackKind::Audio => (same(sequence.video_tracks()), Some(row.track)),
+    let (videos, audios) = (sequence.video_tracks(), sequence.audio_tracks());
+    let (video, audio, new_band) = if let Some(row) = layout.row_at(p) {
+        if dropping.strict && !carries(row.kind) {
+            return;
+        }
+        let same = |tracks: &[Track]| {
+            tracks
+                .get(row.index)
+                .or(tracks.first())
+                .map(|t| PlaceTrack::Track(t.id))
+        };
+        match row.kind {
+            TrackKind::Video => (Some(PlaceTrack::Track(row.track)), same(audios), None),
+            TrackKind::Audio => (same(videos), Some(PlaceTrack::Track(row.track)), None),
+        }
+    } else if let Some((kind, band)) = layout.new_track_at(p, VIDEO_H, AUDIO_H) {
+        if !carries(kind) {
+            return;
+        }
+        let partner = |tracks: &[Track], n: usize| tracks.get(n).map_or(PlaceTrack::New, |t| PlaceTrack::Track(t.id));
+        match kind {
+            TrackKind::Video => (
+                Some(PlaceTrack::New),
+                Some(partner(audios, videos.len())),
+                Some((kind, band)),
+            ),
+            TrackKind::Audio => (
+                Some(partner(videos, audios.len())),
+                Some(PlaceTrack::New),
+                Some((kind, band)),
+            ),
+        }
+    } else {
+        return;
     };
     let video = video.filter(|_| dropping.video);
     let audio = audio.filter(|_| dropping.audio);
@@ -237,13 +271,13 @@ pub(super) fn drop_target(
         out.snap_x = Some(x);
     }
     let (left, right) = (layout.x_of(at.0 as f64), layout.x_of((at.0 + dropping.frames) as f64));
-    out.drop = [video, audio]
+    let span = |lane: Rect| Rect::from_min_max(pos2(left, lane.top() + 1.0), pos2(right, lane.bottom() - 1.0));
+    // 새 트랙은 빈 곳의 줄에만 그린다(같이 생기는 다른 종류의 새 트랙은 보이지 않는 자리다).
+    out.drop = [(video, TrackKind::Video), (audio, TrackKind::Audio)]
         .into_iter()
-        .flatten()
-        .filter_map(|track| layout.row(track))
-        .map(|r| {
-            let band = Rect::from_min_max(pos2(left, r.rect.top() + 1.0), pos2(right, r.rect.bottom() - 1.0));
-            band.intersect(layout.visible(r))
+        .filter_map(|(dest, kind)| match dest? {
+            PlaceTrack::Track(track) => layout.row(track).map(|r| span(r.rect).intersect(layout.visible(r))),
+            PlaceTrack::New => new_band.filter(|(k, _)| *k == kind).map(|(_, band)| span(band)),
         })
         .collect();
     let insert = ui.input(|i| i.modifiers.command);

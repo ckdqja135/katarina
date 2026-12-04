@@ -312,21 +312,33 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
     });
 }
 
-/// 타임라인으로 끄는 원본: 포인터 옆에 이름을 띄운다. 버튼을 놓으면(타임라인이 이번 프레임에
-/// 받은 뒤) 끝나고, Esc는 취소한다(FilmCraft와 같다).
+/// 타임라인으로 끄는 원본: 포인터 옆에 이름을 띄운다(소스 모니터에서 끌면 끄는 것과 길이도).
+/// 버튼을 놓으면(타임라인이 이번 프레임에 받은 뒤) 끝나고, Esc는 취소한다(FilmCraft와 같다).
 pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
-    let Some(asset) = app.asset_drag else {
+    let Some(drag) = app.asset_drag else {
         return;
     };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.pointer.any_down()) {
         app.asset_drag = None;
         return;
     }
-    let (Some(p), Some(found)) = (ctx.pointer_hover_pos(), app.project.asset(asset)) else {
+    let (Some(p), Some(found)) = (ctx.pointer_hover_pos(), app.project.asset(drag.asset)) else {
         return;
     };
+    let label = match (drag.from_source, app.dropping(drag), app.project.sequence()) {
+        (true, Some(d), Some(sequence)) => {
+            let what = match (d.video, d.audio) {
+                (true, true) => "비디오 + 오디오",
+                (true, false) => "비디오",
+                _ => "오디오",
+            };
+            let seconds = d.frames as f64 / sequence.frame_rate().as_f64();
+            format!("{} · {what} · {seconds:.2}초", found.name())
+        }
+        _ => found.name(),
+    };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("asset-drag-ghost")));
-    let galley = painter.layout_no_wrap(found.name(), theme::ui(11.5), Color32::WHITE);
+    let galley = painter.layout_no_wrap(label, theme::ui(11.5), Color32::WHITE);
     let rect = Rect::from_min_size(p + vec2(12.0, 8.0), vec2(galley.size().x + 16.0, 20.0));
     painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);

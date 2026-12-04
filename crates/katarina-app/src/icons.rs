@@ -43,6 +43,9 @@ pub enum Icon {
     Grid,
     Sort,
     Sequence,
+    /// 소스 모니터의 끌기 단추: 필름(비디오)과 막대 파형(오디오).
+    Film,
+    Audio,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -273,6 +276,28 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.rect_filled(Rect::from_two_pos(p(16.0, 15.0), p(21.0, 20.0)), 0.5 * k, color);
             } else {
                 painter.rect_filled(Rect::from_two_pos(p(6.0, 15.0), p(18.0, 20.0)), 0.5 * k, color);
+            }
+        }
+        Icon::Film => {
+            // 필름: 테두리, 양쪽 구멍 줄, 그 안쪽 세로선(FilmCraft와 같다).
+            painter.rect_stroke(
+                Rect::from_min_max(p(3.0, 4.5), p(21.0, 19.5)),
+                0.0,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            for y in [7.5, 12.0, 16.5] {
+                painter.circle_filled(p(5.7, y), 0.9 * k, color);
+                painter.circle_filled(p(18.3, y), 0.9 * k, color);
+            }
+            line(&[(8.25, 4.5), (8.25, 19.5)]);
+            line(&[(15.75, 4.5), (15.75, 19.5)]);
+        }
+        Icon::Audio => {
+            // 높이가 다른 세로 막대 여섯 개.
+            for (i, h) in [4.5, 9.0, 13.5, 7.5, 10.5, 4.5].iter().enumerate() {
+                let x = 3.75 + i as f32 * 3.3;
+                line(&[(x, 12.0 - h / 2.0), (x, 12.0 + h / 2.0)]);
             }
         }
         Icon::Sequence => {
