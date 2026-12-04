@@ -60,7 +60,19 @@ impl Flow {
             }
             if started.elapsed() > TIMEOUT {
                 self.screenshot("timeout");
-                panic!("timed out waiting for {what}; message: {:?}", self.app().message());
+                // 미리보기가 멈췄을 때 어디서 멈췄는지 보이도록 플레이어 상태를 함께 남긴다.
+                let snapshot = self.app().player_snapshot().map(|s| {
+                    (
+                        s.position,
+                        s.playing,
+                        s.frame.as_ref().map(|f| f.seq_frame),
+                        s.error.clone(),
+                    )
+                });
+                panic!(
+                    "timed out waiting for {what}; message: {:?}; player: {snapshot:?}",
+                    self.app().message()
+                );
             }
             sleep(Duration::from_millis(4));
         }

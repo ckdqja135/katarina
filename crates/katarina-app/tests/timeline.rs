@@ -414,13 +414,12 @@ fn clips_show_a_thumbnail_and_a_waveform() {
         [c[0], c[1], c[2]]
     };
     let iris = [0x1d, 0x4a, 0x64];
-    // 영상 클립: 이름 줄 아래 왼쪽에 머리 프레임(0번)이 보인다. 무늬의 아래 절반은 회색이다.
+    // 영상 클립: 이름 줄 아래 왼쪽에 머리 프레임(0번)이 보인다. 무늬의 아래 절반은 회색이다
+    // (색 변환에 따라 채널끼리 몇 단계 다를 수 있다. Windows에서는 [95, 93, 96]).
     let head = e.edge("V1", 0, 20.0) + eframe::egui::vec2(0.0, 18.0);
     let shown = pixel(head);
-    assert!(
-        shown != iris && shown[0] == shown[1] && shown[1] == shown[2],
-        "{shown:?}"
-    );
+    let spread = shown.iter().max().unwrap() - shown.iter().min().unwrap();
+    assert!(shown != iris && spread <= 8 && shown[0] > 60, "{shown:?}");
     // 소리 클립: 신호음(0.5초마다)이 울리는 자리의 바닥에는 반쯤 어두운 파형이 있고,
     // 조용한 자리에는 없다.
     let bottom = |frame: f64| {
