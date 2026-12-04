@@ -465,6 +465,69 @@ fn overwrite_replaces_the_range_without_pushing() {
 }
 
 #[test]
+fn placing_on_chosen_tracks_overwrites_or_inserts_there_and_keeps_the_playhead() {
+    let mut p = loaded();
+    p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
+    p.apply(EditCommand::Import(sound("종소리", 48_000, 48_000))).unwrap();
+    let (cafe, bell) = (asset(&p, 1), asset(&p, 2));
+    p.set_playhead(SeqFrame(10));
+    // 덮어쓰기: 영상은 V2, 소리는 A2의 100프레임에 놓이고 서로 연결된다. 다른 트랙은 그대로고,
+    // 놓은 클립이 선택되며 재생 헤드는 움직이지 않는다(FilmCraft와 같다).
+    p.apply(EditCommand::Place {
+        asset: cafe,
+        source_in: ticks(10),
+        frames: 40,
+        at: SeqFrame(100),
+        video: Some(track(&p, "V2")),
+        audio: Some(track(&p, "A2")),
+        insert: false,
+    })
+    .unwrap();
+    let c = cafe.0;
+    assert_eq!(lane(&p, "V2"), [(100, 140, c, 10)]);
+    assert_eq!(lane(&p, "A2"), [(100, 140, c, 10)]);
+    assert_eq!(lane(&p, "V1"), [(0, 360, 1, 0)]);
+    let placed = [ids_on(&p, "V2")[0], ids_on(&p, "A2")[0]];
+    assert_eq!(p.selection(), placed);
+    let link = |id| p.sequence().unwrap().clip(id).unwrap().1.link;
+    assert!(link(placed[0]).is_some() && link(placed[0]) == link(placed[1]));
+    assert_eq!(p.playhead(), SeqFrame(10));
+
+    // 삽입: 소리만 있는 원본은 비디오 트랙을 건너뛰고 A1에 들어가며, 동기화 잠금된 트랙의 뒤쪽을 민다.
+    p.apply(EditCommand::Place {
+        asset: bell,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(200),
+        video: Some(track(&p, "V1")),
+        audio: Some(track(&p, "A1")),
+        insert: true,
+    })
+    .unwrap();
+    let b = bell.0;
+    assert_eq!(lane(&p, "A1"), [(0, 200, 1, 0), (200, 230, b, 0), (230, 390, 1, 200)]);
+    assert_eq!(lane(&p, "V1"), [(0, 200, 1, 0), (230, 390, 1, 200)]);
+    assert_eq!(lane(&p, "V2"), [(100, 140, c, 10)]);
+    assert_eq!(p.playhead(), SeqFrame(10));
+
+    // 잠긴 트랙과 종류가 다른 트랙에는 놓지 않는다.
+    set(&mut p, "V3", TrackChange::Lock(true));
+    let on = |video: &str, audio: &str, p: &Project| EditCommand::Place {
+        asset: cafe,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(0),
+        video: Some(track(p, video)),
+        audio: Some(track(p, audio)),
+        insert: false,
+    };
+    let locked = on("V3", "A3", &p);
+    assert_eq!(p.apply(locked), Err(EditError::TrackLocked(track(&p, "V3"))));
+    let swapped = on("A3", "V3", &p);
+    assert_eq!(p.apply(swapped), Err(EditError::NoSuchTrack));
+}
+
+#[test]
 fn media_with_another_rate_size_or_no_sound_mixes_into_the_sequence() {
     let mut p = loaded();
     let mut film = media("24fps", 48, true);

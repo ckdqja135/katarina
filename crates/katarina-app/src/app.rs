@@ -163,6 +163,8 @@ enum Action {
     Edit(Box<EditCommand>),
     /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
     ChooseAsset(AssetId),
+    /// 프로젝트 패널에서 원본을 끌기 시작했다(타임라인에 놓을 수 있다).
+    DragAsset(AssetId),
     /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
     HistoryTo(usize),
     Answer(Answer),
@@ -247,6 +249,8 @@ pub struct KatarinaApp {
     project_path: Option<PathBuf>,
     /// 프로젝트 패널에서 고른 원본.
     chosen_asset: Option<AssetId>,
+    /// 프로젝트 패널에서 타임라인으로 끄는 원본.
+    asset_drag: Option<AssetId>,
     /// 소스 모니터에 연 원본.
     source: Option<source::SourceMonitor>,
     source_view: MonitorView,
@@ -310,6 +314,7 @@ impl KatarinaApp {
             project_view: project_panel::ProjectView::default(),
             project_path: None,
             chosen_asset: None,
+            asset_drag: None,
             source: None,
             source_view: MonitorView::new(MonitorKind::Source),
             program_view: MonitorView::new(MonitorKind::Program),
@@ -1025,6 +1030,10 @@ impl KatarinaApp {
             },
             Action::Edit(command) => self.edit(*command),
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
+            Action::DragAsset(asset) => {
+                self.chosen_asset = Some(asset);
+                self.asset_drag = Some(asset);
+            }
             Action::HistoryTo(applied) => {
                 self.pause();
                 self.project.go_to_history(applied);
@@ -1080,8 +1089,10 @@ impl KatarinaApp {
                     .into_iter()
                     .chain(command.extra_keys().iter().copied());
                 // 타임라인에서 끄는 중이면 Esc는 끌기를 취소한다(타임라인이 받는다).
-                let dragging =
-                    self.timeline.is_dragging() || self.program_view.is_dragging() || self.source_view.is_dragging();
+                let dragging = self.timeline.is_dragging()
+                    || self.program_view.is_dragging()
+                    || self.source_view.is_dragging()
+                    || self.asset_drag.is_some();
                 if command == Command::Deselect && dragging {
                     continue;
                 }
@@ -1348,6 +1359,7 @@ impl eframe::App for KatarinaApp {
         for action in actions {
             self.apply(action);
         }
+        project_panel::drag_ghost(self, ui.ctx());
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.native_menu.take() {
             let recent = self.recent_names();

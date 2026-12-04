@@ -184,6 +184,7 @@ impl Body<'_> {
 
     fn timeline(&mut self, ui: &mut Ui) {
         let playing = self.app.playing();
+        let dropping = self.app.asset_drag.and_then(|asset| self.app.dropping(asset));
         let events = self.app.timeline.show(
             ui,
             TimelineInput {
@@ -191,6 +192,7 @@ impl Body<'_> {
                 overview: &mut self.app.overview,
                 playing,
                 tool: self.app.tool,
+                dropping,
             },
         );
         self.actions.extend(events.into_iter().map(|event| match event {

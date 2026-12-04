@@ -285,10 +285,14 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     );
 }
 
-/// 항목을 누르면 고르고, 두 번 누르면 소스 모니터에 연다. 오른쪽 단추는 메뉴.
+/// 항목을 누르면 고르고, 두 번 누르면 소스 모니터에 연다. 끌면 타임라인에 놓을 수 있다.
+/// 오른쪽 단추는 메뉴.
 fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path, actions: &mut Vec<Action>) {
     if response.clicked() || response.secondary_clicked() {
         actions.push(Action::ChooseAsset(item.asset));
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        actions.push(Action::DragAsset(item.asset));
     }
     if response.double_clicked() {
         actions.push(Action::OpenSource(item.asset));
@@ -306,6 +310,26 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
             ui.close();
         }
     });
+}
+
+/// 타임라인으로 끄는 원본: 포인터 옆에 이름을 띄운다. 버튼을 놓으면(타임라인이 이번 프레임에
+/// 받은 뒤) 끝나고, Esc는 취소한다(FilmCraft와 같다).
+pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
+    let Some(asset) = app.asset_drag else {
+        return;
+    };
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.pointer.any_down()) {
+        app.asset_drag = None;
+        return;
+    }
+    let (Some(p), Some(found)) = (ctx.pointer_hover_pos(), app.project.asset(asset)) else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("asset-drag-ghost")));
+    let galley = painter.layout_no_wrap(found.name(), theme::ui(11.5), Color32::WHITE);
+    let rect = Rect::from_min_size(p + vec2(12.0, 8.0), vec2(galley.size().x + 16.0, 20.0));
+    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
+    painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
 fn reveal_label() -> &'static str {
@@ -389,7 +413,7 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                 thumb.min - vec2(6.0, 6.0),
                 pos2(thumb.right() + 6.0, cell.bottom() - 2.0),
             );
-            let response = ui.interact(card, Id::unique(("project-icon", item.asset)), Sense::click());
+            let response = ui.interact(card, Id::unique(("project-icon", item.asset)), Sense::click_and_drag());
             let selected = chosen == Some(item.asset);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &item.name));
             if selected {
@@ -580,7 +604,7 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                 pos2(whole.left(), whole.top() + LIST_HEADER_H + k as f32 * ROW_H),
                 vec2(width, ROW_H),
             );
-            let response = ui.interact(row, Id::unique(("project-row", item.asset)), Sense::click());
+            let response = ui.interact(row, Id::unique(("project-row", item.asset)), Sense::click_and_drag());
             let selected = chosen == Some(item.asset);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &item.name));
             if selected {

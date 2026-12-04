@@ -97,6 +97,17 @@ pub enum EditCommand {
         frames: i64,
         at: SeqFrame,
     },
+    /// 원본 구간을 정한 트랙의 `at`에 놓는다(프로젝트 패널에서 타임라인으로 끌어 놓기).
+    /// 영상은 `video` 트랙에, 소리는 `audio` 트랙에 간다. `insert`면 뒤를 밀고, 아니면 덮어쓴다.
+    Place {
+        asset: AssetId,
+        source_in: Tick,
+        frames: i64,
+        at: SeqFrame,
+        video: Option<TrackId>,
+        audio: Option<TrackId>,
+        insert: bool,
+    },
     /// 대상 트랙의 구간을 지우고 간격을 남긴다.
     Lift {
         start: SeqFrame,
@@ -171,6 +182,7 @@ impl EditCommand {
             EditCommand::RippleDelete { .. } => "리플 삭제",
             EditCommand::Insert { .. } => "삽입",
             EditCommand::Overwrite { .. } => "덮어쓰기",
+            EditCommand::Place { .. } => "클립 놓기",
             EditCommand::Lift { .. } => "구간 삭제 (간격 유지)",
             EditCommand::Extract { .. } => "구간 삭제 (간격 닫기)",
             EditCommand::Move { copy: false, .. } => "클립 이동",
@@ -625,6 +637,29 @@ fn first_sequence_output(info: &MediaInfo) -> OutputSettings {
     }
 }
 
+/// 원본의 `[source_in, source_in + frames)`. 원본 밖으로 나가면 거부한다.
+fn source_range<'a>(
+    assets: &'a [MediaAsset],
+    seq: &Sequence,
+    asset: AssetId,
+    source_in: Tick,
+    frames: i64,
+) -> Result<SourceRange<'a>, EditError> {
+    let found = assets
+        .iter()
+        .find(|a| a.id == asset)
+        .ok_or(EditError::UnknownAsset(asset))?;
+    if source_in.0 < 0 || Tick(source_in.0 + seq.frame_rate().frame_to_tick(frames).0) > found.info.duration() {
+        return Err(EditError::SourceRange(asset));
+    }
+    Ok(SourceRange {
+        asset,
+        info: &found.info,
+        source_in,
+        frames,
+    })
+}
+
 fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError> {
     let Document {
         assets,
@@ -694,19 +729,7 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             at,
         } => {
             let insert = matches!(command, EditCommand::Insert { .. });
-            let found = assets
-                .iter()
-                .find(|a| a.id == asset)
-                .ok_or(EditError::UnknownAsset(asset))?;
-            let source = SourceRange {
-                asset,
-                info: &found.info,
-                source_in,
-                frames,
-            };
-            if source_in.0 < 0 || Tick(source_in.0 + seq.frame_rate().frame_to_tick(frames).0) > found.info.duration() {
-                return Err(EditError::SourceRange(asset));
-            }
+            let source = source_range(assets, seq, asset, source_in, frames)?;
             let placed = if insert {
                 seq.insert(&source, at, ids)?
             } else {
@@ -715,6 +738,19 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             // 재생 헤드는 놓은 클립 끝으로 가고, 놓은 클립이 선택된다(FilmCraft와 같다).
             effect.playhead = Some(SeqFrame(at.0 + frames));
             effect.select = Some(placed);
+        }
+        EditCommand::Place {
+            asset,
+            source_in,
+            frames,
+            at,
+            video,
+            audio,
+            insert,
+        } => {
+            let source = source_range(assets, seq, asset, source_in, frames)?;
+            // 놓은 클립이 선택되고 재생 헤드는 그대로다(FilmCraft와 같다).
+            effect.select = Some(seq.place(&source, at, (video, audio), insert, ids)?);
         }
         EditCommand::Lift { start, end } => seq.lift(start, end, ids)?,
         EditCommand::Extract { start, end } => {

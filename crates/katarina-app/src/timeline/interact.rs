@@ -9,12 +9,13 @@
 //! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 푼다.
 //! - 눈금자를 누르거나 끌면 재생 헤드가 따라온다.
 //! - Esc는 진행 중인 끌기를 취소한다.
+//! - 프로젝트 패널에서 끌어 온 원본은 포인터 아래 트랙과 시점에 덮어쓰고, ⌘는 삽입한다.
 
-use eframe::egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui};
+use eframe::egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
 use katarina_core::{ClipId, Edge, EditCommand, Project, SeqFrame, Sequence, TrackId, TrackKind};
 
 use super::layout::Layout;
-use super::{EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool};
+use super::{Dropping, EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool};
 use crate::theme;
 
 /// 진행 중인 끌기.
@@ -90,6 +91,9 @@ pub(super) struct Outcome {
     pub bracket: Option<(f32, Rect, Color32, bool)>,
     /// 자르기 도구가 자를 자리.
     pub razor: Option<(f32, Rect)>,
+    /// 끌어 온 원본이 놓일 자리(트랙마다 하나)와 삽입인지.
+    pub drop: Vec<Rect>,
+    pub drop_insert: bool,
 }
 
 /// 누르기·끌기·놓기를 해석해 사건을 만들고, 그릴 것을 돌려준다.
@@ -197,6 +201,64 @@ pub(super) fn handle(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
     }
     out
+}
+
+/// 프로젝트 패널에서 끌어 온 원본: 포인터가 트랙 위에 있으면 놓일 자리를 보여 주고, 버튼을
+/// 놓으면 놓는다. FilmCraft와 같이 영상은 포인터 아래 비디오 트랙(소리 줄이면 같은 번호의 비디오
+/// 트랙, 없으면 V1)에, 소리는 같은 번호의 오디오 트랙(없으면 A1)에 간다. 시작은 포인터 자리의
+/// 프레임 경계이고 스냅이 켜져 있으면 클립 끝과 재생 헤드에 붙는다. ⌘는 삽입, 아니면 덮어쓰기다.
+pub(super) fn drop_target(
+    view: &TimelineView,
+    ui: &Ui,
+    layout: &Layout,
+    sequence: &Sequence,
+    dropping: Dropping,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let Some(row) = layout.row_at(p) else {
+        return;
+    };
+    let same = |tracks: &[katarina_core::Track]| tracks.get(row.index).or(tracks.first()).map(|t| t.id);
+    let (video, audio) = match row.kind {
+        TrackKind::Video => (Some(row.track), same(sequence.audio_tracks())),
+        TrackKind::Audio => (same(sequence.video_tracks()), Some(row.track)),
+    };
+    let video = video.filter(|_| dropping.video);
+    let audio = audio.filter(|_| dropping.audio);
+    let mut at = layout.edge_at(p.x);
+    if view.snapping
+        && let Some((frame, x)) = snap(view, layout, sequence, at.0, &[], true)
+    {
+        at = SeqFrame(frame);
+        out.snap_x = Some(x);
+    }
+    let (left, right) = (layout.x_of(at.0 as f64), layout.x_of((at.0 + dropping.frames) as f64));
+    out.drop = [video, audio]
+        .into_iter()
+        .flatten()
+        .filter_map(|track| layout.row(track))
+        .map(|r| {
+            let band = Rect::from_min_max(pos2(left, r.rect.top() + 1.0), pos2(right, r.rect.bottom() - 1.0));
+            band.intersect(layout.visible(r))
+        })
+        .collect();
+    let insert = ui.input(|i| i.modifiers.command);
+    out.drop_insert = insert;
+    if ui.input(|i| i.pointer.any_released()) {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::Place {
+            asset: dropping.asset,
+            source_in: dropping.source_in,
+            frames: dropping.frames,
+            at,
+            video,
+            audio,
+            insert,
+        })));
+    }
 }
 
 /// 누르는 순간의 일: 눈금자는 재생 헤드를 옮기고, 클립은 고른다.

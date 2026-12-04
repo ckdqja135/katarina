@@ -285,12 +285,13 @@ impl Sequence {
         })
     }
 
-    /// 소스 구간을 패치된 트랙에 놓을 클립들. 영상은 비디오 패치 트랙에, 소리는 오디오 패치
-    /// 트랙에 놓고, 둘 다 놓으면 연결한다. 패치가 없는 쪽은 놓지 않는다(FilmCraft와 같다).
+    /// 소스 구간을 `tracks`(비디오, 오디오)에 놓을 클립들. 영상은 비디오 트랙에, 소리는 오디오
+    /// 트랙에 놓고, 둘 다 놓으면 연결한다. 트랙이 없는 쪽은 놓지 않는다(FilmCraft와 같다).
     fn new_clips(
         &self,
         source: &SourceRange<'_>,
         at: SeqFrame,
+        tracks: (Option<TrackId>, Option<TrackId>),
         ids: &mut Ids,
     ) -> Result<Vec<(TrackId, Clip)>, EditError> {
         if source.frames <= 0 {
@@ -299,11 +300,18 @@ impl Sequence {
         if at.0 < 0 {
             return Err(EditError::BeforeStart);
         }
-        let (video, audio) = self.patched_tracks();
-        let video = video.filter(|_| source.info.video.is_some());
-        let audio = audio.filter(|_| source.info.audio.is_some());
+        let video = tracks.0.filter(|_| source.info.video.is_some());
+        let audio = tracks.1.filter(|_| source.info.audio.is_some());
         if video.is_none() && audio.is_none() {
             return Err(EditError::NoSourcePatch);
+        }
+        for (track, kind) in [(video, TrackKind::Video), (audio, TrackKind::Audio)] {
+            if let Some(track) = track {
+                if self.track(track).is_none_or(|t| t.kind != kind) {
+                    return Err(EditError::NoSuchTrack);
+                }
+                self.unlocked(track)?;
+            }
         }
         let link = (video.is_some() && audio.is_some()).then(|| LinkId(ids.fresh()));
         let make = |track: TrackId| {
@@ -322,41 +330,53 @@ impl Sequence {
         Ok(video.into_iter().chain(audio).map(make).collect())
     }
 
-    /// 삽입: `at`에 소스 구간을 넣고, 대상 트랙과 동기화 잠금된 트랙의 뒤쪽을 그 길이만큼 민다.
-    /// 놓은 클립들을 돌려준다.
+    /// 삽입: 패치된 트랙의 `at`에 소스 구간을 넣고, 그 트랙과 동기화 잠금된 트랙의 뒤쪽을 그
+    /// 길이만큼 민다. 놓은 클립들을 돌려준다.
     pub fn insert(&mut self, source: &SourceRange<'_>, at: SeqFrame, ids: &mut Ids) -> Result<Vec<ClipId>, EditError> {
-        let placed = self.new_clips(source, at, ids)?;
-        let rate = self.frame_rate();
-        let own: Vec<TrackId> = placed.iter().map(|(t, _)| *t).collect();
-        let mut links = LinkMap::default();
-        for track in self.ripple_tracks(&own) {
-            let t = self.track_mut(track).expect("listed");
-            t.split(at, rate, ids, &mut links);
-            t.shift(at, source.frames);
-        }
-        let made = placed.iter().map(|(_, c)| c.id).collect();
-        for (track, clip) in placed {
-            self.track_mut(track).expect("target").place(clip);
-        }
-        Ok(made)
+        self.place(source, at, self.patched_tracks(), true, ids)
     }
 
-    /// 덮어쓰기: 대상 트랙의 `[at, at + 길이)`를 소스 구간으로 바꾼다. 다른 트랙은 그대로다.
+    /// 덮어쓰기: 패치된 트랙의 `[at, at + 길이)`를 소스 구간으로 바꾼다. 다른 트랙은 그대로다.
     pub fn overwrite(
         &mut self,
         source: &SourceRange<'_>,
         at: SeqFrame,
         ids: &mut Ids,
     ) -> Result<Vec<ClipId>, EditError> {
-        let placed = self.new_clips(source, at, ids)?;
+        self.place(source, at, self.patched_tracks(), false, ids)
+    }
+
+    /// 소스 구간을 `tracks`(비디오, 오디오)의 `at`에 놓는다. `insert`면 그 트랙과 동기화 잠금된
+    /// 트랙의 뒤쪽을 그 길이만큼 밀고, 아니면 그 자리를 덮어쓴다. 놓은 클립들을 돌려준다.
+    pub fn place(
+        &mut self,
+        source: &SourceRange<'_>,
+        at: SeqFrame,
+        tracks: (Option<TrackId>, Option<TrackId>),
+        insert: bool,
+        ids: &mut Ids,
+    ) -> Result<Vec<ClipId>, EditError> {
+        let placed = self.new_clips(source, at, tracks, ids)?;
         let rate = self.frame_rate();
-        let end = SeqFrame(at.0 + source.frames);
         let mut links = LinkMap::default();
+        if insert {
+            let own: Vec<TrackId> = placed.iter().map(|(t, _)| *t).collect();
+            for track in self.ripple_tracks(&own) {
+                let t = self.track_mut(track).expect("listed");
+                t.split(at, rate, ids, &mut links);
+                t.shift(at, source.frames);
+            }
+        } else {
+            let end = SeqFrame(at.0 + source.frames);
+            for (track, _) in &placed {
+                self.track_mut(*track)
+                    .expect("target")
+                    .clear(at, end, rate, ids, &mut links);
+            }
+        }
         let made = placed.iter().map(|(_, c)| c.id).collect();
         for (track, clip) in placed {
-            let t = self.track_mut(track).expect("target");
-            t.clear(at, end, rate, ids, &mut links);
-            t.place(clip);
+            self.track_mut(track).expect("target").place(clip);
         }
         Ok(made)
     }

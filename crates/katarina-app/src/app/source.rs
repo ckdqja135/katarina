@@ -19,6 +19,7 @@ use super::{KatarinaApp, MessageKind};
 use crate::dock::Panel;
 use crate::menu::Command;
 use crate::monitor::MonitorKind;
+use crate::timeline::Dropping;
 
 /// 소스 모니터에 연 원본.
 pub(super) struct SourceMonitor {
@@ -381,18 +382,13 @@ impl KatarinaApp {
 
     /// 소스의 표시 구간을 시퀀스 시작 표시(없으면 재생 헤드)에 넣거나 덮어쓴다.
     fn place_source(&mut self, insert: bool) {
-        let (Some(source), Some(sequence)) = (&self.source, self.project.sequence()) else {
+        let Some(asset) = self.source.as_ref().map(|s| s.asset) else {
             return;
         };
-        let marks = self.project.source_marks(source.asset);
-        let rate = source.rate;
-        let start = marks.mark_in.unwrap_or(Tick(0));
-        let end = marks.mark_out.map_or(rate.frame_to_tick(source.total), |o| {
-            rate.frame_to_tick(rate.tick_to_frame(o) + 1)
-        });
-        let frames = sequence.frame_rate().tick_to_frame(Tick(end.0 - start.0)).max(1);
+        let (Some((start, frames)), Some(sequence)) = (self.source_span(asset), self.project.sequence()) else {
+            return;
+        };
         let at = sequence.marks().mark_in.unwrap_or(self.project.playhead());
-        let asset = source.asset;
         self.edit(if insert {
             EditCommand::Insert {
                 asset,
@@ -408,5 +404,33 @@ impl KatarinaApp {
                 at,
             }
         });
+    }
+
+    /// 원본을 시퀀스에 놓을 구간: 소스 표시(없으면 원본 전체)의 시작과 시퀀스 프레임 수.
+    /// 프레임 격자는 소스 모니터와 같다.
+    pub(super) fn source_span(&self, asset: AssetId) -> Option<(Tick, i64)> {
+        let sequence = self.project.sequence()?;
+        let info = &self.project.asset(asset)?.info;
+        let rate = info.monitor_rate(sequence.frame_rate());
+        let total = info.placement_frames(rate).max(1);
+        let marks = self.project.source_marks(asset);
+        let start = marks.mark_in.unwrap_or(Tick(0));
+        let end = marks.mark_out.map_or(rate.frame_to_tick(total), |o| {
+            rate.frame_to_tick(rate.tick_to_frame(o) + 1)
+        });
+        Some((start, sequence.frame_rate().tick_to_frame(Tick(end.0 - start.0)).max(1)))
+    }
+
+    /// 프로젝트 패널에서 타임라인으로 끄는 원본이 놓일 구간과 담긴 것.
+    pub(super) fn dropping(&self, asset: AssetId) -> Option<Dropping> {
+        let (source_in, frames) = self.source_span(asset)?;
+        let info = &self.project.asset(asset)?.info;
+        Some(Dropping {
+            asset,
+            source_in,
+            frames,
+            video: info.video.is_some(),
+            audio: info.audio.is_some(),
+        })
     }
 }

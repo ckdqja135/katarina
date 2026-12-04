@@ -10,7 +10,7 @@ mod layout;
 mod scrollbars;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
-use katarina_core::{ClipId, EditCommand, Project, SeqFrame, Sequence, TrackKind};
+use katarina_core::{AssetId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackKind};
 
 use crate::icons::Icon;
 use crate::menu::Command;
@@ -144,6 +144,19 @@ pub struct TimelineInput<'a> {
     /// 재생 중이면 재생 헤드가 보이도록 따라간다.
     pub playing: bool,
     pub tool: Tool,
+    /// 프로젝트 패널에서 끌어 오는 원본.
+    pub dropping: Option<Dropping>,
+}
+
+/// 프로젝트 패널에서 끌어 오는 원본: 놓을 원본 구간과 영상·소리가 있는지.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dropping {
+    pub asset: AssetId,
+    pub source_in: Tick,
+    /// 시퀀스 프레임 수.
+    pub frames: i64,
+    pub video: bool,
+    pub audio: bool,
 }
 
 /// 타임라인의 보기 상태와 진행 중인 끌기.
@@ -416,7 +429,10 @@ impl TimelineView {
             eframe::egui::Id::unique("timeline-content"),
             Sense::click_and_drag(),
         );
-        let outcome = interact::handle(self, ui, &response, &layout, &input, &mut events);
+        let mut outcome = interact::handle(self, ui, &response, &layout, &input, &mut events);
+        if let Some(dropping) = input.dropping {
+            interact::drop_target(self, ui, &layout, sequence, dropping, &mut outcome, &mut events);
+        }
         let shown = outcome.preview.as_ref().unwrap_or(sequence);
 
         draw::lanes(&painter, &layout, shown);

@@ -458,9 +458,23 @@ pub(super) fn playhead(painter: &Painter, layout: &Layout, at: SeqFrame) {
     ));
 }
 
-/// 끌기 표시: 사각형 선택, 편집점 괄호, 자르기 자리, 스냅 선.
+/// 끌기 표시: 사각형 선택, 편집점 괄호, 자르기 자리, 끌어 온 원본이 놓일 자리, 스냅 선.
 pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
     let p = painter.with_clip_rect(Rect::from_min_max(layout.ruler.min, layout.content.max));
+    // FilmCraft와 같이 반투명한 흰 칸에 흰 테두리, 삽입이면 첫 칸 위에 "삽입".
+    for (k, band) in outcome.drop.iter().enumerate() {
+        p.rect_filled(*band, 3.0, Color32::from_white_alpha(40));
+        p.rect_stroke(*band, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+        if outcome.drop_insert && k == 0 {
+            p.text(
+                band.left_top() + vec2(4.0, -2.0),
+                Align2::LEFT_BOTTOM,
+                "삽입",
+                theme::ui(10.0),
+                Color32::WHITE,
+            );
+        }
+    }
     if let Some(rect) = outcome.marquee {
         p.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
         p.rect_stroke(

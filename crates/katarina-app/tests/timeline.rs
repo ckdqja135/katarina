@@ -2,7 +2,7 @@
 //!
 //! 트랙 헤더 단추, 클립 끌기(⌘ 삽입, ⌥ 복사), 스냅, 편집점 다듬기(⌘ 리플, ⌘⇧ 롤링,
 //! ⌥ 한쪽만), 사각형 선택, Esc 취소, 그리고 도구들(자르기, 트랙 선택, 리플, 롤링,
-//! 밀어넣기, 밀기, 손, 확대/축소).
+//! 밀어넣기, 밀기, 손, 확대/축소), 프로젝트 패널에서 끌어 놓기.
 
 mod common;
 
@@ -390,6 +390,72 @@ fn tools_cut_select_and_reshape() {
     e.press(Key::V);
     assert_eq!(e.app().tool(), Tool::Selection);
     common::check_names(&e.harness);
+}
+
+#[test]
+fn a_project_item_dragged_onto_the_timeline_lands_where_it_is_dropped() {
+    let mut e = editor();
+    let item = e
+        .harness
+        .get_by_role_and_label(eframe::egui::Role::ListItem, "원본.mp4")
+        .rect()
+        .center();
+    let playhead = e.app().project().playhead();
+    let lane_color = |e: &mut Editor, p: Pos2| {
+        let image = e.harness.render().expect("render");
+        image.get_pixel(p.x as u32, p.y as u32).0[0]
+    };
+    let inside = e.edge("V2", 60, 30.0);
+    let empty = lane_color(&mut e, inside);
+
+    // 끄는 동안에는 놓일 자리가 밝게 보이고 아직 아무것도 바뀌지 않는다.
+    let to = e.edge("V2", 60, 0.0);
+    e.harness.hover_at(item);
+    e.steps(1);
+    e.harness.drag_at(item);
+    e.steps(1);
+    e.harness.hover_at(item + (to - item) * 0.5);
+    e.steps(1);
+    e.harness.hover_at(to);
+    e.steps(1);
+    assert!(lane_color(&mut e, inside) > empty + 20, "no drop preview");
+    assert!(e.lane("V2").is_empty());
+    // 놓으면 영상은 V2, 소리는 A2의 그 자리에 덮어쓰고, 놓은 클립이 선택된다. 재생 헤드는 그대로다.
+    e.harness.drop_at(to);
+    e.steps(2);
+    assert_eq!(e.lane("V2"), [(60, 420, 0)]);
+    assert_eq!(e.lane("A2"), [(60, 420, 0)]);
+    assert_eq!(e.lane("V1"), [(0, 360, 0)]);
+    assert_eq!(e.app().project().selection().len(), 2);
+    assert_eq!(e.app().project().playhead(), playhead);
+    assert_eq!(e.labels().last(), Some(&"클립 놓기"));
+
+    // ⌘를 누른 채 놓으면 삽입한다.
+    let to = e.edge("A1", 120, 0.0);
+    e.drag(item, to, Modifiers::NONE, Modifiers::COMMAND);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 480, 0), (480, 720, 120)]);
+    assert_eq!(e.lane("A1"), [(0, 120, 0), (120, 480, 0), (480, 720, 120)]);
+
+    // Esc는 끌기를 취소한다. 타임라인 밖에 놓아도 아무 일이 없다.
+    let steps = e.labels().len();
+    let to = e.edge("V3", 30, 0.0);
+    e.harness.hover_at(item);
+    e.steps(1);
+    e.harness.drag_at(item);
+    e.steps(1);
+    e.harness.hover_at(to);
+    e.steps(1);
+    e.press(Key::Escape);
+    e.harness.drop_at(to);
+    e.steps(2);
+    e.drag(
+        item,
+        item + eframe::egui::vec2(0.0, 40.0),
+        Modifiers::NONE,
+        Modifiers::NONE,
+    );
+    assert_eq!(e.labels().len(), steps);
+    assert!(e.lane("V3").is_empty());
 }
 
 #[test]
