@@ -74,6 +74,8 @@ pub struct Snapshot {
     /// 현재 시퀀스 위치. 범위는 `[0, 시퀀스 길이]`.
     pub position: SeqFrame,
     pub playing: bool,
+    /// 재생 속도(1.0은 보통, 음수는 거꾸로). 멈춰 있으면 마지막으로 요청한 속도.
+    pub speed: f64,
     /// 표시할 프레임. 아직 디코딩되지 않았으면 직전 프레임이 남아 있다.
     pub frame: Option<Arc<VideoFrame>>,
     pub audio: AudioStatus,
@@ -105,9 +107,13 @@ struct State {
     epoch: u64,
     transport: Transport,
     frame: Option<Arc<VideoFrame>>,
-    /// 표시 중인 프레임을 만든 요청 번호와 계획.
+    /// 표시 중인 프레임을 만든 요청 번호와 계획. 빨리·거꾸로 재생은 한 요청에서 정지 화면을
+    /// 여러 장 만들므로 그 순번도 둔다.
     frame_epoch: u64,
     frame_serial: u64,
+    frame_ticket: u64,
+    /// 재생 속도(1.0은 보통, 음수는 거꾸로).
+    speed: f64,
     queue: Option<FrameQueue>,
     device_error: Option<String>,
     error: Option<String>,
@@ -139,6 +145,8 @@ enum Transport {
 enum Clock {
     Wall {
         started: Instant,
+        /// 1.0은 보통 속도, 음수는 거꾸로.
+        speed: f64,
     },
     Audio {
         session: Arc<SessionClock>,
@@ -150,8 +158,13 @@ impl Clock {
     /// 재생을 시작한 뒤 지나간 프레임 수.
     fn elapsed_frames(&self, now: Instant, rate: FrameRate) -> i64 {
         match self {
-            Self::Wall { started } => {
-                rate.units_to_frame(now.saturating_duration_since(*started).as_nanos() as i64, 1_000_000_000)
+            Self::Wall { started, speed } => {
+                let nanos = now.saturating_duration_since(*started).as_nanos() as i64;
+                if *speed == 1.0 {
+                    rate.units_to_frame(nanos, 1_000_000_000)
+                } else {
+                    (nanos as f64 / 1e9 * rate.as_f64() * speed).floor() as i64
+                }
             }
             Self::Audio { session, sample_rate } => {
                 rate.units_to_frame(session.heard(now, *sample_rate) as i64, u64::from(*sample_rate))
@@ -173,8 +186,14 @@ impl State {
             Transport::Starting { from } => *from,
             Transport::Playing { from, clock, last } => {
                 let elapsed = rate.map_or(0, |r| clock.elapsed_frames(now, r));
-                // 시계가 잠깐 뒤로 흔들려도 위치는 되돌아가지 않는다.
-                *last = SeqFrame((from.0 + elapsed).max(last.0).min(total));
+                // 시계가 잠깐 흔들려도 위치는 재생 방향을 거스르지 않는다.
+                let at = from.0 + elapsed;
+                let at = if self.speed < 0.0 {
+                    at.min(last.0)
+                } else {
+                    at.max(last.0)
+                };
+                *last = SeqFrame(at.clamp(0, total));
                 *last
             }
         }
@@ -183,6 +202,16 @@ impl State {
     fn rolling(&self) -> bool {
         !matches!(self.transport, Transport::Paused { .. })
     }
+
+    /// 빨리 감기나 거꾸로 재생: 차례로 디코딩하지 않고 시계 위치의 정지 화면을 보여 준다.
+    fn scanning(&self) -> bool {
+        self.rolling() && scan_speed(self.speed)
+    }
+}
+
+/// 이 속도는 정지 화면으로 보여 주는지(1배보다 빠르거나 거꾸로).
+fn scan_speed(speed: f64) -> bool {
+    speed > 1.0 || speed < 0.0
 }
 
 enum Event {
@@ -216,6 +245,8 @@ impl Player {
                 transport: Transport::Paused { at: SeqFrame(0) },
                 frame: None,
                 frame_epoch: 0,
+                frame_ticket: 0,
+                speed: 1.0,
                 frame_serial: 0,
                 queue: None,
                 device_error: None,
@@ -234,6 +265,7 @@ impl Player {
             inbox,
             audio: None,
             applied: 0,
+            tickets: 0,
             still: None,
             playback: None,
             retired: Vec::new(),
@@ -293,17 +325,34 @@ impl Player {
 
     /// 현재 위치에서 재생한다. 시퀀스 끝에 있으면 처음부터 재생한다.
     pub fn play(&self) {
+        self.play_at(1.0);
+    }
+
+    /// `speed`배로 재생한다(음수는 거꾸로). 재생 중이면 지금 위치에서 속도만 바꾼다.
+    /// 소리는 1배로 앞으로 재생할 때만 난다. 끝(거꾸로면 처음)에 있으면 앞으로는 처음부터
+    /// 재생하고, 거꾸로는 하지 않는다.
+    pub fn play_at(&self, speed: f64) {
         {
             let mut s = self.shared.state.lock().unwrap();
             let total = s.total();
-            let Transport::Paused { at } = s.transport else { return };
-            if total == 0 {
+            if total == 0 || speed == 0.0 {
                 return;
             }
-            s.transport = Transport::Starting {
-                from: if at.0 >= total { SeqFrame(0) } else { at },
+            let at = s.position(Instant::now());
+            if s.rolling() && s.speed == speed {
+                return;
+            }
+            let from = if speed > 0.0 && at.0 >= total {
+                SeqFrame(0)
+            } else if speed < 0.0 && at.0 <= 0 {
+                return;
+            } else {
+                SeqFrame(at.0.min(total - 1))
             };
+            s.speed = speed;
+            s.transport = Transport::Starting { from };
             s.epoch += 1;
+            s.queue = None;
         }
         self.notify();
     }
@@ -357,6 +406,7 @@ impl Player {
                             s.frame = Some(frame);
                             s.frame_epoch = s.epoch;
                             s.frame_serial = s.plan_serial;
+                            s.frame_ticket = 0;
                         }
                         later => {
                             queue.next = later;
@@ -365,7 +415,12 @@ impl Player {
                     }
                 }
             }
-            if matches!(s.transport, Transport::Playing { .. }) && position.0 >= s.total() {
+            let at_end = if s.speed < 0.0 {
+                position.0 <= 0
+            } else {
+                position.0 >= s.total()
+            };
+            if matches!(s.transport, Transport::Playing { .. }) && at_end {
                 s.transport = Transport::Paused { at: position };
                 s.epoch += 1;
                 s.queue = None;
@@ -375,6 +430,7 @@ impl Player {
             Snapshot {
                 position,
                 playing: s.rolling(),
+                speed: s.speed,
                 frame: s.frame.clone(),
                 audio: match (&s.device_error, has_audio) {
                     (_, false) => AudioStatus::NoAudioTrack,
@@ -415,6 +471,8 @@ struct Engine {
     /// 이미 처리한 요청 번호.
     applied: u64,
     still: Option<Still>,
+    /// 지금까지 시작한 정지 화면 수.
+    tickets: u64,
     playback: Option<Playback>,
     /// 취소한 작업 스레드. 스스로 프로세스를 회수하고 끝난다.
     retired: Vec<JoinHandle<()>>,
@@ -424,6 +482,8 @@ struct Engine {
 struct Still {
     epoch: u64,
     serial: u64,
+    /// 요청 안에서의 순번(빨리·거꾸로 재생은 한 요청에서 여러 장을 만든다).
+    ticket: u64,
     slot: ProcessSlot,
     thread: JoinHandle<()>,
 }
@@ -443,7 +503,8 @@ impl Worker {
 
 struct Playback {
     epoch: u64,
-    video: Worker,
+    /// 차례로 디코딩하는 작업. 빨리·거꾸로 재생은 정지 화면을 쓰므로 없다.
+    video: Option<Worker>,
     audio: Option<(Worker, Arc<SessionClock>, u32)>,
     video_ready: bool,
     audio_ready: bool,
@@ -525,7 +586,7 @@ impl Engine {
                 // 취소한 작업의 결과는 `self.still`에 없으므로 무시된다.
                 if let Some(still) = self.still.take_if(|s| s.epoch == epoch) {
                     self.retired.push(still.thread);
-                    self.publish_still(epoch, still.serial, result);
+                    self.publish_still(epoch, still.serial, still.ticket, result);
                 }
             }
             Event::VideoReady { epoch } => {
@@ -558,11 +619,12 @@ impl Engine {
         false
     }
 
-    fn publish_still(&mut self, epoch: u64, serial: u64, result: Result<Arc<VideoFrame>, String>) {
+    fn publish_still(&mut self, epoch: u64, serial: u64, ticket: u64, result: Result<Arc<VideoFrame>, String>) {
         {
             let mut s = self.shared.state.lock().unwrap();
-            // 계획이 바뀌었거나 이미 더 새 프레임이 표시 중이면 버린다.
-            if s.plan_serial != serial || epoch <= s.frame_epoch || s.rolling() {
+            // 계획이 바뀌었거나, 이미 더 새 프레임이 표시 중이거나, 보통 재생 중이면 버린다.
+            let older = epoch < s.frame_epoch || (epoch == s.frame_epoch && ticket <= s.frame_ticket);
+            if s.plan_serial != serial || older || (s.rolling() && !s.scanning()) {
                 return;
             }
             match result {
@@ -570,6 +632,7 @@ impl Engine {
                     s.frame = Some(frame);
                     s.frame_epoch = epoch;
                     s.frame_serial = serial;
+                    s.frame_ticket = ticket;
                     s.error = None;
                 }
                 Err(message) => {
@@ -632,6 +695,8 @@ impl Engine {
     }
 
     fn start_still(&mut self, epoch: u64, serial: u64, plan: Arc<RenderPlan>, at: SeqFrame) {
+        self.tickets += 1;
+        let ticket = self.tickets;
         let slot = ProcessSlot::default();
         let (tools, events, worker_slot) = (self.tools.clone(), self.events.clone(), slot.clone());
         let thread = thread::spawn(move || {
@@ -641,6 +706,7 @@ impl Engine {
         self.still = Some(Still {
             epoch,
             serial,
+            ticket,
             slot,
             thread,
         });
@@ -652,16 +718,32 @@ impl Engine {
             .units_to_frame(FRAME_QUEUE_MS, 1000)
             .clamp(FRAME_QUEUE_RANGE.0, FRAME_QUEUE_RANGE.1) as usize;
         let (frames_tx, frames_rx) = mpsc::sync_channel(capacity);
-        {
+        let speed = {
             let mut s = self.shared.state.lock().unwrap();
             if s.epoch != epoch {
                 return;
             }
-            s.queue = Some(FrameQueue {
+            if !scan_speed(s.speed) {
+                s.queue = Some(FrameQueue {
+                    epoch,
+                    frames: frames_rx,
+                    next: None,
+                });
+            }
+            s.speed
+        };
+        // 빨리·거꾸로 재생은 작업 없이 바로 시계를 돌리고, 정지 화면은 `tick`이 만든다.
+        if scan_speed(speed) {
+            self.playback = Some(Playback {
                 epoch,
-                frames: frames_rx,
-                next: None,
+                video: None,
+                audio: None,
+                video_ready: true,
+                audio_ready: true,
+                on_wall_clock: true,
+                rolling: false,
             });
+            return;
         }
 
         let video = self.spawn_worker({
@@ -670,8 +752,9 @@ impl Engine {
             move |slot, cancel| video_worker(&tools, &plan, from, divisor, frames_tx, &slot, &cancel, &events, epoch)
         });
 
+        // 소리는 1배로 앞으로 재생할 때만 낸다.
         let mut audio = None;
-        if plan.has_audio() {
+        if plan.has_audio() && speed == 1.0 {
             self.open_audio();
             if let Some(output) = self.audio.as_mut() {
                 let sample_rate = output.sample_rate;
@@ -711,7 +794,7 @@ impl Engine {
 
         self.playback = Some(Playback {
             epoch,
-            video,
+            video: Some(video),
             audio_ready: audio.is_none(),
             on_wall_clock: audio.is_none(),
             audio,
@@ -730,8 +813,10 @@ impl Engine {
 
     fn stop_playback(&mut self) {
         let Some(playback) = self.playback.take() else { return };
-        playback.video.cancel();
-        self.retired.push(playback.video.thread);
+        if let Some(video) = playback.video {
+            video.cancel();
+            self.retired.push(video.thread);
+        }
         if let Some((worker, _, _)) = playback.audio {
             worker.cancel();
             self.retired.push(worker.thread);
@@ -776,7 +861,10 @@ impl Engine {
                             sample_rate: *sample_rate,
                         }
                     }
-                    None => Clock::Wall { started: now },
+                    None => Clock::Wall {
+                        started: now,
+                        speed: s.speed,
+                    },
                 };
                 s.transport = Transport::Playing {
                     from,
@@ -789,6 +877,22 @@ impl Engine {
             return;
         }
 
+        // 빨리·거꾸로 재생: 시계 위치의 정지 화면을 하나씩 만든다.
+        let playback_epoch = playback.epoch;
+        let (epoch, serial, plan, target) = {
+            let mut s = self.shared.state.lock().unwrap();
+            let at = s.position(now);
+            let shown = s.frame.as_ref().is_some_and(|f| f.seq_frame == at) && s.frame_serial == s.plan_serial;
+            let target = (s.scanning() && !shown).then(|| SeqFrame(at.0.clamp(0, s.total() - 1)));
+            (s.epoch, s.plan_serial, s.plan.clone(), target)
+        };
+        if let (Some(at), Some(plan), None) = (target, plan, &self.still)
+            && epoch == playback_epoch
+        {
+            self.start_still(epoch, serial, plan, at);
+            return;
+        }
+        let Some(playback) = self.playback.as_mut() else { return };
         if playback.on_wall_clock {
             return;
         }
@@ -800,7 +904,10 @@ impl Engine {
                 let at = s.position(now);
                 s.transport = Transport::Playing {
                     from: at,
-                    clock: Clock::Wall { started: now },
+                    clock: Clock::Wall {
+                        started: now,
+                        speed: 1.0,
+                    },
                     last: at,
                 };
             }

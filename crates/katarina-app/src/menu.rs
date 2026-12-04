@@ -52,6 +52,15 @@ pub enum Command {
     Quit,
     // 메뉴에는 없고 단축키로만 실행한다.
     PlayStop,
+    /// L: 앞으로 재생, 다시 누르면 2배씩 빠르게(8배까지).
+    ShuttleForward,
+    /// J: 거꾸로 재생, 다시 누르면 2배씩 빠르게(8배까지).
+    ShuttleReverse,
+    /// K: 멈춤.
+    ShuttleStop,
+    /// ⇧L·⇧J: 0.25배로 앞으로·거꾸로.
+    SlowForward,
+    SlowReverse,
     StepBack,
     StepForward,
     StepBack5,
@@ -106,6 +115,11 @@ impl Command {
             Command::CheckForUpdates => "업데이트 확인…".into(),
             Command::Quit => "Katarina 종료".into(),
             Command::PlayStop => "재생/정지".into(),
+            Command::ShuttleForward => "오른쪽으로 셔틀".into(),
+            Command::ShuttleReverse => "왼쪽으로 셔틀".into(),
+            Command::ShuttleStop => "셔틀 정지".into(),
+            Command::SlowForward => "오른쪽으로 느리게 셔틀".into(),
+            Command::SlowReverse => "왼쪽으로 느리게 셔틀".into(),
             Command::StepBack => "1프레임 뒤로".into(),
             Command::StepForward => "1프레임 앞으로".into(),
             Command::StepBack5 => "5프레임 뒤로".into(),
@@ -160,6 +174,11 @@ impl Command {
             Command::ReportIssue | Command::CheckForUpdates => None,
             Command::Quit => key(Modifiers::COMMAND, Key::Q),
             Command::PlayStop => key(Modifiers::NONE, Key::Space),
+            Command::ShuttleForward => key(Modifiers::NONE, Key::L),
+            Command::ShuttleReverse => key(Modifiers::NONE, Key::J),
+            Command::ShuttleStop => key(Modifiers::NONE, Key::K),
+            Command::SlowForward => key(Modifiers::SHIFT, Key::L),
+            Command::SlowReverse => key(Modifiers::SHIFT, Key::J),
             Command::StepBack => key(Modifiers::NONE, Key::ArrowLeft),
             Command::StepForward => key(Modifiers::NONE, Key::ArrowRight),
             Command::StepBack5 => key(Modifiers::SHIFT, Key::ArrowLeft),
@@ -345,6 +364,11 @@ pub fn shortcut_commands() -> Vec<Command> {
     commands.extend([
         Command::Quit,
         Command::PlayStop,
+        Command::ShuttleForward,
+        Command::ShuttleReverse,
+        Command::ShuttleStop,
+        Command::SlowForward,
+        Command::SlowReverse,
         Command::StepBack,
         Command::StepForward,
         Command::StepBack5,

@@ -257,3 +257,39 @@ fn space_plays_the_focused_monitor_and_timeline_clips_open_in_the_source() {
     e.press(Key::Space);
     common::check_names(&e.harness);
 }
+
+#[test]
+fn j_k_l_shuttle_the_focused_monitor() {
+    let mut e = editor();
+    e.seek_sequence(200);
+    let speed = |e: &Editor| {
+        let s = e.app().player_snapshot().unwrap();
+        s.playing.then_some(s.speed)
+    };
+    // J는 거꾸로, 다시 누르면 2배. 위치가 줄어든다.
+    e.press(Key::J);
+    assert_eq!(speed(&e), Some(-1.0));
+    e.press(Key::J);
+    assert_eq!(speed(&e), Some(-2.0));
+    let started = Instant::now();
+    while e.app().project().playhead().0 > 150 {
+        e.harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "reverse did not move");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // K는 멈춘다.
+    e.press(Key::K);
+    assert_eq!(speed(&e), None);
+    // L은 앞으로, 두 번이면 2배, 여덟 배에서 더 빨라지지 않는다.
+    for expected in [1.0, 2.0, 4.0, 8.0, 8.0] {
+        e.press(Key::L);
+        assert_eq!(speed(&e), Some(expected));
+    }
+    // ⇧L·⇧J는 0.25배.
+    e.chord(Modifiers::SHIFT, Key::L);
+    assert_eq!(speed(&e), Some(0.25));
+    e.chord(Modifiers::SHIFT, Key::J);
+    assert_eq!(speed(&e), Some(-0.25));
+    e.press(Key::K);
+    assert_eq!(speed(&e), None);
+}

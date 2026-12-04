@@ -856,6 +856,11 @@ impl KatarinaApp {
         let transport = matches!(
             command,
             Command::PlayStop
+                | Command::ShuttleForward
+                | Command::ShuttleReverse
+                | Command::ShuttleStop
+                | Command::SlowForward
+                | Command::SlowReverse
                 | Command::StepBack
                 | Command::StepForward
                 | Command::StepBack5
@@ -949,7 +954,12 @@ impl KatarinaApp {
             Command::ReportIssue => self.ctx.open_url(egui::OpenUrl::new_tab(ISSUES_PAGE)),
             Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
             Command::Quit => self.after_saving(Then::Quit),
-            Command::PlayStop => {
+            Command::PlayStop
+            | Command::ShuttleForward
+            | Command::ShuttleReverse
+            | Command::ShuttleStop
+            | Command::SlowForward
+            | Command::SlowReverse => {
                 self.run_on(MonitorKind::Program, command);
             }
             Command::StepBack => self.apply(Action::Step(-1)),

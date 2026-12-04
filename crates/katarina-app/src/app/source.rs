@@ -213,6 +213,11 @@ impl KatarinaApp {
                     }
                 }
             }
+            Command::ShuttleForward
+            | Command::ShuttleReverse
+            | Command::ShuttleStop
+            | Command::SlowForward
+            | Command::SlowReverse => self.shuttle(MonitorKind::Source, command),
             Command::StepBack => self.seek_source(position - 1),
             Command::StepForward => self.seek_source(position + 1),
             Command::StepBack5 => self.seek_source(position - 5),
@@ -255,6 +260,11 @@ impl KatarinaApp {
                     if self.playing() { player.pause() } else { player.play() }
                 }
             }
+            Command::ShuttleForward
+            | Command::ShuttleReverse
+            | Command::ShuttleStop
+            | Command::SlowForward
+            | Command::SlowReverse => self.shuttle(MonitorKind::Program, command),
             Command::StepBack => self.seek(SeqFrame(position - 1)),
             Command::StepForward => self.seek(SeqFrame(position + 1)),
             Command::StepBack5 => self.seek(SeqFrame(position - 5)),
@@ -294,6 +304,39 @@ impl KatarinaApp {
             _ => return false,
         }
         true
+    }
+
+    /// J·K·L 셔틀: 같은 방향을 다시 누르면 2배씩 빨라진다(8배까지). 다른 모니터는 멈춘다.
+    fn shuttle(&mut self, kind: MonitorKind, command: Command) {
+        match kind {
+            MonitorKind::Source => self.pause(),
+            MonitorKind::Program => self.pause_source(),
+        }
+        let (player, snapshot) = match kind {
+            MonitorKind::Source => {
+                let Some(source) = self.source.as_ref() else { return };
+                (source.player.as_ref(), source.snapshot.as_ref())
+            }
+            MonitorKind::Program => (self.player.as_ref(), self.snapshot.as_ref()),
+        };
+        let Some(player) = player else { return };
+        let (playing, speed) = snapshot.map_or((false, 1.0), |s| (s.playing, s.speed));
+        match command {
+            Command::ShuttleStop => player.pause(),
+            Command::ShuttleForward => player.play_at(if playing && speed > 0.0 {
+                (speed * 2.0).min(8.0)
+            } else {
+                1.0
+            }),
+            Command::ShuttleReverse => player.play_at(if playing && speed < 0.0 {
+                (speed * 2.0).max(-8.0)
+            } else {
+                -1.0
+            }),
+            Command::SlowForward => player.play_at(0.25),
+            Command::SlowReverse => player.play_at(-0.25),
+            _ => {}
+        }
     }
 
     /// 재생 헤드 아래의 클립(대상 트랙에서 V1부터 위로, 다음 A1부터)을 시작·끝으로 표시한다.

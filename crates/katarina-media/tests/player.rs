@@ -591,3 +591,67 @@ fn gaps_show_black_and_play_silence() {
     assert_eq!(bursts[0].index(), 4, "{bursts:?}");
     assert!((bursts[0].onset as i64 - 40 * 1600).abs() <= 8, "{bursts:?}");
 }
+
+#[test]
+fn shuttle_plays_faster_slower_and_backwards_without_sound() {
+    let spec = ClipSpec {
+        frames: 150,
+        ..ClipSpec::standard()
+    };
+    let rig = rig(&spec, &[(0, 150)], Audio::Simulated);
+    rig.wait_for_frame(0);
+
+    // 4배: 150프레임(5초)이 1.25초쯤에 끝나고, 보여 준 프레임은 그 자리의 원본이다.
+    let started = Instant::now();
+    rig.player.play_at(4.0);
+    let mut seen = Vec::new();
+    let ended = loop {
+        let snapshot = rig.player.poll();
+        if let Some(frame) = &snapshot.frame
+            && seen.last() != Some(&frame.seq_frame.0)
+        {
+            rig.assert_shows_source_of(&snapshot);
+            seen.push(frame.seq_frame.0);
+        }
+        if !snapshot.playing && started.elapsed() > Duration::from_millis(100) {
+            break snapshot;
+        }
+        assert!(started.elapsed() < TIMEOUT, "4x did not end");
+        sleep(Duration::from_millis(2));
+    };
+    let elapsed = started.elapsed().as_secs_f64();
+    assert_eq!(ended.position, SeqFrame(150));
+    assert!((1.1..2.2).contains(&elapsed), "4x took {elapsed}s");
+    assert!(seen.len() >= 3 && seen.windows(2).all(|w| w[0] < w[1]), "{seen:?}");
+    assert!(rig.captured.lock().unwrap().is_empty(), "no sound away from 1x");
+
+    // 거꾸로: 100에서 1배로 거꾸로 가면 위치가 줄어들고 처음에서 멈춘다.
+    rig.player.seek(SeqFrame(30));
+    rig.wait_for_frame(30);
+    let started = Instant::now();
+    rig.player.play_at(-1.0);
+    let back = rig.wait("going back", |s| s.playing && s.position.0 < 20);
+    assert!(back.speed < 0.0);
+    let ended = rig.wait("reaching the start", |s| !s.playing);
+    let elapsed = started.elapsed().as_secs_f64();
+    assert_eq!(ended.position, SeqFrame(0));
+    assert!((0.8..2.0).contains(&elapsed), "30 frames back took {elapsed}s");
+    rig.assert_shows_source_of(&rig.wait_for_frame(0));
+    // 처음에서 거꾸로는 하지 않는다.
+    rig.player.play_at(-1.0);
+    assert!(!rig.player.poll().playing);
+
+    // 0.25배: 6프레임(0.2초 분량)에 0.8초쯤 걸린다.
+    let started = Instant::now();
+    rig.player.play_at(0.25);
+    rig.wait("slow motion", |s| s.position.0 >= 6);
+    let elapsed = started.elapsed().as_secs_f64();
+    assert!((0.7..1.6).contains(&elapsed), "6 frames at 0.25x took {elapsed}s");
+    rig.player.pause();
+    assert!(rig.captured.lock().unwrap().is_empty(), "no sound in slow motion");
+
+    // 1배는 소리가 난다.
+    rig.player.play();
+    rig.wait("sound at 1x", |_| !rig.captured.lock().unwrap().is_empty());
+    rig.player.pause();
+}

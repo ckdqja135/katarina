@@ -75,6 +75,8 @@ cargo run --release -p katarina-app
 | 시작 / 끝 / 시작·끝 표시 지우기 | Ctrl/⌘+Shift+I / O / X |
 | 구간 삭제 (간격 유지 / 간격 닫기) | ; / ' |
 | 재생·정지 | Space |
+| 거꾸로 / 멈춤 / 앞으로(누를수록 2배씩, 8배까지) | J / K / L |
+| 0.25배로 거꾸로 / 앞으로 | Shift+J / Shift+L |
 | 한 프레임 / 5프레임 이동 | ← → / Shift+← → |
 | 이전·다음 편집 지점 | ↑ ↓ |
 | 처음 / 끝 | Home / End |
