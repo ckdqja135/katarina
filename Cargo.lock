@@ -2283,7 +2283,7 @@ dependencies = [
 
 [[package]]
 name = "katarina-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui_dock",
@@ -2307,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "katarina-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2315,7 +2315,7 @@ dependencies = [
 
 [[package]]
 name = "katarina-export"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "katarina-core",
  "katarina-media",
@@ -2326,7 +2326,7 @@ dependencies = [
 
 [[package]]
 name = "katarina-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "katarina-core",
@@ -2340,7 +2340,7 @@ dependencies = [
 
 [[package]]
 name = "katarina-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "katarina-core",
  "katarina-media",
