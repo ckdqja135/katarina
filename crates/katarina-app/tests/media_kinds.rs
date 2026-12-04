@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Key, Modifiers, Role};
+use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
 use katarina_app::{KatarinaApp, Services};
 use katarina_core::FrameRate;
@@ -67,16 +67,12 @@ fn a_sound_file_then_a_still() {
     assert_eq!(seq.audio_tracks()[0].clips().len(), 1);
     assert_eq!(harness.state().project().duration(), 71, "3 seconds at 23.976 fps");
 
-    // 사진을 더하고 골라 처음에 덮어쓰면(.) V1에 5초(120프레임)가 놓인다.
+    // 사진을 더하고 두 번 눌러 소스 모니터에 연 뒤 처음에 덮어쓰면(.) V1에 5초(120프레임)가 놓인다.
     harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
     until(&mut harness, "the still", |app| app.project().assets().len() == 2);
-    harness
-        .get_by_role_and_label(Role::ListItem, "사진.png")
-        .click_accesskit();
-    harness.step();
-    harness.step();
-    harness.key_press(Key::Home);
-    harness.step();
+    common::double_click_item(&mut harness, "사진.png");
+    assert_eq!(harness.state().focused_panel(), Some(katarina_app::dock::Panel::Source));
+    assert_eq!(harness.state().project().playhead().0, 0);
     harness.key_press(Key::Period);
     harness.step();
     harness.step();

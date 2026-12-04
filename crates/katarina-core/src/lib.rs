@@ -22,4 +22,4 @@ pub use project::{
 };
 pub use render::{AudioSpan, RenderError, RenderPlan, Segment, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
-pub use timeline::{Clip, Ids, OutputSettings, Sequence, Track, TrackKind};
+pub use timeline::{Clip, Ids, Marks, OutputSettings, Sequence, Track, TrackKind};

@@ -19,7 +19,7 @@
 //! - 오디오가 시퀀스 끝까지 다 나가면 마지막 프레임 구간은 벽시계로 이어 간다.
 
 use std::io::Read;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -91,6 +91,8 @@ struct Shared {
     state: Mutex<State>,
     /// 새 프레임이나 상태 변화가 생겼을 때 UI를 깨운다.
     wake: Box<dyn Fn() + Send + Sync>,
+    /// 재생 중에 디코딩하는 크기의 나눗수(1 = 전체, 2 = 1/2 …).
+    playback_divisor: AtomicU32,
 }
 
 struct State {
@@ -218,6 +220,7 @@ impl Player {
                 error: None,
             }),
             wake: Box::new(wake),
+            playback_divisor: AtomicU32::new(1),
         });
         let (events, inbox) = mpsc::channel();
         let engine = Engine {
@@ -262,6 +265,12 @@ impl Player {
             s.error = None;
         }
         self.notify();
+    }
+
+    /// 재생 중 화면의 해상도를 정한다(1 = 전체, 2 = 1/2, 4 = 1/4 …). 정지 화면은 늘 전체
+    /// 크기다. 다음 재생부터 적용된다.
+    pub fn set_playback_resolution(&self, divisor: u32) {
+        self.shared.playback_divisor.store(divisor.max(1), Ordering::Release);
     }
 
     /// 현재 위치에서 재생한다. 시퀀스 끝에 있으면 처음부터 재생한다.
@@ -636,7 +645,8 @@ impl Engine {
 
         let video = self.spawn_worker({
             let (tools, plan, events) = (self.tools.clone(), plan.clone(), self.events.clone());
-            move |slot, cancel| video_worker(&tools, &plan, from, frames_tx, &slot, &cancel, &events, epoch)
+            let divisor = self.shared.playback_divisor.load(Ordering::Acquire);
+            move |slot, cancel| video_worker(&tools, &plan, from, divisor, frames_tx, &slot, &cancel, &events, epoch)
         });
 
         let mut audio = None;
@@ -864,6 +874,7 @@ fn video_worker(
     tools: &FfmpegTools,
     plan: &RenderPlan,
     from: SeqFrame,
+    divisor: u32,
     frames: SyncSender<Arc<VideoFrame>>,
     slot: &ProcessSlot,
     cancel: &AtomicBool,
@@ -871,7 +882,8 @@ fn video_worker(
     epoch: u64,
 ) {
     let rate = plan.output.frame_rate;
-    let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    let full = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    let size = ((full.0 / divisor).max(2) & !1, (full.1 / divisor).max(2) & !1);
     let frame_bytes = size.0 as usize * size.1 as usize * 4;
     let fail = |message: String| {
         if !cancel.load(Ordering::Acquire) {

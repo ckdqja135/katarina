@@ -232,6 +232,19 @@ impl LinkMap {
     }
 }
 
+/// 시작·끝 표시. 끝 표시는 구간에 들어가는 마지막 프레임이다(그 프레임까지 포함).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marks<T> {
+    pub mark_in: Option<T>,
+    pub mark_out: Option<T>,
+}
+
+impl<T> Marks<T> {
+    pub fn is_empty(&self) -> bool {
+        self.mark_in.is_none() && self.mark_out.is_none()
+    }
+}
+
 /// 시퀀스. 트랙은 비디오 V1(맨 아래)부터, 오디오 A1(맨 위)부터 차례로 있다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sequence {
@@ -241,6 +254,9 @@ pub struct Sequence {
     sample_rate: u32,
     pub(crate) video: Vec<Track>,
     pub(crate) audio: Vec<Track>,
+    /// 시퀀스의 시작·끝 표시(구간 삭제와 3점 편집에 쓴다).
+    #[serde(default)]
+    pub(crate) marks: Marks<SeqFrame>,
 }
 
 /// 새 시퀀스의 트랙 수(프리미어·FilmCraft와 같다).
@@ -267,7 +283,22 @@ impl Sequence {
             sample_rate,
             video,
             audio,
+            marks: Marks::default(),
         }
+    }
+
+    pub fn marks(&self) -> Marks<SeqFrame> {
+        self.marks
+    }
+
+    /// 표시한 구간 `[시작, 끝 + 1)`. 표시가 없는 쪽은 시퀀스의 처음과 끝이다.
+    pub fn marked_range(&self) -> (SeqFrame, SeqFrame) {
+        let start = self.marks.mark_in.unwrap_or(SeqFrame(0));
+        let end = self
+            .marks
+            .mark_out
+            .map_or(SeqFrame(self.duration()), |o| SeqFrame(o.0 + 1));
+        (start, end)
     }
 
     pub fn output(&self) -> OutputSettings {

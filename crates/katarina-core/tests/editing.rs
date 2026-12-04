@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, MediaInfo, MediaKind,
-    Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange,
-    TrackId, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, Marks, MediaInfo,
+    MediaKind, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick,
+    TrackChange, TrackId, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -568,7 +568,11 @@ fn lift_leaves_a_gap_and_extract_closes_it() {
     .unwrap();
     assert_eq!(lane(&p, "V1"), [(0, 100, 1, 0), (100, 310, 1, 150)]);
     assert_eq!(lane(&p, "A1"), [(0, 100, 1, 0), (100, 310, 1, 150)]);
-    assert_eq!(p.playhead(), SeqFrame(150));
+    assert_eq!(
+        p.playhead(),
+        SeqFrame(100),
+        "the playhead goes to the start of the range"
+    );
     assert_eq!(
         p.apply(EditCommand::Extract {
             start: SeqFrame(10),
@@ -1201,4 +1205,74 @@ fn relinking_needs_the_same_kind_of_media() {
     let mut photo = still("해변", 1280, 720);
     photo.frame_rate = fps30();
     assert_eq!(p.relink(movie, photo), Err(RelinkError::DifferentMedia));
+}
+
+#[test]
+fn marks_are_undoable_saved_and_cleared_by_extract() {
+    let mut p = loaded();
+    let a = asset(&p, 0);
+    let seq_marks = Marks {
+        mark_in: Some(SeqFrame(60)),
+        mark_out: Some(SeqFrame(119)),
+    };
+    p.apply(EditCommand::SequenceMarks(seq_marks)).unwrap();
+    assert_eq!(p.sequence_marks(), seq_marks);
+    assert_eq!(p.sequence().unwrap().marked_range(), (SeqFrame(60), SeqFrame(120)));
+    let source = Marks {
+        mark_in: Some(ticks(30)),
+        mark_out: None,
+    };
+    p.apply(EditCommand::SourceMarks {
+        asset: a,
+        marks: source,
+    })
+    .unwrap();
+    assert_eq!(p.source_marks(a), source);
+    assert_eq!(p.history().last().unwrap().label, "표시");
+
+    // 저장하고 다시 열어도 그대로다.
+    let q = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!((q.sequence_marks(), q.source_marks(a)), (seq_marks, source));
+
+    // 되돌리면 표시도 돌아간다.
+    p.undo();
+    assert!(p.source_marks(a).is_empty());
+
+    // 구간 삭제(간격 닫기)는 표시를 지우고 재생 헤드를 구간 시작으로 옮긴다.
+    p.set_playhead(SeqFrame(300));
+    p.apply(EditCommand::Extract {
+        start: SeqFrame(60),
+        end: SeqFrame(120),
+    })
+    .unwrap();
+    assert!(p.sequence_marks().is_empty());
+    assert_eq!(p.playhead(), SeqFrame(60));
+    assert_eq!(p.duration(), 300);
+}
+
+#[test]
+fn inserted_clips_are_selected_and_a_source_plan_covers_the_whole_asset() {
+    let mut p = loaded();
+    p.apply(EditCommand::Import(media("카페", 60, true))).unwrap();
+    let cafe = asset(&p, 1);
+    p.apply(EditCommand::Insert {
+        asset: cafe,
+        source_in: Tick(0),
+        frames: 60,
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    let placed: Vec<_> = p.selection().to_vec();
+    assert_eq!(placed.len(), 2, "the new video and sound are selected");
+    assert!(
+        placed
+            .iter()
+            .all(|c| p.sequence().unwrap().clip(*c).unwrap().1.asset == cafe)
+    );
+    assert_eq!(p.playhead(), SeqFrame(160));
+
+    let plan = katarina_core::RenderPlan::source(&p.assets()[1], fps30());
+    assert_eq!((plan.total_frames, plan.output.frame_rate), (60, fps30()));
+    assert_eq!(plan.to_source(SeqFrame(59)), Some((cafe, SrcFrame(59))));
+    assert!(plan.has_audio());
 }

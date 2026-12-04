@@ -391,3 +391,45 @@ fn tools_cut_select_and_reshape() {
     assert_eq!(e.app().tool(), Tool::Selection);
     common::check_names(&e.harness);
 }
+
+#[test]
+fn clips_show_a_thumbnail_and_a_waveform() {
+    let mut e = editor();
+    let started = Instant::now();
+    loop {
+        e.steps(1);
+        if !e.app().is_drawing_overviews() {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "the overviews did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    e.steps(2);
+    let image = e.harness.render().expect("render");
+    let pixel = |p: Pos2| {
+        let c = image.get_pixel(p.x as u32, p.y as u32).0;
+        [c[0], c[1], c[2]]
+    };
+    let iris = [0x1d, 0x4a, 0x64];
+    // 영상 클립: 이름 줄 아래 왼쪽에 머리 프레임(0번)이 보인다. 무늬의 아래 절반은 회색이다.
+    let head = e.edge("V1", 0, 20.0) + eframe::egui::vec2(0.0, 18.0);
+    let shown = pixel(head);
+    assert!(
+        shown != iris && shown[0] == shown[1] && shown[1] == shown[2],
+        "{shown:?}"
+    );
+    // 소리 클립: 신호음(0.5초마다)이 울리는 자리의 바닥에는 반쯤 어두운 파형이 있고,
+    // 조용한 자리에는 없다.
+    let bottom = |frame: f64| {
+        let p = e.edge("A1", 0, 0.0);
+        let x = p.x + (e.edge("A1", 30, 0.0).x - p.x) * (frame / 30.0) as f32;
+        let seq = e.app().project().sequence().unwrap();
+        let lane = e.app().timeline().lane_point(seq, "A1", 0).unwrap();
+        Pos2::new(x, lane.y + 56.0 / 2.0 - 4.0)
+    };
+    assert_eq!(pixel(bottom(15.6)), [iris[0] / 2, iris[1] / 2, iris[2] / 2]);
+    assert_eq!(pixel(bottom(22.0)), iris);
+}

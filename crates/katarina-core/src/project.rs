@@ -4,6 +4,7 @@
 //! 되돌리고(최대 200단계), 편집으로 타임라인이 바뀔 때 재생 헤드와 선택을 어떻게
 //! 옮길지도 여기서 정한다. 파일로 저장하는 내용은 문서와 재생 헤드다.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -13,7 +14,7 @@ use crate::edit::{Edge, EditError, Removed, SourceRange};
 use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
-use crate::timeline::{Ids, OutputSettings, Sequence};
+use crate::timeline::{Ids, Marks, OutputSettings, Sequence};
 
 /// 되돌릴 수 있는 단계 수.
 pub const HISTORY_LIMIT: usize = 200;
@@ -29,6 +30,9 @@ pub struct Document {
     assets: Vec<MediaAsset>,
     sequence: Option<Sequence>,
     ids: Ids,
+    /// 원본마다 소스 모니터에서 찍은 시작·끝 표시(원본 시각).
+    #[serde(default)]
+    source_marks: BTreeMap<AssetId, Marks<Tick>>,
 }
 
 /// 트랙 헤더의 단추들.
@@ -146,6 +150,13 @@ pub enum EditCommand {
         track: TrackId,
         change: TrackChange,
     },
+    /// 시퀀스의 시작·끝 표시를 바꾼다.
+    SequenceMarks(Marks<SeqFrame>),
+    /// 원본의 시작·끝 표시(소스 모니터)를 바꾼다.
+    SourceMarks {
+        asset: AssetId,
+        marks: Marks<Tick>,
+    },
 }
 
 impl EditCommand {
@@ -169,6 +180,7 @@ impl EditCommand {
             EditCommand::Roll { .. } => "롤링 편집",
             EditCommand::Slip { .. } => "밀어넣기",
             EditCommand::Slide { .. } => "슬라이드",
+            EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
             EditCommand::Link { .. } => "연결",
             EditCommand::Unlink { .. } => "연결 해제",
             EditCommand::Track { change, .. } => match change {
@@ -302,6 +314,16 @@ impl Project {
         let mut doc = self.doc.clone();
         execute(&mut doc, command)?;
         doc.sequence.ok_or(EditError::NoSequence)
+    }
+
+    /// 시퀀스의 시작·끝 표시.
+    pub fn sequence_marks(&self) -> Marks<SeqFrame> {
+        self.doc.sequence.as_ref().map(Sequence::marks).unwrap_or_default()
+    }
+
+    /// 원본의 시작·끝 표시(소스 모니터).
+    pub fn source_marks(&self, asset: AssetId) -> Marks<Tick> {
+        self.doc.source_marks.get(&asset).copied().unwrap_or_default()
     }
 
     /// 고른 클립을 그대로 정한다(연결 클립을 더하지 않는다). 시퀀스에 없는 클립은 뺀다.
@@ -604,7 +626,12 @@ fn first_sequence_output(info: &MediaInfo) -> OutputSettings {
 }
 
 fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError> {
-    let Document { assets, sequence, ids } = doc;
+    let Document {
+        assets,
+        sequence,
+        ids,
+        source_marks: doc_marks,
+    } = doc;
     if let EditCommand::Import(info) = command {
         let asset = AssetId(ids.fresh());
         assets.push(MediaAsset { id: asset, info });
@@ -680,17 +707,32 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             if source_in.0 < 0 || Tick(source_in.0 + seq.frame_rate().frame_to_tick(frames).0) > found.info.duration() {
                 return Err(EditError::SourceRange(asset));
             }
-            if insert {
-                seq.insert(&source, at, ids)?;
+            let placed = if insert {
+                seq.insert(&source, at, ids)?
             } else {
-                seq.overwrite(&source, at, ids)?;
-            }
+                seq.overwrite(&source, at, ids)?
+            };
+            // 재생 헤드는 놓은 클립 끝으로 가고, 놓은 클립이 선택된다(FilmCraft와 같다).
             effect.playhead = Some(SeqFrame(at.0 + frames));
-            effect.clear_selection = true;
+            effect.select = Some(placed);
         }
         EditCommand::Lift { start, end } => seq.lift(start, end, ids)?,
         EditCommand::Extract { start, end } => {
             effect.removed.push(seq.extract(start, end, ids)?);
+            // 표시는 지우고 재생 헤드는 구간 시작으로 간다(FilmCraft와 같다).
+            seq.marks = Marks::default();
+            effect.playhead = Some(start);
+        }
+        EditCommand::SequenceMarks(marks) => seq.marks = marks,
+        EditCommand::SourceMarks { asset, marks } => {
+            if !assets.iter().any(|a| a.id == asset) {
+                return Err(EditError::UnknownAsset(asset));
+            }
+            if marks.is_empty() {
+                doc_marks.remove(&asset);
+            } else {
+                doc_marks.insert(asset, marks);
+            }
         }
         EditCommand::Move {
             clips,

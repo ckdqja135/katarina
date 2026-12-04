@@ -1,0 +1,660 @@
+//! 소스 모니터와 프로그램 모니터: 화면, 타임코드와 목록 줄, 작은 눈금자, 확대 막대, 재생 단추 줄.
+//!
+//! 배치와 치수는 FilmCraft(`crates/ui-egui/src/panels/monitor.rs`, `source_range.rs`)와 같다.
+//! 화면 아래에 103점(좁으면 129점)의 조작 칸을 두고, 그 위는 화면이다.
+
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, Id, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui,
+    pos2, vec2,
+};
+use katarina_core::{FrameRate, Marks};
+
+use crate::icons::{self, Icon};
+use crate::menu::Command;
+use crate::text::smpte;
+use crate::theme;
+
+/// 조작 칸의 높이(28 + 24 + 15 + 36)와 좁을 때 늘어나는 높이.
+const CONTROLS_H: f32 = 103.0;
+const STACKED_EXTRA: f32 = 26.0;
+const STACKED_BELOW: f32 = 540.0;
+/// 작은 눈금자에서 시작·끝 표시를 잡는 너비.
+const HANDLE_PX: f32 = 12.0;
+/// 확대 목록(%).
+const ZOOMS: [u32; 10] = [10, 25, 50, 75, 100, 150, 200, 400, 800, 1600];
+/// 재생 해상도 목록(나눗수).
+const RESOLUTIONS: [u32; 5] = [1, 2, 4, 8, 16];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MonitorKind {
+    Source,
+    Program,
+}
+
+/// 화면 확대: 맞춤이거나 원본 크기의 백분율.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zoom {
+    Fit,
+    Percent(u32),
+}
+
+/// 모니터의 보기 상태.
+pub struct MonitorView {
+    kind: MonitorKind,
+    zoom: Zoom,
+    /// 재생 해상도(나눗수). FilmCraft와 같이 1/2로 시작한다.
+    resolution: u32,
+    /// 작은 눈금자가 보여 주는 구간(프레임). `None`이면 전체.
+    range: Option<(f64, f64)>,
+    /// 작은 눈금자에서 끄는 중인 표시와 포인터가 있는 프레임.
+    marks_drag: Option<MarksDrag>,
+    drag_to: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MarksDrag {
+    In,
+    Out,
+    /// 두 표시를 함께 옮긴다(잡은 프레임, 처음 표시).
+    Band(i64, i64, i64),
+}
+
+/// 모니터에 그릴 내용.
+pub struct MonitorInput<'a> {
+    pub texture: Option<&'a TextureHandle>,
+    /// 화면 비율과 100%의 기준이 되는 크기(원본이나 시퀀스).
+    pub picture: Option<(u32, u32)>,
+    pub rate: Option<FrameRate>,
+    pub position: i64,
+    pub total: i64,
+    /// 시작·끝 표시(프레임, 끝 표시는 그 프레임까지).
+    pub marks: Marks<i64>,
+    pub playing: bool,
+    pub error: Option<&'a str>,
+    /// 비어 있을 때 가운데에 쓰는 말.
+    pub empty: &'a str,
+    pub enabled: &'a dyn Fn(Command) -> bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MonitorEvent {
+    Seek(i64),
+    Command(Command),
+    Marks(Marks<i64>),
+    Resolution(u32),
+}
+
+impl MonitorView {
+    pub fn new(kind: MonitorKind) -> Self {
+        Self {
+            kind,
+            zoom: Zoom::Fit,
+            resolution: 2,
+            range: None,
+            marks_drag: None,
+            drag_to: None,
+        }
+    }
+
+    /// 작은 눈금자에서 표시를 끄는 중인지(그동안 Esc는 끌기를 취소한다).
+    pub fn is_dragging(&self) -> bool {
+        self.marks_drag.is_some()
+    }
+
+    pub fn resolution(&self) -> u32 {
+        self.resolution
+    }
+
+    pub fn zoom(&self) -> Zoom {
+        self.zoom
+    }
+
+    /// 다른 클립을 열었을 때 작은 눈금자의 확대를 되돌린다.
+    pub fn reset_range(&mut self) {
+        self.range = None;
+        self.marks_drag = None;
+        self.drag_to = None;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, input: &MonitorInput<'_>) -> Vec<MonitorEvent> {
+        let mut events = Vec::new();
+        let full = ui.max_rect();
+        let painter = ui.painter().clone();
+        painter.rect_filled(full, 0.0, theme::PANEL_BG);
+        let stacked = full.width() < STACKED_BELOW;
+        let controls = CONTROLS_H + if stacked { STACKED_EXTRA } else { 0.0 };
+        let picture_area = Rect::from_min_max(
+            full.min,
+            pos2(full.right(), (full.bottom() - controls).max(full.top() + 20.0)),
+        )
+        .shrink(4.0);
+
+        self.picture(&painter, picture_area, input);
+
+        // 1줄: 타임코드, 확대, 해상도, 길이.
+        let row_top = full.bottom() - controls + 2.0;
+        let row = Rect::from_min_max(
+            pos2(full.left() + 14.0, row_top),
+            pos2(full.right() - 14.0, row_top + 26.0),
+        );
+        if let Some(rate) = input.rate.filter(|_| input.total > 0) {
+            painter.text(
+                pos2(row.left(), row.center().y),
+                Align2::LEFT_CENTER,
+                smpte(input.position, rate),
+                theme::timecode(),
+                theme::TIMECODE,
+            );
+            let (start, end) = self.marked(input);
+            painter.text(
+                pos2(row.right(), row.center().y),
+                Align2::RIGHT_CENTER,
+                smpte(end - start, rate),
+                theme::timecode(),
+                theme::TEXT_DIM,
+            );
+        }
+        let lists = if stacked {
+            Rect::from_min_max(pos2(row.left(), row.bottom()), pos2(row.right(), row.bottom() + 26.0))
+        } else {
+            row
+        };
+        let zoom_rect = if stacked {
+            Rect::from_min_size(pos2(lists.left(), lists.top() + 1.0), vec2(70.0, 24.0))
+        } else {
+            Rect::from_min_size(pos2(row.left() + 116.0, row.top() + 1.0), vec2(70.0, 24.0))
+        };
+        let zoom_label = match self.zoom {
+            Zoom::Fit => "맞춤".to_string(),
+            Zoom::Percent(p) => format!("{p}%"),
+        };
+        let kind = self.kind;
+        dropdown(ui, zoom_rect, &zoom_label, ("zoom", kind), |ui| {
+            if ui.button("맞춤").clicked() {
+                self.zoom = Zoom::Fit;
+            }
+            ui.separator();
+            for p in ZOOMS {
+                if ui.button(format!("{p}%")).clicked() {
+                    self.zoom = Zoom::Percent(p);
+                }
+            }
+        });
+        let res_rect = Rect::from_min_size(pos2(lists.right() - 196.0 + 14.0, lists.top() + 1.0), vec2(62.0, 24.0));
+        let res_label = resolution_label(self.resolution);
+        let mut chosen = None;
+        dropdown(ui, res_rect, &res_label, ("resolution", kind), |ui| {
+            for r in RESOLUTIONS {
+                if ui.button(resolution_label(r)).clicked() {
+                    chosen = Some(r);
+                }
+            }
+        });
+        if let Some(r) = chosen {
+            self.resolution = r;
+            events.push(MonitorEvent::Resolution(r));
+        }
+
+        // 작은 눈금자와 확대 막대.
+        let settings_bottom = lists.bottom();
+        let ruler = Rect::from_min_max(
+            pos2(full.left() + 14.0, settings_bottom + 2.0),
+            pos2(full.right() - 14.0, settings_bottom + 24.0),
+        );
+        let bar = Rect::from_min_max(
+            pos2(ruler.left(), ruler.bottom() + 2.0),
+            pos2(ruler.right(), ruler.bottom() + 15.0),
+        );
+        if input.total > 0 {
+            self.scrub(ui, ruler, input, &mut events);
+            self.zoom_bar(ui, bar, input);
+        } else {
+            painter.hline(
+                ruler.x_range(),
+                ruler.bottom() - 1.0,
+                Stroke::new(1.0, theme::SEPARATOR),
+            );
+        }
+
+        // 재생 단추 줄.
+        let transport = Rect::from_min_max(
+            pos2(full.left(), bar.bottom() + 4.0),
+            pos2(full.right(), bar.bottom() + 36.0),
+        );
+        self.transport(ui, transport, input, &mut events);
+        events
+    }
+
+    /// 표시한 구간 `[시작, 끝 + 1)`. 표시가 없는 쪽은 처음과 끝이다.
+    fn marked(&self, input: &MonitorInput<'_>) -> (i64, i64) {
+        let start = input.marks.mark_in.unwrap_or(0).clamp(0, input.total);
+        let end = input
+            .marks
+            .mark_out
+            .map_or(input.total, |o| o + 1)
+            .clamp(start, input.total);
+        (start, end)
+    }
+
+    fn picture(&self, painter: &Painter, area: Rect, input: &MonitorInput<'_>) {
+        let Some((w, h)) = input.picture.filter(|_| input.total > 0) else {
+            painter.text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                input.empty,
+                theme::ui(12.0),
+                theme::TEXT_FAINT,
+            );
+            return;
+        };
+        let size = vec2(w.max(1) as f32, h.max(1) as f32);
+        let scale = match self.zoom {
+            Zoom::Fit => (area.width() / size.x).min(area.height() / size.y),
+            Zoom::Percent(p) => p as f32 / 100.0,
+        };
+        let target = Rect::from_center_size(area.center(), size * scale);
+        let clipped = painter.with_clip_rect(area);
+        clipped.rect_filled(target, 0.0, theme::MONITOR_BG);
+        if let Some(texture) = input.texture {
+            clipped.image(
+                texture.id(),
+                target,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        if let Some(error) = input.error {
+            let first_line = error.lines().next().unwrap_or_default();
+            painter.text(
+                area.center_bottom() - vec2(0.0, 12.0),
+                Align2::CENTER_BOTTOM,
+                format!("미리보기를 표시하지 못했습니다: {first_line}"),
+                theme::ui(12.0),
+                theme::DANGER,
+            );
+        }
+    }
+
+    /// 작은 눈금자의 보이는 구간(프레임).
+    fn view(&self, total: i64) -> (f64, f64) {
+        let total = total.max(1) as f64;
+        self.range
+            .map_or((0.0, total), |(a, b)| (a.clamp(0.0, total), b.clamp(0.0, total)))
+    }
+
+    /// 작은 눈금자: 눈금, 시작·끝 구간, 재생 헤드. 누르거나 끌면 그 프레임으로 간다.
+    /// 시작·끝 손잡이를 끌면 표시를 옮기고, 두 표시가 있으면 구간째 옮긴다.
+    fn scrub(&mut self, ui: &mut Ui, ruler: Rect, input: &MonitorInput<'_>, events: &mut Vec<MonitorEvent>) {
+        let painter = ui.painter().with_clip_rect(ruler.expand2(vec2(6.0, 0.0)));
+        let (v0, v1) = self.view(input.total);
+        let x_of = |frame: f64| ruler.left() + ((frame - v0) / (v1 - v0).max(1e-9)) as f32 * ruler.width();
+        let frame_at = |x: f32| (v0 + f64::from((x - ruler.left()) / ruler.width()) * (v1 - v0)).floor() as i64;
+
+        // 눈금: 작은 것은 12점, 큰 것은 110점 이상 떨어지게.
+        if let Some(rate) = input.rate {
+            let per_frame = f64::from(ruler.width()) / (v1 - v0).max(1.0);
+            let base = rate.as_f64().round().max(1.0) as i64;
+            let steps = [
+                1,
+                2,
+                5,
+                10,
+                base,
+                base * 2,
+                base * 5,
+                base * 10,
+                base * 30,
+                base * 60,
+                base * 300,
+                base * 600,
+            ];
+            let major = steps
+                .iter()
+                .copied()
+                .find(|s| *s as f64 * per_frame >= 110.0)
+                .unwrap_or(base * 3600);
+            let minor = (1..=9)
+                .rev()
+                .filter(|k| major % k == 0)
+                .map(|k| major / k)
+                .find(|m| *m as f64 * per_frame >= 12.0)
+                .unwrap_or(major)
+                .max(1);
+            let mut f = (v0 as i64 / minor) * minor;
+            while (f as f64) <= v1 {
+                let h = if f % major == 0 { 8.0 } else { 3.5 };
+                let x = x_of(f as f64);
+                painter.line_segment(
+                    [pos2(x, ruler.bottom() - h), pos2(x, ruler.bottom())],
+                    Stroke::new(1.0, theme::TEXT_FAINT),
+                );
+                f += minor;
+            }
+        }
+
+        // 시작·끝 구간과 괄호.
+        let has_marks = !input.marks.is_empty() || self.kind == MonitorKind::Source;
+        let shown_marks = self.dragged_marks(input).unwrap_or(input.marks);
+        let start = shown_marks.mark_in.unwrap_or(0);
+        let end = shown_marks.mark_out.map_or(input.total, |o| o + 1);
+        let (sx, ex) = (x_of(start as f64), x_of(end as f64));
+        if has_marks {
+            painter.rect_filled(
+                Rect::from_min_max(pos2(sx, ruler.top() + 8.0), pos2(ex, ruler.bottom())),
+                0.0,
+                Color32::from_rgba_unmultiplied(0x5c, 0x5c, 0x5c, 128),
+            );
+            for (x, opens_right) in [(sx, true), (ex, false)] {
+                let d = if opens_right { 3.0 } else { -3.0 };
+                let (top, mid, bottom) = (
+                    ruler.top() + 8.0,
+                    (ruler.top() + 8.0 + ruler.bottom()) / 2.0,
+                    ruler.bottom(),
+                );
+                painter.add(Shape::line(
+                    vec![
+                        pos2(x + d, top),
+                        pos2(x, top + 2.0),
+                        pos2(x, mid - 1.5),
+                        pos2(x - d, mid),
+                        pos2(x, mid + 1.5),
+                        pos2(x, bottom - 2.0),
+                        pos2(x + d, bottom),
+                    ],
+                    Stroke::new(1.0, theme::PLAYHEAD),
+                ));
+            }
+        }
+
+        // 재생 헤드.
+        let px = x_of(input.position as f64);
+        painter.add(Shape::convex_polygon(
+            vec![
+                pos2(px - 5.5, ruler.bottom() - 11.0),
+                pos2(px + 5.5, ruler.bottom() - 11.0),
+                pos2(px + 5.5, ruler.bottom() - 6.0),
+                pos2(px, ruler.bottom() - 2.0),
+                pos2(px - 5.5, ruler.bottom() - 6.0),
+            ],
+            theme::PLAYHEAD,
+            Stroke::NONE,
+        ));
+        painter.line_segment(
+            [pos2(px, ruler.top()), pos2(px, ruler.bottom())],
+            Stroke::new(1.0, theme::PLAYHEAD),
+        );
+
+        // 입력.
+        let id = Id::unique(("monitor-ruler", self.kind));
+        let response = ui.interact(ruler, id, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "재생 헤드"));
+        let near = |p: Pos2, x: f32| (p.x - x).abs() <= HANDLE_PX / 2.0;
+        if has_marks
+            && let Some(p) = response.hover_pos()
+            && (near(p, sx) || near(p, ex))
+        {
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+            let x = if near(p, sx) { sx } else { ex };
+            painter.line_segment(
+                [pos2(x, ruler.top()), pos2(x, ruler.bottom())],
+                Stroke::new(2.0, theme::TRIM_RIPPLE),
+            );
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) && self.marks_drag.is_some() {
+            self.marks_drag = None;
+            self.drag_to = None;
+        }
+        if response.drag_started()
+            && let Some(p) = ui.input(|i| i.pointer.press_origin())
+        {
+            let both = input.marks.mark_in.is_some() && input.marks.mark_out.is_some();
+            self.marks_drag = if has_marks && near(p, sx) {
+                Some(MarksDrag::In)
+            } else if has_marks && near(p, ex) {
+                Some(MarksDrag::Out)
+            } else if both && p.x > sx && p.x < ex && p.y < ruler.top() + 8.0 + (ruler.height() - 8.0) / 2.0 {
+                Some(MarksDrag::Band(frame_at(p.x), start, end - 1))
+            } else {
+                None
+            };
+        }
+        let pointer = response.interact_pointer_pos();
+        if self.marks_drag.is_some() {
+            if let Some(p) = pointer {
+                self.drag_to = Some(frame_at(p.x).clamp(0, input.total - 1));
+            }
+            if response.drag_stopped() {
+                if let Some(marks) = self.dragged_marks(input) {
+                    events.push(MonitorEvent::Marks(marks));
+                }
+                self.marks_drag = None;
+                self.drag_to = None;
+            }
+        } else if let Some(p) = pointer.filter(|_| response.clicked() || response.dragged()) {
+            let at = frame_at(p.x).clamp(0, input.total - 1);
+            if at != input.position {
+                events.push(MonitorEvent::Seek(at));
+            }
+        }
+    }
+
+    /// 끄는 중인 표시(놓기 전의 모습).
+    fn dragged_marks(&self, input: &MonitorInput<'_>) -> Option<Marks<i64>> {
+        let (drag, to) = (self.marks_drag?, self.drag_to?);
+        let last = input.total - 1;
+        let current_in = input.marks.mark_in.unwrap_or(0);
+        let current_out = input.marks.mark_out.unwrap_or(last);
+        Some(match drag {
+            MarksDrag::In => Marks {
+                mark_in: Some(to.min(current_out)),
+                mark_out: input
+                    .marks
+                    .mark_out
+                    .or((self.kind == MonitorKind::Source).then_some(last)),
+            },
+            MarksDrag::Out => Marks {
+                mark_in: input.marks.mark_in.or((self.kind == MonitorKind::Source).then_some(0)),
+                mark_out: Some(to.max(current_in)),
+            },
+            MarksDrag::Band(grab, a, b) => {
+                let shift = (to - grab).clamp(-a, last - b);
+                Marks {
+                    mark_in: Some(a + shift),
+                    mark_out: Some(b + shift),
+                }
+            }
+        })
+    }
+
+    /// 확대 막대: 작은 눈금자가 보여 주는 구간. 끌면 옮기고, 양 끝 손잡이를 끌면 확대한다.
+    fn zoom_bar(&mut self, ui: &mut Ui, bar: Rect, input: &MonitorInput<'_>) {
+        let total = input.total.max(1) as f64;
+        let (v0, v1) = self.view(input.total);
+        let painter = ui.painter().clone();
+        painter.rect_filled(bar, bar.height() / 2.0, theme::SEPARATOR);
+        let to_x = |f: f64| bar.left() + (f / total) as f32 * bar.width();
+        let (mut left, mut right) = (to_x(v0), to_x(v1));
+        if right - left < 34.0 {
+            let mid = (left + right) / 2.0;
+            (left, right) = (mid - 17.0, mid + 17.0);
+        }
+        let thumb = Rect::from_min_max(pos2(left, bar.top()), pos2(right, bar.bottom()));
+        let handles = [thumb.left() + 4.5, thumb.right() - 4.5];
+        let id = Id::unique(("monitor-zoom-bar", self.kind));
+        let response = ui.interact(bar, id, Sense::click_and_drag());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, "확대 막대"));
+        if response.drag_started()
+            && let Some(p) = response.interact_pointer_pos()
+        {
+            let handle = handles.iter().position(|h| (p.x - h).abs() <= 6.0);
+            ui.ctx().memory_mut(|m| m.data.insert_temp(id, handle));
+        }
+        if response.dragged() {
+            let handle = ui.ctx().memory(|m| m.data.get_temp::<Option<usize>>(id)).flatten();
+            let df = f64::from(response.drag_delta().x / bar.width()) * total;
+            let (mut a, mut b) = (v0, v1);
+            match handle {
+                Some(0) => a = (a + df).clamp(0.0, b - 1.0),
+                Some(_) => b = (b + df).clamp(a + 1.0, total),
+                None => {
+                    let shift = df.clamp(-a, total - b);
+                    a += shift;
+                    b += shift;
+                }
+            }
+            self.range = if a <= 0.0 && b >= total { None } else { Some((a, b)) };
+        } else if response.clicked()
+            && let Some(p) = response.interact_pointer_pos()
+            && !thumb.contains(p)
+        {
+            let span = v1 - v0;
+            let center = f64::from((p.x - bar.left()) / bar.width()) * total;
+            let a = (center - span / 2.0).clamp(0.0, total - span);
+            self.range = Some((a, a + span));
+        }
+        // 재생 중이면 재생 헤드를 따라간다.
+        if input.playing && self.range.is_some() {
+            let span = v1 - v0;
+            let at = input.position as f64;
+            if at < v0 || at > v1 {
+                let a = at.clamp(0.0, (total - span).max(0.0));
+                self.range = Some((a, a + span));
+            }
+        }
+        let hovered = response.hovered() || response.dragged();
+        painter.rect_filled(
+            thumb,
+            bar.height() / 2.0,
+            if hovered {
+                theme::SCROLL_THUMB_HOVER
+            } else {
+                theme::SCROLL_THUMB
+            },
+        );
+        for x in handles {
+            painter.circle(
+                pos2(x, thumb.center().y),
+                4.5,
+                theme::PANEL_BG,
+                Stroke::new(1.5, theme::TEXT),
+            );
+        }
+    }
+
+    /// 재생 단추 줄(28×28, 6점 간격). 소스 모니터는 삽입·덮어쓰기, 프로그램 모니터는 구간 삭제 두 가지.
+    fn transport(&self, ui: &mut Ui, row: Rect, input: &MonitorInput<'_>, events: &mut Vec<MonitorEvent>) {
+        let play = if input.playing { Icon::Pause } else { Icon::Play };
+        let common: [(Icon, Command, &str); 7] = [
+            (Icon::MarkIn, Command::MarkIn, "시작 표시(I)"),
+            (Icon::MarkOut, Command::MarkOut, "끝 표시(O)"),
+            (Icon::GoToIn, Command::GoToIn, "시작 표시로 이동(Shift+I)"),
+            (Icon::StepBack, Command::StepBack, "1프레임 뒤로(Left)"),
+            (play, Command::PlayStop, "재생/정지 전환(Space)"),
+            (Icon::StepForward, Command::StepForward, "1프레임 앞으로(Right)"),
+            (Icon::GoToOut, Command::GoToOut, "끝 표시로 이동(Shift+O)"),
+        ];
+        let extra: [(Icon, Command, &str); 2] = match self.kind {
+            MonitorKind::Source => [
+                (Icon::Insert, Command::Insert, "삽입(,)"),
+                (Icon::Overwrite, Command::Overwrite, "덮어쓰기(.)"),
+            ],
+            MonitorKind::Program => [
+                (Icon::Lift, Command::Lift, "구간 삭제 (간격 유지) (;)"),
+                (Icon::Extract, Command::Extract, "구간 삭제 (간격 닫기) (')"),
+            ],
+        };
+        let buttons: Vec<_> = common.into_iter().chain(extra).collect();
+        let count = buttons.len() as f32;
+        let gap = if count * 28.0 + (count - 1.0) * 6.0 <= row.width() - 46.0 {
+            6.0
+        } else {
+            2.0
+        };
+        let width = count * 28.0 + (count - 1.0) * gap;
+        let mut x = row.center().x - 15.0 - width / 2.0;
+        let painter = ui.painter().clone();
+        for (icon, command, tip) in buttons {
+            let r = Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(28.0, 28.0));
+            x += 28.0 + gap;
+            let enabled = input.total > 0 && (input.enabled)(command);
+            let response = ui
+                .interact(r, Id::unique(("monitor-button", self.kind, tip)), Sense::click())
+                .on_hover_text(tip);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
+            if response.hovered() && enabled {
+                painter.rect_filled(r, 4.0, theme::HOVER);
+            }
+            let size = if matches!(icon, Icon::Play | Icon::Pause) {
+                20.0
+            } else {
+                18.0
+            };
+            let color = if !enabled {
+                theme::TEXT_FAINT
+            } else if response.hovered() {
+                theme::TEXT
+            } else {
+                theme::TEXT_DIM
+            };
+            icons::paint(
+                &painter,
+                Rect::from_center_size(r.center(), vec2(size, size)),
+                icon,
+                color,
+            );
+            if response.clicked() && enabled {
+                events.push(MonitorEvent::Command(command));
+            }
+        }
+    }
+}
+
+fn resolution_label(divisor: u32) -> String {
+    match divisor {
+        1 => "전체".to_string(),
+        d => format!("1/{d}"),
+    }
+}
+
+/// FilmCraft의 목록 단추: 어두운 칸에 테두리, 글자와 오른쪽 꺾쇠.
+fn dropdown(ui: &mut Ui, rect: Rect, label: &str, salt: (&str, MonitorKind), menu: impl FnOnce(&mut Ui)) {
+    let id = Id::unique(("monitor-dropdown", salt.0, salt.1));
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, label));
+    let painter = ui.painter();
+    painter.rect_filled(rect, 4.0, theme::FIELD_BG);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(
+            1.0,
+            if response.hovered() {
+                theme::PRESSED
+            } else {
+                theme::FIELD_BORDER
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        pos2(rect.left() + 8.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme::ui(12.0),
+        theme::TEXT,
+    );
+    let c = pos2(rect.right() - 11.0, rect.center().y);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(c.x - 4.5, c.y - 2.0),
+            pos2(c.x + 4.5, c.y - 2.0),
+            pos2(c.x, c.y + 2.5),
+        ],
+        theme::TEXT_DIM,
+        Stroke::NONE,
+    ));
+    egui::Popup::menu(&response).show(|ui| {
+        theme::menu_style(ui.style_mut());
+        menu(ui);
+    });
+}

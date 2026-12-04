@@ -8,6 +8,7 @@ mod audio_out;
 pub mod decode;
 pub mod graph;
 pub mod hdr;
+pub mod overview;
 mod player;
 pub mod probe;
 pub mod process;
@@ -15,6 +16,7 @@ pub mod tools;
 
 pub use audio_out::SimulatedAudio;
 pub use decode::VideoFrame;
+pub use overview::Thumbnail;
 pub use player::{AudioBackend, AudioStatus, MAX_PREVIEW_SIZE, Player, Snapshot};
 pub use probe::{ProbeError, Unsupported, probe, probe_cancellable};
 pub use tools::{FfmpegTools, ToolError};

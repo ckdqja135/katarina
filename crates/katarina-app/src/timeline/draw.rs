@@ -4,18 +4,28 @@
 //! `timeline/ruler.rs`)와 같다.
 
 use eframe::egui::{Align2, Color32, CursorIcon, Painter, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{FrameRate, MediaKind, Project, SeqFrame, Sequence, TrackKind};
+use katarina_core::{Clip, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TICKS_PER_SECOND, TrackKind};
+use katarina_media::overview::{PEAK_RATE, SAMPLES_PER_PEAK};
 
 use super::interact::Outcome;
 use super::layout::Layout;
 use super::{DIVIDER, TimelineView};
 use crate::icons::{self, Icon};
+use crate::overview::OverviewCache;
 use crate::text::smpte;
 use crate::theme;
 
 /// 트랙 줄의 바탕과 구분선.
 pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
     painter.rect_filled(layout.content, 0.0, theme::PANEL_BG);
+    // 시작·끝 표시 구간은 트랙 전체에 음영을 깐다.
+    if let Some((a, b)) = marked_x(layout, sequence) {
+        painter.with_clip_rect(layout.content).rect_filled(
+            Rect::from_min_max(pos2(a, layout.content.top()), pos2(b, layout.content.bottom())),
+            0.0,
+            theme::IN_OUT_SHADE,
+        );
+    }
     let top_video = sequence.video_tracks().len();
     for row in &layout.rows {
         let lane = layout.visible(row).intersect(layout.content);
@@ -52,7 +62,13 @@ fn label_color(project: &Project, asset: katarina_core::AssetId) -> Color32 {
     }
 }
 
-pub(super) fn clips(painter: &Painter, layout: &Layout, sequence: &Sequence, project: &Project, _outcome: &Outcome) {
+pub(super) fn clips(
+    painter: &Painter,
+    layout: &Layout,
+    sequence: &Sequence,
+    project: &Project,
+    overview: &mut OverviewCache,
+) {
     let selection = project.selection();
     let rate = sequence.frame_rate();
     for row in &layout.rows {
@@ -72,6 +88,12 @@ pub(super) fn clips(painter: &Painter, layout: &Layout, sequence: &Sequence, pro
             let body = Rect::from_min_max(pos2(left, row.rect.top() + 1.0), pos2(right, row.rect.bottom() - 1.0));
             let selected = selection.contains(&clip.id);
             let base = label_color(project, clip.asset);
+            // 시작·끝 표시 구간에 걸친 클립은 12% 밝게, 고른 클립은 6% 더 밝게.
+            let marked = !sequence.marks().is_empty() && {
+                let (a, b) = sequence.marked_range();
+                clip.start < b && clip.end() > a
+            };
+            let base = if marked { lighten(base, 0.12) } else { base };
             let fill = if selected { lighten(base, 0.06) } else { base };
             p.rect_filled(body, 0.0, fill);
             // 위쪽 밝은 선과 왼쪽 검은 선.
@@ -82,6 +104,12 @@ pub(super) fn clips(painter: &Painter, layout: &Layout, sequence: &Sequence, pro
                 ],
                 Stroke::new(1.0, lighten(fill, 0.15)),
             );
+            if let Some(asset) = project.asset(clip.asset) {
+                match row.kind {
+                    TrackKind::Video => thumbnail(&p, body, clip, asset, overview),
+                    TrackKind::Audio => waveform(&p, body, clip, asset, rate, darken_half(fill), overview),
+                }
+            }
             p.line_segment(
                 [
                     pos2(body.left() + 0.5, body.top()),
@@ -138,6 +166,116 @@ pub(super) fn clips(painter: &Painter, layout: &Layout, sequence: &Sequence, pro
             }
         }
     }
+}
+
+/// 클립 머리 프레임의 썸네일. 이름 줄(16) 아래에 원본 비율로 그린다.
+fn thumbnail(p: &Painter, body: Rect, clip: &Clip, asset: &MediaAsset, overview: &mut OverviewCache) {
+    let Some(video) = asset.info.video.as_ref() else {
+        return;
+    };
+    if body.height() <= 28.0 || body.width() <= 20.0 {
+        return;
+    }
+    let area = Rect::from_min_max(
+        pos2(body.left() + 1.0, body.top() + 16.0),
+        pos2(body.right() - 1.0, body.bottom() - 1.0),
+    );
+    let visible = area.intersect(p.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
+    let aspect = video.width as f32 / video.height.max(1) as f32;
+    let tile = Rect::from_min_size(area.min, vec2(area.height() * aspect, area.height()));
+    if !tile.intersects(visible) {
+        return;
+    }
+    let frame = asset.info.frame_rate.tick_to_frame(clip.source_in);
+    if let Some(texture) = overview.thumbnail(asset, frame) {
+        p.with_clip_rect(visible).image(
+            texture.id(),
+            tile,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+}
+
+/// 소리 파형: 클립 아래쪽(키가 50점 이상이면 42%)에 바닥에서 올라오는 1점 막대로 그린다.
+/// 높이는 −48dB가 0, 0dB가 가득이고, 조용한 원본은 최대 +12dB까지 키워 보인다.
+fn waveform(
+    p: &Painter,
+    body: Rect,
+    clip: &Clip,
+    asset: &MediaAsset,
+    rate: FrameRate,
+    color: Color32,
+    overview: &mut OverviewCache,
+) {
+    if asset.info.audio.is_none() || body.width() <= 3.0 {
+        return;
+    }
+    let zone = if body.height() < 50.0 {
+        (body.height() - 2.0).max(8.0)
+    } else {
+        (body.height() * 0.42).max(8.0)
+    };
+    let area = Rect::from_min_max(
+        pos2(body.left() + 1.0, body.bottom() - zone - 1.0),
+        pos2(body.right() - 1.0, body.bottom() - 1.0),
+    );
+    let visible = area.intersect(p.clip_rect());
+    if !visible.is_positive() {
+        return;
+    }
+    let Some(peaks) = overview.peaks(asset) else {
+        return;
+    };
+    const MAX_BOOST: f32 = 3.981_072; // +12dB
+    let gain = (1.0 / peaks.loudest.max(1e-9)).min(MAX_BOOST);
+    let per_second = f64::from(PEAK_RATE) / SAMPLES_PER_PEAK as f64;
+    let source_start = clip.source_in.0 as f64 / TICKS_PER_SECOND as f64;
+    let seconds = clip.frames as f64 / rate.as_f64();
+    let width = f64::from(body.width().max(1.0));
+    let index_at = |x: f32| {
+        let t = source_start + f64::from(x - body.left()) / width * seconds;
+        (t * per_second).max(0.0) as usize
+    };
+    let mut mesh = eframe::egui::Mesh::default();
+    for x in (visible.left().floor() as i32)..(visible.right().ceil() as i32) {
+        let x = x as f32;
+        let (from, to) = (index_at(x), index_at(x + 1.0));
+        let loudest = peaks
+            .values
+            .iter()
+            .skip(from)
+            .take(to.max(from + 1) - from)
+            .fold(0f32, |m, (lo, hi)| m.max(lo.abs()).max(hi.abs()));
+        let db = 20.0 * (loudest * gain).max(1e-5).log10();
+        let h = ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height();
+        if h > 0.3 {
+            mesh.add_colored_rect(
+                Rect::from_min_max(pos2(x, area.bottom() - h), pos2(x + 1.0, area.bottom())),
+                color,
+            );
+        }
+    }
+    p.with_clip_rect(visible).add(mesh);
+    if body.width() > 30.0 {
+        let label = Rect::from_min_size(pos2(body.left() + 3.0, body.bottom() - 11.0), vec2(8.0, 9.0));
+        p.rect_filled(label, 1.0, Color32::from_black_alpha(160));
+        p.text(
+            label.center(),
+            Align2::CENTER_CENTER,
+            "1",
+            theme::ui(7.5),
+            theme::CLIP_NAME,
+        );
+    }
+}
+
+/// 파형 색: 클립 색을 반으로 어둡게.
+fn darken_half(color: Color32) -> Color32 {
+    Color32::from_rgb(color.r() / 2, color.g() / 2, color.b() / 2)
 }
 
 /// 비디오 칸과 오디오 칸 사이 구분선(끌어서 비율을 바꾼다).
@@ -204,6 +342,17 @@ pub(super) fn top(ui: &mut Ui, view: &mut TimelineView, layout: &Layout, project
             }
         }
     }
+    if let Some(sequence) = project.sequence()
+        && let Some((a, b)) = marked_x(layout, sequence)
+    {
+        // 눈금자의 시작·끝 띠(라벨 아래부터 눈금 바닥까지).
+        let ruler = layout.ruler;
+        painter.with_clip_rect(ruler).rect_filled(
+            Rect::from_min_max(pos2(a, ruler.top() + 31.0), pos2(b, ruler.bottom() - 3.0)),
+            0.0,
+            theme::IN_OUT_RULER,
+        );
+    }
     ruler(&painter, layout, rate);
 }
 
@@ -243,6 +392,15 @@ fn ruler_steps(frame_px: f64, base: i64) -> (i64, i64) {
         .unwrap_or(label)
         .max(1);
     (minor, label)
+}
+
+/// 시작·끝 표시 구간의 가로 범위. 표시가 없으면 `None`.
+fn marked_x(layout: &Layout, sequence: &Sequence) -> Option<(f32, f32)> {
+    if sequence.marks().is_empty() {
+        return None;
+    }
+    let (a, b) = sequence.marked_range();
+    Some((layout.x_of(a.0 as f64), layout.x_of(b.0 as f64)))
 }
 
 fn ruler(painter: &Painter, layout: &Layout, rate: FrameRate) {

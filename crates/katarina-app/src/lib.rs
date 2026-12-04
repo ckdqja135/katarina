@@ -11,8 +11,10 @@ pub mod dock;
 mod header;
 mod icons;
 pub mod menu;
+pub mod monitor;
 #[cfg(target_os = "macos")]
 mod native_menu;
+mod overview;
 mod project_file;
 mod text;
 mod theme;

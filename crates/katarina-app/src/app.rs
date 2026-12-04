@@ -14,6 +14,7 @@
 
 mod modes;
 mod panels;
+mod source;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,8 +22,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
-use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2};
-use katarina_core::{AssetId, ClipId, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, Tick};
+use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
+use katarina_core::{AssetId, ClipId, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
     AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
@@ -31,6 +32,8 @@ use katarina_media::{
 use crate::dock::{self, Panel};
 use crate::header::{self, Header, Mode};
 use crate::menu::{self, Command};
+use crate::monitor::{MonitorEvent, MonitorKind, MonitorView};
+use crate::overview::OverviewCache;
 use crate::project_file;
 use crate::text;
 use crate::theme;
@@ -140,6 +143,12 @@ enum Action {
     Step(i64),
     /// 고른 클립을 이것으로 바꾼다.
     Select(Vec<ClipId>),
+    /// 원본을 소스 모니터에 연다.
+    OpenSource(AssetId),
+    /// 타임라인 클립을 소스 모니터에 연다.
+    OpenClipInSource(ClipId),
+    /// 모니터에서 누르거나 끈 것.
+    Monitor(MonitorKind, MonitorEvent),
     /// 타임라인에서 끌거나 누른 편집.
     Edit(Box<EditCommand>),
     /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
@@ -211,6 +220,8 @@ pub struct KatarinaApp {
     export: Option<ExportJob>,
     message: Option<Message>,
     timeline: TimelineView,
+    /// 타임라인 클립의 썸네일과 파형.
+    overview: OverviewCache,
     update_check: Option<UpdateCheck>,
     /// 받을 수 있는 새 버전의 태그.
     new_version: Option<String>,
@@ -223,6 +234,10 @@ pub struct KatarinaApp {
     project_path: Option<PathBuf>,
     /// 프로젝트 패널에서 고른 원본.
     chosen_asset: Option<AssetId>,
+    /// 소스 모니터에 연 원본.
+    source: Option<source::SourceMonitor>,
+    source_view: MonitorView,
+    program_view: MonitorView,
     prompt: Option<Prompt>,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
@@ -266,6 +281,7 @@ impl KatarinaApp {
             export: None,
             message: None,
             timeline: TimelineView::default(),
+            overview: OverviewCache::new(cc.egui_ctx.clone()),
             update_check: Some(update_check),
             new_version: None,
             mode: Mode::Edit,
@@ -274,6 +290,9 @@ impl KatarinaApp {
             project_search: String::new(),
             project_path: None,
             chosen_asset: None,
+            source: None,
+            source_view: MonitorView::new(MonitorKind::Source),
+            program_view: MonitorView::new(MonitorKind::Program),
             prompt: None,
             closing: false,
             #[cfg(target_os = "macos")]
@@ -294,6 +313,16 @@ impl KatarinaApp {
 
     pub fn message(&self) -> Option<&Message> {
         self.message.as_ref()
+    }
+
+    /// 소스 모니터에 연 원본과 그 위치(원본 프레임 격자).
+    pub fn source_monitor(&self) -> Option<(AssetId, i64)> {
+        self.source.as_ref().map(|s| (s.asset, s.position()))
+    }
+
+    /// 타임라인 썸네일·파형을 만들고 있는지.
+    pub fn is_drawing_overviews(&self) -> bool {
+        self.overview.is_busy()
     }
 
     pub fn is_exporting(&self) -> bool {
@@ -332,7 +361,7 @@ impl KatarinaApp {
         }
     }
 
-    /// 삽입·덮어쓰기에 쓸 원본: 프로젝트 패널에서 고른 원본, 없으면 하나뿐인 원본.
+    /// 프로젝트 패널에서 고른 원본, 없으면 하나뿐인 원본(속성 패널에 보인다).
     fn chosen_asset(&self) -> Option<&MediaAsset> {
         let assets = self.project.assets();
         self.chosen_asset
@@ -383,6 +412,7 @@ impl KatarinaApp {
     /// FFmpeg를 찾고, 찾았으면 플레이어를 띄우고 인코더를 확인한다.
     fn find_tools(&mut self) {
         self.tools = FfmpegTools::locate();
+        self.overview.set_tools(self.tools.clone().ok());
         self.encoders = None;
         self.encoder_check = None;
         self.player = None;
@@ -392,6 +422,7 @@ impl KatarinaApp {
         let player = Player::new(tools.clone(), self.services.audio.clone(), move || {
             ctx.request_repaint()
         });
+        player.set_playback_resolution(self.program_view.resolution());
         player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
         self.player = Some(player);
 
@@ -428,7 +459,15 @@ impl KatarinaApp {
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
             Command::Clear | Command::RippleDelete => self.project.can_delete(),
-            Command::Insert | Command::Overwrite => self.chosen_asset().is_some() && self.project.sequence().is_some(),
+            Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
+            Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
+            Command::MarkIn
+            | Command::MarkOut
+            | Command::GoToIn
+            | Command::GoToOut
+            | Command::ClearIn
+            | Command::ClearOut
+            | Command::ClearInOut => has_sequence || self.source_focused(),
             Command::AddEdit => self.project.can_add_edit(),
             Command::AddEditAllTracks => self.project.can_add_edit_all_tracks(),
             Command::ZoomIn | Command::ZoomToSequence => has_sequence,
@@ -456,6 +495,7 @@ impl KatarinaApp {
 
     /// 백그라운드 작업의 결과를 받고, 플레이어 상태를 읽어 화면에 반영한다. 기다리지 않는다.
     fn pump(&mut self) {
+        self.overview.pump();
         if let Some(result) = self.encoder_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.encoder_check = None;
             self.encoders = Some(result);
@@ -508,29 +548,18 @@ impl KatarinaApp {
         self.snapshot = self.player.as_ref().map(Player::poll);
         if let Some(snapshot) = &self.snapshot {
             self.project.set_playhead(snapshot.position);
-            match &snapshot.frame {
-                None => {
-                    self.texture = None;
-                    self.shown = None;
-                }
-                Some(frame) if self.shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, frame)) => {}
-                Some(frame) => {
-                    // 알파가 항상 255라 미리 곱한 값과 같다. 변환 없이 그대로 올린다.
-                    let image = egui::ColorImage::from_rgba_premultiplied(
-                        [frame.width as usize, frame.height as usize],
-                        &frame.rgba,
-                    );
-                    match &mut self.texture {
-                        Some(texture) => texture.set(image, TextureOptions::LINEAR),
-                        None => self.texture = Some(self.ctx.load_texture("preview", image, TextureOptions::LINEAR)),
-                    }
-                    self.shown = Some(frame.clone());
-                }
-            }
+            source::show_frame(
+                &self.ctx,
+                "preview",
+                snapshot.frame.as_ref(),
+                &mut self.texture,
+                &mut self.shown,
+            );
             if snapshot.playing {
                 self.ctx.request_repaint();
             }
         }
+        self.pump_source();
     }
 
     /// 검사에 통과한 영상을 프로젝트에 더하고 편집 화면으로 간다. 시퀀스가 없으면 그 영상으로
@@ -547,7 +576,7 @@ impl KatarinaApp {
         if had_sequence {
             self.say(
                 MessageKind::Info,
-                format!("‘{name}’을(를) 프로젝트에 더했습니다. 프로젝트 패널에서 고른 뒤 ,(삽입)나 .(덮어쓰기)로 시퀀스에 넣으세요."),
+                format!("‘{name}’을(를) 프로젝트에 더했습니다. 프로젝트 패널에서 두 번 눌러 소스 모니터에 연 뒤 ,(삽입)나 .(덮어쓰기)로 시퀀스에 넣으세요."),
             );
         } else {
             self.message = None;
@@ -579,6 +608,7 @@ impl KatarinaApp {
         self.project = project;
         self.project_path = path;
         self.chosen_asset = None;
+        self.source = None;
         self.message = None;
         self.mode = Mode::Edit;
         self.timeline.fit();
@@ -711,31 +741,6 @@ impl KatarinaApp {
         }
     }
 
-    /// 고른 원본 전체를 재생 헤드 위치에 삽입하거나 덮어쓴다.
-    fn place_chosen(&mut self, insert: bool) {
-        let (Some(asset), Some(sequence)) = (self.chosen_asset(), self.project.sequence()) else {
-            return;
-        };
-        // 통째로 놓는다. 사진은 기본 길이(5초)만큼.
-        let frames = asset.info.placement_frames(sequence.frame_rate());
-        let (asset, at) = (asset.id, self.project.playhead());
-        self.edit(if insert {
-            EditCommand::Insert {
-                asset,
-                source_in: Tick(0),
-                frames,
-                at,
-            }
-        } else {
-            EditCommand::Overwrite {
-                asset,
-                source_in: Tick(0),
-                frames,
-                at,
-            }
-        });
-    }
-
     /// 내보낼 파일의 제안 폴더와 이름: 저장한 프로젝트가 있으면 그 이름, 없으면 첫 원본의 이름.
     fn export_suggestion(&self) -> Option<(PathBuf, String)> {
         let base = match &self.project_path {
@@ -816,6 +821,20 @@ impl KatarinaApp {
         if !self.enabled(command) {
             return;
         }
+        // 재생과 프레임 이동은 소스 패널에 포커스가 있으면 소스 모니터에 쓴다.
+        let transport = matches!(
+            command,
+            Command::PlayStop
+                | Command::StepBack
+                | Command::StepForward
+                | Command::StepBack5
+                | Command::StepForward5
+                | Command::GoToStart
+                | Command::GoToEnd
+        );
+        if transport && self.source_focused() && self.run_on(MonitorKind::Source, command) {
+            return;
+        }
         match command {
             Command::NewProject => self.after_saving(Then::NewProject),
             Command::OpenProject => self.after_saving(Then::OpenProject),
@@ -847,8 +866,26 @@ impl KatarinaApp {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::RippleDelete { clips });
             }
-            Command::Insert => self.place_chosen(true),
-            Command::Overwrite => self.place_chosen(false),
+            Command::Insert | Command::Overwrite => {
+                self.run_on(MonitorKind::Source, command);
+            }
+            Command::Lift | Command::Extract | Command::MarkClip => {
+                self.run_on(MonitorKind::Program, command);
+            }
+            Command::MarkIn
+            | Command::MarkOut
+            | Command::GoToIn
+            | Command::GoToOut
+            | Command::ClearIn
+            | Command::ClearOut
+            | Command::ClearInOut => {
+                let kind = if self.source_focused() {
+                    MonitorKind::Source
+                } else {
+                    MonitorKind::Program
+                };
+                self.run_on(kind, command);
+            }
             Command::AddEdit => self.edit(EditCommand::AddEdit {
                 at: self.project.playhead(),
             }),
@@ -873,9 +910,7 @@ impl KatarinaApp {
             Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
             Command::Quit => self.after_saving(Then::Quit),
             Command::PlayStop => {
-                if let Some(player) = &self.player {
-                    if self.playing() { player.pause() } else { player.play() }
-                }
+                self.run_on(MonitorKind::Program, command);
             }
             Command::StepBack => self.apply(Action::Step(-1)),
             Command::StepForward => self.apply(Action::Step(1)),
@@ -912,6 +947,32 @@ impl KatarinaApp {
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
             Action::Select(clips) => self.project.set_selection(clips),
+            Action::OpenSource(asset) => self.open_source(asset, 0),
+            Action::OpenClipInSource(clip) => self.open_clip_in_source(clip),
+            Action::Monitor(kind, event) => match event {
+                MonitorEvent::Seek(at) => match kind {
+                    MonitorKind::Source => self.seek_source(at),
+                    MonitorKind::Program => self.seek(SeqFrame(at)),
+                },
+                MonitorEvent::Command(command) => {
+                    if self.enabled(command) && !self.run_on(kind, command) {
+                        self.run(command);
+                    }
+                }
+                MonitorEvent::Marks(marks) => match kind {
+                    MonitorKind::Source => self.set_source_marks(marks),
+                    MonitorKind::Program => self.set_sequence_marks(marks),
+                },
+                MonitorEvent::Resolution(divisor) => {
+                    let player = match kind {
+                        MonitorKind::Source => self.source.as_ref().and_then(|s| s.player.as_ref()),
+                        MonitorKind::Program => self.player.as_ref(),
+                    };
+                    if let Some(player) = player {
+                        player.set_playback_resolution(divisor);
+                    }
+                }
+            },
             Action::Edit(command) => self.edit(*command),
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
             Action::HistoryTo(applied) => {
@@ -969,7 +1030,9 @@ impl KatarinaApp {
                     .into_iter()
                     .chain(command.extra_keys().iter().copied());
                 // 타임라인에서 끄는 중이면 Esc는 끌기를 취소한다(타임라인이 받는다).
-                if command == Command::Deselect && self.timeline.is_dragging() {
+                let dragging =
+                    self.timeline.is_dragging() || self.program_view.is_dragging() || self.source_view.is_dragging();
+                if command == Command::Deselect && dragging {
                     continue;
                 }
                 for (modifiers, key) in keys {
@@ -1257,6 +1320,7 @@ impl eframe::App for KatarinaApp {
         }
         self.export = None;
         self.player = None;
+        self.source = None;
     }
 }
 

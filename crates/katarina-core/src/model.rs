@@ -128,6 +128,15 @@ impl MediaInfo {
     }
 
     /// 프레임 레이트가 `rate`인 시퀀스에 통째로 놓을 때의 길이(프레임). 사진은 기본 길이(5초).
+    /// 소스 모니터에서 이 원본을 세는 프레임 격자: 영상과 사진은 원본의 프레임 레이트이고,
+    /// 소리만 있는 원본은 `fallback`(시퀀스의 프레임 레이트)이다.
+    pub fn monitor_rate(&self, fallback: FrameRate) -> FrameRate {
+        match self.kind {
+            MediaKind::AudioOnly => fallback,
+            _ => self.frame_rate,
+        }
+    }
+
     pub fn placement_frames(&self, rate: FrameRate) -> i64 {
         match self.kind {
             // 5초를 가장 가까운 프레임 수로(최소 한 프레임).

@@ -552,10 +552,10 @@ fn import_edit_preview_export() {
     );
     assert!(flow.app().message().unwrap().text.contains("프로젝트에 더했습니다"));
     flow.click_at(flow.ruler(60));
-    flow.harness
-        .get_by_role_and_label(Role::ListItem, "카페.mp4")
-        .click_accesskit();
-    flow.steps(2);
+    // 두 번 눌러 소스 모니터에 열고, 소스 전체를 재생 헤드에 삽입한다.
+    common::double_click_item(&mut flow.harness, "카페.mp4");
+    assert_eq!(flow.app().focused_panel(), Some(Panel::Source));
+    assert_eq!(flow.position(), 60, "opening a source does not move the sequence");
     flow.press(Key::Comma);
     assert_eq!(flow.app().project().duration(), 330);
     assert_eq!(

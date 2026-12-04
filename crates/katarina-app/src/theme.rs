@@ -51,11 +51,15 @@ pub const SNAP_LINE: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
 /// 편집점 괄호: 리플은 빨강, 다듬기·롤링은 노랑.
 pub const TRIM_RIPPLE: Color32 = Color32::from_rgb(0xe5, 0x3e, 0x3e);
 pub const TRIM_ROLL: Color32 = Color32::from_rgb(0xf2, 0xc4, 0x3d);
+/// 시퀀스 시작·끝 표시: 트랙 음영과 눈금자 띠.
+pub const IN_OUT_SHADE: Color32 = Color32::from_rgb(0x3f, 0x3f, 0x3f);
+pub const IN_OUT_RULER: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x5c);
 /// 가로 스크롤 막대의 손잡이.
 pub const SCROLL_THUMB: Color32 = Color32::from_rgb(0x4b, 0x4b, 0x4b);
 pub const SCROLL_THUMB_HOVER: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6a);
 pub const METER_BG: Color32 = Color32::BLACK;
-pub const MONITOR_BG: Color32 = Color32::BLACK;
+/// 모니터 화면 칸(FilmCraft와 같이 패널과 같은 색, 검은 테두리 없음).
+pub const MONITOR_BG: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
 
 /// 파란 타임코드와 값.
 pub const TIMECODE: Color32 = Color32::from_rgb(0x40, 0x96, 0xf3);

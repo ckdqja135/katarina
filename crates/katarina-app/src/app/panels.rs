@@ -4,12 +4,13 @@
 //! 패널(소스 모니터, 작업 내역, 오디오 미터)은 내용이 없을 때의 모습으로 그린다.
 
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{FrameRate, MediaAsset, MediaInfo, MediaKind, SeqFrame};
+use katarina_core::{FrameRate, Marks, MediaAsset, MediaInfo, MediaKind};
 
 use super::{Action, KatarinaApp};
 use crate::dock::{Panel, PanelBody};
-use crate::icons::{self, Icon};
+use crate::icons;
 use crate::menu::Command;
+use crate::monitor::{MonitorInput, MonitorKind, MonitorView};
 use crate::text::{self, smpte};
 use crate::theme;
 use crate::timeline::{TimelineEvent, TimelineInput, Tool};
@@ -238,6 +239,10 @@ impl Body<'_> {
                     if response.clicked() {
                         self.actions.push(Action::ChooseAsset(*asset));
                     }
+                    // 두 번 누르면 소스 모니터에 연다.
+                    if response.double_clicked() {
+                        self.actions.push(Action::OpenSource(*asset));
+                    }
                     let mut x = row_rect.left() + 4.0;
                     for (i, (cell, width)) in cells.iter().zip(widths).enumerate() {
                         let cell_rect =
@@ -277,146 +282,60 @@ impl Body<'_> {
             });
     }
 
-    /// 프로그램 모니터: 화면, 타임코드 줄, 작은 스크럽 막대, 재생 단추 줄.
+    /// 프로그램 모니터: 시퀀스를 보여 준다.
     fn program(&mut self, ui: &mut Ui) {
-        let full = ui.max_rect();
-        let controls_height = 30.0 + 14.0 + 34.0;
-        let picture = Rect::from_min_max(
-            full.min,
-            pos2(full.max.x, (full.max.y - controls_height).max(full.min.y + 40.0)),
-        );
-        let painter = ui.painter().clone();
-        painter.rect_filled(picture, 0.0, theme::PANEL_BG);
-        let inner = picture.shrink(8.0);
-        match &self.app.texture {
-            Some(texture) => {
-                // 비율을 유지한 채 영역에 맞춘다(맞춤).
-                let image = texture.resolution_vec2();
-                let scale = (inner.width() / image.x).min(inner.height() / image.y);
-                let target = Rect::from_center_size(inner.center(), image * scale);
-                painter.rect_filled(target, 0.0, theme::MONITOR_BG);
-                painter.image(
-                    texture.id(),
-                    target,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            None => {
-                let size = self
-                    .asset()
-                    .and_then(|a| a.info.video.as_ref())
-                    .map_or(vec2(16.0, 9.0), |v| vec2(v.width as f32, v.height as f32));
-                let scale = (inner.width() / size.x).min(inner.height() / size.y);
-                painter.rect_filled(
-                    Rect::from_center_size(inner.center(), size * scale),
-                    0.0,
-                    theme::MONITOR_BG,
-                );
-            }
-        }
-        if let Some(error) = self.app.snapshot.as_ref().and_then(|s| s.error.as_ref()) {
-            let first_line = error.lines().next().unwrap_or_default();
-            painter.text(
-                inner.center_bottom() - vec2(0.0, 12.0),
-                Align2::CENTER_BOTTOM,
-                format!("미리보기를 표시하지 못했습니다: {first_line}"),
-                theme::ui(12.0),
-                theme::DANGER,
-            );
-        }
-
-        let rate = self.app.project.sequence().map(|s| s.output().frame_rate);
-        let (at, total) = (self.app.project.playhead().0, self.app.project.duration());
-        let line = Rect::from_min_size(pos2(full.min.x, picture.max.y), vec2(full.width(), 30.0));
-        if let Some(rate) = rate {
-            painter.text(
-                pos2(line.min.x + 10.0, line.center().y),
-                Align2::LEFT_CENTER,
-                smpte(at, rate),
-                theme::timecode(),
-                theme::TIMECODE,
-            );
-            painter.text(
-                pos2(line.max.x - 10.0, line.center().y),
-                Align2::RIGHT_CENTER,
-                smpte(total, rate),
-                theme::timecode(),
-                theme::TEXT,
-            );
-        }
-
-        // 작은 스크럽 막대: 누르거나 끌어서 재생 헤드를 옮긴다.
-        let scrub = Rect::from_min_size(pos2(full.min.x + 10.0, line.max.y), vec2(full.width() - 20.0, 14.0));
-        painter.hline(scrub.x_range(), scrub.top() + 1.0, Stroke::new(1.0, theme::SEPARATOR));
-        if total > 0 {
-            let x = scrub.left() + scrub.width() * (at as f32 / total as f32);
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    pos2(x - 5.0, scrub.top() - 3.0),
-                    pos2(x + 5.0, scrub.top() - 3.0),
-                    pos2(x, scrub.top() + 6.0),
-                ],
-                theme::PLAYHEAD,
-                Stroke::NONE,
-            ));
-            let response = ui.interact(scrub, egui::Id::unique("program-scrub"), Sense::click_and_drag());
-            if let Some(p) = response
-                .interact_pointer_pos()
-                .filter(|_| response.clicked() || response.dragged())
-            {
-                let fraction = ((p.x - scrub.left()) / scrub.width()).clamp(0.0, 1.0);
-                self.actions
-                    .push(Action::Seek(SeqFrame((fraction * total as f32).floor() as i64)));
-            }
-        }
-
-        // 재생 단추 줄.
-        let transport = Rect::from_min_max(pos2(full.min.x, scrub.max.y), full.max);
-        let has_content = total > 0 && self.app.player.is_some();
-        let playing = self.app.playing();
-        let buttons = [
-            (Icon::GoToStart, Command::GoToStart, "시퀀스 시작으로 이동 (Home)"),
-            (Icon::StepBack, Command::StepBack, "1프레임 뒤로 (←)"),
-            (
-                if playing { Icon::Pause } else { Icon::Play },
-                Command::PlayStop,
-                "재생/정지 (Space)",
-            ),
-            (Icon::StepForward, Command::StepForward, "1프레임 앞으로 (→)"),
-            (Icon::GoToEnd, Command::GoToEnd, "시퀀스 끝으로 이동 (End)"),
-        ];
-        let pitch = 30.0;
-        let start = transport.center().x - pitch * (buttons.len() as f32 - 1.0) / 2.0;
-        for (i, (icon, command, tip)) in buttons.into_iter().enumerate() {
-            let r = icons::square(pos2(start + pitch * i as f32, transport.min.y + 15.0), 24.0);
-            let response = ui
-                .interact(r, egui::Id::unique(("program-transport", i)), Sense::click())
-                .on_hover_text(tip);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has_content, tip));
-            if response.hovered() && has_content {
-                painter.rect_filled(r, 4.0, theme::HOVER);
-            }
-            let color = if has_content { theme::TEXT } else { theme::TEXT_FAINT };
-            icons::paint(&painter, r.shrink(4.0), icon, color);
-            if response.clicked() && has_content {
-                self.actions.push(Action::Command(command));
-            }
-        }
+        let mut view = std::mem::replace(&mut self.app.program_view, MonitorView::new(MonitorKind::Program));
+        let app = &*self.app;
+        let sequence = app.project.sequence();
+        let marks = app.project.sequence_marks();
+        let error = app.snapshot.as_ref().and_then(|s| s.error.clone());
+        let input = MonitorInput {
+            texture: app.texture.as_ref(),
+            picture: sequence.map(|s| (s.output().width, s.output().height)),
+            rate: sequence.map(|s| s.frame_rate()),
+            position: app.project.playhead().0,
+            total: app.project.duration(),
+            marks: Marks {
+                mark_in: marks.mark_in.map(|f| f.0),
+                mark_out: marks.mark_out.map(|f| f.0),
+            },
+            playing: app.playing(),
+            error: error.as_deref(),
+            empty: "(시퀀스 없음)",
+            enabled: &|command| app.enabled(command),
+        };
+        let events = view.show(ui, &input);
+        self.app.program_view = view;
+        self.actions
+            .extend(events.into_iter().map(|e| Action::Monitor(MonitorKind::Program, e)));
     }
 
-    /// 소스 모니터. 1B 뒷부분에서 프로젝트의 영상을 두 번 누르면 여기에 연다.
+    /// 소스 모니터: 프로젝트 패널이나 타임라인에서 두 번 누른 원본을 보여 준다.
     fn source(&mut self, ui: &mut Ui) {
-        let full = ui.max_rect();
-        let picture = Rect::from_min_max(full.min, pos2(full.max.x, (full.max.y - 78.0).max(full.min.y + 40.0)));
-        ui.painter().rect_filled(picture.shrink(8.0), 0.0, theme::MONITOR_BG);
-        ui.painter().text(
-            picture.center(),
-            Align2::CENTER_CENTER,
-            "(클립 없음)",
-            theme::ui(12.0),
-            theme::TEXT_FAINT,
-        );
+        let mut view = std::mem::replace(&mut self.app.source_view, MonitorView::new(MonitorKind::Source));
+        let app = &*self.app;
+        let marks = app.source_frame_marks();
+        let source = app.source.as_ref();
+        let error = source.and_then(|s| s.snapshot.as_ref()).and_then(|s| s.error.clone());
+        let input = MonitorInput {
+            texture: source.and_then(|s| s.texture.as_ref()),
+            picture: source.and_then(|s| s.picture).or(source.map(|_| (16, 9))),
+            rate: source.map(|s| s.rate),
+            position: source.map_or(0, |s| s.position()),
+            total: source.map_or(0, |s| s.total),
+            marks,
+            playing: source.is_some_and(|s| s.playing()),
+            error: error.as_deref(),
+            empty: "(클립 없음)",
+            enabled: &|command| match command {
+                Command::Insert | Command::Overwrite => app.project.sequence().is_some(),
+                _ => true,
+            },
+        };
+        let events = view.show(ui, &input);
+        self.app.source_view = view;
+        self.actions
+            .extend(events.into_iter().map(|e| Action::Monitor(MonitorKind::Source, e)));
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
@@ -425,6 +344,7 @@ impl Body<'_> {
             ui,
             TimelineInput {
                 project: &self.app.project,
+                overview: &mut self.app.overview,
                 playing,
                 tool: self.app.tool,
             },
@@ -433,6 +353,7 @@ impl Body<'_> {
             TimelineEvent::Seek(to) => Action::Seek(to),
             TimelineEvent::Select(clips) => Action::Select(clips),
             TimelineEvent::Edit(command) => Action::Edit(command),
+            TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
         }));
     }
 

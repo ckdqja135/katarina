@@ -176,6 +176,15 @@ pub(super) fn handle(
         click(view, layout, sequence, tool, modifiers, p, events);
     }
 
+    // 선택 도구로 클립을 두 번 누르면 소스 모니터에 연다(끝 말고 몸통).
+    if response.double_clicked()
+        && tool == Tool::Selection
+        && let Some(p) = response.interact_pointer_pos()
+        && let Hit::Body { clip } = hit(layout, sequence, p, tool)
+    {
+        events.push(TimelineEvent::Open(clip));
+    }
+
     // 끌기가 없을 때: 커서와 편집점 괄호, 자르기 자리.
     if view.drag.is_none()
         && let Some(p) = response.hover_pos()

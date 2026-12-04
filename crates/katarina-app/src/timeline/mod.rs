@@ -14,6 +14,7 @@ use katarina_core::{ClipId, EditCommand, Project, SeqFrame, Sequence, TrackKind}
 
 use crate::icons::Icon;
 use crate::menu::Command;
+use crate::overview::OverviewCache;
 use crate::theme;
 use layout::Layout;
 
@@ -131,11 +132,15 @@ pub enum TimelineEvent {
     Select(Vec<ClipId>),
     /// 편집 명령을 실행한다.
     Edit(Box<EditCommand>),
+    /// 클립을 소스 모니터에 연다(선택 도구로 두 번 누름).
+    Open(ClipId),
 }
 
 /// 타임라인에 그릴 내용.
 pub struct TimelineInput<'a> {
     pub project: &'a Project,
+    /// 클립 썸네일과 파형.
+    pub overview: &'a mut OverviewCache,
     /// 재생 중이면 재생 헤드가 보이도록 따라간다.
     pub playing: bool,
     pub tool: Tool,
@@ -415,7 +420,7 @@ impl TimelineView {
         let shown = outcome.preview.as_ref().unwrap_or(sequence);
 
         draw::lanes(&painter, &layout, shown);
-        draw::clips(&painter, &layout, shown, input.project, &outcome);
+        draw::clips(&painter, &layout, shown, input.project, input.overview);
         headers::show(ui, &layout, shown, &mut events);
         draw::divider(ui, self, &layout);
         draw::top(ui, self, &layout, input.project, rate);

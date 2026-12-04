@@ -31,6 +31,14 @@ pub enum Icon {
     EyeOff,
     Magnet,
     Link,
+    MarkIn,
+    MarkOut,
+    GoToIn,
+    GoToOut,
+    Insert,
+    Overwrite,
+    Lift,
+    Extract,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -220,6 +228,48 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(10.0, 4.0), (10.0, 13.0), (12.0, 15.0), (14.0, 13.0), (14.0, 4.0)]);
             line(&[(6.0, 7.5), (10.0, 7.5)]);
             line(&[(14.0, 7.5), (18.0, 7.5)]);
+        }
+        Icon::MarkIn | Icon::MarkOut => {
+            // 중괄호 모양의 표시.
+            let x = |v: f32| if icon == Icon::MarkOut { 24.0 - v } else { v };
+            line(&[
+                (x(15.0), 4.0),
+                (x(11.0), 4.0),
+                (x(11.0), 10.0),
+                (x(8.0), 12.0),
+                (x(11.0), 14.0),
+                (x(11.0), 20.0),
+                (x(15.0), 20.0),
+            ]);
+        }
+        Icon::GoToIn | Icon::GoToOut => {
+            // 표시 쪽으로 가는 화살표.
+            let x = |v: f32| if icon == Icon::GoToOut { 24.0 - v } else { v };
+            line(&[(x(7.0), 4.0), (x(4.0), 4.0), (x(4.0), 20.0), (x(7.0), 20.0)]);
+            fill(&[(x(8.0), 12.0), (x(13.0), 7.5), (x(13.0), 16.5)]);
+            painter.rect_filled(Rect::from_two_pos(p(x(13.0), 10.5), p(x(20.0), 13.5)), 0.0, color);
+        }
+        Icon::Insert | Icon::Overwrite => {
+            // 클립 줄 위로 들어가는 화살표: 삽입은 줄을 가르고, 덮어쓰기는 줄 위에 얹는다.
+            fill(&[(12.0, 13.0), (7.5, 8.0), (16.5, 8.0)]);
+            painter.rect_filled(Rect::from_two_pos(p(10.5, 3.0), p(13.5, 8.0)), 0.0, color);
+            if icon == Icon::Insert {
+                painter.rect_filled(Rect::from_two_pos(p(3.0, 15.0), p(10.0, 20.0)), 0.5 * k, color);
+                painter.rect_filled(Rect::from_two_pos(p(14.0, 15.0), p(21.0, 20.0)), 0.5 * k, color);
+            } else {
+                painter.rect_filled(Rect::from_two_pos(p(3.0, 15.0), p(21.0, 20.0)), 0.5 * k, color);
+            }
+        }
+        Icon::Lift | Icon::Extract => {
+            // 클립 줄에서 빠져나가는 화살표: 간격 유지는 빈자리가 남고, 간격 닫기는 줄이 붙는다.
+            fill(&[(12.0, 3.0), (7.5, 8.0), (16.5, 8.0)]);
+            painter.rect_filled(Rect::from_two_pos(p(10.5, 8.0), p(13.5, 13.0)), 0.0, color);
+            if icon == Icon::Lift {
+                painter.rect_filled(Rect::from_two_pos(p(3.0, 15.0), p(8.0, 20.0)), 0.5 * k, color);
+                painter.rect_filled(Rect::from_two_pos(p(16.0, 15.0), p(21.0, 20.0)), 0.5 * k, color);
+            } else {
+                painter.rect_filled(Rect::from_two_pos(p(6.0, 15.0), p(18.0, 20.0)), 0.5 * k, color);
+            }
         }
         Icon::Link => {
             painter.rect_stroke(

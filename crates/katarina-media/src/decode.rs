@@ -3,7 +3,7 @@
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 
-use katarina_core::{RenderPlan, Segment, SeqFrame};
+use katarina_core::{FrameRate, MediaAsset, RenderPlan, Segment, SeqFrame, SrcFrame, VideoStreamInfo};
 
 use crate::graph::{self, GLOBAL_ARGS};
 use crate::hdr;
@@ -59,7 +59,35 @@ pub fn video_command(
         .first()
         .and_then(|s| graph::video_source(plan, s))
         .ok_or("no video to decode")?;
-    let rate = plan.output.frame_rate;
+    frames_command(tools, asset, video, group, plan.output.frame_rate, size)
+}
+
+/// 원본 하나의 `frame`(원본 자신의 프레임 격자)을 `size` 크기의 RGBA 한 장으로 쓰는 명령.
+/// 타임라인 썸네일에 쓴다.
+pub fn source_frame_command(
+    tools: &FfmpegTools,
+    asset: &MediaAsset,
+    frame: i64,
+    size: (u32, u32),
+) -> Result<Command, String> {
+    let video = asset.info.video.as_ref().ok_or("no video to decode")?;
+    let segment = Segment {
+        asset: Some(asset.id),
+        src_in: SrcFrame(frame),
+        src_out: SrcFrame(frame + 1),
+        seq_start: SeqFrame(0),
+    };
+    frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
+}
+
+fn frames_command(
+    tools: &FfmpegTools,
+    asset: &MediaAsset,
+    video: &VideoStreamInfo,
+    group: &[Segment],
+    rate: FrameRate,
+    size: (u32, u32),
+) -> Result<Command, String> {
     let seek = graph::video_seek(asset, group[0].src_in.0, rate);
     let part = graph::video_part(
         &format!("0:{}", video.index),

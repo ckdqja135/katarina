@@ -229,6 +229,42 @@ impl RenderPlan {
         })
     }
 
+    /// 원본 하나를 처음부터 끝까지 보여 주는 계획(소스 모니터). 원본을
+    /// [`MediaInfo::monitor_rate`](crate::MediaInfo::monitor_rate)의 격자로 센다. 영상이 없는
+    /// 원본은 검은 화면이다.
+    pub fn source(asset: &MediaAsset, fallback_rate: FrameRate) -> RenderPlan {
+        let info = &asset.info;
+        let rate = info.monitor_rate(fallback_rate);
+        let total = info.placement_frames(rate).max(1);
+        let (width, height) = info.video.as_ref().map_or((1920, 1080), |v| (v.width, v.height));
+        let whole = Segment {
+            asset: Some(asset.id),
+            src_in: SrcFrame(0),
+            src_out: SrcFrame(total),
+            seq_start: SeqFrame(0),
+        };
+        RenderPlan {
+            output: OutputSettings {
+                width,
+                height,
+                frame_rate: rate,
+            },
+            sample_rate: info.audio.as_ref().map_or(48_000, |a| a.sample_rate),
+            total_frames: total,
+            segments: vec![if info.video.is_some() {
+                whole
+            } else {
+                Segment::gap(SeqFrame(0), total)
+            }],
+            audio: if info.audio.is_some() {
+                vec![vec![whole]]
+            } else {
+                Vec::new()
+            },
+            assets: vec![asset.clone()],
+        }
+    }
+
     pub fn asset(&self, id: AssetId) -> Option<&MediaAsset> {
         self.assets.iter().find(|a| a.id == id)
     }
