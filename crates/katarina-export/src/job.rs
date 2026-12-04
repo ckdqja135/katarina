@@ -26,10 +26,12 @@ use katarina_core::RenderPlan;
 use katarina_media::process::{ProcessSlot, command, drain_stderr};
 use katarina_media::{FfmpegTools, hdr};
 
-use crate::args::{ExportSettings, build_args};
+use crate::args::{ExportSettings, Pass, build_pass_args};
 
 const TEMP_PREFIX: &str = ".katarina-export-";
 const TEMP_SUFFIX: &str = ".partial";
+/// 두 번 인코딩할 때 분석 기록 파일 이름에 붙는 말(FFmpeg가 뒤에 "-0.log"를 붙인다).
+const PASS_LOG: &str = "-pass";
 /// 이 시간 동안 바뀌지 않은 임시 파일은 강제 종료된 작업이 남긴 것으로 본다.
 const STALE_AFTER: Duration = Duration::from_secs(60 * 60);
 
@@ -146,48 +148,108 @@ impl ExportJob {
                 detail: e.to_string(),
             })?;
 
-        let mut ffmpeg = command(&tools.ffmpeg);
-        ffmpeg
-            .args(build_args(&plan, settings, &temp))
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        if let Some(dir) = lut_dir {
-            ffmpeg.current_dir(dir);
-        }
-        let spawned = ffmpeg.spawn();
-        let mut child = match spawned {
+        // 두 번 인코딩하면 첫 번째는 분석만 하고 기록 파일(임시 파일 이름 뒤에 "-pass")을 남긴다.
+        let passes: &[Pass] = if settings.two_pass() {
+            &[Pass::First, Pass::Second]
+        } else {
+            &[Pass::Only]
+        };
+        let pass_log = settings
+            .two_pass()
+            .then(|| PathBuf::from(format!("{}{PASS_LOG}", temp.display())));
+        let frames_per_pass = settings.output_frames(&plan);
+        let run = {
+            let (ffmpeg, plan, settings, temp, pass_log) = (
+                tools.ffmpeg.clone(),
+                plan.clone(),
+                settings.clone(),
+                temp.clone(),
+                pass_log.clone(),
+            );
+            move |pass: Pass| {
+                let mut cmd = command(&ffmpeg);
+                cmd.args(build_pass_args(&plan, &settings, &temp, pass, pass_log.as_deref()))
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                if let Some(dir) = &lut_dir {
+                    cmd.current_dir(dir);
+                }
+                cmd.spawn()
+            }
+        };
+        let mut child = match run(passes[0]) {
             Ok(child) => child,
             Err(e) => {
                 let _ = fs::remove_file(&temp);
                 return Err(ExportError::FfmpegUnavailable(e.to_string()));
             }
         };
-        let stdout = child.stdout.take().expect("stdout is piped");
-        let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
         let slot = ProcessSlot::default();
+        let first = (
+            child.stdout.take().expect("stdout is piped"),
+            drain_stderr(child.stderr.take().expect("stderr is piped")),
+        );
         slot.put(child);
 
         let shared = Arc::new(Shared {
             outcome: Mutex::new(None),
             frames_done: AtomicU64::new(0),
-            total_frames: plan.total_frames as u64,
+            total_frames: frames_per_pass * passes.len() as u64,
             cancelled: AtomicBool::new(false),
         });
         let (worker_shared, worker_slot) = (shared.clone(), slot.clone());
         let worker = thread::spawn(move || {
-            // FFmpeg는 `-progress`로 "frame=123" 같은 줄을 주기적으로 쓴다. 출력이 닫히면 끝난 것이다.
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Some(frames) = line.strip_prefix("frame=").and_then(|v| v.trim().parse::<u64>().ok()) {
-                    worker_shared.frames_done.store(frames, Ordering::Release);
-                    wake();
+            let mut current = Some(first);
+            let mut result: Result<(), String> = Ok(());
+            for (index, pass) in passes.iter().enumerate() {
+                let (stdout, stderr) = match current.take() {
+                    Some(streams) => streams,
+                    None => {
+                        if worker_shared.cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        match run(*pass) {
+                            Ok(mut child) => {
+                                let streams = (
+                                    child.stdout.take().expect("stdout is piped"),
+                                    drain_stderr(child.stderr.take().expect("stderr is piped")),
+                                );
+                                worker_slot.put(child);
+                                streams
+                            }
+                            Err(e) => {
+                                result = Err(format!("could not start ffmpeg: {e}"));
+                                break;
+                            }
+                        }
+                    }
+                };
+                // FFmpeg는 `-progress`로 "frame=123" 같은 줄을 주기적으로 쓴다. 출력이 닫히면 끝난 것이다.
+                let before = frames_per_pass * index as u64;
+                for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                    if let Some(frames) = line.strip_prefix("frame=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                        worker_shared.frames_done.store(before + frames, Ordering::Release);
+                        wake();
+                    }
+                }
+                let status = worker_slot.reap();
+                let log = stderr.join().unwrap_or_default();
+                if !status.is_some_and(|s| s.success()) {
+                    result = Err(if log.is_empty() {
+                        "ffmpeg exited with an error".into()
+                    } else {
+                        log
+                    });
+                    break;
                 }
             }
-            let status = worker_slot.reap();
-            let log = stderr.join().unwrap_or_default();
+            if let Some(prefix) = &pass_log {
+                remove_pass_logs(prefix);
+            }
             let outcome = if worker_shared.cancelled.load(Ordering::Acquire) {
                 let _ = fs::remove_file(&temp);
                 ExportStatus::Cancelled
-            } else if status.is_some_and(|s| s.success()) && fs::metadata(&temp).is_ok_and(|m| m.len() > 0) {
+            } else if result.is_ok() && fs::metadata(&temp).is_ok_and(|m| m.len() > 0) {
                 let placed = place(&temp, &destination, &worker_shared.cancelled, hard_link);
                 let _ = fs::remove_file(&temp);
                 match placed {
@@ -197,12 +259,9 @@ impl ExportJob {
                 }
             } else {
                 let _ = fs::remove_file(&temp);
+                let log = result.err().unwrap_or_else(|| "ffmpeg wrote an empty file".into());
                 log::warn!("export failed: {log}");
-                ExportStatus::Failed(ExportError::EncodingFailed(if log.is_empty() {
-                    "ffmpeg exited with an error".into()
-                } else {
-                    log
-                }))
+                ExportStatus::Failed(ExportError::EncodingFailed(log))
             };
             *worker_shared.outcome.lock().unwrap() = Some(outcome);
             wake();
@@ -265,6 +324,19 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// 두 번 인코딩의 분석 기록 파일(`<앞부분>-0.log`, `.mbtree`, 쓰다 남은 `.temp`)을 지운다.
+fn remove_pass_logs(prefix: &Path) {
+    let (Some(folder), Some(stem)) = (prefix.parent(), prefix.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    let Ok(entries) = fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        if entry.file_name().to_str().is_some_and(|n| n.starts_with(stem)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
 fn temp_path(folder: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -281,7 +353,8 @@ fn remove_stale_temps(folder: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(name) = name.to_str() else { continue };
-        if !name.starts_with(TEMP_PREFIX) || !name.ends_with(TEMP_SUFFIX) || name.starts_with(&own) {
+        let ours = name.ends_with(TEMP_SUFFIX) || name.contains(&format!("{TEMP_SUFFIX}{PASS_LOG}"));
+        if !name.starts_with(TEMP_PREFIX) || !ours || name.starts_with(&own) {
             continue;
         }
         let idle = entry

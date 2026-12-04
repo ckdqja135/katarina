@@ -39,6 +39,10 @@ pub enum Icon {
     Overwrite,
     Lift,
     Extract,
+    ListView,
+    Grid,
+    Sort,
+    Sequence,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -270,6 +274,34 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             } else {
                 painter.rect_filled(Rect::from_two_pos(p(6.0, 15.0), p(18.0, 20.0)), 0.5 * k, color);
             }
+        }
+        Icon::Sequence => {
+            // 시퀀스: 겹친 클립 막대 두 줄.
+            painter.rect_stroke(
+                Rect::from_min_max(p(3.0, 5.0), p(21.0, 19.0)),
+                1.5 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            painter.rect_filled(Rect::from_min_max(p(6.0, 8.5), p(14.0, 11.0)), 0.5 * k, color);
+            painter.rect_filled(Rect::from_min_max(p(10.0, 13.0), p(18.0, 15.5)), 0.5 * k, color);
+        }
+        Icon::ListView => {
+            for y in [6.0, 12.0, 18.0] {
+                painter.circle_filled(p(5.0, y), 1.3 * k, color);
+                line(&[(9.0, y), (20.0, y)]);
+            }
+        }
+        Icon::Grid => {
+            for (x, y) in [(4.0, 5.0), (13.0, 5.0), (4.0, 13.5), (13.0, 13.5)] {
+                painter.rect_filled(Rect::from_min_max(p(x, y), p(x + 7.0, y + 5.5)), 1.0 * k, color);
+            }
+        }
+        Icon::Sort => {
+            line(&[(7.0, 4.0), (7.0, 20.0)]);
+            fill(&[(3.5, 16.0), (10.5, 16.0), (7.0, 20.5)]);
+            line(&[(17.0, 20.0), (17.0, 4.0)]);
+            fill(&[(13.5, 8.0), (20.5, 8.0), (17.0, 3.5)]);
         }
         Icon::Link => {
             painter.rect_stroke(

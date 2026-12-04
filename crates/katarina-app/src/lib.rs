@@ -16,6 +16,7 @@ pub mod monitor;
 #[cfg(target_os = "macos")]
 mod native_menu;
 mod overview;
+mod prefs;
 mod project_file;
 mod text;
 mod theme;

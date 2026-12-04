@@ -89,7 +89,7 @@ impl Fixture {
                     "-v",
                     "error",
                     "-show_entries",
-                    "stream=codec_type,codec_name,start_time,nb_frames,pix_fmt,time_base,color_transfer",
+                    "stream=codec_type,codec_name,start_time,nb_frames,pix_fmt,time_base,color_transfer,width,height,r_frame_rate,channels,sample_rate,profile",
                 ])
                 .args(["-of", "default=nw=1"])
                 .arg(path),
@@ -939,4 +939,54 @@ fn stills_and_sound_files_export_with_video() {
             "burst {index} at {onset} instead of {want_onset}"
         );
     }
+}
+
+#[test]
+fn a_range_exports_at_another_size_rate_and_layout_in_two_passes() {
+    let fx = Fixture::new();
+    let info = fx.clip("source.mp4", &ClipSpec::standard());
+    let out = fx.path("out.mp4");
+    // 2초~4초만, 640×480에 맞춰(위아래 검은 띠), 15fps, 모노, VBR 2패스, Main 프로파일.
+    let plan = fx.plan(&info, &[(0, 360)]).slice(SeqFrame(60), SeqFrame(120));
+    let settings = ExportSettings {
+        frame_size: Some((640, 480)),
+        frame_rate: Some(FrameRate::new(15, 1).unwrap()),
+        bitrate: katarina_export::BitrateMode::Vbr2,
+        target_mbps: Some(2.0),
+        profile: katarina_export::Profile::Main,
+        channels: 1,
+        audio_bitrate_kbps: 128,
+        ..fast()
+    };
+    let job = fx.start(plan, &out, &settings).unwrap();
+    assert_eq!(job.wait(), ExportStatus::Succeeded(out.clone()));
+    // 분석 기록 파일은 남지 않는다.
+    assert_eq!(fx.files(), ["out.mp4", "source.mp4"]);
+
+    let streams = fx.streams(&out);
+    let video = streams.iter().find(|s| s["codec_type"] == "video").unwrap();
+    assert_eq!(
+        (
+            video["width"].as_str(),
+            video["height"].as_str(),
+            video["r_frame_rate"].as_str(),
+            video["profile"].as_str()
+        ),
+        ("640", "480", "15/1", "Main")
+    );
+    let audio = streams.iter().find(|s| s["codec_type"] == "audio").unwrap();
+    assert_eq!(
+        (audio["channels"].as_str(), audio["sample_rate"].as_str()),
+        ("1", "48000")
+    );
+    // 2초 × 15fps = 30프레임. 15fps는 30fps 원본의 짝수 프레임(60, 62, …)을 보여 준다.
+    // 16:9 원본은 640×360으로 줄고 위아래에 60줄씩 검은 띠가 생긴다.
+    let numbers: Vec<u32> = kit::decode_gray(&fx.tools, &out, (640, 480))
+        .iter()
+        .map(|frame| {
+            assert!(frame[..640 * 50].iter().all(|p| *p < 24), "black band on top");
+            kit::frame_number(&frame[640 * 60..640 * 420], 640, 360, 1)
+        })
+        .collect();
+    assert_eq!(numbers, (60..120).step_by(2).collect::<Vec<u32>>());
 }

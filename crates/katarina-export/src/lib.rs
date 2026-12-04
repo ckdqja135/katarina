@@ -8,5 +8,5 @@
 mod args;
 mod job;
 
-pub use args::{ExportSettings, build_args};
+pub use args::{BitrateMode, ExportSettings, Pass, Profile, Scaling, build_args, build_pass_args};
 pub use job::{ExportError, ExportJob, ExportStatus};

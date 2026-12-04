@@ -1,0 +1,705 @@
+//! 프로젝트 패널: 프로젝트 이름, 검색과 항목 수, 아이콘 보기(썸네일)나 목록 보기, 아래 도구줄.
+//!
+//! 배치와 치수는 FilmCraft(`crates/ui-egui/src/panels/project.rs`, `project_views.rs`)와 같다.
+//! 처음에는 아이콘 보기(크기 110)이고 이름순이다. 항목을 두 번 누르면 소스 모니터에 열고,
+//! 빈 곳을 두 번 누르면 가져온다.
+
+use eframe::egui::{
+    self, Align2, Color32, Id, Painter, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+use katarina_core::{AssetId, FrameRate, MediaAsset, MediaInfo, MediaKind};
+
+use super::{Action, KatarinaApp};
+use crate::icons::{self, Icon};
+use crate::menu::Command;
+use crate::text::{self, smpte};
+use crate::theme;
+
+const HEADER_H: f32 = 26.0;
+const FOOTER_H: f32 = 32.0;
+const ROW_H: f32 = 24.0;
+const LIST_HEADER_H: f32 = 22.0;
+/// 이름 칸 앞의 레이블 자리.
+const LEAD_IN: f32 = 26.0;
+const ICON_SIZES: (f32, f32) = (48.0, 400.0);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    List,
+    Icon,
+}
+
+/// 정렬 기준. 목록 보기에서는 열 머리글을 누르면 그 열로 정렬한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortBy {
+    UserOrder,
+    Name,
+    MediaType,
+    FrameRate,
+    MediaStart,
+    MediaEnd,
+    MediaDuration,
+    VideoIn,
+    VideoOut,
+    VideoDuration,
+    VideoInfo,
+    AudioInfo,
+}
+
+/// 프로젝트 패널의 보기 상태.
+pub struct ProjectView {
+    pub view: View,
+    pub icon_size: f32,
+    pub sort: SortBy,
+    pub descending: bool,
+    pub search: String,
+}
+
+impl Default for ProjectView {
+    fn default() -> Self {
+        Self {
+            view: View::Icon,
+            icon_size: 110.0,
+            sort: SortBy::Name,
+            descending: false,
+            search: String::new(),
+        }
+    }
+}
+
+/// 목록 보기의 열: 이름, 정렬 기준, 폭.
+const COLUMNS: [(&str, Option<SortBy>, f32); 12] = [
+    ("이름", Some(SortBy::Name), 220.0),
+    ("프레임 속도", Some(SortBy::FrameRate), 80.0),
+    ("미디어 시작", Some(SortBy::MediaStart), 110.0),
+    ("미디어 끝", Some(SortBy::MediaEnd), 110.0),
+    ("미디어 지속 시간", Some(SortBy::MediaDuration), 110.0),
+    ("비디오 시작 표시(In)", Some(SortBy::VideoIn), 110.0),
+    ("비디오 끝 표시(Out)", Some(SortBy::VideoOut), 110.0),
+    ("비디오 길이", Some(SortBy::VideoDuration), 110.0),
+    ("비디오 정보", Some(SortBy::VideoInfo), 170.0),
+    ("오디오 정보", Some(SortBy::AudioInfo), 170.0),
+    ("테이프 이름", None, 110.0),
+    ("설명", None, 170.0),
+];
+
+/// 아이콘 정렬 메뉴.
+const SORTS: [(SortBy, &str); 7] = [
+    (SortBy::UserOrder, "사용자 순서"),
+    (SortBy::Name, "이름"),
+    (SortBy::MediaType, "미디어 유형"),
+    (SortBy::FrameRate, "프레임 속도"),
+    (SortBy::MediaStart, "미디어 시작"),
+    (SortBy::MediaEnd, "미디어 끝"),
+    (SortBy::MediaDuration, "미디어 지속 시간"),
+];
+
+/// 한 항목에 보여 줄 값.
+struct Item {
+    asset: AssetId,
+    order: usize,
+    name: String,
+    kind: MediaKind,
+    has_video: bool,
+    has_audio: bool,
+    rate: FrameRate,
+    frames: i64,
+    /// 원본 표시 구간(프레임).
+    marked: (i64, i64),
+    cells: [String; 12],
+}
+
+/// 원본 길이를 보여 줄 격자와 프레임 수. 영상은 원본의 프레임 레이트, 사진은 기본 길이(5초),
+/// 소리 파일은 시퀀스(없으면 30fps)의 프레임으로 센다.
+pub(super) fn media_length(info: &MediaInfo, sequence_rate: Option<FrameRate>) -> (FrameRate, i64) {
+    let rate = info.monitor_rate(sequence_rate.unwrap_or(FrameRate::new(30, 1).expect("valid")));
+    (rate, info.placement_frames(rate))
+}
+
+/// 클립 라벨 색(타임라인과 같다).
+pub(super) fn label_color(asset: &MediaAsset) -> Color32 {
+    let info = &asset.info;
+    match info.kind {
+        MediaKind::Still => theme::LABEL_STILL,
+        _ if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
+        _ if info.video.is_some() => theme::LABEL_VIDEO,
+        _ => theme::LABEL_AUDIO,
+    }
+}
+
+impl KatarinaApp {
+    fn project_items(&self) -> Vec<Item> {
+        let search = self.project_view.search.trim().to_lowercase();
+        let sequence_rate = self.project.sequence().map(|s| s.frame_rate());
+        let mut items: Vec<Item> = self
+            .project
+            .assets()
+            .iter()
+            .enumerate()
+            .filter_map(|(order, asset)| {
+                let info = &asset.info;
+                let name = asset.name();
+                if !search.is_empty() && !name.to_lowercase().contains(&search) {
+                    return None;
+                }
+                let (rate, frames) = media_length(info, sequence_rate);
+                let marks = self.project.source_marks(asset.id);
+                let marked = (
+                    marks.mark_in.map_or(0, |t| rate.tick_to_frame(t)),
+                    marks.mark_out.map_or(frames, |t| rate.tick_to_frame(t) + 1),
+                );
+                let video = info.video.as_ref().map_or_else(
+                    || "없음".to_string(),
+                    |v| format!("{}×{} · {}", v.width, v.height, v.codec.to_uppercase()),
+                );
+                let audio = info.audio.as_ref().map_or_else(
+                    || "없음".to_string(),
+                    |a| format!("{} Hz · {}채널", a.sample_rate, a.channels),
+                );
+                let frame_rate = match info.kind {
+                    MediaKind::AudioOnly => format!("{} Hz", info.frame_rate.num()),
+                    _ => text::frame_rate(info.frame_rate),
+                };
+                let has_video = info.video.is_some();
+                let video_mark = |s: String| if has_video { s } else { String::new() };
+                let cells = [
+                    name.clone(),
+                    frame_rate,
+                    smpte(0, rate),
+                    smpte(frames - 1, rate),
+                    smpte(frames, rate),
+                    video_mark(smpte(marked.0, rate)),
+                    video_mark(smpte(marked.1 - 1, rate)),
+                    video_mark(smpte(marked.1 - marked.0, rate)),
+                    video,
+                    audio,
+                    String::new(),
+                    String::new(),
+                ];
+                Some(Item {
+                    asset: asset.id,
+                    order,
+                    name,
+                    kind: info.kind,
+                    has_video,
+                    has_audio: info.audio.is_some(),
+                    rate,
+                    frames,
+                    marked,
+                    cells,
+                })
+            })
+            .collect();
+        let seconds = |i: &Item, frames: i64| frames as f64 / i.rate.as_f64();
+        let kind_order = |i: &Item| match i.kind {
+            MediaKind::Movie => 0,
+            MediaKind::Still => 1,
+            MediaKind::AudioOnly => 2,
+        };
+        items.sort_by(|a, b| {
+            let by = match self.project_view.sort {
+                SortBy::UserOrder => a.order.cmp(&b.order),
+                SortBy::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+                SortBy::MediaType => kind_order(a).cmp(&kind_order(b)),
+                SortBy::FrameRate => a.rate.as_f64().total_cmp(&b.rate.as_f64()),
+                SortBy::MediaStart => std::cmp::Ordering::Equal,
+                SortBy::MediaEnd | SortBy::MediaDuration => seconds(a, a.frames).total_cmp(&seconds(b, b.frames)),
+                SortBy::VideoIn => seconds(a, a.marked.0).total_cmp(&seconds(b, b.marked.0)),
+                SortBy::VideoOut => seconds(a, a.marked.1).total_cmp(&seconds(b, b.marked.1)),
+                SortBy::VideoDuration => {
+                    seconds(a, a.marked.1 - a.marked.0).total_cmp(&seconds(b, b.marked.1 - b.marked.0))
+                }
+                SortBy::VideoInfo => a.cells[8].cmp(&b.cells[8]),
+                SortBy::AudioInfo => a.cells[9].cmp(&b.cells[9]),
+            };
+            let by = by.then(a.order.cmp(&b.order));
+            if self.project_view.descending { by.reverse() } else { by }
+        });
+        items
+    }
+}
+
+pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
+    let full = ui.max_rect();
+    let painter = ui.painter().clone();
+    let items = app.project_items();
+    let total = app.project.assets().len();
+
+    // 1줄: 프로젝트 이름.
+    let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
+    let project_name = app
+        .project_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map_or_else(|| "제목 없음".to_string(), |n| n.to_string_lossy().into_owned());
+    painter.text(
+        pos2(header.left() + 10.0, header.center().y),
+        Align2::LEFT_CENTER,
+        project_name,
+        theme::ui(11.5),
+        theme::TEXT_DIM,
+    );
+
+    // 2줄: 검색과 항목 수.
+    let search_row = Rect::from_min_size(pos2(full.left(), header.bottom()), vec2(full.width(), 26.0));
+    let search_rect = Rect::from_min_size(
+        pos2(search_row.left() + 10.0, search_row.top() + 2.0),
+        vec2((full.width() * 0.45).clamp(80.0, 240.0), 22.0),
+    );
+    ui.put(
+        search_rect,
+        egui::TextEdit::singleline(&mut app.project_view.search)
+            .hint_text("검색")
+            .desired_width(search_rect.width()),
+    );
+    let chosen = app.chosen_asset().map(|a| a.id);
+    let count = match chosen {
+        Some(_) => format!("{total}개 중 1개 항목 선택됨"),
+        None => format!("항목 {total}개"),
+    };
+    painter.text(
+        pos2(search_row.right() - 10.0, search_row.center().y),
+        Align2::RIGHT_CENTER,
+        count,
+        theme::ui(11.0),
+        theme::TEXT_DIM,
+    );
+
+    // 내용 칸.
+    let content = Rect::from_min_max(
+        pos2(full.left() + 6.0, search_row.bottom() + 4.0),
+        pos2(full.right() - 6.0, full.bottom() - FOOTER_H),
+    );
+    painter.rect_filled(content, 4.0, theme::PANEL_BG.gamma_multiply(0.92));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(content).id_salt("project-content"));
+    inner.set_clip_rect(content.intersect(ui.clip_rect()));
+    match app.project_view.view {
+        View::Icon => icon_view(app, &mut inner, &items, chosen, actions),
+        View::List => list_view(app, &mut inner, &items, chosen, actions),
+    }
+
+    footer(
+        app,
+        ui,
+        Rect::from_min_max(pos2(full.left(), full.bottom() - FOOTER_H), full.max),
+    );
+}
+
+/// 항목을 누르면 고르고, 두 번 누르면 소스 모니터에 연다. 오른쪽 단추는 메뉴.
+fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path, actions: &mut Vec<Action>) {
+    if response.clicked() || response.secondary_clicked() {
+        actions.push(Action::ChooseAsset(item.asset));
+    }
+    if response.double_clicked() {
+        actions.push(Action::OpenSource(item.asset));
+    }
+    let asset = item.asset;
+    let path = path.to_path_buf();
+    response.context_menu(|ui| {
+        theme::menu_style(ui.style_mut());
+        if ui.button("소스 모니터에서 열기").clicked() {
+            actions.push(Action::OpenSource(asset));
+            ui.close();
+        }
+        if ui.button(reveal_label()).clicked() {
+            reveal(&path);
+            ui.close();
+        }
+    });
+}
+
+fn reveal_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Finder에서 보기"
+    } else {
+        "파일 탐색기에서 보기"
+    }
+}
+
+/// 원본 파일을 운영체제 파일 관리자에서 고른 채로 보여 준다.
+fn reveal(path: &std::path::Path) {
+    let result = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
+    } else if cfg!(target_os = "windows") {
+        std::process::Command::new("explorer")
+            .arg(format!("/select,{}", path.display()))
+            .spawn()
+    } else {
+        std::process::Command::new("xdg-open")
+            .arg(path.parent().unwrap_or(path))
+            .spawn()
+    };
+    if let Err(error) = result {
+        log::warn!("could not reveal {}: {error}", path.display());
+    }
+}
+
+/// 빈 곳: 두 번 누르면 가져오기, 오른쪽 단추는 가져오기 메뉴.
+fn empty_area(ui: &mut Ui, rest: Rect, empty: bool, actions: &mut Vec<Action>) {
+    if !rest.is_positive() {
+        return;
+    }
+    let response = ui.interact(rest, Id::unique("project-empty"), Sense::click());
+    if empty {
+        ui.painter().text(
+            rest.center_top() + vec2(0.0, 40.0),
+            Align2::CENTER_CENTER,
+            "미디어를 가져오려면 여기를 두 번 누르세요",
+            theme::ui(12.0),
+            theme::TEXT_FAINT,
+        );
+    }
+    if response.double_clicked() {
+        actions.push(Action::Command(Command::Import));
+    }
+    response.context_menu(|ui| {
+        theme::menu_style(ui.style_mut());
+        if ui.button("가져오기…").clicked() {
+            actions.push(Action::Command(Command::Import));
+            ui.close();
+        }
+    });
+}
+
+/// 아이콘 보기: 16:9 썸네일 칸을 격자로 늘어놓는다.
+fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<AssetId>, actions: &mut Vec<Action>) {
+    let size = app.project_view.icon_size;
+    let (cell_w, cell_h) = (size + 20.0, size * 9.0 / 16.0 + 34.0);
+    let area = ui.max_rect();
+    let columns = (((area.width() - 12.0) / cell_w).floor() as usize).max(1);
+    let rows = items.len().div_ceil(columns);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let height = (8.0 + rows as f32 * cell_h).max(ui.available_height());
+        let (whole, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        let painter = ui.painter().clone();
+        for (k, item) in items.iter().enumerate() {
+            let (col, row) = (k % columns, k / columns);
+            let cell = Rect::from_min_size(
+                pos2(
+                    whole.left() + 12.0 + col as f32 * cell_w,
+                    whole.top() + 8.0 + row as f32 * cell_h,
+                ),
+                vec2(cell_w, cell_h),
+            );
+            if !cell.intersects(ui.clip_rect()) {
+                continue;
+            }
+            let thumb = Rect::from_min_size(cell.min + vec2(10.0, 6.0), vec2(size, size * 9.0 / 16.0));
+            let card = Rect::from_min_max(
+                thumb.min - vec2(6.0, 6.0),
+                pos2(thumb.right() + 6.0, cell.bottom() - 2.0),
+            );
+            let response = ui.interact(card, Id::unique(("project-icon", item.asset)), Sense::click());
+            let selected = chosen == Some(item.asset);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &item.name));
+            if selected {
+                painter.rect_filled(card, 4.0, theme::ROW_SELECTED);
+                painter.rect_stroke(card, 4.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            } else {
+                painter.rect_filled(
+                    card,
+                    4.0,
+                    if response.hovered() {
+                        theme::HOVER
+                    } else {
+                        theme::PANEL_BG
+                    },
+                );
+            }
+            let Some(asset) = app.project.asset(item.asset).cloned() else {
+                continue;
+            };
+            thumbnail(app, &painter, thumb, &asset, item);
+            // 이름 줄: 레이블, 이름, 길이.
+            let y = thumb.bottom() + 15.0;
+            painter.rect_filled(
+                Rect::from_center_size(pos2(thumb.left() + 4.0, y), vec2(8.0, 10.0)),
+                1.0,
+                label_color(&asset),
+            );
+            let duration = short_duration(item.frames as f64 / item.rate.as_f64());
+            let duration_w = painter
+                .layout_no_wrap(duration.clone(), theme::ui(11.0), theme::TEXT_DIM)
+                .size()
+                .x;
+            painter.text(
+                pos2(thumb.right(), y),
+                Align2::RIGHT_CENTER,
+                duration,
+                theme::ui(11.0),
+                theme::TEXT_DIM,
+            );
+            let name_rect = Rect::from_min_max(
+                pos2(thumb.left() + 12.0, y - 8.0),
+                pos2(thumb.right() - duration_w - 6.0, y + 8.0),
+            );
+            let name = egui::WidgetText::from(RichText::new(&item.name).size(11.5).color(theme::TEXT)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Truncate),
+                name_rect.width(),
+                egui::FontSelection::Default,
+            );
+            painter.galley(pos2(name_rect.left(), y - name.size().y / 2.0), name, theme::TEXT);
+            item_response(&response, item, &asset.info.path, actions);
+        }
+        let used = whole.top() + 8.0 + rows as f32 * cell_h;
+        let rest = Rect::from_min_max(pos2(whole.left(), used), whole.max);
+        empty_area(ui, rest, items.is_empty() && app.project.assets().is_empty(), actions);
+    });
+}
+
+/// 썸네일: 원본의 30% 지점 프레임(사진은 그 그림), 소리만 있으면 파형. 오른쪽 아래에 영상·소리 표시.
+fn thumbnail(app: &mut KatarinaApp, painter: &Painter, rect: Rect, asset: &MediaAsset, item: &Item) {
+    painter.rect_filled(rect, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0c));
+    if let Some(video) = asset.info.video.as_ref() {
+        let poster = match asset.info.kind {
+            MediaKind::Still => 0,
+            _ => (asset.info.frame_count as f64 * 0.3) as i64,
+        };
+        if let Some(texture) = app.overview.thumbnail(asset, poster) {
+            let size = vec2(video.width as f32, video.height.max(1) as f32);
+            let scale = (rect.width() / size.x).min(rect.height() / size.y);
+            painter.image(
+                texture.id(),
+                Rect::from_center_size(rect.center(), size * scale),
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    } else if let Some(peaks) = app.overview.peaks(asset) {
+        // 소리 파일: 파형을 가운데 축으로 위아래 대칭으로 그린다.
+        let columns = rect.width().max(1.0) as usize;
+        let per = (peaks.values.len() / columns).max(1);
+        let gain = (1.0 / peaks.loudest.max(1e-9)).min(3.981_072);
+        let mid = rect.center().y;
+        let mut mesh = egui::Mesh::default();
+        for c in 0..columns {
+            let slice = peaks.values.iter().skip(c * per).take(per);
+            let loudest = slice.fold(0f32, |m, (lo, hi)| m.max(lo.abs()).max(hi.abs())) * gain;
+            let h = (loudest.min(1.0) * rect.height() * 0.45).max(0.5);
+            let x = rect.left() + c as f32;
+            mesh.add_colored_rect(
+                Rect::from_min_max(pos2(x, mid - h), pos2(x + 1.0, mid + h)),
+                theme::LABEL_AUDIO,
+            );
+        }
+        painter.with_clip_rect(rect).add(mesh);
+    }
+    // 오른쪽 아래 표시(영상, 소리).
+    let mut right = rect.right() - 3.0;
+    let badges = [(item.has_audio, false), (item.has_video, true)];
+    for (on, video) in badges {
+        if !on {
+            continue;
+        }
+        let badge = Rect::from_min_max(
+            pos2(right - 15.0, rect.bottom() - 15.0),
+            pos2(right, rect.bottom() - 3.0),
+        );
+        painter.rect_filled(badge, 2.0, Color32::from_black_alpha(160));
+        let c = badge.center();
+        let color = Color32::from_rgb(0x8f, 0xb8, 0xf5);
+        if video {
+            painter.rect_stroke(
+                Rect::from_center_size(c, vec2(9.0, 6.0)),
+                1.0,
+                Stroke::new(1.0, color),
+                StrokeKind::Middle,
+            );
+        } else {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(c.x - 4.0, c.y - 1.5),
+                    pos2(c.x - 1.0, c.y - 1.5),
+                    pos2(c.x + 2.5, c.y - 4.0),
+                    pos2(c.x + 2.5, c.y + 4.0),
+                    pos2(c.x - 1.0, c.y + 1.5),
+                    pos2(c.x - 4.0, c.y + 1.5),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        right -= 18.0;
+    }
+}
+
+/// 아이콘 아래 길이: M:SS 또는 H:MM:SS.
+fn short_duration(seconds: f64) -> String {
+    let s = seconds.round() as i64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
+}
+
+/// 목록 보기: 열 머리글(누르면 정렬)과 줄.
+fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<AssetId>, actions: &mut Vec<Action>) {
+    let width: f32 = LEAD_IN + COLUMNS.iter().map(|c| c.2).sum::<f32>();
+    let mut sort_clicked = None;
+    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        let height = (LIST_HEADER_H + items.len() as f32 * ROW_H).max(ui.available_height());
+        let (whole, _) = ui.allocate_exact_size(vec2(width.max(ui.available_width()), height), Sense::hover());
+        let painter = ui.painter().clone();
+        // 열 머리글.
+        let mut x = whole.left() + LEAD_IN;
+        for (title, sort, w) in COLUMNS {
+            let r = Rect::from_min_size(pos2(x, whole.top()), vec2(w, LIST_HEADER_H));
+            let response = ui.interact(r, Id::unique(("project-column", title)), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColumnHeader, true, title));
+            let active = sort.is_some() && sort == Some(app.project_view.sort);
+            let label = if active {
+                format!("{title} {}", if app.project_view.descending { "▼" } else { "▲" })
+            } else {
+                title.to_string()
+            };
+            painter.with_clip_rect(r.shrink2(vec2(4.0, 0.0))).text(
+                pos2(r.left() + 4.0, r.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                theme::ui(11.0),
+                if active { theme::TEXT } else { theme::TEXT_DIM },
+            );
+            painter.vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0, theme::SEPARATOR));
+            if response.clicked()
+                && let Some(sort) = sort
+            {
+                sort_clicked = Some(sort);
+            }
+            x += w;
+        }
+        painter.hline(
+            whole.x_range(),
+            whole.top() + LIST_HEADER_H,
+            Stroke::new(1.0, theme::SEPARATOR),
+        );
+        // 줄.
+        for (k, item) in items.iter().enumerate() {
+            let row = Rect::from_min_size(
+                pos2(whole.left(), whole.top() + LIST_HEADER_H + k as f32 * ROW_H),
+                vec2(width, ROW_H),
+            );
+            let response = ui.interact(row, Id::unique(("project-row", item.asset)), Sense::click());
+            let selected = chosen == Some(item.asset);
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &item.name));
+            if selected {
+                painter.rect_filled(row, 0.0, theme::ROW_SELECTED);
+                painter.rect_stroke(row, 0.0, Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+            } else if response.hovered() {
+                painter.rect_filled(row, 0.0, theme::HOVER);
+            } else if k % 2 == 1 {
+                painter.rect_filled(row, 0.0, theme::ROW_ALT);
+            }
+            if let Some(asset) = app.project.asset(item.asset) {
+                painter.rect_filled(
+                    Rect::from_center_size(pos2(row.left() + LEAD_IN / 2.0, row.center().y), vec2(12.0, 12.0)),
+                    2.0,
+                    label_color(asset),
+                );
+            }
+            let mut x = row.left() + LEAD_IN;
+            for (i, ((_, _, w), cell)) in COLUMNS.iter().zip(&item.cells).enumerate() {
+                let r = Rect::from_min_size(pos2(x, row.top()), vec2(*w, ROW_H));
+                painter
+                    .with_clip_rect(r.shrink2(vec2(4.0, 0.0)).intersect(ui.clip_rect()))
+                    .text(
+                        pos2(r.left() + 4.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        cell,
+                        theme::ui(11.5),
+                        if i == 0 { theme::TEXT } else { theme::TEXT_DIM },
+                    );
+                x += w;
+            }
+            if let Some(path) = app.project.asset(item.asset).map(|a| a.info.path.clone()) {
+                item_response(&response, item, &path, actions);
+            }
+        }
+        let used = whole.top() + LIST_HEADER_H + items.len() as f32 * ROW_H;
+        let rest = Rect::from_min_max(pos2(whole.left(), used), whole.max);
+        empty_area(ui, rest, items.is_empty() && app.project.assets().is_empty(), actions);
+    });
+    if let Some(sort) = sort_clicked {
+        if app.project_view.sort == sort {
+            app.project_view.descending = !app.project_view.descending;
+        } else {
+            app.project_view.sort = sort;
+            app.project_view.descending = false;
+        }
+    }
+}
+
+/// 아래 도구줄: 목록 보기·아이콘 보기, 확대/축소, 아이콘 정렬.
+fn footer(app: &mut KatarinaApp, ui: &mut Ui, bar: Rect) {
+    let painter = ui.painter().clone();
+    let mut x = bar.left() + 10.0;
+    let y = bar.center().y;
+    for (view, icon, tip) in [
+        (View::List, Icon::ListView, "목록 보기"),
+        (View::Icon, Icon::Grid, "아이콘 보기"),
+    ] {
+        let r = Rect::from_center_size(pos2(x + 13.0, y), vec2(26.0, 22.0));
+        let response = ui
+            .interact(r, Id::unique(("project-view", tip)), Sense::click())
+            .on_hover_text(tip);
+        let active = app.project_view.view == view;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, tip));
+        if active {
+            painter.rect_filled(r, 4.0, theme::PRESSED);
+        } else if response.hovered() {
+            painter.rect_filled(r, 4.0, theme::HOVER);
+        }
+        icons::paint(
+            &painter,
+            r.shrink2(vec2(6.0, 4.0)),
+            icon,
+            if active { theme::TEXT } else { theme::TEXT_DIM },
+        );
+        if response.clicked() {
+            app.project_view.view = view;
+        }
+        x += 28.0;
+    }
+    // 확대/축소: 아이콘 크기(목록 보기에서는 쓰지 않는다).
+    let width = (bar.width() - 300.0).clamp(40.0, 120.0);
+    let slider = Rect::from_min_size(pos2(x + 8.0, y - 8.0), vec2(width, 16.0));
+    let enabled = app.project_view.view == View::Icon;
+    let mut size = app.project_view.icon_size;
+    let response = ui.put(
+        slider,
+        egui::Slider::new(&mut size, ICON_SIZES.0..=ICON_SIZES.1).show_value(false),
+    );
+    let response = response.on_hover_text("확대/축소");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, enabled, "확대/축소"));
+    if enabled {
+        app.project_view.icon_size = size;
+    }
+    x = slider.right() + 8.0;
+    // 아이콘 정렬(아이콘 보기에서만).
+    if enabled {
+        let r = Rect::from_center_size(pos2(x + 13.0, y), vec2(26.0, 22.0));
+        let response = ui
+            .interact(r, Id::unique("project-sort"), Sense::click())
+            .on_hover_text("아이콘 정렬");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "아이콘 정렬"));
+        if response.hovered() {
+            painter.rect_filled(r, 4.0, theme::HOVER);
+        }
+        icons::paint(&painter, r.shrink2(vec2(6.0, 4.0)), Icon::Sort, theme::TEXT_DIM);
+        egui::Popup::menu(&response).show(|ui| {
+            theme::menu_style(ui.style_mut());
+            for (sort, label) in SORTS {
+                let mark = if app.project_view.sort == sort { "✓ " } else { "   " };
+                if ui.button(format!("{mark}{label}")).clicked() {
+                    app.project_view.sort = sort;
+                }
+            }
+            ui.separator();
+            let mark = if app.project_view.descending { "✓ " } else { "   " };
+            if ui.button(format!("{mark}내림차순")).clicked() {
+                app.project_view.descending = !app.project_view.descending;
+            }
+        });
+    }
+}

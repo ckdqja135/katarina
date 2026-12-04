@@ -202,25 +202,18 @@ fn import_edit_preview_export() {
     );
     let junk = dir.path().join("영상 아님.mp4");
     std::fs::write(&junk, b"not a video").unwrap();
-    let output = dir.path().join("결과 영상.mp4");
+    // FilmCraft와 같이 파일 이름은 시퀀스 이름이고, 저장하지 않은 프로젝트는 기본 폴더에 쓴다.
+    let output = dir.path().join("시퀀스 01.mp4");
     let source_bytes = std::fs::read(&source).unwrap();
 
     // 대화상자 대신: 가져오기는 정해 둔 순서대로, 내보내기는 정해 둔 경로로.
     let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(VecDeque::new()));
-    let suggested: Rc<RefCell<Option<(PathBuf, String)>>> = Rc::default();
     let captured: Arc<Mutex<Vec<Vec<f32>>>> = Arc::default();
     let project_file = dir.path().join("편집.katarina");
     let services = Services {
         pick_import: Box::new({
             let imports = imports.clone();
             move || imports.borrow_mut().pop_front()
-        }),
-        pick_export: Box::new({
-            let (suggested, output) = (suggested.clone(), output.clone());
-            move |folder: &Path, name: &str| {
-                *suggested.borrow_mut() = Some((folder.to_path_buf(), name.to_string()));
-                Some(output.clone())
-            }
         }),
         pick_open_project: Box::new({
             let project_file = project_file.clone();
@@ -234,6 +227,7 @@ fn import_edit_preview_export() {
             sample_rate: 48_000,
             captured: captured.clone(),
         }),
+        export_folder: Some(dir.path().to_path_buf()),
         ..common::services()
     };
 
@@ -504,10 +498,7 @@ fn import_edit_preview_export() {
     });
     let message = flow.app().message().unwrap().clone();
     assert_eq!(message.kind, MessageKind::Success, "{message:?}");
-    assert_eq!(
-        *suggested.borrow(),
-        Some((dir.path().to_path_buf(), "여행 영상 원본 편집.mp4".to_string()))
-    );
+    assert!(output.is_file(), "{message:?}");
     flow.steps(2);
     flow.screenshot("exported");
 

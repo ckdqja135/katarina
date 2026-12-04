@@ -290,6 +290,42 @@ impl RenderPlan {
         tail_of(&self.segments, at)
     }
 
+    /// `[start, end)`만 남긴 계획(범위 내보내기). 위치는 `start`가 0이 되도록 옮긴다.
+    pub fn slice(&self, start: SeqFrame, end: SeqFrame) -> RenderPlan {
+        let (start, end) = (
+            SeqFrame(start.0.clamp(0, self.total_frames)),
+            SeqFrame(end.0.clamp(0, self.total_frames)),
+        );
+        let cut = |segments: &[Segment]| -> Vec<Segment> {
+            tail_of(segments, start)
+                .into_iter()
+                .filter(|s| s.seq_start < end)
+                .map(|s| {
+                    let over = (s.seq_end().0 - end.0).max(0);
+                    Segment {
+                        asset: s.asset,
+                        src_in: s.src_in,
+                        src_out: SrcFrame(s.src_out.0 - over),
+                        seq_start: SeqFrame(s.seq_start.0 - start.0),
+                    }
+                })
+                .collect()
+        };
+        RenderPlan {
+            output: self.output,
+            sample_rate: self.sample_rate,
+            total_frames: (end.0 - start.0).max(0),
+            segments: cut(&self.segments),
+            audio: self
+                .audio
+                .iter()
+                .map(|lane| cut(lane))
+                .filter(|lane| lane.iter().any(|s| !s.is_gap()))
+                .collect(),
+            assets: self.assets.clone(),
+        }
+    }
+
     /// `at`부터 시퀀스 끝까지, 들리는 트랙마다의 소리 구간.
     pub fn audio_tail_from(&self, at: SeqFrame) -> Vec<Vec<Segment>> {
         self.audio.iter().map(|lane| tail_of(lane, at)).collect()

@@ -14,6 +14,9 @@ use crate::timeline::Tool;
 pub enum Command {
     NewProject,
     OpenProject,
+    /// 최근 프로젝트 목록의 n번째(새것부터).
+    OpenRecent(usize),
+    ClearRecent,
     Save,
     SaveAs,
     Import,
@@ -67,6 +70,8 @@ impl Command {
         match self {
             Command::NewProject => "프로젝트…".into(),
             Command::OpenProject => "프로젝트 열기…".into(),
+            Command::OpenRecent(n) => format!("최근 항목 {}", n + 1),
+            Command::ClearRecent => "최근 파일 목록 지우기".into(),
             Command::Save => "저장".into(),
             Command::SaveAs => "다른 이름으로 저장…".into(),
             Command::Import => "가져오기…".into(),
@@ -121,6 +126,7 @@ impl Command {
         match self {
             Command::NewProject => key(Modifiers::COMMAND | Modifiers::ALT, Key::N),
             Command::OpenProject => key(Modifiers::COMMAND, Key::O),
+            Command::OpenRecent(_) | Command::ClearRecent => None,
             Command::Save => key(Modifiers::COMMAND, Key::S),
             Command::SaveAs => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Command::Import => key(Modifiers::COMMAND, Key::I),
@@ -206,6 +212,8 @@ pub enum Item {
     Command(Command),
     /// 켜고 끄는 항목(켜져 있으면 ✓).
     Check(Command),
+    /// 최근 프로젝트 목록(파일 이름).
+    Recent,
     Submenu(&'static str, &'static [Item]),
     Separator,
 }
@@ -217,6 +225,10 @@ pub const MENUS: &[Menu] = &[
         items: &[
             Item::Submenu("새로 만들기", &[Item::Command(Command::NewProject)]),
             Item::Command(Command::OpenProject),
+            Item::Submenu(
+                "최근 항목 열기",
+                &[Item::Recent, Item::Separator, Item::Command(Command::ClearRecent)],
+            ),
             Item::Separator,
             Item::Command(Command::Save),
             Item::Command(Command::SaveAs),
@@ -316,7 +328,7 @@ pub fn menu_commands() -> Vec<Command> {
             match item {
                 Item::Command(command) | Item::Check(command) => out.push(*command),
                 Item::Submenu(_, items) => walk(items, out),
-                Item::Separator => {}
+                Item::Separator | Item::Recent => {}
             }
         }
     }
@@ -358,6 +370,8 @@ pub fn shortcut_commands() -> Vec<Command> {
 pub struct MenuState<'a> {
     pub enabled: &'a dyn Fn(Command) -> bool,
     pub checked: &'a dyn Fn(Command) -> bool,
+    /// 최근 프로젝트의 파일 이름(새것부터).
+    pub recent: &'a [String],
 }
 
 /// 메뉴 막대를 창 안에 그린다(macOS가 아닌 운영체제). 고른 명령을 돌려준다.
@@ -408,6 +422,13 @@ fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Com
             }
             Item::Separator => {
                 ui.separator();
+            }
+            Item::Recent => {
+                for (n, name) in state.recent.iter().enumerate() {
+                    if ui.button(name).clicked() {
+                        chosen = Some(Command::OpenRecent(n));
+                    }
+                }
             }
         }
     }

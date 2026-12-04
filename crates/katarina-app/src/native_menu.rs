@@ -17,6 +17,17 @@ pub struct NativeMenu {
     items: Vec<(Command, Native)>,
     enabled: HashMap<Command, bool>,
     checked: HashMap<Command, bool>,
+    recent: RecentItems,
+}
+
+/// "최근 항목 열기" 하위 메뉴의 항목들. 목록이 바뀌면 그만큼만 보이게 다시 넣는다.
+struct RecentItems {
+    menu: Option<Submenu>,
+    /// 하위 메뉴 안에서 목록이 시작하는 자리.
+    position: usize,
+    items: Vec<MenuItem>,
+    /// 지금 보이는 이름들.
+    shown: Vec<String>,
 }
 
 /// 메뉴 항목: 보통 항목이나 ✓ 항목.
@@ -48,6 +59,16 @@ impl NativeMenu {
         let bar = Menu::new();
         let mut items: Vec<(Command, Native)> = Vec::new();
         let mut ids: HashMap<String, Command> = HashMap::new();
+        // 최근 항목은 미리 만들어 두고 목록에 따라 넣었다 뺀다.
+        let recent_items: Vec<MenuItem> = (0..crate::prefs::RECENT_LIMIT)
+            .map(|n| {
+                let command = Command::OpenRecent(n);
+                let id = format!("{command:?}");
+                ids.insert(id.clone(), command);
+                MenuItem::with_id(id, "", true, None)
+            })
+            .collect();
+        let mut recent_menu: Option<(Submenu, usize)> = None;
         let mut item = |command: Command, check: bool| {
             let id = format!("{command:?}");
             let native = if check {
@@ -81,9 +102,15 @@ impl NativeMenu {
         ]);
         let _ = bar.append(&app);
 
-        fn fill(parent: &Submenu, list: &[Item], item: &mut dyn FnMut(Command, bool) -> Native) {
+        fn fill(
+            parent: &Submenu,
+            list: &[Item],
+            item: &mut dyn FnMut(Command, bool) -> Native,
+            recent: &mut Option<(Submenu, usize)>,
+        ) {
             for entry in list {
                 match entry {
+                    Item::Recent => *recent = Some((parent.clone(), parent.items().len())),
                     Item::Command(command) => {
                         let _ = parent.append(item(*command, false).as_item());
                     }
@@ -92,7 +119,7 @@ impl NativeMenu {
                     }
                     Item::Submenu(title, sub) => {
                         let child = Submenu::new(*title, true);
-                        fill(&child, sub, item);
+                        fill(&child, sub, item, recent);
                         let _ = parent.append(&child);
                     }
                     Item::Separator => {
@@ -104,7 +131,7 @@ impl NativeMenu {
         let mut help = None;
         for menu in MENUS {
             let sub = Submenu::new(menu.title, true);
-            fill(&sub, menu.items, &mut item);
+            fill(&sub, menu.items, &mut item, &mut recent_menu);
             let _ = bar.append(&sub);
             help = Some(sub);
         }
@@ -131,6 +158,12 @@ impl NativeMenu {
             items,
             enabled: HashMap::new(),
             checked: HashMap::new(),
+            recent: RecentItems {
+                position: recent_menu.as_ref().map_or(0, |(_, p)| *p),
+                menu: recent_menu.map(|(m, _)| m),
+                items: recent_items,
+                shown: Vec::new(),
+            },
         }
     }
 
@@ -152,6 +185,19 @@ impl NativeMenu {
                     check.set_checked(on);
                 }
             }
+        }
+        let recent = &mut self.recent;
+        if let Some(menu) = &recent.menu
+            && recent.shown != state.recent
+        {
+            for item in recent.items.iter().take(recent.shown.len()) {
+                let _ = menu.remove(item);
+            }
+            for (n, (item, name)) in recent.items.iter().zip(state.recent).enumerate() {
+                item.set_text(name);
+                let _ = menu.insert(item, recent.position + n);
+            }
+            recent.shown = state.recent.to_vec();
         }
     }
 }

@@ -12,8 +12,10 @@
 //!
 //! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
 
+mod export_page;
 mod modes;
 mod panels;
+mod project_panel;
 mod source;
 
 use std::path::{Path, PathBuf};
@@ -35,6 +37,7 @@ use crate::menu::{self, Command};
 use crate::meters::AudioMeters;
 use crate::monitor::{MonitorEvent, MonitorKind, MonitorView};
 use crate::overview::OverviewCache;
+use crate::prefs::Prefs;
 use crate::project_file;
 use crate::text;
 use crate::theme;
@@ -44,7 +47,7 @@ use crate::update;
 /// 가져올 파일을 사용자가 고른다.
 pub type PickImport = Box<dyn FnMut() -> Option<PathBuf>>;
 /// 저장할 위치를 사용자가 고른다. 인자는 제안하는 폴더와 파일 이름.
-pub type PickExport = Box<dyn FnMut(&Path, &str) -> Option<PathBuf>>;
+pub type PickExport = Box<dyn FnMut(&Path) -> Option<PathBuf>>;
 /// 열 프로젝트 파일을 사용자가 고른다.
 pub type PickProject = Box<dyn FnMut() -> Option<PathBuf>>;
 /// 프로젝트를 저장할 곳을 사용자가 고른다. 인자는 제안하는 파일 이름.
@@ -61,14 +64,20 @@ const STATUS_HEIGHT: f32 = 20.0;
 /// 앱이 바깥 세계에 의존하는 부분. 테스트에서는 대화상자, 오디오 장치, 업데이트 확인을 대체한다.
 pub struct Services {
     pub pick_import: PickImport,
-    pub pick_export: PickExport,
+    /// 내보낼 폴더를 고른다(내보내기 화면의 위치 "…"). 인자는 지금 위치.
+    pub pick_export_folder: PickExport,
     pub pick_open_project: PickProject,
     pub pick_save_project: PickProjectDestination,
     pub audio: AudioBackend,
+    /// 내보내기 화면의 처음 설정.
     pub export: ExportSettings,
+    /// 저장하지 않은 프로젝트를 내보낼 기본 폴더(FilmCraft와 같이 동영상 폴더, 없으면 홈).
+    pub export_folder: Option<PathBuf>,
     pub check_update: CheckUpdate,
     /// macOS 시스템 메뉴 막대를 쓴다. 쓰지 않으면 메뉴를 창 안 상단 바에 그린다.
     pub native_menu: bool,
+    /// 설정 파일(최근 프로젝트). `None`이면 파일에 남기지 않는다(테스트).
+    pub preferences: Option<PathBuf>,
 }
 
 /// 가져오기 대화상자에서 고를 수 있는 파일(받는 형식은 FilmCraft와 같다).
@@ -90,13 +99,11 @@ impl Services {
                     .add_filter("미디어 파일", IMPORT_EXTENSIONS)
                     .pick_file()
             }),
-            pick_export: Box::new(|folder, name| {
+            pick_export_folder: Box::new(|folder| {
                 rfd::FileDialog::new()
-                    .set_title("내보내기")
-                    .add_filter("MP4 영상", &["mp4"])
+                    .set_title("위치")
                     .set_directory(folder)
-                    .set_file_name(name)
-                    .save_file()
+                    .pick_folder()
             }),
             pick_open_project: Box::new(|| {
                 rfd::FileDialog::new()
@@ -113,8 +120,10 @@ impl Services {
             }),
             audio: AudioBackend::Device,
             export: ExportSettings::default(),
+            export_folder: movies_folder(),
             check_update: update::check,
             native_menu: cfg!(target_os = "macos"),
+            preferences: crate::prefs::default_path(),
         }
     }
 }
@@ -162,10 +171,12 @@ enum Action {
 }
 
 /// 저장하지 않은 변경을 물은 뒤 할 일.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Then {
     NewProject,
     OpenProject,
+    /// 이 프로젝트 파일을 연다(최근 항목).
+    OpenPath(PathBuf),
     Quit,
 }
 
@@ -230,8 +241,8 @@ pub struct KatarinaApp {
     mode: Mode,
     layout: dock::Layout,
     tool: Tool,
-    /// 프로젝트 패널의 검색어.
-    project_search: String,
+    /// 프로젝트 패널의 보기(아이콘·목록, 정렬, 검색어).
+    project_view: project_panel::ProjectView,
     /// 저장한(또는 연) 프로젝트 파일.
     project_path: Option<PathBuf>,
     /// 프로젝트 패널에서 고른 원본.
@@ -243,6 +254,10 @@ pub struct KatarinaApp {
     prompt: Option<Prompt>,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
+    /// 설정(최근 프로젝트).
+    prefs: Prefs,
+    /// 내보내기 화면의 입력.
+    export_form: export_page::ExportForm,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::native_menu::NativeMenu>,
 }
@@ -268,6 +283,8 @@ impl KatarinaApp {
         let native_menu = services
             .native_menu
             .then(|| crate::native_menu::NativeMenu::install(cc.egui_ctx.clone()));
+        let prefs = services.preferences.as_deref().map(Prefs::load).unwrap_or_default();
+        let export_form = export_page::ExportForm::new(services.export.clone());
         let mut app = Self {
             services,
             ctx: cc.egui_ctx.clone(),
@@ -290,7 +307,7 @@ impl KatarinaApp {
             mode: Mode::Edit,
             layout: dock::Layout::default(),
             tool: Tool::Selection,
-            project_search: String::new(),
+            project_view: project_panel::ProjectView::default(),
             project_path: None,
             chosen_asset: None,
             source: None,
@@ -298,6 +315,8 @@ impl KatarinaApp {
             program_view: MonitorView::new(MonitorKind::Program),
             prompt: None,
             closing: false,
+            prefs,
+            export_form,
             #[cfg(target_os = "macos")]
             native_menu,
         };
@@ -469,6 +488,8 @@ impl KatarinaApp {
         let has_sequence = self.project.duration() > 0;
         match command {
             Command::Import => self.can_import(),
+            Command::ClearRecent => !self.prefs.recent_projects.is_empty(),
+            Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
             Command::Clear | Command::RippleDelete => self.project.can_delete(),
@@ -649,7 +670,13 @@ impl KatarinaApp {
     fn proceed(&mut self, then: Then) {
         match then {
             Then::NewProject => self.replace_project(Project::new(), None),
-            Then::OpenProject => self.open_project(),
+            Then::OpenProject => {
+                self.pause();
+                if let Some(path) = (self.services.pick_open_project)() {
+                    self.open_project(path);
+                }
+            }
+            Then::OpenPath(path) => self.open_project(path),
             Then::Quit => {
                 self.closing = true;
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -657,11 +684,8 @@ impl KatarinaApp {
         }
     }
 
-    fn open_project(&mut self) {
+    fn open_project(&mut self, path: PathBuf) {
         self.pause();
-        let Some(path) = (self.services.pick_open_project)() else {
-            return;
-        };
         match project_file::read(&path) {
             Ok(project) => {
                 let missing: Vec<AssetId> = project
@@ -670,6 +694,7 @@ impl KatarinaApp {
                     .filter(|(_, p)| !p.is_file())
                     .map(|(id, _)| id)
                     .collect();
+                self.remember_project(&path);
                 self.replace_project(project, Some(path));
                 if !missing.is_empty() {
                     self.prompt = Some(Prompt::Missing(missing));
@@ -699,6 +724,7 @@ impl KatarinaApp {
         match project_file::write(&path, &self.project) {
             Ok(()) => {
                 self.project.mark_saved();
+                self.remember_project(&path);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 self.project_path = Some(path);
                 self.say(MessageKind::Success, format!("저장했습니다: {name}"));
@@ -709,6 +735,34 @@ impl KatarinaApp {
                 false
             }
         }
+    }
+
+    /// 연 프로젝트를 최근 목록 맨 앞에 두고 설정 파일에 남긴다.
+    fn remember_project(&mut self, path: &Path) {
+        self.prefs.add_recent(path);
+        self.save_prefs();
+    }
+
+    fn save_prefs(&self) {
+        if let Some(file) = &self.services.preferences
+            && let Err(error) = self.prefs.save(file)
+        {
+            log::warn!("could not save preferences: {error}");
+        }
+    }
+
+    /// 최근 프로젝트(새것부터).
+    pub fn recent_projects(&self) -> &[PathBuf] {
+        &self.prefs.recent_projects
+    }
+
+    /// 메뉴에 보일 최근 프로젝트 이름.
+    fn recent_names(&self) -> Vec<String> {
+        self.prefs
+            .recent_projects
+            .iter()
+            .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            .collect()
     }
 
     /// 편집 결과를 플레이어에 알린다.
@@ -763,23 +817,6 @@ impl KatarinaApp {
         }
     }
 
-    /// 내보낼 파일의 제안 폴더와 이름: 저장한 프로젝트가 있으면 그 이름, 없으면 첫 원본의 이름.
-    fn export_suggestion(&self) -> Option<(PathBuf, String)> {
-        let base = match &self.project_path {
-            Some(path) => path.clone(),
-            None => {
-                let plan = self.project.render_plan().ok()?;
-                // 시퀀스에서 처음 보이는 원본(앞에 간격이 있어도).
-                let first = plan.segments.iter().find_map(|s| s.asset)?;
-                plan.asset(first)?.info.path.clone()
-            }
-        };
-        let folder = base.parent().unwrap_or(Path::new(".")).to_path_buf();
-        let stem = base.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-        let name = suggested_name(&folder, &stem);
-        Some((folder, name))
-    }
-
     fn start_import(&mut self, relink: Option<AssetId>) {
         let Ok(tools) = self.tools.clone() else { return };
         if self.importing.is_some() {
@@ -811,34 +848,6 @@ impl KatarinaApp {
         }
     }
 
-    fn start_export(&mut self) {
-        if !self.can_export() {
-            return;
-        }
-        let (Ok(tools), Ok(plan), Some((folder, name))) =
-            (self.tools.clone(), self.project.render_plan(), self.export_suggestion())
-        else {
-            return;
-        };
-        self.pause();
-        let Some(mut destination) = (self.services.pick_export)(&folder, &name) else {
-            return;
-        };
-        if destination.extension().is_none_or(|e| !e.eq_ignore_ascii_case("mp4")) {
-            destination.as_mut_os_string().push(".mp4");
-        }
-        let ctx = self.ctx.clone();
-        match ExportJob::start(&tools, plan, &destination, &self.services.export, move || {
-            ctx.request_repaint()
-        }) {
-            Ok(job) => {
-                self.export = Some(job);
-                self.message = None;
-            }
-            Err(error) => self.say(MessageKind::Error, text::export_error(&error)),
-        }
-    }
-
     fn run(&mut self, command: Command) {
         if !self.enabled(command) {
             return;
@@ -860,6 +869,15 @@ impl KatarinaApp {
         match command {
             Command::NewProject => self.after_saving(Then::NewProject),
             Command::OpenProject => self.after_saving(Then::OpenProject),
+            Command::OpenRecent(n) => {
+                if let Some(path) = self.prefs.recent_projects.get(n).cloned() {
+                    self.after_saving(Then::OpenPath(path));
+                }
+            }
+            Command::ClearRecent => {
+                self.prefs.recent_projects.clear();
+                self.save_prefs();
+            }
             Command::Save => {
                 self.save(false);
             }
@@ -1274,6 +1292,7 @@ impl eframe::App for KatarinaApp {
         ui.painter().rect_filled(full, 0.0, theme::APP_BG);
         let header_rect = Rect::from_min_size(full.min, vec2(full.width(), header::HEIGHT));
         let title = self.title();
+        let recent = self.recent_names();
         let events = Header {
             mode: self.mode,
             title: &title,
@@ -1281,6 +1300,7 @@ impl eframe::App for KatarinaApp {
             menu: menu::MenuState {
                 enabled: &|command| self.enabled(command),
                 checked: &|command| self.checked(command),
+                recent: &recent,
             },
         }
         .show(ui, header_rect);
@@ -1320,9 +1340,11 @@ impl eframe::App for KatarinaApp {
         }
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.native_menu.take() {
+            let recent = self.recent_names();
             menu.update(&menu::MenuState {
                 enabled: &|command| self.enabled(command),
                 checked: &|command| self.checked(command),
+                recent: &recent,
             });
             self.native_menu = Some(menu);
         }
@@ -1346,32 +1368,16 @@ impl eframe::App for KatarinaApp {
     }
 }
 
-/// 폴더에 아직 없는 내보내기 파일 이름을 제안한다.
-fn suggested_name(folder: &Path, stem: &str) -> String {
-    let first = format!("{stem} 편집.mp4");
-    if !folder.join(&first).exists() {
-        return first;
-    }
-    (2..)
-        .map(|n| format!("{stem} 편집 {n}.mp4"))
-        .find(|name| !folder.join(name).exists())
-        .expect("some name is free")
+/// 동영상 폴더(macOS `~/Movies`, Windows `~/Videos`). 없으면 홈 폴더.
+fn movies_folder() -> Option<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)?;
+    let movies = home.join(if cfg!(windows) { "Videos" } else { "Movies" });
+    Some(if movies.is_dir() { movies } else { home })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn suggested_export_name_avoids_existing_files() {
-        let temp = tempfile::tempdir().unwrap();
-        let dir = temp.path();
-        assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집.mp4");
-        std::fs::write(dir.join("여행 영상 편집.mp4"), b"").unwrap();
-        assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집 2.mp4");
-        std::fs::write(dir.join("여행 영상 편집 2.mp4"), b"").unwrap();
-        assert_eq!(suggested_name(dir, "여행 영상"), "여행 영상 편집 3.mp4");
-    }
 
     #[test]
     fn shortcuts_with_more_modifiers_win() {

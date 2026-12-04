@@ -207,7 +207,7 @@ mod mac {
                 let imports = imports.clone();
                 move || imports.borrow_mut().pop_front()
             }),
-            pick_export: Box::new(|_: &Path, _: &str| None),
+            pick_export_folder: Box::new(|_: &Path| None),
             pick_open_project: Box::new({
                 let p = project_file.clone();
                 move || Some(p.clone())
@@ -218,8 +218,11 @@ mod mac {
             }),
             audio: AudioBackend::Disabled,
             export: ExportSettings::default(),
+            export_folder: Some(dir.path().to_path_buf()),
             check_update: |_| None,
             native_menu: true,
+            // 사용자의 설정 파일은 건드리지 않는다.
+            preferences: None,
         };
 
         let saved = project_file.clone();

@@ -4,7 +4,7 @@
 //! 패널(소스 모니터, 작업 내역, 오디오 미터)은 내용이 없을 때의 모습으로 그린다.
 
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use katarina_core::{FrameRate, Marks, MediaAsset, MediaInfo, MediaKind};
+use katarina_core::{Marks, MediaAsset, MediaKind};
 
 use super::{Action, KatarinaApp};
 use crate::dock::{Panel, PanelBody};
@@ -36,7 +36,7 @@ pub(super) struct Body<'a> {
 impl PanelBody for Body<'_> {
     fn panel(&mut self, ui: &mut Ui, panel: Panel) {
         match panel {
-            Panel::Project => self.project(ui),
+            Panel::Project => super::project_panel::show(self.app, ui, self.actions),
             Panel::Info => self.info(ui),
             Panel::History => self.history(ui),
             Panel::Tools => self.tools(ui),
@@ -124,162 +124,6 @@ impl Body<'_> {
             .map(|(_, clip)| clip.clone())?;
         let name = project.asset(clip.asset).map(MediaAsset::name).unwrap_or_default();
         Some((clip, name))
-    }
-
-    /// 프로젝트 패널: 프로젝트 이름과 항목 수, 검색, 목록(열 머리글과 영상 행).
-    fn project(&mut self, ui: &mut Ui) {
-        let rect = ui.max_rect().shrink2(vec2(10.0, 6.0));
-        let mut ui = ui.new_child(
-            egui::UiBuilder::new()
-                .max_rect(rect)
-                .layout(egui::Layout::top_down(egui::Align::Min)),
-        );
-        let count = self.app.project.assets().len();
-        let project_name = self
-            .app
-            .project_path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map_or_else(|| "제목 없음".to_string(), |n| n.to_string_lossy().into_owned());
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(project_name).size(11.0).color(theme::TEXT_DIM));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("{count}개 항목"))
-                        .size(11.0)
-                        .color(theme::TEXT_DIM),
-                );
-            });
-        });
-        ui.add(
-            egui::TextEdit::singleline(&mut self.app.project_search)
-                .hint_text("검색")
-                .desired_width(f32::INFINITY),
-        );
-        ui.add_space(4.0);
-
-        let columns = [
-            "이름",
-            "프레임 속도",
-            "미디어 시작",
-            "미디어 끝",
-            "미디어 지속 시간",
-            "비디오 정보",
-            "오디오 정보",
-        ];
-        let widths = [180.0, 80.0, 90.0, 90.0, 110.0, 150.0, 150.0];
-        let search = self.app.project_search.trim().to_lowercase();
-        let chosen = self.app.chosen_asset().map(|a| a.id);
-        let sequence_rate = self.app.project.sequence().map(|s| s.frame_rate());
-        let rows: Vec<(katarina_core::AssetId, [String; 7])> = self
-            .app
-            .project
-            .assets()
-            .iter()
-            .filter_map(|asset| {
-                let info = &asset.info;
-                let name = info.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                if !search.is_empty() && !name.to_lowercase().contains(&search) {
-                    return None;
-                }
-                let (rate, frames) = media_length(info, sequence_rate);
-                let audio = info.audio.as_ref().map_or_else(
-                    || "없음".to_string(),
-                    |a| format!("{} Hz · {}채널", a.sample_rate, a.channels),
-                );
-                let video = info.video.as_ref().map_or_else(
-                    || "없음".to_string(),
-                    |v| format!("{}×{} · {}", v.width, v.height, v.codec.to_uppercase()),
-                );
-                let frame_rate = match info.kind {
-                    MediaKind::AudioOnly => format!("{} Hz", info.frame_rate.num()),
-                    _ => text::frame_rate(info.frame_rate),
-                };
-                Some((
-                    asset.id,
-                    [
-                        name,
-                        frame_rate,
-                        smpte(0, rate),
-                        smpte(frames - 1, rate),
-                        smpte(frames, rate),
-                        video,
-                        audio,
-                    ],
-                ))
-            })
-            .collect();
-        egui::ScrollArea::both()
-            .auto_shrink([false, false])
-            .show(&mut ui, |ui| {
-                // 열 머리글.
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.add_space(4.0);
-                    for (title, width) in columns.iter().zip(widths) {
-                        cell(ui, width, RichText::new(*title).size(11.0).color(theme::TEXT_DIM));
-                    }
-                });
-                let line = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), line, Stroke::new(1.0, theme::SEPARATOR));
-                for (asset, cells) in &rows {
-                    // 누르면 그 원본을 고른다(삽입·덮어쓰기에 쓴다).
-                    let (row_rect, response) =
-                        ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 42.0, 22.0), Sense::click());
-                    let selected = chosen == Some(*asset);
-                    response
-                        .widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &cells[0]));
-                    if selected {
-                        ui.painter()
-                            .rect_filled(row_rect, 0.0, theme::ACCENT.gamma_multiply(0.45));
-                    } else if response.hovered() {
-                        ui.painter().rect_filled(row_rect, 0.0, theme::ROW_SELECTED);
-                    }
-                    if response.clicked() {
-                        self.actions.push(Action::ChooseAsset(*asset));
-                    }
-                    // 두 번 누르면 소스 모니터에 연다.
-                    if response.double_clicked() {
-                        self.actions.push(Action::OpenSource(*asset));
-                    }
-                    let mut x = row_rect.left() + 4.0;
-                    for (i, (cell, width)) in cells.iter().zip(widths).enumerate() {
-                        let cell_rect =
-                            Rect::from_min_size(pos2(x, row_rect.top()), vec2(width - 6.0, row_rect.height()));
-                        let painter = ui.painter().with_clip_rect(cell_rect.intersect(ui.clip_rect()));
-                        let mut text_x = x;
-                        if i == 0 {
-                            let chip = Rect::from_center_size(pos2(x + 5.0, row_rect.center().y), vec2(9.0, 9.0));
-                            painter.rect_filled(chip, 2.0, theme::LABEL_MOVIE);
-                            text_x += 16.0;
-                        }
-                        painter.text(
-                            pos2(text_x, row_rect.center().y),
-                            Align2::LEFT_CENTER,
-                            cell,
-                            theme::ui(11.5),
-                            if i == 0 { theme::TEXT } else { theme::TEXT_DIM },
-                        );
-                        x += width + 6.0;
-                    }
-                }
-                // 빈 곳을 두 번 누르면 가져오기(프리미어·FilmCraft와 같다).
-                let rest = ui.available_rect_before_wrap();
-                let response = ui.allocate_rect(rest, Sense::click());
-                if rows.is_empty() && count == 0 {
-                    ui.painter().text(
-                        rest.center_top() + vec2(0.0, 40.0),
-                        Align2::CENTER_CENTER,
-                        "미디어를 가져오려면 여기를 두 번 누르세요",
-                        theme::ui(12.0),
-                        theme::TEXT_FAINT,
-                    );
-                }
-                if response.double_clicked() {
-                    self.actions.push(Action::Command(Command::Import));
-                }
-            });
     }
 
     /// 프로그램 모니터: 시퀀스를 보여 준다.
@@ -489,7 +333,7 @@ impl Body<'_> {
                 );
             }
             let sequence_rate = self.app.project.sequence().map(|s| s.frame_rate());
-            let (rate, frames) = media_length(&info, sequence_rate);
+            let (rate, frames) = super::project_panel::media_length(&info, sequence_rate);
             section(ui, "비디오");
             match &info.video {
                 Some(video) => {
@@ -593,18 +437,5 @@ impl Body<'_> {
                 row(ui, "지속 시간", smpte(clip.frames, rate));
             }
         });
-    }
-}
-
-/// 원본 길이를 보여 줄 격자와 프레임 수. 영상은 원본의 프레임 레이트, 사진은 기본 길이(5초),
-/// 소리 파일은 시퀀스(없으면 30fps)의 프레임으로 센다.
-fn media_length(info: &MediaInfo, sequence_rate: Option<FrameRate>) -> (FrameRate, i64) {
-    match info.kind {
-        MediaKind::Movie => (info.frame_rate, info.frame_count),
-        MediaKind::Still => (info.frame_rate, info.placement_frames(info.frame_rate)),
-        MediaKind::AudioOnly => {
-            let rate = sequence_rate.unwrap_or(FrameRate::new(30, 1).expect("valid"));
-            (rate, info.placement_frames(rate))
-        }
     }
 }

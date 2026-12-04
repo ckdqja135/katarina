@@ -14,13 +14,16 @@ use katarina_media::AudioBackend;
 pub fn services() -> Services {
     Services {
         pick_import: Box::new(|| None),
-        pick_export: Box::new(|_: &Path, _: &str| None),
+        pick_export_folder: Box::new(|_: &Path| None),
         pick_open_project: Box::new(|| None),
         pick_save_project: Box::new(|_: &str| None),
         audio: AudioBackend::Disabled,
         export: ExportSettings::default(),
+        // 내보내는 테스트는 임시 폴더를 준다. 없으면 현재 폴더에 쓴다.
+        export_folder: None,
         check_update: |_| None,
         native_menu: false,
+        preferences: None,
     }
 }
 

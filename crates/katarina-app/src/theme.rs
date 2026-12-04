@@ -26,6 +26,8 @@ pub const FIELD_BG: Color32 = Color32::from_rgb(0x0e, 0x0e, 0x0e);
 pub const FIELD_BORDER: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 pub const SEPARATOR: Color32 = Color32::from_rgb(0x30, 0x30, 0x30);
 pub const ROW_SELECTED: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
+/// 목록의 홀수 줄.
+pub const ROW_ALT: Color32 = Color32::from_rgb(0x21, 0x21, 0x21);
 /// 메뉴 글자.
 pub const MENU_TEXT: Color32 = Color32::from_rgb(0xde, 0xde, 0xde);
 pub const MENU_TEXT_SIZE: f32 = 13.0;
