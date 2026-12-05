@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, Marks,
+    AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, FrameRate, Gap, HISTORY_LIMIT, Marks,
     MediaInfo, MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS,
     SeqFrame, SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
 };
@@ -1073,7 +1073,11 @@ fn slipping_changes_only_the_source_and_sliding_adjusts_the_neighbours() {
 fn unlinked_clips_are_edited_alone_and_can_be_linked_again() {
     let mut p = loaded();
     let (v, a) = (ids_on(&p, "V1")[0], ids_on(&p, "A1")[0]);
-    p.apply(EditCommand::Unlink { clips: vec![v] }).unwrap();
+    p.select(Some(v));
+    assert_eq!(p.selection(), [v, a]);
+    // 연결을 풀면 선택도 풀려, 다음에 고르는 쪽만 따로 움직인다.
+    p.apply(EditCommand::Unlink { clips: vec![v, a] }).unwrap();
+    assert!(p.selection().is_empty());
     p.select(Some(v));
     assert_eq!(p.selection(), [v]);
     p.apply(EditCommand::Trim {
@@ -1507,4 +1511,207 @@ fn inserted_clips_are_selected_and_a_source_plan_covers_the_whole_asset() {
     assert_eq!((plan.total_frames, plan.output.frame_rate), (60, fps30()));
     assert_eq!(plan.to_source(SeqFrame(59)), Some((cafe, SrcFrame(59))));
     assert!(plan.has_audio());
+}
+
+#[test]
+fn a_clicked_gap_is_selected_and_closes_with_ripple_delete() {
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
+    let v1 = track(&p, "V1");
+    // 두 클립 사이를 누르면 그 빈 구간이 골라지고, 클립 위나 마지막 클립 뒤는 빈 구간이 아니다.
+    let first = ids_on(&p, "V1")[0];
+    p.select(Some(first));
+    assert!(p.select_gap(v1, SeqFrame(150)));
+    assert_eq!(
+        p.gap(),
+        Some(Gap {
+            track: v1,
+            start: SeqFrame(120),
+            end: SeqFrame(240)
+        })
+    );
+    assert!(p.selection().is_empty(), "고른 클립은 풀린다");
+    assert!(!p.select_gap(v1, SeqFrame(300)));
+    assert!(!p.select_gap(v1, SeqFrame(400)));
+    assert_eq!(p.gap(), None);
+    // 클립을 고르면 빈 구간은 풀린다.
+    p.select_gap(v1, SeqFrame(150));
+    p.set_selection(vec![first]);
+    assert_eq!(p.gap(), None);
+
+    // 닫으면 그 트랙과 동기화 잠금된 트랙의 뒤가 당겨지고, 재생 헤드는 같은 내용을 따라간다.
+    p.select_gap(v1, SeqFrame(150));
+    assert!(p.can_close_gap());
+    p.set_playhead(SeqFrame(300));
+    p.apply(EditCommand::CloseGap {
+        track: v1,
+        at: SeqFrame(150),
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "리플 삭제");
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 240, 1, 240)]);
+    assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (120, 240, 1, 240)]);
+    assert_eq!(p.playhead(), SeqFrame(180));
+    assert_eq!(p.gap(), None, "닫은 빈 구간은 더 고른 상태가 아니다");
+    assert_eq!(
+        p.apply(EditCommand::CloseGap {
+            track: v1,
+            at: SeqFrame(150)
+        }),
+        Err(EditError::NoGap)
+    );
+    p.undo();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (240, 360, 1, 240)]);
+}
+
+#[test]
+fn a_gap_does_not_close_past_a_sync_locked_clip_or_on_a_locked_track() {
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::Unlink { clips: vec![middle] }).unwrap();
+    p.apply(EditCommand::Clear { clips: vec![middle] }).unwrap();
+    let (v1, a1) = (track(&p, "V1"), track(&p, "A1"));
+    // A1의 클립이 그 구간에 있어 당길 수 없다.
+    assert!(p.select_gap(v1, SeqFrame(150)));
+    assert!(!p.can_close_gap());
+    let close = EditCommand::CloseGap {
+        track: v1,
+        at: SeqFrame(150),
+    };
+    assert_eq!(p.apply(close.clone()), Err(EditError::Blocked(a1)));
+    // 시퀀스 전체로는 빈 구간이 아니다.
+    assert_eq!(p.apply(EditCommand::CloseGaps), Err(EditError::NoGap));
+    // A1의 동기화 잠금을 끄면 V1만 당겨진다.
+    p.apply(EditCommand::Track {
+        track: a1,
+        change: TrackChange::SyncLock(false),
+    })
+    .unwrap();
+    p.apply(close.clone()).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 120, 1, 0), (120, 240, 1, 240)]);
+    assert_eq!(lane(&p, "A1"), [(0, 120, 1, 0), (120, 240, 1, 120), (240, 360, 1, 240)]);
+    p.undo();
+    // 잠긴 트랙의 빈 구간은 고를 수도 닫을 수도 없다.
+    p.apply(EditCommand::Track {
+        track: v1,
+        change: TrackChange::Lock(true),
+    })
+    .unwrap();
+    assert!(!p.select_gap(v1, SeqFrame(150)));
+    assert_eq!(p.apply(close), Err(EditError::TrackLocked(v1)));
+}
+
+#[test]
+fn close_gap_closes_every_empty_stretch_between_in_and_out() {
+    let mut p = loaded();
+    for at in [60, 120, 240, 300] {
+        p.apply(EditCommand::AddEdit { at: SeqFrame(at) }).unwrap();
+    }
+    let v1 = ids_on(&p, "V1");
+    p.apply(EditCommand::Clear {
+        clips: vec![v1[1], v1[3]],
+    })
+    .unwrap();
+    p.apply(EditCommand::CloseGaps).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "빈 구간 제거");
+    let closed = [(0, 60, 1, 0), (60, 180, 1, 120), (180, 240, 1, 300)];
+    assert_eq!(lane(&p, "V1"), closed);
+    assert_eq!(lane(&p, "A1"), closed);
+    assert_eq!(p.apply(EditCommand::CloseGaps), Err(EditError::NoGap));
+    p.undo();
+    // 시작 표시 뒤의 빈 구간만 닫는다.
+    p.apply(EditCommand::SequenceMarks(Marks {
+        mark_in: Some(SeqFrame(200)),
+        mark_out: None,
+    }))
+    .unwrap();
+    p.apply(EditCommand::CloseGaps).unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 60, 1, 0), (120, 240, 1, 120), (240, 300, 1, 300)]);
+    p.undo();
+    // 그 뒤에 클립이 있는 트랙이 잠겨 있으면 거부한다.
+    let a1 = track(&p, "A1");
+    p.apply(EditCommand::Track {
+        track: a1,
+        change: TrackChange::Lock(true),
+    })
+    .unwrap();
+    p.apply(EditCommand::SequenceMarks(Marks::default())).unwrap();
+    assert_eq!(p.apply(EditCommand::CloseGaps), Err(EditError::TrackLocked(a1)));
+}
+
+#[test]
+fn tracks_are_added_where_asked_and_named_by_their_place() {
+    let mut p = loaded();
+    let names = |p: &Project| -> Vec<String> { p.sequence().unwrap().tracks().map(|t| t.name.clone()).collect() };
+    let (old_v2, old_a1) = (track(&p, "V2"), track(&p, "A1"));
+    assert_eq!(
+        p.apply(EditCommand::AddTracks {
+            video: 0,
+            video_after: 0,
+            audio: 0,
+            audio_after: 0
+        }),
+        Err(EditError::NoTracks)
+    );
+    // V1 뒤에 비디오 둘, 맨 앞에 오디오 하나.
+    p.apply(EditCommand::AddTracks {
+        video: 2,
+        video_after: 1,
+        audio: 1,
+        audio_after: 0,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "트랙 추가");
+    assert_eq!(names(&p), ["V1", "V2", "V3", "V4", "V5", "A1", "A2", "A3", "A4"]);
+    assert_eq!(track(&p, "V4"), old_v2);
+    assert_eq!(track(&p, "A2"), old_a1);
+    assert_eq!(lane(&p, "A2"), [(0, 360, 1, 0)], "클립은 원래 트랙에 남는다");
+    assert_eq!(p.sequence().unwrap().patched_tracks().1, Some(old_a1));
+    // 새 트랙의 대상을 끄고 되돌려도 된다(그 트랙이 없던 기록은 건너뛴다).
+    let new = track(&p, "V2");
+    p.apply(EditCommand::Track {
+        track: new,
+        change: TrackChange::Target(false),
+    })
+    .unwrap();
+    assert!(!p.sequence().unwrap().track(new).unwrap().targeted);
+    p.undo();
+    assert_eq!(names(&p), ["V1", "V2", "V3", "A1", "A2", "A3"]);
+    p.redo();
+    assert!(!p.sequence().unwrap().track(new).unwrap().targeted);
+}
+
+#[test]
+fn deleting_tracks_takes_their_clips_and_keeps_one_track_of_each_kind() {
+    let mut p = loaded();
+    let names = |p: &Project| -> Vec<String> { p.sequence().unwrap().tracks().map(|t| t.name.clone()).collect() };
+    let (v1, v2, v3) = (track(&p, "V1"), track(&p, "V2"), track(&p, "V3"));
+    let a1 = track(&p, "A1");
+    p.select(Some(ids_on(&p, "V1")[0]));
+    // 소스가 패치된 V1을 지우면 클립도 사라지고, 남은 첫 트랙(옛 V2)이 V1이 되어 패치된다.
+    p.apply(EditCommand::DeleteTracks { tracks: vec![v1] }).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "트랙 삭제");
+    assert_eq!(names(&p), ["V1", "V2", "A1", "A2", "A3"]);
+    assert_eq!(track(&p, "V1"), v2);
+    assert_eq!(p.sequence().unwrap().patched_tracks().0, Some(v2));
+    assert_eq!(p.selection(), [ids_on(&p, "A1")[0]], "지운 클립은 선택에서 빠진다");
+    assert_eq!(lane(&p, "A1"), [(0, 360, 1, 0)]);
+    p.undo();
+    assert_eq!(names(&p), ["V1", "V2", "V3", "A1", "A2", "A3"]);
+    // 모두 고르면 첫 트랙은 남긴다. 하나뿐이면 지울 것이 없다.
+    p.apply(EditCommand::DeleteTracks {
+        tracks: vec![v1, v2, v3],
+    })
+    .unwrap();
+    assert_eq!(names(&p), ["V1", "A1", "A2", "A3"]);
+    assert_eq!(track(&p, "V1"), v1);
+    assert_eq!(
+        p.apply(EditCommand::DeleteTracks { tracks: vec![v1] }),
+        Err(EditError::NoTracks)
+    );
+    assert_eq!(
+        p.apply(EditCommand::DeleteTracks { tracks: vec![v2, a1] }),
+        Err(EditError::NoSuchTrack)
+    );
 }

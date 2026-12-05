@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, Pos2};
+use eframe::egui::{Event, Key, Modifiers, Pos2, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::timeline::Tool;
 use katarina_app::{KatarinaApp, Services};
 use katarina_core::SeqFrame;
@@ -165,6 +165,50 @@ impl Editor {
     fn click_button(&mut self, name: &str) {
         self.harness.get_by_label(name).click();
         self.steps(2);
+    }
+
+    /// 창 안 메뉴 막대에서 메뉴를 열고 항목을 고른다(항목 이름 뒤에는 단축키가 붙을 수 있다).
+    fn menu(&mut self, path: &[&str]) {
+        for name in path {
+            let with_shortcut = format!("{name} ");
+            self.harness
+                .get_all_by_role(Role::Button)
+                .find(|node| {
+                    node.accesskit_node()
+                        .label()
+                        .is_some_and(|label| label == *name || label.starts_with(&with_shortcut))
+                })
+                .unwrap_or_else(|| panic!("no menu item {name:?}"))
+                .click();
+            self.steps(2);
+        }
+    }
+
+    /// 메뉴에서 대화상자를 연다. 대화상자는 첫 프레임에 크기만 재고 그 다음부터 단추가 보인다.
+    fn open_dialog(&mut self, path: &[&str]) {
+        self.menu(path);
+        self.steps(2);
+    }
+
+    /// 오른쪽 단추로 누른다.
+    fn right_click(&mut self, p: Pos2) {
+        self.harness.hover_at(p);
+        self.steps(1);
+        for pressed in [true, false] {
+            self.harness.event(Event::PointerButton {
+                pos: p,
+                button: eframe::egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            self.steps(1);
+        }
+        self.steps(1);
+    }
+
+    fn track_names(&self) -> Vec<String> {
+        let seq = self.app().project().sequence().unwrap();
+        seq.tracks().map(|t| t.name.clone()).collect()
     }
 
     fn track_flag(&self, name: &str, flag: impl Fn(&katarina_core::Track) -> bool) -> bool {
@@ -553,7 +597,16 @@ fn link_enable_and_match_frame() {
     assert_eq!(e.app().project().selection().len(), 2);
     e.chord(Modifiers::COMMAND, Key::L);
     assert_eq!(e.labels().last(), Some(&"연결 해제"));
-    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    // 선택이 풀려, 소리를 누르면 소리만 골라지고 끌면 소리만 움직인다.
+    assert!(e.app().project().selection().is_empty());
+    let a1 = e.at("A1", 100);
+    e.click(a1);
+    assert_eq!(e.app().project().selection().len(), 1);
+    let to = e.at("A1", 160);
+    e.drag(a1, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 360, 0)]);
+    assert_eq!(e.lane("A1"), [(60, 420, 0)]);
+    e.chord(Modifiers::COMMAND, Key::Z);
     e.click(v1);
     assert_eq!(e.app().project().selection().len(), 1);
     // ⇧로 소리 클립을 더해 ⌘L을 누르면 다시 연결된다.
@@ -639,6 +692,132 @@ fn markers_from_keys_and_the_toolbar() {
     e.chord(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::M);
     assert!(markers(&e).is_empty());
     assert_eq!(e.labels().last(), Some(&"마커 지우기"));
+}
+
+#[test]
+fn a_clicked_gap_closes_and_gaps_can_be_found() {
+    let mut e = editor();
+    e.cut_at(120);
+    e.cut_at(240);
+    let middle = e.at("V1", 180);
+    e.click(middle);
+    e.press(Key::Delete);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (240, 360, 240)]);
+
+    // 두 클립 사이를 누르면 빈 구간이 골라져 밝은 회색으로 칠해진다.
+    e.click(middle);
+    let gap = e.app().project().gap().expect("a gap is selected");
+    assert_eq!((gap.start, gap.end), (SeqFrame(120), SeqFrame(240)));
+    assert!(e.app().project().selection().is_empty());
+    let image = e.harness.render().expect("render");
+    let c = image.get_pixel(middle.x as u32, middle.y as u32).0;
+    assert_eq!([c[0], c[1], c[2]], [224, 224, 224]);
+    // 클립을 누르면 빈 구간은 풀린다.
+    let last = e.at("V1", 300);
+    e.click(last);
+    assert_eq!(e.app().project().gap(), None);
+    assert_eq!(e.app().project().selection().len(), 2);
+
+    // 고른 빈 구간은 Delete로 닫힌다(리플 삭제).
+    e.click(middle);
+    e.press(Key::Delete);
+    assert_eq!(e.labels().last(), Some(&"리플 삭제"));
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 240, 240)]);
+    assert_eq!(e.lane("A1"), [(0, 120, 0), (120, 240, 240)]);
+    assert_eq!(e.app().project().gap(), None);
+    e.chord(Modifiers::COMMAND, Key::Z);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (240, 360, 240)]);
+
+    // ⇧;는 다음, ⌘⇧;는 이전 빈 구간으로 간다.
+    e.press(Key::Home);
+    e.chord(Modifiers::SHIFT, Key::Semicolon);
+    assert_eq!(e.app().project().playhead(), SeqFrame(120));
+    e.press(Key::End);
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::Semicolon);
+    assert_eq!(e.app().project().playhead(), SeqFrame(120));
+
+    // 시퀀스 ▸ 빈 구간 제거는 고른 것이 없으면 시퀀스의 빈 구간을 모두 닫는다.
+    e.menu(&["시퀀스", "빈 구간 제거"]);
+    assert_eq!(e.labels().last(), Some(&"빈 구간 제거"));
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 240, 240)]);
+}
+
+#[test]
+fn tracks_are_added_and_deleted_from_the_menu_and_the_track_header() {
+    let mut e = editor();
+    // 시퀀스 ▸ 트랙 추가…는 비디오·오디오 한 트랙씩 마지막 트랙 뒤에 더한다.
+    e.open_dialog(&["시퀀스", "트랙 추가…"]);
+    e.click_button("확인");
+    assert_eq!(e.labels().last(), Some(&"트랙 추가"));
+    assert_eq!(e.track_names(), ["V1", "V2", "V3", "V4", "A1", "A2", "A3", "A4"]);
+    // Esc는 아무것도 바꾸지 않고 닫는다.
+    e.open_dialog(&["시퀀스", "트랙 추가…"]);
+    e.press(Key::Escape);
+    assert_eq!(e.track_names().len(), 8);
+    e.chord(Modifiers::COMMAND, Key::Z);
+
+    // 트랙 헤더를 오른쪽 단추로 누르면(단추 위라도) 메뉴가 열린다. 트랙 추가는 그 트랙 뒤에 하나를 더한다.
+    let header = e.harness.get_by_label("V1 트랙 잠금").rect().center();
+    e.right_click(header);
+    e.menu(&["트랙 추가"]);
+    assert_eq!(e.track_names(), ["V1", "V2", "V3", "V4", "A1", "A2", "A3"]);
+    assert!(
+        !e.track_flag("V1", |t| t.locked),
+        "누른 자리의 잠금 단추는 바뀌지 않는다"
+    );
+    assert_eq!(e.lane("V1"), [(0, 360, 0)]);
+    assert!(e.lane("V2").is_empty(), "새 트랙은 V1 바로 위다");
+    let header = e.harness.get_by_label("V2 트랙 잠금").rect().center();
+    e.right_click(header);
+    e.menu(&["트랙 삭제"]);
+    assert_eq!(e.labels().last(), Some(&"트랙 삭제"));
+    assert_eq!(e.track_names(), ["V1", "V2", "V3", "A1", "A2", "A3"]);
+
+    // 트랙 삭제…에서 비디오의 모든 빈 트랙을 지우면 클립이 있는 V1만 남는다.
+    e.open_dialog(&["시퀀스", "트랙 삭제…"]);
+    e.click_button("비디오 트랙 삭제");
+    e.click_button("확인");
+    assert_eq!(e.track_names(), ["V1", "A1", "A2", "A3"]);
+    assert_eq!(e.lane("V1"), [(0, 360, 0)]);
+}
+
+#[test]
+fn right_clicking_a_clip_or_a_gap_opens_its_menu() {
+    let mut e = editor();
+    // 고르지 않은 클립을 오른쪽으로 누르면 연결 클립과 함께 골라지고 메뉴가 열린다.
+    let v1 = e.at("V1", 100);
+    e.right_click(v1);
+    assert_eq!(e.app().project().selection().len(), 2);
+    // 연결 해제는 누른 클립만 고른 채로 둬서 그것만 끌 수 있다.
+    e.menu(&["연결 해제"]);
+    assert_eq!(e.labels().last(), Some(&"연결 해제"));
+    let video = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    assert_eq!(e.app().project().selection(), [video]);
+    let to = e.at("V1", 160);
+    e.drag(v1, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(60, 420, 0)]);
+    assert_eq!(e.lane("A1"), [(0, 360, 0)]);
+    // 메뉴의 사용은 클립을 끈다.
+    let moved = e.at("V1", 200);
+    e.right_click(moved);
+    e.menu(&["✓ 사용"]);
+    assert!(e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].disabled);
+    // 사용, 클립 이동, 연결 해제를 되돌린다.
+    for _ in 0..3 {
+        e.chord(Modifiers::COMMAND, Key::Z);
+    }
+    assert_eq!(e.app().project().history().iter().filter(|h| h.applied).count(), 1);
+
+    // 두 클립 사이를 오른쪽으로 누르면 그 빈 구간이 골라지고, 리플 삭제로 닫힌다.
+    e.cut_at(120);
+    e.cut_at(240);
+    let middle = e.at("V1", 180);
+    e.click(middle);
+    e.press(Key::Delete);
+    e.right_click(middle);
+    assert!(e.app().project().gap().is_some());
+    e.menu(&["리플 삭제"]);
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 240, 240)]);
 }
 
 #[test]

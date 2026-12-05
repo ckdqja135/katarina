@@ -1,15 +1,17 @@
-//! 트랙 헤더: 소스 패치, 잠금, 트랙 대상, 동기화 잠금, 눈(비디오), M·S(오디오), 이름.
+//! 트랙 헤더: 소스 패치, 잠금, 트랙 대상, 동기화 잠금, 눈(비디오), M·S(오디오), 이름, 그리고
+//! 오른쪽 클릭 메뉴(트랙 추가·삭제).
 //!
-//! 자리와 크기는 FilmCraft(`crates/ui-egui/src/panels/timeline/headers.rs`)와 같다. 헤더 왼쪽
+//! 자리와 크기, 메뉴는 FilmCraft(`crates/ui-egui/src/panels/timeline/headers.rs`, `timeline/menus.rs`)와 같다. 헤더 왼쪽
 //! 끝에서 소스 패치 13–37, 잠금은 49가 가운데, 트랙 대상 61–85이고, 윗줄(위에서 16)에 동기화
 //! 잠금(102), 눈 또는 M(126)·S(146)가 있다.
 
-use eframe::egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use katarina_core::{EditCommand, Sequence, Track, TrackChange, TrackKind};
 
 use super::layout::{Layout, Row};
 use super::{HEADER_W, TimelineEvent};
 use crate::icons::{self, Icon};
+use crate::menu::Command;
 use crate::theme;
 
 pub(super) fn show(ui: &mut Ui, layout: &Layout, sequence: &Sequence, events: &mut Vec<TimelineEvent>) {
@@ -30,6 +32,17 @@ pub(super) fn show(ui: &mut Ui, layout: &Layout, sequence: &Sequence, events: &m
         if !visible.is_positive() {
             continue;
         }
+        // 오른쪽 클릭 메뉴. 단추보다 먼저 등록해 단추가 위에 오게 하고, 단추 위에서 눌러도 연다.
+        let menu_area = ui.interact(
+            visible,
+            eframe::egui::Id::unique(("track-header", track.id, "menu")),
+            Sense::click(),
+        );
+        let mut menu = egui::Popup::context_menu(&menu_area);
+        if ui.input(|i| i.pointer.secondary_clicked()) && ui.rect_contains_pointer(visible) {
+            menu = menu.open_memory(egui::SetOpenCommand::Bool(true));
+        }
+        menu.show(|ui| track_menu(ui, sequence, row, track, events));
         let p = painter.with_clip_rect(visible);
         p.rect_filled(header, 0.0, theme::PANEL_BG);
         p.line_segment(
@@ -220,6 +233,37 @@ pub(super) fn show(ui: &mut Ui, layout: &Layout, sequence: &Sequence, events: &m
         ],
         Stroke::new(1.0, theme::APP_BG),
     );
+}
+
+/// 트랙 헤더의 오른쪽 클릭 메뉴: 이 트랙 뒤에 한 트랙 추가, 트랙 추가…, 이 트랙 삭제, 트랙 삭제….
+/// 그 종류의 트랙이 하나뿐이면 삭제는 꺼진다(한 트랙은 남는다).
+fn track_menu(ui: &mut Ui, sequence: &Sequence, row: &Row, track: &Track, events: &mut Vec<TimelineEvent>) {
+    theme::menu_style(ui.style_mut());
+    let after = row.index + 1;
+    let (video, audio, count) = match track.kind {
+        TrackKind::Video => (1, 0, sequence.video_tracks().len()),
+        TrackKind::Audio => (0, 1, sequence.audio_tracks().len()),
+    };
+    if ui.button("트랙 추가").clicked() {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::AddTracks {
+            video,
+            video_after: after,
+            audio,
+            audio_after: after,
+        })));
+    }
+    if ui.button(Command::AddTracks.label()).clicked() {
+        events.push(TimelineEvent::Command(Command::AddTracks));
+    }
+    ui.separator();
+    if ui.add_enabled(count > 1, egui::Button::new("트랙 삭제")).clicked() {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::DeleteTracks {
+            tracks: vec![track.id],
+        })));
+    }
+    if ui.button(Command::DeleteTracks.label()).clicked() {
+        events.push(TimelineEvent::Command(Command::DeleteTracks));
+    }
 }
 
 /// 잠긴 트랙의 줄에 45° 빗금을 친다(8점 간격).

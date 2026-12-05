@@ -6,17 +6,21 @@
 //! - 선택 도구로 클립을 누르면 클립과 연결 클립을 고른다. ⌥는 한쪽만, ⇧는 더하거나 뺀다.
 //! - 클립을 끌면 옮긴다. 놓을 때 ⌘는 삽입, ⌥는 복사다.
 //! - 편집점(클립 끝 안팎 7점)을 끌면 다듬는다. ⌘는 리플, ⌘⇧는 롤링, ⌥는 연결 클립 없이.
-//! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 푼다.
+//! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 풀고 두 클립 사이의 빈 구간을 고른다
+//!   (지우기·리플 삭제로 닫는다).
 //! - 눈금자를 누르거나 끌면 재생 헤드가 따라온다.
 //! - Esc는 진행 중인 끌기를 취소한다.
+//! - 클립을 오른쪽으로 누르면(고르지 않았으면 먼저 고르고) 클립 메뉴가, 빈 구간이면 그 구간을 고르고
+//!   리플 삭제 메뉴가 열린다. 메뉴의 연결 해제는 누른 클립만 고른 채로 둔다.
 //! - 프로젝트 패널이나 소스 모니터에서 끌어 온 원본은 포인터 아래 트랙과 시점에 덮어쓰고, ⌘는
 //!   삽입한다. 트랙 위아래의 빈 곳에 놓으면 새 트랙을 만든다.
 
-use eframe::egui::{Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
+use eframe::egui::{Button, Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
 use katarina_core::{ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind};
 
 use super::layout::Layout;
 use super::{AUDIO_H, Dropping, EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool, VIDEO_H};
+use crate::menu::Command;
 use crate::theme;
 
 /// 진행 중인 끌기.
@@ -69,6 +73,14 @@ pub(crate) enum TrimMode {
     Regular,
     Ripple,
     Roll,
+}
+
+/// 오른쪽 클릭 메뉴의 대상.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuTarget {
+    /// 오른쪽으로 누른 클립.
+    Clip(ClipId),
+    Gap,
 }
 
 /// 포인터 아래에 있는 것.
@@ -188,6 +200,35 @@ pub(super) fn handle(
         && let Hit::Body { clip } = hit(layout, sequence, p, tool)
     {
         events.push(TimelineEvent::Open(clip));
+    }
+
+    // 오른쪽 클릭: 고르지 않은 클립은 먼저 고르고(연결 클립과 함께) 클립 메뉴를, 두 클립 사이는
+    // 그 빈 구간을 고르고 리플 삭제 메뉴를 연다(FilmCraft와 같다).
+    if response.secondary_clicked()
+        && let Some(p) = response.interact_pointer_pos()
+    {
+        view.menu = match hit(layout, sequence, p, Tool::Selection) {
+            Hit::Body { clip } | Hit::Edge { clip, .. } => {
+                if !project.selection().contains(&clip) {
+                    events.push(TimelineEvent::Select(group_of(view, sequence, clip, false)));
+                }
+                Some(MenuTarget::Clip(clip))
+            }
+            Hit::Empty { track } => {
+                let at = layout.frame_at(p.x);
+                let gap = sequence
+                    .track(track)
+                    .filter(|t| !t.locked)
+                    .is_some_and(|t| t.gaps().iter().any(|&(s, e)| s <= at && at < e));
+                events.push(TimelineEvent::Select(Vec::new()));
+                events.push(TimelineEvent::SelectGap(track, at));
+                gap.then_some(MenuTarget::Gap)
+            }
+            _ => None,
+        };
+    }
+    if let Some(target) = view.menu {
+        response.context_menu(|ui| context_menu(ui, project, sequence, target, events));
     }
 
     // 끌기가 없을 때: 커서와 편집점 괄호, 자르기 자리.
@@ -341,6 +382,69 @@ fn press(
     }
 }
 
+/// 클립 메뉴(FilmCraft의 클립 메뉴 중 Katarina에 있는 것)와 빈 구간 메뉴.
+fn context_menu(
+    ui: &mut Ui,
+    project: &Project,
+    sequence: &Sequence,
+    target: MenuTarget,
+    events: &mut Vec<TimelineEvent>,
+) {
+    theme::menu_style(ui.style_mut());
+    ui.set_min_width(180.0);
+    let clip = match target {
+        MenuTarget::Gap => {
+            let ripple = Command::RippleDelete;
+            if ui
+                .add_enabled(project.can_close_gap(), Button::new(ripple.label()))
+                .clicked()
+            {
+                events.push(TimelineEvent::Command(ripple));
+                ui.close();
+            }
+            return;
+        }
+        MenuTarget::Clip(clip) => clip,
+    };
+    let selection = project.selection();
+    let picked: Vec<_> = selection
+        .iter()
+        .filter_map(|id| sequence.clip(*id).map(|(_, c)| c))
+        .collect();
+    let all_enabled = !picked.is_empty() && picked.iter().all(|c| !c.disabled);
+    let linked = picked.iter().any(|c| c.link.is_some());
+    let groups: [&[Command]; 3] = [
+        &[Command::Cut, Command::Copy, Command::Clear, Command::RippleDelete],
+        &[Command::Enable, Command::Link],
+        &[Command::AddMarker],
+    ];
+    for (n, group) in groups.into_iter().enumerate() {
+        if n > 0 {
+            ui.separator();
+        }
+        for &command in group {
+            let label = match command {
+                Command::Enable if all_enabled => format!("✓ {}", command.label()),
+                Command::Link if linked => "연결 해제".to_string(),
+                _ => command.label(),
+            };
+            let enabled = match command {
+                Command::AddMarker => true,
+                Command::Link => linked || picked.len() >= 2,
+                _ => !picked.is_empty(),
+            };
+            if ui.add_enabled(enabled, Button::new(label)).clicked() {
+                events.push(TimelineEvent::Command(command));
+                // 연결 해제: 연결돼 있어 함께 골라졌던 클립 중 누른 클립만 남겨 따로 끌 수 있게 한다.
+                if command == Command::Link && linked {
+                    events.push(TimelineEvent::Select(vec![clip]));
+                }
+                ui.close();
+            }
+        }
+    }
+}
+
 /// 클립과(연결 선택이 켜져 있고 ⌥가 아니면) 그 연결 클립.
 fn group_of(view: &TimelineView, sequence: &Sequence, clip: ClipId, alone: bool) -> Vec<ClipId> {
     if view.linked_selection && !alone {
@@ -411,11 +515,12 @@ fn click(
         }
         Tool::Hand => {}
         Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide => {
-            if let Hit::Empty { .. } = target
+            if let Hit::Empty { track } = target
                 && !modifiers.shift
                 && !modifiers.command
             {
                 events.push(TimelineEvent::Select(Vec::new()));
+                events.push(TimelineEvent::SelectGap(track, layout.frame_at(p.x)));
             }
         }
     }
