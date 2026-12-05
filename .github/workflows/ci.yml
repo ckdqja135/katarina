@@ -43,7 +43,23 @@ jobs:
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "ffmpeg.zip"
           $dir = Join-Path $env:RUNNER_TEMP "ffmpeg"
-          Invoke-WebRequest https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip -OutFile $zip
+          # gyan.dev가 응답하지 않을 때가 있다(503). 세 번까지 다시 해 보고, 안 되면 GitHub에 있는
+          # BtbN의 같은 버전 빌드를 받는다.
+          $urls = @(
+            "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+            "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
+          )
+          $downloaded = $false
+          foreach ($url in $urls) {
+            try {
+              Invoke-WebRequest $url -OutFile $zip -MaximumRetryCount 3 -RetryIntervalSec 10
+              $downloaded = $true
+              break
+            } catch {
+              Write-Warning "FFmpeg download failed: $url"
+            }
+          }
+          if (-not $downloaded) { throw "could not download FFmpeg" }
           Expand-Archive $zip -DestinationPath $dir
           $bin = Join-Path (Get-ChildItem $dir -Directory | Select-Object -First 1).FullName "bin"
           Add-Content -Path $env:GITHUB_PATH -Value $bin
