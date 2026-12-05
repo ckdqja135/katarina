@@ -43,6 +43,8 @@ pub enum Icon {
     Grid,
     Sort,
     Sequence,
+    /// 마커 추가: 아래가 뾰족한 깃발.
+    Marker,
     /// 소스 모니터의 끌기 단추: 필름(비디오)과 막대 파형(오디오).
     Film,
     Audio,
@@ -278,6 +280,7 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 painter.rect_filled(Rect::from_two_pos(p(6.0, 15.0), p(18.0, 20.0)), 0.5 * k, color);
             }
         }
+        Icon::Marker => fill(&[(6.0, 3.75), (18.0, 3.75), (18.0, 14.25), (12.0, 20.25), (6.0, 14.25)]),
         Icon::Film => {
             // 필름: 테두리, 양쪽 구멍 줄, 그 안쪽 세로선(FilmCraft와 같다).
             painter.rect_stroke(

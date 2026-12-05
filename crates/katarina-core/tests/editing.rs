@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, Marks, MediaInfo,
-    MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS, SeqFrame,
-    SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, FrameRate, HISTORY_LIMIT, Marks,
+    MediaInfo, MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS,
+    SeqFrame, SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -559,6 +559,141 @@ fn placing_on_chosen_tracks_overwrites_or_inserts_there_and_keeps_the_playhead()
     p.undo();
     let seq = p.sequence().unwrap();
     assert_eq!((seq.video_tracks().len(), seq.audio_tracks().len()), (3, 3));
+}
+
+#[test]
+fn copied_clips_paste_on_the_same_tracks_at_the_playhead() {
+    let mut p = loaded();
+    put_on_v2(&mut p, 300, 30);
+    let (v1, a1, v2) = (ids_on(&p, "V1")[0], ids_on(&p, "A1")[0], ids_on(&p, "V2")[0]);
+    let seq = p.sequence().unwrap();
+    let clipboard = seq.copy(&[v1, a1, v2]);
+    assert_eq!(clipboard.clips.len(), 3);
+
+    // 덮어쓰기: 같은 트랙의 400에 놓이고, 붙여 넣은 클립끼리만 연결된다. 붙여 넣은 클립이
+    // 선택되고 재생 헤드는 끝으로 간다.
+    p.apply(EditCommand::Paste {
+        clipboard: clipboard.clone(),
+        at: SeqFrame(400),
+        insert: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 360, 1, 0), (400, 760, 1, 0)]);
+    assert_eq!(lane(&p, "A1"), [(0, 360, 1, 0), (400, 760, 1, 0)]);
+    assert_eq!(lane(&p, "V2"), [(300, 330, 1, 0), (700, 730, 1, 0)]);
+    let seq = p.sequence().unwrap();
+    let link = |id| seq.clip(id).unwrap().1.link;
+    let (new_v1, new_a1) = (ids_on(&p, "V1")[1], ids_on(&p, "A1")[1]);
+    assert!(link(new_v1).is_some() && link(new_v1) == link(new_a1) && link(new_v1) != link(v1));
+    assert_eq!(p.selection().len(), 3);
+    assert_eq!(p.playhead(), SeqFrame(760));
+    assert_eq!(p.history().last().unwrap().label, "붙여넣기");
+
+    // 삽입: 100에서 자르고 동기화 잠금된 트랙의 뒤쪽을 붙여 넣는 길이(360)만큼 민다.
+    let just_v1 = p.sequence().unwrap().copy(&[v1]);
+    p.apply(EditCommand::Paste {
+        clipboard: just_v1,
+        at: SeqFrame(100),
+        insert: true,
+    })
+    .unwrap();
+    assert_eq!(
+        lane(&p, "V1"),
+        [(0, 100, 1, 0), (100, 460, 1, 0), (460, 720, 1, 100), (760, 1120, 1, 0)]
+    );
+    assert_eq!(lane(&p, "A1"), [(0, 100, 1, 0), (460, 720, 1, 100), (760, 1120, 1, 0)]);
+    assert_eq!(p.history().last().unwrap().label, "삽입 붙여넣기");
+
+    // 잠긴 트랙에는 붙여 넣지 않고, 빈 클립보드는 거부한다.
+    set(&mut p, "V2", TrackChange::Lock(true));
+    let on_v2 = p.sequence().unwrap().copy(&[v2]);
+    assert_eq!(
+        p.apply(EditCommand::Paste {
+            clipboard: on_v2,
+            at: SeqFrame(0),
+            insert: false,
+        }),
+        Err(EditError::TrackLocked(track(&p, "V2")))
+    );
+    assert_eq!(
+        p.apply(EditCommand::Paste {
+            clipboard: Clipboard::default(),
+            at: SeqFrame(0),
+            insert: false,
+        }),
+        Err(EditError::EmptyClipboard)
+    );
+
+    // 잘라내기는 지우기처럼 간격을 남긴다.
+    p.apply(EditCommand::Cut { clips: vec![v1, a1] }).unwrap();
+    assert_eq!(
+        lane(&p, "V1"),
+        [(100, 460, 1, 0), (460, 720, 1, 100), (760, 1120, 1, 0)]
+    );
+    assert_eq!(p.history().last().unwrap().label, "잘라내기");
+}
+
+#[test]
+fn disabled_clips_keep_their_place_but_are_not_seen_or_heard() {
+    let mut p = loaded();
+    put_on_v2(&mut p, 100, 30);
+    let (v1, a1, v2) = (ids_on(&p, "V1")[0], ids_on(&p, "A1")[0], ids_on(&p, "V2")[0]);
+    let source = asset(&p, 0);
+    // V2를 끄면 그 자리에 V1이 보인다.
+    p.apply(EditCommand::Enable { clips: vec![v2] }).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "사용");
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.to_source(SeqFrame(110)), Some((source, SrcFrame(110))));
+    // V1과 A1도 끄면 검은 화면에 소리가 없고, 길이는 그대로다.
+    p.apply(EditCommand::Enable { clips: vec![v1, a1] }).unwrap();
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.to_source(SeqFrame(10)), None);
+    assert!(plan.audio.is_empty());
+    assert_eq!(p.duration(), 360);
+    // 나눈 조각도 꺼진 채로 남고, 다시 켜면 돌아온다.
+    p.apply(EditCommand::AddEdit { at: SeqFrame(200) }).unwrap();
+    let seq = p.sequence().unwrap();
+    assert!(seq.clips().all(|c| c.disabled));
+    let all: Vec<ClipId> = seq.clips().map(|c| c.id).collect();
+    p.apply(EditCommand::Enable { clips: all }).unwrap();
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.to_source(SeqFrame(110)), Some((source, SrcFrame(10))));
+    assert_eq!(plan.audio.len(), 1);
+    // 잠긴 트랙의 클립은 바꾸지 않는다.
+    set(&mut p, "V2", TrackChange::Lock(true));
+    assert_eq!(
+        p.apply(EditCommand::Enable { clips: vec![v2] }),
+        Err(EditError::TrackLocked(track(&p, "V2")))
+    );
+}
+
+#[test]
+fn markers_are_added_cleared_undone_and_saved_but_do_not_ripple() {
+    let mut p = split_twice();
+    let at = |p: &Project| -> Vec<i64> { p.sequence().unwrap().markers().iter().map(|m| m.at.0).collect() };
+    p.apply(EditCommand::AddMarker { at: SeqFrame(200) }).unwrap();
+    p.apply(EditCommand::AddMarker { at: SeqFrame(30) }).unwrap();
+    assert_eq!(at(&p), [30, 200]);
+    assert_eq!(p.history().last().unwrap().label, "마커 추가");
+    // 마커가 없는 자리는 지울 것이 없다.
+    assert_eq!(
+        p.apply(EditCommand::ClearMarker { at: SeqFrame(50) }),
+        Err(EditError::NoMarker)
+    );
+    p.apply(EditCommand::ClearMarker { at: SeqFrame(30) }).unwrap();
+    assert_eq!(at(&p), [200]);
+    p.undo();
+    assert_eq!(at(&p), [30, 200]);
+    // 리플 삭제로 클립이 당겨져도 마커는 그 자리에 있다.
+    let first = ids_on(&p, "V1")[0];
+    p.apply(EditCommand::RippleDelete { clips: vec![first] }).unwrap();
+    assert_eq!(at(&p), [30, 200]);
+    // 저장했다 열어도 남는다.
+    let reopened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(at(&reopened), [30, 200]);
+    p.apply(EditCommand::ClearMarkers).unwrap();
+    assert!(at(&p).is_empty());
+    assert_eq!(p.apply(EditCommand::ClearMarkers), Err(EditError::NoMarker));
 }
 
 #[test]

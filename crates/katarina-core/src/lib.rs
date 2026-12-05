@@ -11,7 +11,7 @@ mod render;
 mod time;
 mod timeline;
 
-pub use edit::{Edge, EditError, Removed};
+pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use model::{
     AssetId, AudioStreamInfo, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
     STILL_DEFAULT_SECONDS, TrackId, VideoStreamInfo,
@@ -22,4 +22,4 @@ pub use project::{
 };
 pub use render::{AudioSpan, RenderError, RenderPlan, Segment, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
-pub use timeline::{Clip, Ids, Marks, OutputSettings, Sequence, Track, TrackKind};
+pub use timeline::{Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind};

@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{Edge, EditError, Removed, SourceRange};
+use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -86,6 +86,30 @@ pub enum EditCommand {
     /// 클립을 지우고 간격을 남긴다.
     Clear {
         clips: Vec<ClipId>,
+    },
+    /// `at`에 시퀀스 마커를 더한다.
+    AddMarker {
+        at: SeqFrame,
+    },
+    /// `at`에 있는 마커를 지운다.
+    ClearMarker {
+        at: SeqFrame,
+    },
+    /// 모든 마커를 지운다.
+    ClearMarkers,
+    /// 클립을 쓰거나 쓰지 않게 뒤집는다.
+    Enable {
+        clips: Vec<ClipId>,
+    },
+    /// 잘라내기: 지우기와 같다(복사는 앱이 먼저 한다).
+    Cut {
+        clips: Vec<ClipId>,
+    },
+    /// 복사한 클립을 `at`에 붙여 넣는다. `insert`면 뒤를 민다.
+    Paste {
+        clipboard: Clipboard,
+        at: SeqFrame,
+        insert: bool,
     },
     /// 클립을 지우고 뒤를 당긴다.
     RippleDelete {
@@ -190,6 +214,13 @@ impl EditCommand {
             EditCommand::RippleDelete { .. } => "리플 삭제",
             EditCommand::Insert { .. } => "삽입",
             EditCommand::Overwrite { .. } => "덮어쓰기",
+            EditCommand::Cut { .. } => "잘라내기",
+            EditCommand::Enable { .. } => "사용",
+            EditCommand::AddMarker { .. } => "마커 추가",
+            EditCommand::ClearMarker { .. } => "선택한 마커 지우기",
+            EditCommand::ClearMarkers => "마커 지우기",
+            EditCommand::Paste { insert: false, .. } => "붙여넣기",
+            EditCommand::Paste { insert: true, .. } => "삽입 붙여넣기",
             EditCommand::Place { .. } => "클립 놓기",
             EditCommand::Lift { .. } => "구간 삭제 (간격 유지)",
             EditCommand::Extract { .. } => "구간 삭제 (간격 닫기)",
@@ -716,9 +747,33 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         EditCommand::Razor { clip, at } => {
             seq.razor(clip, at, ids)?;
         }
-        EditCommand::Clear { clips } => {
+        EditCommand::Enable { clips } => seq.toggle_enabled(&clips)?,
+        EditCommand::AddMarker { at } => {
+            if at.0 < 0 {
+                return Err(EditError::BeforeStart);
+            }
+            seq.add_marker(at);
+        }
+        EditCommand::ClearMarker { at } => {
+            if !seq.clear_marker(at) {
+                return Err(EditError::NoMarker);
+            }
+        }
+        EditCommand::ClearMarkers => {
+            if seq.markers.is_empty() {
+                return Err(EditError::NoMarker);
+            }
+            seq.markers.clear();
+        }
+        EditCommand::Clear { clips } | EditCommand::Cut { clips } => {
             seq.clear(&clips)?;
             effect.clear_selection = true;
+        }
+        EditCommand::Paste { clipboard, at, insert } => {
+            let placed = seq.paste(&clipboard, at, insert, ids)?;
+            // 붙여 넣은 클립이 선택되고 재생 헤드는 그 끝으로 간다(FilmCraft와 같다).
+            effect.playhead = placed.iter().filter_map(|id| seq.clip(*id).map(|(_, c)| c.end())).max();
+            effect.select = Some(placed);
         }
         EditCommand::RippleDelete { clips } => {
             effect.removed = seq.ripple_delete(&clips)?;
