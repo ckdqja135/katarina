@@ -441,7 +441,7 @@ impl TimelineView {
         draw::clips(&painter, &layout, shown, input.project, input.overview);
         headers::show(ui, &layout, shown, &mut events);
         draw::divider(ui, self, &layout);
-        draw::top(ui, self, &layout, input.project, rate);
+        draw::top(ui, self, &layout, input.project, rate, &mut events);
         draw::playhead(&painter, &layout, input.project.playhead());
         draw::overlays(&painter, &layout, &outcome);
         scrollbars::show(ui, self, &layout);

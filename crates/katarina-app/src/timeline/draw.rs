@@ -4,12 +4,14 @@
 //! `timeline/ruler.rs`)와 같다.
 
 use eframe::egui::{Align2, Color32, CursorIcon, Painter, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{Clip, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TICKS_PER_SECOND, TrackKind};
+use katarina_core::{
+    Clip, EditCommand, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TICKS_PER_SECOND, TrackKind,
+};
 use katarina_media::overview::{PEAK_RATE, SAMPLES_PER_PEAK};
 
 use super::interact::Outcome;
 use super::layout::Layout;
-use super::{DIVIDER, TimelineView};
+use super::{DIVIDER, TimelineEvent, TimelineView};
 use crate::icons::{self, Icon};
 use crate::overview::OverviewCache;
 use crate::text::smpte;
@@ -94,7 +96,14 @@ pub(super) fn clips(
                 clip.start < b && clip.end() > a
             };
             let base = if marked { lighten(base, 0.12) } else { base };
-            let fill = if selected { lighten(base, 0.06) } else { base };
+            // 쓰지 않는 클립은 같은 색을 절반 밝기로 칠하고 썸네일을 빼고 이름을 흐리게 쓴다(FilmCraft와 같다).
+            let fill = if clip.disabled {
+                Color32::from_rgb(base.r() / 2, base.g() / 2, base.b() / 2)
+            } else if selected {
+                lighten(base, 0.06)
+            } else {
+                base
+            };
             p.rect_filled(body, 0.0, fill);
             // 위쪽 밝은 선과 왼쪽 검은 선.
             p.line_segment(
@@ -106,6 +115,7 @@ pub(super) fn clips(
             );
             if let Some(asset) = project.asset(clip.asset) {
                 match row.kind {
+                    TrackKind::Video if clip.disabled => {}
                     TrackKind::Video => thumbnail(&p, body, clip, asset, overview),
                     TrackKind::Audio => waveform(&p, body, clip, asset, rate, darken_half(fill), overview),
                 }
@@ -124,7 +134,11 @@ pub(super) fn clips(
                     Align2::LEFT_CENTER,
                     name,
                     theme::ui(11.5),
-                    theme::CLIP_NAME,
+                    if clip.disabled {
+                        theme::TEXT_FAINT
+                    } else {
+                        theme::CLIP_NAME
+                    },
                 );
             }
             // 원본의 처음·끝에 닿은 쪽에 작은 삼각형(더 늘릴 수 없다는 표시).
@@ -296,7 +310,14 @@ pub(super) fn divider(ui: &mut Ui, view: &mut TimelineView, layout: &Layout) {
 }
 
 /// 위쪽 칸: 왼쪽에 파란 타임코드와 도구 단추(스냅, 연결 선택), 오른쪽에 눈금자.
-pub(super) fn top(ui: &mut Ui, view: &mut TimelineView, layout: &Layout, project: &Project, rate: FrameRate) {
+pub(super) fn top(
+    ui: &mut Ui,
+    view: &mut TimelineView,
+    layout: &Layout,
+    project: &Project,
+    rate: FrameRate,
+    events: &mut Vec<TimelineEvent>,
+) {
     let painter = ui.painter().clone();
     let panel = layout.panel;
     painter.rect_filled(
@@ -342,6 +363,23 @@ pub(super) fn top(ui: &mut Ui, view: &mut TimelineView, layout: &Layout, project
             }
         }
     }
+    // 마커 추가 단추(켜고 끄는 단추가 아니다).
+    let r = Rect::from_min_size(pos2(panel.left() + 12.0 + 60.0, panel.top() + 26.0), vec2(28.0, 28.0));
+    let tip = "마커 추가 (M)";
+    let enabled = project.sequence().is_some();
+    let response = ui
+        .interact(r, eframe::egui::Id::unique("timeline-add-marker"), Sense::click())
+        .on_hover_text(tip);
+    response.widget_info(|| eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, enabled, tip));
+    if response.hovered() && enabled {
+        painter.rect_filled(r, 4.0, theme::HOVER);
+    }
+    icons::paint(&painter, r.shrink(7.0), Icon::Marker, theme::TEXT_DIM);
+    if response.clicked() && enabled {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::AddMarker {
+            at: project.playhead(),
+        })));
+    }
     if let Some(sequence) = project.sequence()
         && let Some((a, b)) = marked_x(layout, sequence)
     {
@@ -354,6 +392,34 @@ pub(super) fn top(ui: &mut Ui, view: &mut TimelineView, layout: &Layout, project
         );
     }
     ruler(&painter, layout, rate);
+    if let Some(sequence) = project.sequence() {
+        markers(&painter, layout, sequence);
+    }
+}
+
+/// 눈금자 맨 위 줄의 마커: 8×12점 오각형(FilmCraft와 같다).
+fn markers(painter: &Painter, layout: &Layout, sequence: &Sequence) {
+    let ruler = layout.ruler;
+    let p = painter.with_clip_rect(ruler);
+    let top = ruler.top() + 2.0;
+    for marker in sequence.markers() {
+        let x = layout.x_of(marker.at.0 as f64);
+        if x < ruler.left() - 4.0 || x > ruler.right() + 4.0 {
+            continue;
+        }
+        let shoulder = top + 12.0 - 4.0;
+        p.add(Shape::convex_polygon(
+            vec![
+                pos2(x - 4.0, top),
+                pos2(x + 4.0, top),
+                pos2(x + 4.0, shoulder),
+                pos2(x, top + 12.0),
+                pos2(x - 4.0, shoulder),
+            ],
+            theme::MARKER,
+            Stroke::NONE,
+        ));
+    }
 }
 
 /// 눈금 간격(프레임): (작은 눈금, 라벨). 라벨은 110점 이상, 작은 눈금은 12점 이상 떨어진다.

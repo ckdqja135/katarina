@@ -145,7 +145,11 @@ fn flatten(
     let mut segments: Vec<Segment> = Vec::new();
     for pair in edges.windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
-        let clip = tracks.iter().rev().find_map(|t| t.clip_at(from));
+        // 쓰지 않는 클립은 없는 것처럼 아래 트랙이 보이고, 소리는 나지 않는다.
+        let clip = tracks
+            .iter()
+            .rev()
+            .find_map(|t| t.clip_at(from).filter(|c| !c.disabled));
         let piece = match clip {
             Some(clip) => {
                 let asset = assets

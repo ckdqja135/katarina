@@ -37,6 +37,9 @@ pub struct Clip {
     pub source_in: Tick,
     /// 같은 묶음의 클립(영상과 그 소리)은 함께 선택되고 함께 움직인다.
     pub link: Option<LinkId>,
+    /// 쓰지 않는 클립(클립 ▸ 사용을 끈 것): 자리는 차지하지만 보이지도 들리지도 않는다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disabled: bool,
 }
 
 impl Clip {
@@ -164,6 +167,7 @@ impl Track {
             frames: left.end().0 - at.0,
             source_in: left.source_at(at, rate),
             link: links.relink(left.link, ids),
+            disabled: left.disabled,
         };
         left.frames = at.0 - left.start.0;
         let id = right.id;
@@ -257,6 +261,17 @@ pub struct Sequence {
     /// 시퀀스의 시작·끝 표시(구간 삭제와 3점 편집에 쓴다).
     #[serde(default)]
     pub(crate) marks: Marks<SeqFrame>,
+    /// 시퀀스 마커(시간순). 삽입·리플 삭제로 밀리지 않는다(FilmCraft의 기본값과 같다).
+    #[serde(default)]
+    pub(crate) markers: Vec<Marker>,
+}
+
+/// 시퀀스 마커: 눈금자 위의 표시.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    pub at: SeqFrame,
+    #[serde(default)]
+    pub name: String,
 }
 
 /// 새 시퀀스의 트랙 수(프리미어·FilmCraft와 같다).
@@ -284,11 +299,33 @@ impl Sequence {
             video,
             audio,
             marks: Marks::default(),
+            markers: Vec::new(),
         }
     }
 
     pub fn marks(&self) -> Marks<SeqFrame> {
         self.marks
+    }
+
+    /// 시퀀스 마커(시간순).
+    pub fn markers(&self) -> &[Marker] {
+        &self.markers
+    }
+
+    /// `at`에 마커를 더한다. 같은 자리에도 여러 개를 둘 수 있다(FilmCraft와 같다).
+    pub(crate) fn add_marker(&mut self, at: SeqFrame) {
+        self.markers.push(Marker {
+            at,
+            name: String::new(),
+        });
+        self.markers.sort_by_key(|m| m.at);
+    }
+
+    /// `at`에 있는 마커를 지운다. 지운 것이 없으면 `false`.
+    pub(crate) fn clear_marker(&mut self, at: SeqFrame) -> bool {
+        let before = self.markers.len();
+        self.markers.retain(|m| m.at != at);
+        self.markers.len() != before
     }
 
     /// 표시한 구간 `[시작, 끝 + 1)`. 표시가 없는 쪽은 시퀀스의 처음과 끝이다.

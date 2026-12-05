@@ -25,7 +25,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
-use katarina_core::{AssetId, ClipId, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame};
+use katarina_core::{AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
     AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
@@ -261,6 +261,8 @@ pub struct KatarinaApp {
     chosen_asset: Option<AssetId>,
     /// 프로젝트 패널이나 소스 모니터에서 타임라인으로 끄는 원본.
     asset_drag: Option<AssetDrag>,
+    /// 복사하거나 잘라 낸 타임라인 클립.
+    clipboard: Clipboard,
     /// 소스 모니터에 연 원본.
     source: Option<source::SourceMonitor>,
     source_view: MonitorView,
@@ -325,6 +327,7 @@ impl KatarinaApp {
             project_path: None,
             chosen_asset: None,
             asset_drag: None,
+            clipboard: Clipboard::default(),
             source: None,
             source_view: MonitorView::new(MonitorKind::Source),
             program_view: MonitorView::new(MonitorKind::Program),
@@ -508,6 +511,28 @@ impl KatarinaApp {
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
             Command::Clear | Command::RippleDelete => self.project.can_delete(),
+            // 입력란에 커서가 있으면 그 입력란의 글자를 자르고 복사하고 붙여 넣는다.
+            Command::Cut => self.ctx.text_edit_focused() || self.project.can_delete(),
+            Command::Copy => self.ctx.text_edit_focused() || !self.project.selection().is_empty(),
+            Command::Paste | Command::PasteInsert => {
+                self.ctx.text_edit_focused() || (!self.clipboard.is_empty() && self.project.sequence().is_some())
+            }
+            Command::SelectAll => {
+                self.ctx.text_edit_focused() || self.project.sequence().is_some_and(|s| s.clips().next().is_some())
+            }
+            Command::DeselectAll => !self.project.selection().is_empty(),
+            Command::Enable => self.project.can_delete(),
+            // 마커는 시퀀스에만 둔다(소스 모니터에 포커스가 있으면 쓰지 않는다).
+            Command::AddMarker => has_sequence && !self.source_focused(),
+            Command::GoToNextMarker => self.next_marker(true).is_some(),
+            Command::GoToPreviousMarker => self.next_marker(false).is_some(),
+            Command::ClearMarker => self.project.sequence().is_some_and(|s| {
+                let at = self.project.playhead();
+                s.markers().iter().any(|m| m.at == at)
+            }),
+            Command::ClearMarkers => self.project.sequence().is_some_and(|s| !s.markers().is_empty()),
+            Command::Link => self.link_change().is_some(),
+            Command::MatchFrame => self.clip_at_playhead().is_some(),
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
             Command::MarkIn
@@ -530,6 +555,11 @@ impl KatarinaApp {
         match command {
             Command::ToggleSnap => self.timeline.snapping(),
             Command::ToggleLinkedSelection => self.timeline.linked_selection(),
+            // 고른 클립이 모두 쓰이고 있으면 표시한다.
+            Command::Enable => self.project.sequence().is_some_and(|s| {
+                let selection = self.project.selection();
+                !selection.is_empty() && selection.iter().all(|id| s.clip(*id).is_some_and(|(_, c)| !c.disabled))
+            }),
             _ => false,
         }
     }
@@ -922,6 +952,52 @@ impl KatarinaApp {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::Clear { clips });
             }
+            Command::Copy => self.copy_selection(),
+            Command::Cut => {
+                self.copy_selection();
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::Cut { clips });
+            }
+            Command::Paste | Command::PasteInsert => self.edit(EditCommand::Paste {
+                clipboard: self.clipboard.clone(),
+                at: self.project.playhead(),
+                insert: command == Command::PasteInsert,
+            }),
+            Command::SelectAll => {
+                let all = self
+                    .project
+                    .sequence()
+                    .map(|s| s.clips().map(|c| c.id).collect())
+                    .unwrap_or_default();
+                self.project.set_selection(all);
+            }
+            Command::DeselectAll => self.project.set_selection(Vec::new()),
+            Command::Enable => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::Enable { clips });
+            }
+            Command::AddMarker => self.edit(EditCommand::AddMarker {
+                at: self.project.playhead(),
+            }),
+            Command::GoToNextMarker | Command::GoToPreviousMarker => {
+                if let Some(at) = self.next_marker(command == Command::GoToNextMarker) {
+                    self.seek(at);
+                }
+            }
+            Command::ClearMarker => self.edit(EditCommand::ClearMarker {
+                at: self.project.playhead(),
+            }),
+            Command::ClearMarkers => self.edit(EditCommand::ClearMarkers),
+            Command::Link => {
+                if let Some(command) = self.link_change() {
+                    self.edit(command);
+                }
+            }
+            Command::MatchFrame => {
+                if let Some(clip) = self.clip_at_playhead() {
+                    self.open_clip_in_source(clip);
+                }
+            }
             Command::RippleDelete => {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::RippleDelete { clips });
@@ -1096,17 +1172,96 @@ impl KatarinaApp {
         }
     }
 
-    /// 단축키. 입력란에 글자를 치는 중에는 수식 키 없는 단축키를 건너뛴다. macOS 메뉴 막대가
-    /// 받는 단축키(⌘·⌥ 조합)는 메뉴가 처리한다.
+    /// ⌘L이 할 일: 고른 클립 중 하나라도 연결돼 있으면 연결을 풀고, 아니면 둘 이상을 연결한다
+    /// (FilmCraft와 같다).
+    fn link_change(&self) -> Option<EditCommand> {
+        let sequence = self.project.sequence()?;
+        let clips = self.project.selection().to_vec();
+        let linked = clips
+            .iter()
+            .any(|id| sequence.clip(*id).is_some_and(|(_, c)| c.link.is_some()));
+        if linked {
+            Some(EditCommand::Unlink { clips })
+        } else {
+            (clips.len() >= 2).then_some(EditCommand::Link { clips })
+        }
+    }
+
+    /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 마커.
+    fn next_marker(&self, forward: bool) -> Option<SeqFrame> {
+        let sequence = self.project.sequence()?;
+        let now = self.project.playhead();
+        let mut at = sequence.markers().iter().map(|m| m.at);
+        if forward {
+            at.find(|m| *m > now)
+        } else {
+            at.rev().find(|m| *m < now)
+        }
+    }
+
+    /// 재생 헤드 아래의 클립: 위 비디오 트랙부터, 다음 오디오 트랙(FilmCraft의 프레임 일치와 같다).
+    fn clip_at_playhead(&self) -> Option<ClipId> {
+        let sequence = self.project.sequence()?;
+        let at = self.project.playhead();
+        sequence
+            .video_tracks()
+            .iter()
+            .rev()
+            .chain(sequence.audio_tracks())
+            .find_map(|t| t.clip_at(at))
+            .map(|c| c.id)
+    }
+
+    /// 타임라인에서 고른 클립을 앱의 클립보드에 복사한다. Windows는 시스템 클립보드에 글자가 있을
+    /// 때만 Ctrl+V가 붙여넣기로 들어오므로, FilmCraft와 같이 클립 이름을 시스템 클립보드에 올린다.
+    fn copy_selection(&mut self) {
+        let Some(sequence) = self.project.sequence() else {
+            return;
+        };
+        let clipboard = sequence.copy(self.project.selection());
+        if clipboard.is_empty() {
+            return;
+        }
+        let names: Vec<String> = clipboard
+            .clips
+            .iter()
+            .filter_map(|(_, _, clip)| self.project.asset(clip.asset).map(|a| a.name()))
+            .collect();
+        self.ctx.copy_text(names.join("\n"));
+        self.clipboard = clipboard;
+    }
+
+    /// 단축키. 입력란에 글자를 치는 중에는 수식 키 없는 단축키와 편집(잘라내기·복사·붙여넣기·모두
+    /// 선택)을 건너뛰어 입력란이 받게 한다. macOS 메뉴 막대가 받는 단축키(⌘·⌥ 조합)는 메뉴가
+    /// 처리한다.
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
         if self.prompt.is_some() {
             return;
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
+        let text = ui.ctx().text_edit_focused();
         let native = self.integrated_titlebar();
         ui.input_mut(|input| {
+            // Windows·Linux에서는 Ctrl+X·C·V가 키 대신 잘라내기·복사·붙여넣기 사건으로 들어온다.
+            if !text {
+                let shift = input.modifiers.shift;
+                input.events.retain(|event| {
+                    let command = match event {
+                        Event::Cut => Command::Cut,
+                        Event::Copy => Command::Copy,
+                        Event::Paste(_) if shift => Command::PasteInsert,
+                        Event::Paste(_) => Command::Paste,
+                        _ => return true,
+                    };
+                    actions.push(Action::Command(command));
+                    false
+                });
+            }
             for command in menu::shortcut_commands() {
                 if native && command.handled_by_native_menu() {
+                    continue;
+                }
+                if text && text_field_command(command) {
                     continue;
                 }
                 let keys = command
@@ -1302,6 +1457,46 @@ impl KatarinaApp {
 /// Shift와 ⌥도 정확히 맞아야 한다(←와 Shift+←, Shift+1과 ⌥Shift+1은 다른 명령이다). 다만
 /// `=`처럼 글자판에 따라 Shift를 눌러야 나오는 기호는 Shift를 따지지 않는다. Shift+1처럼
 /// 수식 키 때문에 다른 글자가 되는 숫자 키는 물리 키로도 맞춘다.
+/// 입력란에 커서가 있을 때 그 입력란이 받는 편집 명령.
+fn text_field_command(command: Command) -> bool {
+    matches!(
+        command,
+        Command::Cut
+            | Command::Copy
+            | Command::Paste
+            | Command::PasteInsert
+            | Command::SelectAll
+            | Command::DeselectAll
+    )
+}
+
+/// 입력란에 커서가 있으면 메뉴의 잘라내기·복사·붙여넣기·모두 선택을 그 입력란에 넘긴다
+/// (FilmCraft와 같다). 넘겼으면 참이다.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn to_text_field(ctx: &egui::Context, command: Command) -> bool {
+    if !ctx.text_edit_focused() || !text_field_command(command) {
+        return false;
+    }
+    match command {
+        Command::Cut => ctx.input_mut(|i| i.events.push(Event::Cut)),
+        Command::Copy => ctx.input_mut(|i| i.events.push(Event::Copy)),
+        Command::Paste | Command::PasteInsert => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+        Command::SelectAll => {
+            use egui::text::{CCursor, CCursorRange};
+            if let Some(id) = ctx.memory(|m| m.focused())
+                && let Some(mut state) = egui::TextEdit::load_state(ctx, id)
+            {
+                state
+                    .cursor
+                    .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(usize::MAX))));
+                state.store(ctx, id);
+            }
+        }
+        _ => {}
+    }
+    true
+}
+
 fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key) -> bool {
     let symbol = matches!(key, Key::Equals | Key::Minus | Key::Plus | Key::Backslash);
     let mut found = false;
@@ -1331,7 +1526,11 @@ impl eframe::App for KatarinaApp {
         }
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.native_menu {
-            actions.extend(menu.take_commands().into_iter().map(Action::Command));
+            for command in menu.take_commands() {
+                if !to_text_field(ui.ctx(), command) {
+                    actions.push(Action::Command(command));
+                }
+            }
         }
         self.shortcuts(ui, &mut actions);
 

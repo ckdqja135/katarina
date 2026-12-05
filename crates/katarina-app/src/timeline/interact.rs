@@ -809,12 +809,13 @@ fn hit(layout: &Layout, sequence: &Sequence, p: Pos2, tool: Tool) -> Hit {
     }
 }
 
-/// 스냅할 자리: 모든 트랙의 클립 시작·끝(옮기는 클립 빼고)과, 원하면 재생 헤드.
+/// 스냅할 자리: 모든 트랙의 클립 시작·끝(옮기는 클립 빼고), 마커와, 원하면 재생 헤드.
 fn snap_targets(sequence: &Sequence, playhead: Option<SeqFrame>, except: &[ClipId]) -> Vec<i64> {
     let mut targets: Vec<i64> = sequence
         .clips()
         .filter(|c| !except.contains(&c.id))
         .flat_map(|c| [c.start.0, c.end().0])
+        .chain(sequence.markers().iter().map(|m| m.at.0))
         .collect();
     targets.extend(playhead.map(|p| p.0));
     targets

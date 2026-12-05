@@ -52,6 +52,23 @@ pub enum EditError {
     NoSuchTrack,
     /// 원본 밖의 구간을 놓으려 한다.
     SourceRange(AssetId),
+    /// 붙여 넣을 클립이 없다.
+    EmptyClipboard,
+    /// 그 자리에 마커가 없다.
+    NoMarker,
+}
+
+/// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
+/// 시작에서 잰다(FilmCraft와 같다).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Clipboard {
+    pub clips: Vec<(TrackKind, usize, Clip)>,
+}
+
+impl Clipboard {
+    pub fn is_empty(&self) -> bool {
+        self.clips.is_empty()
+    }
 }
 
 impl fmt::Display for EditError {
@@ -324,6 +341,7 @@ impl Sequence {
                     frames: source.frames,
                     source_in: source.source_in,
                     link,
+                    disabled: false,
                 },
             )
         };
@@ -520,6 +538,101 @@ impl Sequence {
             }
             let placed = moving.iter().map(|(_, c)| c.id).collect();
             for (dest, clip) in moving {
+                seq.track_mut(dest).expect("dest").place(clip);
+            }
+            Ok(placed)
+        })
+    }
+
+    /// 클립을 쓰거나 쓰지 않게 뒤집는다(FilmCraft의 클립 ▸ 사용과 같다). 잠긴 트랙의 클립은
+    /// 바꾸지 않는다.
+    pub fn toggle_enabled(&mut self, clips: &[ClipId]) -> Result<(), EditError> {
+        if clips.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        for id in clips {
+            let track = self.track_of(*id)?;
+            self.unlocked(track)?;
+        }
+        for track in self.tracks_mut() {
+            for clip in track.clips.iter_mut().filter(|c| clips.contains(&c.id)) {
+                clip.disabled = !clip.disabled;
+            }
+        }
+        Ok(())
+    }
+
+    /// 클립들을 복사한다. 없는 클립은 건너뛴다.
+    pub fn copy(&self, clips: &[ClipId]) -> Clipboard {
+        let mut copied: Vec<(TrackKind, usize, Clip)> = self
+            .tracks()
+            .flat_map(|t| {
+                let (kind, index) = self.position_of(t.id);
+                t.clips()
+                    .iter()
+                    .filter(|c| clips.contains(&c.id))
+                    .map(move |c| (kind, index, c.clone()))
+            })
+            .collect();
+        let first = copied.iter().map(|(_, _, c)| c.start.0).min().unwrap_or(0);
+        for (_, _, clip) in &mut copied {
+            clip.start.0 -= first;
+        }
+        Clipboard { clips: copied }
+    }
+
+    /// 붙여넣기: 복사한 클립을 `at`부터 같은 순번의 트랙(없으면 그 종류의 마지막 트랙)에 놓는다.
+    /// `insert`면 그 트랙과 동기화 잠금된 트랙의 뒤쪽을 붙여 넣는 길이만큼 밀고, 아니면 그 자리를
+    /// 덮어쓴다. 새 클립끼리만 연결된다. 놓은 클립들을 돌려준다(FilmCraft와 같다).
+    pub fn paste(
+        &mut self,
+        clipboard: &Clipboard,
+        at: SeqFrame,
+        insert: bool,
+        ids: &mut Ids,
+    ) -> Result<Vec<ClipId>, EditError> {
+        if clipboard.is_empty() {
+            return Err(EditError::EmptyClipboard);
+        }
+        if at.0 < 0 {
+            return Err(EditError::BeforeStart);
+        }
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            let mut new_links: HashMap<LinkId, LinkId> = HashMap::new();
+            let mut placing = Vec::new();
+            for (kind, index, clip) in &clipboard.clips {
+                let count = seq.tracks().filter(|t| t.kind == *kind).count();
+                let dest = seq
+                    .lane(*kind, (*index).min(count.saturating_sub(1)))
+                    .ok_or(EditError::NoSuchTrack)?;
+                seq.unlocked(dest)?;
+                let mut clip = clip.clone();
+                clip.id = ClipId(ids.fresh());
+                clip.start.0 += at.0;
+                clip.link = clip
+                    .link
+                    .map(|l| *new_links.entry(l).or_insert_with(|| LinkId(ids.fresh())));
+                placing.push((dest, clip));
+            }
+            let mut links = LinkMap::default();
+            if insert {
+                let end = placing.iter().map(|(_, c)| c.end()).max().expect("not empty");
+                let own: Vec<TrackId> = placing.iter().map(|(t, _)| *t).collect();
+                for track in seq.ripple_tracks(&own) {
+                    let t = seq.track_mut(track).expect("listed");
+                    t.split(at, rate, ids, &mut links);
+                    t.shift(at, end.0 - at.0);
+                }
+            } else {
+                for (dest, clip) in &placing {
+                    seq.track_mut(*dest)
+                        .expect("dest")
+                        .clear(clip.start, clip.end(), rate, ids, &mut links);
+                }
+            }
+            let placed = placing.iter().map(|(_, c)| c.id).collect();
+            for (dest, clip) in placing {
                 seq.track_mut(dest).expect("dest").place(clip);
             }
             Ok(placed)

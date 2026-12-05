@@ -140,6 +140,10 @@ impl Editor {
         self.steps(2);
     }
 
+    fn press_shift_e(&mut self) {
+        self.chord(Modifiers::SHIFT, Key::E);
+    }
+
     fn press(&mut self, key: Key) {
         self.harness.key_press(key);
         self.steps(2);
@@ -478,6 +482,163 @@ fn a_project_item_dragged_onto_the_timeline_lands_where_it_is_dropped() {
     e.drag(item, above, Modifiers::NONE, Modifiers::NONE);
     assert_eq!(e.lane("V4"), [(30, 390, 0)]);
     assert_eq!(e.lane("A4"), [(30, 390, 0)]);
+}
+
+#[test]
+fn cut_copy_paste_and_select_all() {
+    let mut e = editor();
+    // 클립을 골라 복사하고, 재생 헤드 자리에 붙여 넣는다(같은 트랙, 덮어쓰기).
+    let clip = e.at("V1", 100);
+    e.click(clip);
+    assert_eq!(e.app().project().selection().len(), 2);
+    e.chord(Modifiers::COMMAND, Key::C);
+    e.press(Key::End);
+    assert_eq!(e.app().project().playhead(), SeqFrame(360));
+    e.chord(Modifiers::COMMAND, Key::V);
+    assert_eq!(e.lane("V1"), [(0, 360, 0), (360, 720, 0)]);
+    assert_eq!(e.lane("A1"), [(0, 360, 0), (360, 720, 0)]);
+    assert_eq!(e.app().project().selection().len(), 2);
+    assert_eq!(e.app().project().playhead(), SeqFrame(720));
+    assert_eq!(e.labels().last(), Some(&"붙여넣기"));
+
+    // ⌘⇧V는 뒤를 밀고 끼워 넣는다.
+    let at = e.ruler(100);
+    e.click(at);
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    assert_eq!(
+        e.lane("V1"),
+        [(0, 100, 0), (100, 460, 0), (460, 720, 100), (720, 1080, 0)]
+    );
+    assert_eq!(e.labels().last(), Some(&"삽입 붙여넣기"));
+
+    // ⌘A는 모든 클립을, ⌘⇧A는 선택을 푼다.
+    e.chord(Modifiers::COMMAND, Key::A);
+    assert_eq!(e.app().project().selection().len(), 8);
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    assert!(e.app().project().selection().is_empty());
+
+    // ⌘X는 클립보드에 넣고 간격을 남긴다.
+    let clip = e.at("V1", 50);
+    e.click(clip);
+    e.chord(Modifiers::COMMAND, Key::X);
+    assert_eq!(e.lane("V1"), [(100, 460, 0), (460, 720, 100), (720, 1080, 0)]);
+    assert_eq!(e.labels().last(), Some(&"잘라내기"));
+
+    // Windows처럼 키 대신 붙여넣기 사건이 와도 붙여 넣는다(잘라 낸 0~100이 재생 헤드 자리에).
+    let at = e.ruler(0);
+    e.click(at);
+    e.harness.event(Event::Paste("원본.mp4".into()));
+    e.steps(2);
+    assert_eq!(e.lane("V1")[0], (0, 100, 0));
+
+    // 검색칸에 커서가 있으면 ⌘A·⌘V는 그 칸이 받고 타임라인은 그대로다.
+    let steps = e.labels().len();
+    let selected = e.app().project().selection().to_vec();
+    let search = e.harness.get_by_role(eframe::egui::Role::TextInput).rect().center();
+    e.click(search);
+    e.chord(Modifiers::COMMAND, Key::A);
+    e.chord(Modifiers::COMMAND, Key::V);
+    e.harness.event(Event::Paste("글자".into()));
+    e.steps(2);
+    assert_eq!(e.labels().len(), steps);
+    assert_eq!(e.app().project().selection(), selected);
+}
+
+#[test]
+fn link_enable_and_match_frame() {
+    let mut e = editor();
+    // 연결된 클립을 골라 ⌘L을 누르면 연결이 풀려, 다시 누르면 하나만 골라진다.
+    let v1 = e.at("V1", 100);
+    e.click(v1);
+    assert_eq!(e.app().project().selection().len(), 2);
+    e.chord(Modifiers::COMMAND, Key::L);
+    assert_eq!(e.labels().last(), Some(&"연결 해제"));
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    e.click(v1);
+    assert_eq!(e.app().project().selection().len(), 1);
+    // ⇧로 소리 클립을 더해 ⌘L을 누르면 다시 연결된다.
+    let a1 = e.at("A1", 100);
+    e.modifiers(Modifiers::SHIFT);
+    e.click(a1);
+    e.modifiers(Modifiers::NONE);
+    assert_eq!(e.app().project().selection().len(), 2);
+    e.chord(Modifiers::COMMAND, Key::L);
+    assert_eq!(e.labels().last(), Some(&"연결"));
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    e.click(v1);
+    assert_eq!(e.app().project().selection().len(), 2);
+
+    // ⇧E는 고른 클립을 쓰지 않게 하고, 다시 누르면 쓴다.
+    e.press_shift_e();
+    assert_eq!(e.labels().last(), Some(&"사용"));
+    let seq = e.app().project().sequence().unwrap();
+    assert!(seq.clips().all(|c| c.disabled));
+    e.press_shift_e();
+    let seq = e.app().project().sequence().unwrap();
+    assert!(seq.clips().all(|c| !c.disabled));
+
+    // F는 재생 헤드 아래 클립의 원본을 그 프레임으로 소스 모니터에 연다.
+    let at = e.ruler(150);
+    e.click(at);
+    assert_eq!(e.app().project().playhead(), SeqFrame(150));
+    e.press(Key::F);
+    let asset = e.app().project().assets()[0].id;
+    let started = Instant::now();
+    while e.app().source_monitor() != Some((asset, 150)) {
+        e.harness.step();
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            e.app().source_monitor()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn markers_from_keys_and_the_toolbar() {
+    let mut e = editor();
+    let markers = |e: &Editor| -> Vec<i64> {
+        e.app()
+            .project()
+            .sequence()
+            .unwrap()
+            .markers()
+            .iter()
+            .map(|m| m.at.0)
+            .collect()
+    };
+    // M은 재생 헤드 자리에, 툴바 단추도 같은 일을 한다.
+    let at = e.ruler(100);
+    e.click(at);
+    e.press(Key::M);
+    assert_eq!(markers(&e), [100]);
+    assert_eq!(e.labels().last(), Some(&"마커 추가"));
+    let at = e.ruler(250);
+    e.click(at);
+    let button = e.harness.get_by_label("마커 추가 (M)").rect().center();
+    e.click(button);
+    assert_eq!(markers(&e), [100, 250]);
+    // 눈금자 맨 위 줄에 초록 오각형으로 그린다.
+    let glyph = e.ruler(100) - eframe::egui::vec2(0.0, 24.0);
+    let image = e.harness.render().expect("render");
+    let c = image.get_pixel(glyph.x as u32, glyph.y as u32).0;
+    assert_eq!([c[0], c[1], c[2]], [0x29, 0x5c, 0x2d]);
+
+    // ⇧M은 다음, ⌘⇧M은 이전 마커로 간다.
+    e.press(Key::Home);
+    e.chord(Modifiers::SHIFT, Key::M);
+    assert_eq!(e.app().project().playhead(), SeqFrame(100));
+    e.chord(Modifiers::SHIFT, Key::M);
+    assert_eq!(e.app().project().playhead(), SeqFrame(250));
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::M);
+    assert_eq!(e.app().project().playhead(), SeqFrame(100));
+    // ⌘⌥M은 재생 헤드 자리의 마커를, ⌘⌥⇧M은 모두 지운다.
+    e.chord(Modifiers::COMMAND | Modifiers::ALT, Key::M);
+    assert_eq!(markers(&e), [250]);
+    e.chord(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::M);
+    assert!(markers(&e).is_empty());
+    assert_eq!(e.labels().last(), Some(&"마커 지우기"));
 }
 
 #[test]
