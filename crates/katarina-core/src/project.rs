@@ -115,6 +115,13 @@ pub enum EditCommand {
     RippleDelete {
         clips: Vec<ClipId>,
     },
+    /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
+    CloseGap {
+        track: TrackId,
+        at: SeqFrame,
+    },
+    /// 시작·끝 표시 사이(표시가 없으면 시퀀스 전체)에서 어느 트랙에도 클립이 없는 구간을 모두 닫는다.
+    CloseGaps,
     /// 원본의 `[source_in, source_in + frames)`을 `at`에 삽입한다.
     Insert {
         asset: AssetId,
@@ -193,6 +200,18 @@ pub enum EditCommand {
         track: TrackId,
         change: TrackChange,
     },
+    /// 비디오 트랙 `video`개를 비디오 트랙 `video_after`개 뒤에, 오디오 트랙 `audio`개를 오디오
+    /// 트랙 `audio_after`개 뒤에 넣는다.
+    AddTracks {
+        video: usize,
+        video_after: usize,
+        audio: usize,
+        audio_after: usize,
+    },
+    /// 트랙과 그 클립을 지운다. 종류마다 한 트랙은 남는다.
+    DeleteTracks {
+        tracks: Vec<TrackId>,
+    },
     /// 시퀀스의 시작·끝 표시를 바꾼다.
     SequenceMarks(Marks<SeqFrame>),
     /// 원본의 시작·끝 표시(소스 모니터)를 바꾼다.
@@ -211,7 +230,8 @@ impl EditCommand {
             EditCommand::AddEditAllTracks { .. } => "모든 트랙에 편집점 추가",
             EditCommand::Razor { .. } => "자르기",
             EditCommand::Clear { .. } => "지우기",
-            EditCommand::RippleDelete { .. } => "리플 삭제",
+            EditCommand::RippleDelete { .. } | EditCommand::CloseGap { .. } => "리플 삭제",
+            EditCommand::CloseGaps => "빈 구간 제거",
             EditCommand::Insert { .. } => "삽입",
             EditCommand::Overwrite { .. } => "덮어쓰기",
             EditCommand::Cut { .. } => "잘라내기",
@@ -232,6 +252,8 @@ impl EditCommand {
             EditCommand::Slip { .. } => "밀어넣기",
             EditCommand::Slide { .. } => "슬라이드",
             EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
+            EditCommand::AddTracks { .. } => "트랙 추가",
+            EditCommand::DeleteTracks { .. } => "트랙 삭제",
             EditCommand::Link { .. } => "연결",
             EditCommand::Unlink { .. } => "연결 해제",
             EditCommand::Track { change, .. } => match change {
@@ -276,6 +298,16 @@ pub struct Project {
     playhead: SeqFrame,
     /// 고른 클립(연결 클립 포함).
     selection: Vec<ClipId>,
+    /// 고른 빈 구간. 클립 선택과 함께 있지 않다.
+    gap: Option<Gap>,
+}
+
+/// 타임라인에서 고른 빈 구간: 한 트랙의 `[start, end)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gap {
+    pub track: TrackId,
+    pub start: SeqFrame,
+    pub end: SeqFrame,
 }
 
 impl Default for Project {
@@ -309,6 +341,7 @@ impl Project {
             next_state: 1,
             playhead: SeqFrame(0),
             selection: Vec::new(),
+            gap: None,
         };
         project.set_playhead(playhead);
         project
@@ -354,6 +387,7 @@ impl Project {
 
     /// 클립을 고른다. 연결 클립도 함께 고른다. 시퀀스에 없는 클립이나 `None`이면 선택을 비운다.
     pub fn select(&mut self, clip: Option<ClipId>) {
+        self.gap = None;
         self.selection = match (clip, self.doc.sequence.as_ref()) {
             (Some(id), Some(seq)) => seq.linked(id),
             _ => Vec::new(),
@@ -378,7 +412,9 @@ impl Project {
     }
 
     /// 고른 클립을 그대로 정한다(연결 클립을 더하지 않는다). 시퀀스에 없는 클립은 뺀다.
+    /// 고른 빈 구간은 풀린다.
     pub fn set_selection(&mut self, clips: Vec<ClipId>) {
+        self.gap = None;
         let sequence = self.doc.sequence.as_ref();
         let mut selection: Vec<ClipId> = Vec::new();
         for id in clips {
@@ -411,6 +447,35 @@ impl Project {
         !self.selection.is_empty()
     }
 
+    /// 고른 빈 구간.
+    pub fn gap(&self) -> Option<Gap> {
+        self.gap
+    }
+
+    /// `track`에서 `at`을 품은 빈 구간을 고른다(빈 곳 누르기). 고른 클립은 풀린다. 잠긴
+    /// 트랙이거나 빈 구간이 아니면(마지막 클립 뒤 포함) 고른 빈 구간도 풀고 `false`.
+    pub fn select_gap(&mut self, track: TrackId, at: SeqFrame) -> bool {
+        self.gap = self
+            .doc
+            .sequence
+            .as_ref()
+            .and_then(|s| s.track(track))
+            .filter(|t| !t.locked)
+            .and_then(|t| t.gaps().into_iter().find(|&(s, e)| s <= at && at < e))
+            .map(|(start, end)| Gap { track, start, end });
+        if self.gap.is_some() {
+            self.selection.clear();
+        }
+        self.gap.is_some()
+    }
+
+    /// 고른 빈 구간을 닫을 수 있는지(동기화 잠금된 트랙의 클립이 막으면 닫을 수 없다).
+    pub fn can_close_gap(&self) -> bool {
+        self.gap
+            .zip(self.doc.sequence.as_ref())
+            .is_some_and(|(g, s)| s.closable_gap(g.track, g.start).is_ok())
+    }
+
     pub fn can_export(&self) -> bool {
         self.render_plan().is_ok()
     }
@@ -427,11 +492,12 @@ impl Project {
         if let EditCommand::Track { track, change } = command
             && change.is_targeting()
         {
-            let docs = std::iter::once(&mut self.doc)
-                .chain(self.past.iter_mut().map(|s| &mut s.doc))
-                .chain(self.future.iter_mut().map(|s| &mut s.doc));
-            for doc in docs {
-                if let Some(seq) = doc.sequence.as_mut() {
+            let seq = self.doc.sequence.as_mut().ok_or(EditError::NoSequence)?;
+            seq.retarget(track, change)?;
+            // 기록 속 문서에도 적용한다. 그 트랙이 없는 문서(트랙을 더하기 전·지운 뒤)는 건너뛴다.
+            let history = self.past.iter_mut().chain(self.future.iter_mut());
+            for seq in history.filter_map(|s| s.doc.sequence.as_mut()) {
+                if seq.track(track).is_some() {
                     seq.retarget(track, change)?;
                 }
             }
@@ -468,10 +534,16 @@ impl Project {
     }
 
     /// 편집이나 되돌리기 뒤에 재생 헤드를 범위 안으로, 선택을 남아 있는 클립으로 맞춘다.
+    /// 고른 빈 구간이 더는 그 자리에 없으면 푼다.
     fn settle(&mut self, playhead: SeqFrame) {
         let sequence = self.doc.sequence.as_ref();
         self.selection
             .retain(|id| sequence.is_some_and(|s| s.clip(*id).is_some()));
+        self.gap = self.gap.filter(|g| {
+            sequence
+                .and_then(|s| s.track(g.track))
+                .is_some_and(|t| t.gaps().contains(&(g.start, g.end)))
+        });
         self.set_playhead(playhead);
     }
 
@@ -779,6 +851,11 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             effect.removed = seq.ripple_delete(&clips)?;
             effect.clear_selection = true;
         }
+        EditCommand::CloseGap { track, at } => effect.removed.push(seq.close_gap(track, at)?),
+        EditCommand::CloseGaps => {
+            let (start, end) = seq.marked_range();
+            effect.removed = seq.close_gaps(start, end)?;
+        }
         EditCommand::Insert {
             asset,
             source_in,
@@ -830,6 +907,21 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             seq.marks = Marks::default();
             effect.playhead = Some(start);
         }
+        EditCommand::AddTracks {
+            video,
+            video_after,
+            audio,
+            audio_after,
+        } => {
+            if video + audio == 0 {
+                return Err(EditError::NoTracks);
+            }
+            seq.insert_tracks(TrackKind::Video, video, video_after, ids);
+            seq.insert_tracks(TrackKind::Audio, audio, audio_after, ids);
+        }
+        EditCommand::DeleteTracks { tracks } => {
+            seq.delete_tracks(&tracks)?;
+        }
         EditCommand::SequenceMarks(marks) => seq.marks = marks,
         EditCommand::SourceMarks { asset, marks } => {
             if !assets.iter().any(|a| a.id == asset) {
@@ -863,7 +955,11 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         EditCommand::Slip { clip, delta } => seq.slip(clip, delta, &lengths)?,
         EditCommand::Slide { clip, delta } => seq.slide(clip, delta, &lengths)?,
         EditCommand::Link { clips } => seq.link(&clips, ids)?,
-        EditCommand::Unlink { clips } => seq.unlink(&clips)?,
+        EditCommand::Unlink { clips } => {
+            seq.unlink(&clips)?;
+            // 선택을 풀어, 다음에 누르는 클립(영상이나 소리) 하나만 골라 따로 끌 수 있게 한다.
+            effect.clear_selection = true;
+        }
         EditCommand::Track { track, change } => {
             let t = seq.track_mut(track).ok_or(EditError::NoSuchTrack)?;
             match change {

@@ -82,6 +82,12 @@ pub(super) fn clips(
             continue;
         };
         let p = painter.with_clip_rect(lane);
+        // 고른 빈 구간은 밝은 회색 칸으로 칠한다(FilmCraft와 같다).
+        if let Some(gap) = project.gap().filter(|g| g.track == track.id) {
+            let (left, right) = (layout.x_of(gap.start.0 as f64), layout.x_of(gap.end.0 as f64));
+            let block = Rect::from_min_max(pos2(left, row.rect.top() + 1.0), pos2(right, row.rect.bottom() - 1.0));
+            p.rect_filled(block, 0.0, theme::GAP_SELECTED);
+        }
         for clip in track.clips() {
             let (left, right) = (layout.x_of(clip.start.0 as f64), layout.x_of(clip.end().0 as f64));
             if right < lane.left() || left > lane.right() {

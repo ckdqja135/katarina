@@ -17,7 +17,7 @@ pub use model::{
     STILL_DEFAULT_SECONDS, TrackId, VideoStreamInfo,
 };
 pub use project::{
-    EditCommand, FILE_FORMAT, FILE_VERSION, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
+    EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     RelinkError, TrackChange, playhead_after_removal,
 };
 pub use render::{AudioSpan, RenderError, RenderPlan, Segment, tail_of};

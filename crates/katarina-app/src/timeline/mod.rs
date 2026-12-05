@@ -10,7 +10,7 @@ mod layout;
 mod scrollbars;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
-use katarina_core::{AssetId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackKind};
+use katarina_core::{AssetId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind};
 
 use crate::icons::Icon;
 use crate::menu::Command;
@@ -130,6 +130,10 @@ pub enum TimelineEvent {
     Seek(SeqFrame),
     /// 고른 클립을 이것으로 바꾼다(연결 클립은 이미 들어 있다).
     Select(Vec<ClipId>),
+    /// 트랙의 이 자리에 있는 빈 구간을 고른다(빈 곳 누르기).
+    SelectGap(TrackId, SeqFrame),
+    /// 메뉴 명령을 실행한다(트랙 헤더 메뉴의 트랙 추가…·삭제…).
+    Command(crate::menu::Command),
     /// 편집 명령을 실행한다.
     Edit(Box<EditCommand>),
     /// 클립을 소스 모니터에 연다(선택 도구로 두 번 누름).
@@ -181,6 +185,8 @@ pub struct TimelineView {
     drag: Option<interact::Drag>,
     /// Esc로 끌기를 취소했다. 버튼을 놓을 때까지 입력을 무시한다.
     cancelled: bool,
+    /// 오른쪽 클릭 메뉴의 대상.
+    menu: Option<interact::MenuTarget>,
     /// 이번에 그리는 재생 헤드(스냅 자리).
     last_playhead: SeqFrame,
     /// 마지막으로 그린 시퀀스의 길이(초).
@@ -203,6 +209,7 @@ impl Default for TimelineView {
             linked_selection: true,
             drag: None,
             cancelled: false,
+            menu: None,
             last_playhead: SeqFrame(0),
             duration_seconds: 0.0,
             layout: None,

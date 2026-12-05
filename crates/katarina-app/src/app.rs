@@ -17,6 +17,7 @@ mod modes;
 mod panels;
 mod project_panel;
 mod source;
+mod tracks_dialog;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,7 +26,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
-use katarina_core::{AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame};
+use katarina_core::{AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
     AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
@@ -153,6 +154,8 @@ enum Action {
     Step(i64),
     /// 고른 클립을 이것으로 바꾼다.
     Select(Vec<ClipId>),
+    /// 트랙의 이 자리에 있는 빈 구간을 고른다.
+    SelectGap(TrackId, SeqFrame),
     /// 원본을 소스 모니터에 연다.
     OpenSource(AssetId),
     /// 타임라인 클립을 소스 모니터에 연다.
@@ -268,6 +271,8 @@ pub struct KatarinaApp {
     source_view: MonitorView,
     program_view: MonitorView,
     prompt: Option<Prompt>,
+    /// 트랙 추가·삭제 대화상자.
+    track_dialog: Option<tracks_dialog::TrackDialog>,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
     /// 설정(최근 프로젝트).
@@ -332,6 +337,7 @@ impl KatarinaApp {
             source_view: MonitorView::new(MonitorKind::Source),
             program_view: MonitorView::new(MonitorKind::Program),
             prompt: None,
+            track_dialog: None,
             closing: false,
             prefs,
             export_form,
@@ -510,7 +516,7 @@ impl KatarinaApp {
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
-            Command::Clear | Command::RippleDelete => self.project.can_delete(),
+            Command::Clear | Command::RippleDelete => self.project.can_delete() || self.project.can_close_gap(),
             // 입력란에 커서가 있으면 그 입력란의 글자를 자르고 복사하고 붙여 넣는다.
             Command::Cut => self.ctx.text_edit_focused() || self.project.can_delete(),
             Command::Copy => self.ctx.text_edit_focused() || !self.project.selection().is_empty(),
@@ -520,7 +526,7 @@ impl KatarinaApp {
             Command::SelectAll => {
                 self.ctx.text_edit_focused() || self.project.sequence().is_some_and(|s| s.clips().next().is_some())
             }
-            Command::DeselectAll => !self.project.selection().is_empty(),
+            Command::DeselectAll => !self.project.selection().is_empty() || self.project.gap().is_some(),
             Command::Enable => self.project.can_delete(),
             // 마커는 시퀀스에만 둔다(소스 모니터에 포커스가 있으면 쓰지 않는다).
             Command::AddMarker => has_sequence && !self.source_focused(),
@@ -535,6 +541,19 @@ impl KatarinaApp {
             Command::MatchFrame => self.clip_at_playhead().is_some(),
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
+            Command::AddTracks | Command::DeleteTracks => self.project.sequence().is_some(),
+            // 고른 빈 구간이 있으면 그것을, 없으면 표시 사이의 빈 구간을 닫는다.
+            Command::CloseGap => match self.project.gap() {
+                Some(_) => self.project.can_close_gap(),
+                None => self.project.sequence().is_some_and(|s| {
+                    let (start, end) = s.marked_range();
+                    !s.gaps(start, end).is_empty()
+                }),
+            },
+            Command::GoToNextGap => self.next_gap(true, false).is_some(),
+            Command::GoToPreviousGap => self.next_gap(false, false).is_some(),
+            Command::GoToNextGapInTrack => self.next_gap(true, true).is_some(),
+            Command::GoToPreviousGapInTrack => self.next_gap(false, true).is_some(),
             Command::MarkIn
             | Command::MarkOut
             | Command::GoToIn
@@ -948,6 +967,27 @@ impl KatarinaApp {
                     self.say(MessageKind::Info, format!("{what}: {label}"));
                 }
             }
+            Command::Clear | Command::RippleDelete | Command::CloseGap
+                if self.project.selection().is_empty()
+                    && let Some(gap) = self.project.gap() =>
+            {
+                // 고른 빈 구간은 지우기나 리플 삭제로 닫힌다(FilmCraft와 같다).
+                self.edit(EditCommand::CloseGap {
+                    track: gap.track,
+                    at: gap.start,
+                });
+            }
+            Command::CloseGap => self.edit(EditCommand::CloseGaps),
+            Command::GoToNextGap
+            | Command::GoToPreviousGap
+            | Command::GoToNextGapInTrack
+            | Command::GoToPreviousGapInTrack => {
+                let forward = matches!(command, Command::GoToNextGap | Command::GoToNextGapInTrack);
+                let in_track = matches!(command, Command::GoToNextGapInTrack | Command::GoToPreviousGapInTrack);
+                if let Some(at) = self.next_gap(forward, in_track) {
+                    self.seek(at);
+                }
+            }
             Command::Clear => {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::Clear { clips });
@@ -1028,6 +1068,8 @@ impl KatarinaApp {
             Command::AddEditAllTracks => self.edit(EditCommand::AddEditAllTracks {
                 at: self.project.playhead(),
             }),
+            Command::AddTracks => self.open_add_tracks(),
+            Command::DeleteTracks => self.open_delete_tracks(),
             Command::ToggleSnap => self.timeline.toggle_snapping(),
             Command::ToggleLinkedSelection => self.timeline.toggle_linked_selection(),
             Command::ZoomIn => self.timeline.zoom_in(self.project.playhead()),
@@ -1088,6 +1130,9 @@ impl KatarinaApp {
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
             Action::Select(clips) => self.project.set_selection(clips),
+            Action::SelectGap(track, at) => {
+                self.project.select_gap(track, at);
+            }
             Action::OpenSource(asset) => self.open_source(asset, 0),
             Action::OpenClipInSource(clip) => self.open_clip_in_source(clip),
             Action::Monitor(kind, event) => match event {
@@ -1199,6 +1244,28 @@ impl KatarinaApp {
         }
     }
 
+    /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 빈 구간 시작. `in_track`이면 대상 트랙의 빈
+    /// 구간, 아니면 어느 트랙에도 클립이 없는 구간(FilmCraft와 같다).
+    fn next_gap(&self, forward: bool, in_track: bool) -> Option<SeqFrame> {
+        let sequence = self.project.sequence()?;
+        let now = self.project.playhead();
+        let gaps = if in_track {
+            sequence
+                .tracks()
+                .filter(|t| t.targeted)
+                .flat_map(|t| t.gaps())
+                .collect()
+        } else {
+            sequence.gaps(SeqFrame(0), SeqFrame(sequence.duration()))
+        };
+        let starts = gaps.into_iter().map(|(start, _)| start);
+        if forward {
+            starts.filter(|g| *g > now).min()
+        } else {
+            starts.filter(|g| *g < now).max()
+        }
+    }
+
     /// 재생 헤드 아래의 클립: 위 비디오 트랙부터, 다음 오디오 트랙(FilmCraft의 프레임 일치와 같다).
     fn clip_at_playhead(&self) -> Option<ClipId> {
         let sequence = self.project.sequence()?;
@@ -1235,7 +1302,7 @@ impl KatarinaApp {
     /// 선택)을 건너뛰어 입력란이 받게 한다. macOS 메뉴 막대가 받는 단축키(⌘·⌥ 조합)는 메뉴가
     /// 처리한다.
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
-        if self.prompt.is_some() {
+        if self.prompt.is_some() || self.track_dialog.is_some() {
             return;
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
@@ -1580,6 +1647,7 @@ impl eframe::App for KatarinaApp {
         let status = Rect::from_min_max(pos2(full.min.x, full.max.y - STATUS_HEIGHT), full.max);
         self.status_bar(ui, status, &mut actions);
         self.prompt_dialog(ui.ctx(), &mut actions);
+        self.tracks_dialog(ui.ctx(), &mut actions);
 
         for action in actions {
             self.apply(action);

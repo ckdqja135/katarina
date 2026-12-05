@@ -125,6 +125,12 @@ impl Track {
         self.clips.last().map_or(SeqFrame(0), Clip::end)
     }
 
+    /// 빈 구간 `[시작, 끝)`: 시퀀스 처음이나 클립 끝에서 다음 클립 시작까지. 마지막 클립 뒤는
+    /// 빈 구간이 아니다(FilmCraft와 같다).
+    pub fn gaps(&self) -> Vec<(SeqFrame, SeqFrame)> {
+        gaps_of(self.clips.iter().map(|c| (c.start, c.end())))
+    }
+
     /// `[start, end)`에 `except`를 뺀 클립이 하나도 없는지.
     pub fn is_free(&self, start: SeqFrame, end: SeqFrame, except: &[ClipId]) -> bool {
         self.clips
@@ -367,13 +373,27 @@ impl Sequence {
 
     /// 맨 위 비디오 트랙 위나 맨 아래 오디오 트랙 아래에 새 트랙(V4, A4…)을 더한다.
     pub(crate) fn add_track(&mut self, kind: TrackKind, ids: &mut Ids) -> TrackId {
-        let (tracks, prefix) = match kind {
-            TrackKind::Video => (&mut self.video, 'V'),
-            TrackKind::Audio => (&mut self.audio, 'A'),
-        };
-        let id = TrackId(ids.fresh());
-        tracks.push(Track::new(id, kind, format!("{prefix}{}", tracks.len() + 1)));
-        id
+        self.insert_tracks(kind, 1, usize::MAX, ids)[0]
+    }
+
+    /// 그 종류의 트랙 `after`개 뒤(0이면 맨 앞, 비디오는 V1 아래·오디오는 A1 위)에 새 트랙
+    /// `count`개를 넣는다. 트랙 이름(V1, A2…)은 자리 순서로 다시 붙인다(FilmCraft와 같다).
+    pub(crate) fn insert_tracks(&mut self, kind: TrackKind, count: usize, after: usize, ids: &mut Ids) -> Vec<TrackId> {
+        let tracks = self.tracks_of_mut(kind);
+        let at = after.min(tracks.len());
+        let made: Vec<TrackId> = (0..count).map(|_| TrackId(ids.fresh())).collect();
+        for (i, id) in made.iter().enumerate() {
+            tracks.insert(at + i, Track::new(*id, kind, ""));
+        }
+        renumber(tracks);
+        made
+    }
+
+    pub(crate) fn tracks_of_mut(&mut self, kind: TrackKind) -> &mut Vec<Track> {
+        match kind {
+            TrackKind::Video => &mut self.video,
+            TrackKind::Audio => &mut self.audio,
+        }
     }
 
     pub(crate) fn tracks_mut(&mut self) -> impl Iterator<Item = &mut Track> {
@@ -416,6 +436,15 @@ impl Sequence {
         }
     }
 
+    /// 시퀀스의 빈 구간: 어느 트랙에도 클립이 없는 구간 중 `[start, end)` 안에 있는 것.
+    pub fn gaps(&self, start: SeqFrame, end: SeqFrame) -> Vec<(SeqFrame, SeqFrame)> {
+        let mut spans: Vec<(SeqFrame, SeqFrame)> = self.clips().map(|c| (c.start, c.end())).collect();
+        spans.sort_unstable();
+        let mut gaps = gaps_of(spans.into_iter());
+        gaps.retain(|&(s, e)| s >= start && e <= end);
+        gaps
+    }
+
     /// 편집 지점: 모든 클립의 시작과 끝, 오름차순.
     pub fn edit_points(&self) -> Vec<SeqFrame> {
         let mut points: Vec<SeqFrame> = self.clips().flat_map(|c| [c.start, c.end()]).collect();
@@ -449,4 +478,28 @@ impl Sequence {
             .max()
             .unwrap_or(0)
     }
+}
+
+/// 트랙 이름을 자리 순서(V1, V2… / A1, A2…)로 붙인다.
+pub(crate) fn renumber(tracks: &mut [Track]) {
+    for (i, t) in tracks.iter_mut().enumerate() {
+        let prefix = match t.kind {
+            TrackKind::Video => 'V',
+            TrackKind::Audio => 'A',
+        };
+        t.name = format!("{prefix}{}", i + 1);
+    }
+}
+
+/// 시작순으로 놓인 구간들 사이의 빈 구간(0부터).
+fn gaps_of(spans: impl Iterator<Item = (SeqFrame, SeqFrame)>) -> Vec<(SeqFrame, SeqFrame)> {
+    let mut gaps = Vec::new();
+    let mut covered = SeqFrame(0);
+    for (start, end) in spans {
+        if start > covered {
+            gaps.push((covered, start));
+        }
+        covered = covered.max(end);
+    }
+    gaps
 }

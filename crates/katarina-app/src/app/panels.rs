@@ -203,6 +203,8 @@ impl Body<'_> {
         self.actions.extend(events.into_iter().map(|event| match event {
             TimelineEvent::Seek(to) => Action::Seek(to),
             TimelineEvent::Select(clips) => Action::Select(clips),
+            TimelineEvent::SelectGap(track, at) => Action::SelectGap(track, at),
+            TimelineEvent::Command(command) => Action::Command(command),
             TimelineEvent::Edit(command) => Action::Edit(command),
             TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
         }));

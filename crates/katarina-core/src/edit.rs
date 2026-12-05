@@ -56,6 +56,10 @@ pub enum EditError {
     EmptyClipboard,
     /// 그 자리에 마커가 없다.
     NoMarker,
+    /// 닫을 빈 구간이 없다.
+    NoGap,
+    /// 추가하거나 지울 트랙이 없다(종류마다 한 트랙은 남는다).
+    NoTracks,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -300,6 +304,87 @@ impl Sequence {
             }
             Ok(removed)
         })
+    }
+
+    /// `track`에서 `at`을 품은 빈 구간 `[시작, 끝)`과, 그것을 닫을 수 없는 까닭(잠긴 트랙, 빈
+    /// 구간이 아님, 동기화 잠금된 다른 트랙의 그 구간에 클립이 있음). 바꾸는 것은 없다.
+    pub fn closable_gap(&self, track: TrackId, at: SeqFrame) -> Result<(SeqFrame, SeqFrame), EditError> {
+        self.unlocked(track)?;
+        let own = self.track(track).expect("checked above");
+        let (start, end) = own
+            .gaps()
+            .into_iter()
+            .find(|&(s, e)| s <= at && at < e)
+            .ok_or(EditError::NoGap)?;
+        if let Some(t) = self
+            .tracks()
+            .find(|t| t.id != track && !t.locked && t.sync_lock && !t.is_free(start, end, &[]))
+        {
+            return Err(EditError::Blocked(t.id));
+        }
+        Ok((start, end))
+    }
+
+    /// 간격 닫기(빈 구간에 리플 삭제): `track`에서 `at`을 품은 빈 구간을 닫는다. 그 트랙과
+    /// 동기화 잠금된 트랙의 뒤쪽이 당겨진다.
+    pub fn close_gap(&mut self, track: TrackId, at: SeqFrame) -> Result<Removed, EditError> {
+        let (start, end) = self.closable_gap(track, at)?;
+        let len = end.0 - start.0;
+        for id in self.ripple_tracks(&[track]) {
+            self.track_mut(id).expect("listed").shift(end, -len);
+        }
+        Ok(Removed { start, len })
+    }
+
+    /// 빈 구간 제거: `[start, end)` 안에서 어느 트랙에도 클립이 없는 구간을 모두 닫는다.
+    /// 그 뒤에 클립이 있는 트랙이 잠겨 있으면 거부한다(그 트랙만 남고 나머지가 움직이므로).
+    pub fn close_gaps(&mut self, start: SeqFrame, end: SeqFrame) -> Result<Vec<Removed>, EditError> {
+        let gaps = self.gaps(start, end);
+        let &(_, first_end) = gaps.first().ok_or(EditError::NoGap)?;
+        if let Some(t) = self
+            .tracks()
+            .find(|t| t.locked && t.clips().iter().any(|c| c.start >= first_end))
+        {
+            return Err(EditError::TrackLocked(t.id));
+        }
+        let mut removed = Vec::new();
+        for &(s, e) in gaps.iter().rev() {
+            let len = e.0 - s.0;
+            for track in self.tracks_mut() {
+                track.shift(e, -len);
+            }
+            removed.push(Removed { start: s, len });
+        }
+        Ok(removed)
+    }
+
+    /// 트랙과 그 클립을 지운다. 종류마다 한 트랙은 남긴다: 모두 고르면 첫 트랙(V1, A1)이 남는다
+    /// (FilmCraft와 같다). 소스가 패치된 트랙을 지우면 남은 첫 트랙에 패치한다. 지운 트랙 수를
+    /// 돌려준다.
+    pub fn delete_tracks(&mut self, tracks: &[TrackId]) -> Result<usize, EditError> {
+        if tracks.iter().any(|id| self.track(*id).is_none()) {
+            return Err(EditError::NoSuchTrack);
+        }
+        let mut deleted = 0;
+        for kind in [TrackKind::Video, TrackKind::Audio] {
+            let list = self.tracks_of_mut(kind);
+            let mut doomed: Vec<TrackId> = list.iter().map(|t| t.id).filter(|id| tracks.contains(id)).collect();
+            if doomed.len() == list.len() {
+                let first = list[0].id;
+                doomed.retain(|id| *id != first);
+            }
+            let unpatched = list.iter().any(|t| t.patched && doomed.contains(&t.id));
+            list.retain(|t| !doomed.contains(&t.id));
+            if unpatched {
+                list[0].patched = true;
+            }
+            crate::timeline::renumber(list);
+            deleted += doomed.len();
+        }
+        if deleted == 0 {
+            return Err(EditError::NoTracks);
+        }
+        Ok(deleted)
     }
 
     /// 소스 구간을 `tracks`(비디오, 오디오)에 놓을 클립들. 영상은 비디오 트랙에, 소리는 오디오
