@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, Fade, FrameRate, Gap, HISTORY_LIMIT,
-    Marks, MediaInfo, MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError,
-    STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TrackKind, TransitionKind, VideoStreamInfo,
+    Align, AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, Fade, FrameRate, Gap,
+    HISTORY_LIMIT, Marks, MediaInfo, MediaKind, Mix, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError,
+    STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TransitionKind, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -820,7 +820,7 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
     p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
     let first = ids_on(&p, "V1")[0];
     let pair = p.sequence().unwrap().linked(first);
-    // [0, 120)을 300으로 옮기면 [300, 360)을 덮어쓴다.
+    // [0, 120)을 300으로 옮기면 [300, 360)과 60프레임 겹쳐 그만큼 섞인다(경계는 가운데 330).
     p.apply(EditCommand::Move {
         clips: pair.clone(),
         delta: 300,
@@ -830,8 +830,9 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
         copy: false,
     })
     .unwrap();
-    assert_eq!(lane(&p, "V1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
-    assert_eq!(lane(&p, "A1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
+    assert_eq!(lane(&p, "V1"), [(120, 330, 1, 120), (330, 420, 1, 30)]);
+    assert_eq!(lane(&p, "A1"), [(120, 330, 1, 120), (330, 420, 1, 30)]);
+    assert_eq!(fades_on(&p, "V1"), [(300, 360, 330, true, true)]);
 
     // 영상은 V2로, 소리는 A1에 그대로.
     p.apply(EditCommand::Move {
@@ -843,9 +844,10 @@ fn moving_overwrites_at_the_destination_and_can_change_tracks() {
         copy: false,
     })
     .unwrap();
-    assert_eq!(lane(&p, "V2"), [(300, 420, 1, 0)]);
-    assert_eq!(lane(&p, "V1"), [(120, 300, 1, 120)]);
-    assert_eq!(lane(&p, "A1"), [(120, 300, 1, 120), (300, 420, 1, 0)]);
+    assert_eq!(lane(&p, "V2"), [(330, 420, 1, 30)]);
+    assert_eq!(lane(&p, "V1"), [(120, 330, 1, 120)]);
+    assert_eq!(lane(&p, "A1"), [(120, 330, 1, 120), (330, 420, 1, 30)]);
+    assert!(fades_on(&p, "V1").is_empty(), "짝이 다른 트랙으로 가면 전환은 사라진다");
 
     assert_eq!(
         p.apply(EditCommand::Move {
@@ -1734,7 +1736,7 @@ fn a_transition_goes_on_the_edit_point_at_the_playhead() {
     let mut p = split_twice();
     // 두 클립 사이에는 컷의 가운데에 30프레임(영상), 한쪽뿐이면 그 끝에서 1초(소리).
     p.apply(EditCommand::ApplyTransition {
-        kind: TrackKind::Video,
+        kind: TransitionKind::CrossDissolve,
         at: SeqFrame(121),
         clips: Vec::new(),
     })
@@ -1744,9 +1746,9 @@ fn a_transition_goes_on_the_edit_point_at_the_playhead() {
     assert!(fades_on(&p, "A1").is_empty(), "영상 전환은 소리에 걸리지 않는다");
     let v1 = track(&p, "V1");
     let kind = p.sequence().unwrap().track(v1).unwrap().transitions()[0].kind;
-    assert_eq!(kind, TransitionKind::DipToBlack);
+    assert_eq!(kind, TransitionKind::CrossDissolve, "FilmCraft의 기본 영상 전환");
     p.apply(EditCommand::ApplyTransition {
-        kind: TrackKind::Audio,
+        kind: TransitionKind::ConstantPower,
         at: SeqFrame(0),
         clips: Vec::new(),
     })
@@ -1756,7 +1758,7 @@ fn a_transition_goes_on_the_edit_point_at_the_playhead() {
     // 편집점에서 3프레임 이상 떨어져 있으면 놓을 곳이 없다.
     assert_eq!(
         p.apply(EditCommand::ApplyTransition {
-            kind: TrackKind::Video,
+            kind: TransitionKind::CrossDissolve,
             at: SeqFrame(60),
             clips: Vec::new(),
         }),
@@ -1770,7 +1772,7 @@ fn a_transition_goes_on_the_edit_point_at_the_playhead() {
     .unwrap();
     assert_eq!(
         p.apply(EditCommand::ApplyTransition {
-            kind: TrackKind::Video,
+            kind: TransitionKind::CrossDissolve,
             at: SeqFrame(240),
             clips: Vec::new(),
         }),
@@ -1783,7 +1785,7 @@ fn selected_clips_get_transitions_on_both_ends_and_they_are_cleared_like_clips()
     let mut p = split_twice();
     let middle = ids_on(&p, "V1")[1];
     let apply = EditCommand::ApplyTransition {
-        kind: TrackKind::Video,
+        kind: TransitionKind::CrossDissolve,
         at: SeqFrame(0),
         clips: vec![middle],
     };
@@ -1820,7 +1822,7 @@ fn transitions_follow_their_clips() {
     let mut p = split_twice();
     let clips = ids_on(&p, "V1");
     p.apply(EditCommand::ApplyTransition {
-        kind: TrackKind::Video,
+        kind: TransitionKind::CrossDissolve,
         at: SeqFrame(0),
         clips: vec![clips[1]],
     })
@@ -1852,17 +1854,20 @@ fn transitions_follow_their_clips() {
 }
 
 #[test]
-fn the_render_plan_fades_the_visible_clip_and_its_sound() {
+fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
     let mut p = split_twice();
-    for kind in [TrackKind::Video, TrackKind::Audio] {
-        p.apply(EditCommand::ApplyTransition {
-            kind,
-            at: SeqFrame(120),
-            clips: Vec::new(),
-        })
-        .unwrap();
+    for kind in [TransitionKind::CrossDissolve, TransitionKind::ConstantPower] {
+        for at in [0, 120] {
+            p.apply(EditCommand::ApplyTransition {
+                kind,
+                at: SeqFrame(at),
+                clips: Vec::new(),
+            })
+            .unwrap();
+        }
     }
     let plan = p.render_plan().unwrap();
+    let source = asset(&p, 0);
     let fade = |out: bool, start: i64, frames: i64| {
         Some(Fade {
             out,
@@ -1870,33 +1875,224 @@ fn the_render_plan_fades_the_visible_clip_and_its_sound() {
             frames,
         })
     };
-    let video: Vec<(i64, i64, Option<Fade>)> = plan
-        .segments
-        .iter()
-        .map(|s| (s.seq_start.0, s.seq_end().0, s.fade))
-        .collect();
+    // 처음은 검정에서 나타나고, 컷에서는 두 클립을 30프레임 동안 섞는다(들어오는 클립은 시작
+    // 앞 15프레임을 원본에서 이어 읽는다).
+    let mixed = Mix {
+        asset: source,
+        from: SrcFrame(105),
+        to: SrcFrame(105),
+        frames: 30,
+    };
+    let mix = Some(mixed);
+    type Shape = (i64, i64, i64, Option<Fade>, Option<Mix>);
+    let shape = |lane: &[katarina_core::Segment]| -> Vec<Shape> {
+        lane.iter()
+            .map(|s| (s.seq_start.0, s.seq_end().0, s.src_in.0, s.fade, s.mix))
+            .collect()
+    };
+    let video = shape(&plan.segments);
     assert_eq!(
         video,
         [
-            (0, 105, None),
-            (105, 120, fade(true, 105, 15)),
-            (120, 135, fade(false, 120, 15)),
-            (135, 360, None)
+            (0, 30, 0, fade(false, 0, 30), None),
+            (30, 105, 30, None, None),
+            (105, 135, 105, None, mix),
+            (135, 360, 135, None, None)
         ]
     );
-    // 소리는 1초 전환이 컷 가운데에 걸친다.
-    let audio: Vec<(i64, Option<Fade>)> = plan.audio[0].iter().map(|s| (s.seq_start.0, s.fade)).collect();
-    assert_eq!(
-        audio,
-        [
-            (0, None),
-            (105, fade(true, 105, 15)),
-            (120, fade(false, 120, 15)),
-            (135, None)
-        ]
-    );
-    // 페이드 중간에서 자른 구간도 같은 페이드를 가리킨다.
+    // 소리는 1초 크로스페이드.
+    assert_eq!(shape(&plan.audio[0]), video);
+    // 전환 중간에서 자른 구간도 같은 섞기를 가리킨다.
     let tail = plan.tail_from(SeqFrame(110));
-    assert_eq!((tail[0].src_in, tail[0].fade), (SrcFrame(110), fade(true, 105, 15)));
-    assert_eq!(plan.frame_at(SeqFrame(125)).unwrap().fade, fade(false, 120, 15));
+    assert_eq!((tail[0].src_in, tail[0].mix), (SrcFrame(110), mix));
+    assert_eq!(mixed.offset(&tail[0]), 5);
+    assert_eq!(plan.frame_at(SeqFrame(125)).unwrap().mix, mix);
+
+    // 검정으로 물들이기로 바꾸면 섞지 않고 컷 앞뒤로 어두워졌다 밝아진다.
+    let cut = p.sequence().unwrap().video_tracks()[0].transitions()[1].id;
+    p.apply(EditCommand::SetTransitionKind {
+        transitions: vec![cut],
+        kind: TransitionKind::DipToBlack,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "검정으로 물들이기 적용");
+    let plan = p.render_plan().unwrap();
+    assert_eq!(
+        shape(&plan.segments)[2..4],
+        [
+            (105, 120, 105, fade(true, 105, 15), None),
+            (120, 135, 120, fade(false, 120, 15), None)
+        ]
+    );
+    // 소리 전환은 영상 전환으로 바꿀 수 없다.
+    let sound = p.sequence().unwrap().audio_tracks()[0].transitions()[0].id;
+    assert_eq!(
+        p.apply(EditCommand::SetTransitionKind {
+            transitions: vec![sound],
+            kind: TransitionKind::DipToBlack,
+        }),
+        Err(EditError::NoTransition)
+    );
+}
+
+#[test]
+fn a_clip_dragged_over_its_neighbour_crossfades_over_the_overlap() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(180) }).unwrap();
+    let second = ids_on(&p, "V1")[1];
+    let both = p.sequence().unwrap().linked(second);
+    // 뒤 클립을 30프레임 앞으로 끌어 겹친다. 경계는 겹친 구간 가운데(165)로 가고, 앞 클립은 끝을,
+    // 뒤 클립은 시작을 원본에서 되살려 둘 다 내용이 잘리지 않는다.
+    p.apply(EditCommand::Move {
+        clips: both,
+        delta: -30,
+        video_tracks: 0,
+        audio_tracks: 0,
+        insert: false,
+        copy: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(0, 165, 1, 0), (165, 330, 1, 195)]);
+    assert_eq!(lane(&p, "A1"), [(0, 165, 1, 0), (165, 330, 1, 195)]);
+    assert_eq!(fades_on(&p, "V1"), [(150, 180, 165, true, true)]);
+    assert_eq!(fades_on(&p, "A1"), [(150, 180, 165, true, true)]);
+    let seq = p.sequence().unwrap();
+    assert_eq!(
+        seq.video_tracks()[0].transitions()[0].kind,
+        TransitionKind::CrossDissolve
+    );
+    assert_eq!(
+        seq.audio_tracks()[0].transitions()[0].kind,
+        TransitionKind::ConstantPower
+    );
+    // 겹친 동안 앞 클립은 150–180(원래 꼬리)을, 뒤 클립은 180부터(원래 머리) 보인다.
+    let plan = p.render_plan().unwrap();
+    let mixed = plan.segments.iter().find(|s| s.mix.is_some()).unwrap();
+    assert_eq!((mixed.seq_start.0, mixed.src_in.0, mixed.src_out.0), (150, 150, 180));
+    assert_eq!(mixed.mix.unwrap().to, SrcFrame(180));
+    p.undo();
+    assert!(fades_on(&p, "V1").is_empty());
+
+    // 앞 클립을 뒤 클립 위로 끌어도(꼬리가 겹침) 섞인다.
+    let first = ids_on(&p, "V1")[0];
+    let both = p.sequence().unwrap().linked(first);
+    p.apply(EditCommand::Move {
+        clips: both,
+        delta: 20,
+        video_tracks: 0,
+        audio_tracks: 0,
+        insert: false,
+        copy: false,
+    })
+    .unwrap();
+    assert_eq!(lane(&p, "V1"), [(20, 190, 1, 0), (190, 360, 1, 190)]);
+    assert_eq!(fades_on(&p, "V1"), [(180, 200, 190, true, true)]);
+    p.undo();
+
+    // 맞닿게 놓거나 한 클립 안에 통째로 놓으면 전환 없이 덮어쓴다.
+    p.apply(EditCommand::Import(media("짧은", 30, true))).unwrap();
+    let short = asset(&p, 1);
+    let v1 = track(&p, "V1");
+    let a1 = track(&p, "A1");
+    let place = |at: i64| EditCommand::Place {
+        asset: short,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(at),
+        video: Some(PlaceTrack::Track(v1)),
+        audio: Some(PlaceTrack::Track(a1)),
+        insert: false,
+    };
+    p.apply(place(360)).unwrap();
+    p.apply(place(60)).unwrap();
+    assert!(fades_on(&p, "V1").is_empty());
+    p.undo();
+    p.undo();
+    // 끌어 놓은 원본이 앞 클립 끝에 10프레임 겹치면 그 10프레임이 섞인다.
+    p.apply(place(350)).unwrap();
+    assert_eq!(lane(&p, "V1")[1..], [(180, 355, 1, 180), (355, 380, short.0, 5)]);
+    assert_eq!(fades_on(&p, "V1"), [(350, 360, 355, true, true)]);
+    // 삽입(⌘)으로 놓으면 겹침이 아니다.
+    p.undo();
+    p.apply(EditCommand::Place {
+        asset: short,
+        source_in: Tick(0),
+        frames: 30,
+        at: SeqFrame(350),
+        video: Some(PlaceTrack::Track(v1)),
+        audio: Some(PlaceTrack::Track(a1)),
+        insert: true,
+    })
+    .unwrap();
+    assert!(fades_on(&p, "V1").is_empty());
+}
+
+#[test]
+fn a_transition_dropped_on_a_clip_edge_is_aligned_and_can_be_resized() {
+    let mut p = split_twice();
+    let clips = ids_on(&p, "V1");
+    let drop = |p: &mut Project, kind, clip, edge, align| {
+        p.apply(EditCommand::PlaceTransition {
+            kind,
+            clip,
+            edge,
+            align,
+        })
+    };
+    // 첫 클립의 시작(앞에 클립 없음)은 정렬과 상관없이 클립 시작에서 시작한다.
+    drop(&mut p, TransitionKind::CrossDissolve, clips[0], Edge::In, Align::Center).unwrap();
+    assert_eq!(fades_on(&p, "V1"), [(0, 30, 0, false, true)]);
+    // 두 클립 사이: 컷 끝(앞에), 컷 시작(뒤에), 컷 중앙. 같은 컷에 다시 놓으면 바꾼다.
+    drop(&mut p, TransitionKind::DipToBlack, clips[0], Edge::Out, Align::End).unwrap();
+    assert_eq!(fades_on(&p, "V1")[1], (90, 120, 120, true, true));
+    drop(&mut p, TransitionKind::DipToBlack, clips[1], Edge::In, Align::Start).unwrap();
+    assert_eq!(fades_on(&p, "V1")[1], (120, 150, 120, true, true));
+    assert_eq!(p.history().last().unwrap().label, "비디오 전환 적용");
+    let seq = p.sequence().unwrap();
+    assert_eq!(seq.video_tracks()[0].transitions()[1].kind, TransitionKind::DipToBlack);
+    // 소리 전환은 영상 클립에 놓을 수 없다.
+    assert_eq!(
+        drop(
+            &mut p,
+            TransitionKind::ConstantPower,
+            clips[1],
+            Edge::Out,
+            Align::Center
+        ),
+        Err(EditError::NoEditPoint)
+    );
+
+    // 끝을 끌면 그쪽만 바뀐다. 이어 붙은 클립을 넘지 않고, 클립이 없는 쪽으로는 걸치지 않는다.
+    let at_cut = p.sequence().unwrap().video_tracks()[0].transitions()[1].id;
+    p.apply(EditCommand::SetTransitionSpan {
+        transition: at_cut,
+        before: 10,
+        after: 20,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "전환 지속 시간 설정");
+    assert_eq!(fades_on(&p, "V1")[1], (110, 140, 120, true, true));
+    p.apply(EditCommand::SetTransitionSpan {
+        transition: at_cut,
+        before: 500,
+        after: 0,
+    })
+    .unwrap();
+    assert_eq!(fades_on(&p, "V1")[1], (0, 120, 120, true, true));
+    let fade_in = p.sequence().unwrap().video_tracks()[0].transitions()[0].id;
+    p.apply(EditCommand::SetTransitionSpan {
+        transition: fade_in,
+        before: 15,
+        after: 45,
+    })
+    .unwrap();
+    assert_eq!(fades_on(&p, "V1")[0], (0, 45, 0, false, true));
+    assert_eq!(
+        p.apply(EditCommand::SetTransitionSpan {
+            transition: fade_in,
+            before: 0,
+            after: 0,
+        }),
+        Err(EditError::NoTransition)
+    );
 }

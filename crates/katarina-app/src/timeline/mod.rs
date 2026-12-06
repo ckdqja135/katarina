@@ -138,6 +138,8 @@ pub enum TimelineEvent {
     SelectTransition(TransitionId, bool),
     /// 메뉴 명령을 실행한다(트랙 헤더 메뉴의 트랙 추가…·삭제…).
     Command(crate::menu::Command),
+    /// 전환의 길이를 입력한다(전환을 두 번 누름).
+    TransitionDuration(TransitionId),
     /// 편집 명령을 실행한다.
     Edit(Box<EditCommand>),
     /// 클립을 소스 모니터에 연다(선택 도구로 두 번 누름).
@@ -154,6 +156,8 @@ pub struct TimelineInput<'a> {
     pub tool: Tool,
     /// 프로젝트 패널이나 소스 모니터에서 끌어 오는 원본.
     pub dropping: Option<Dropping>,
+    /// 효과 패널에서 끌어 오는 전환.
+    pub transition: Option<katarina_core::TransitionKind>,
 }
 
 /// 끌어 오는 원본: 놓을 원본 구간과 놓을 것(비디오, 오디오).
@@ -443,6 +447,9 @@ impl TimelineView {
             Sense::click_and_drag(),
         );
         let mut outcome = interact::handle(self, ui, &response, &layout, &input, &mut events);
+        if let Some(kind) = input.transition {
+            interact::transition_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);
+        }
         if let Some(dropping) = input.dropping {
             interact::drop_target(self, ui, &layout, sequence, dropping, &mut outcome, &mut events);
         }

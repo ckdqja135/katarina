@@ -38,6 +38,7 @@ impl PanelBody for Body<'_> {
         match panel {
             Panel::Project => super::project_panel::show(self.app, ui, self.actions),
             Panel::Info => self.info(ui),
+            Panel::Effects => super::effects_panel::show(self.app, ui, self.actions),
             Panel::History => self.history(ui),
             Panel::Tools => self.tools(ui),
             Panel::Timeline => self.timeline(ui),
@@ -198,6 +199,7 @@ impl Body<'_> {
                 playing,
                 tool: self.app.tool,
                 dropping,
+                transition: self.app.transition_drag,
             },
         );
         self.actions.extend(events.into_iter().map(|event| match event {
@@ -206,6 +208,7 @@ impl Body<'_> {
             TimelineEvent::SelectGap(track, at) => Action::SelectGap(track, at),
             TimelineEvent::SelectTransition(id, add) => Action::SelectTransition(id, add),
             TimelineEvent::Command(command) => Action::Command(command),
+            TimelineEvent::TransitionDuration(id) => Action::TransitionDuration(id),
             TimelineEvent::Edit(command) => Action::Edit(command),
             TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
         }));

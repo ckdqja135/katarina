@@ -8,7 +8,7 @@ use std::process::Command;
 
 use katarina_core::{
     EditCommand, Hdr, MediaInfo, MediaKind, MediaNotice, Project, RenderPlan, Segment, SeqFrame, SrcFrame, TrackChange,
-    TrackKind,
+    TransitionKind,
 };
 use katarina_media::decode::{audio_command, preview_size, video_command};
 use katarina_media::{FfmpegTools, ProbeError, ToolError, Unsupported, probe};
@@ -338,6 +338,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 src_out: SrcFrame(n + 1),
                 seq_start: SeqFrame(n),
                 fade: None,
+                mix: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -1125,7 +1126,11 @@ fn transitions_fade_the_picture_to_black_and_the_sound_to_silence() {
     let mut project = Project::new();
     project.load_media(probe(&fx.tools, &path).unwrap());
     // 처음에 영상·소리 페이드 인, 끝에 영상 페이드 아웃.
-    for (kind, at) in [(TrackKind::Video, 0), (TrackKind::Audio, 0), (TrackKind::Video, 120)] {
+    for (kind, at) in [
+        (TransitionKind::CrossDissolve, 0),
+        (TransitionKind::ConstantPower, 0),
+        (TransitionKind::CrossDissolve, 120),
+    ] {
         project
             .apply(EditCommand::ApplyTransition {
                 kind,
@@ -1180,4 +1185,145 @@ fn transitions_fade_the_picture_to_black_and_the_sound_to_silence() {
         let want = 0.5 * gain as f32;
         assert!((left[i] - want).abs() < 0.002, "sample {i}: {} vs {want}", left[i]);
     }
+}
+
+/// 고른 회색 화면(`gray`)과 크기가 일정한 소리(`level`)로 된 4초짜리 30fps 클립.
+fn flat_clip(fx: &Fixture, name: &str, gray: u8, level: f32) -> MediaInfo {
+    let path = fx.derive(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("color=c=0x{gray:02X}{gray:02X}{gray:02X}:s=320x180:r=30:d=4"),
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("aevalsrc={level}|{level}:s=48000:d=4"),
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    probe(&fx.tools, &path).unwrap()
+}
+
+#[test]
+fn a_cross_dissolve_between_two_clips_mixes_them_using_their_handles() {
+    let fx = Fixture::new();
+    // 밝은 클립(0.5) 뒤 90프레임부터 어두운 클립(0.25)을 원본 1초 지점부터 덮어써 놓고, 컷에
+    // 교차 디졸브·크로스페이드를 놓는다(프리미어처럼 컷 가운데 30프레임).
+    let mut project = Project::new();
+    project.load_media(flat_clip(&fx, "light.mov", 200, 0.5));
+    project
+        .apply(EditCommand::Import(flat_clip(&fx, "dark.mov", 50, 0.25)))
+        .unwrap();
+    let dark = project.assets()[1].id;
+    let seq = project.sequence().unwrap();
+    let (v1, a1) = (seq.video_tracks()[0].id, seq.audio_tracks()[0].id);
+    // 밝은 클립 끝을 90으로 다듬고(그 뒤 30프레임은 원본의 여분), 어두운 클립을 맞붙여 놓는다.
+    let light = seq.video_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::Trim {
+            clip: light,
+            edge: katarina_core::Edge::Out,
+            delta: -30,
+            ripple: false,
+            linked: true,
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::Place {
+            asset: dark,
+            source_in: katarina_core::Tick(katarina_core::TICKS_PER_SECOND as i64),
+            frames: 90,
+            at: SeqFrame(90),
+            video: Some(katarina_core::PlaceTrack::Track(v1)),
+            audio: Some(katarina_core::PlaceTrack::Track(a1)),
+            insert: false,
+        })
+        .unwrap();
+    for kind in [TransitionKind::CrossDissolve, TransitionKind::ConstantPower] {
+        project
+            .apply(EditCommand::ApplyTransition {
+                kind,
+                at: SeqFrame(90),
+                clips: Vec::new(),
+            })
+            .unwrap();
+    }
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 180);
+    let size = (320, 180);
+    let brightness = |segments: &[Segment]| -> Vec<f64> {
+        let mut frames = Vec::new();
+        // 미리보기처럼 묶음마다 따로 디코딩한다(섞는 구간은 원본 둘을 함께 읽는다).
+        for group in katarina_media::graph::group_segments(segments, 30, usize::MAX) {
+            let raw = kit::run(&mut video_command(&fx.tools, &plan, &group, size).unwrap());
+            let pixels = (size.0 * size.1) as usize;
+            frames.extend(
+                raw.chunks_exact(pixels * 4)
+                    .map(|f| f.as_chunks::<4>().0.iter().map(|p| f64::from(p[1])).sum::<f64>() / pixels as f64),
+            );
+        }
+        frames
+    };
+    let frames = brightness(&plan.segments);
+    assert_eq!(frames.len(), 180);
+    let (light, dark) = (frames[40], frames[150]);
+    assert!(light > 180.0 && dark < 70.0, "{light} {dark}");
+    // 75–105 동안 밝은 화면에서 어두운 화면으로 고르게 바뀐다. 컷 뒤의 밝은 클립과 컷 앞의 어두운
+    // 클립은 원본의 여분(핸들)을 이어 읽는다.
+    for k in [0usize, 5, 15, 25, 29] {
+        let want = light + (dark - light) * k as f64 / 30.0;
+        assert!(
+            (frames[75 + k] - want).abs() < 3.0,
+            "frame {}: {} vs {want}",
+            75 + k,
+            frames[75 + k]
+        );
+    }
+    // 전환 중간에서 시작해도 같은 화면이다.
+    let from_85 = brightness(&plan.tail_from(SeqFrame(85))[..1]);
+    assert_eq!(from_85.len(), 20);
+    assert!(
+        (from_85[0] - frames[85]).abs() < 1.0,
+        "{} vs {}",
+        from_85[0],
+        frames[85]
+    );
+
+    // 소리: 앞은 cos, 뒤는 sin으로 엇갈려 더한다(일정 파워).
+    let left: Vec<f32> = fx
+        .audio(&plan, SeqFrame(0), 48_000)
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
+    assert_eq!(left.len(), 180 * 1600);
+    let begin = 75 * 1600;
+    for i in [0usize, 4_800, 24_000, 47_000] {
+        let p = std::f64::consts::FRAC_PI_2 * i as f64 / 48_000.0;
+        let want = (0.5 * p.cos() + 0.25 * p.sin()) as f32;
+        assert!(
+            (left[begin + i] - want).abs() < 0.003,
+            "sample {}: {} vs {want}",
+            begin + i,
+            left[begin + i]
+        );
+    }
+    assert!((left[60_000] - 0.5).abs() < 0.003 && (left[250_000] - 0.25).abs() < 0.003);
+    // 중간에서 시작한 재생도 같은 소리다.
+    let late: Vec<f32> = fx
+        .audio(&plan, SeqFrame(85), 48_000)
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
+    assert!((late[1000] - left[85 * 1600 + 1000]).abs() < 0.003);
 }

@@ -21,6 +21,7 @@ use crate::theme;
 pub enum Panel {
     Project,
     Info,
+    Effects,
     History,
     Tools,
     Timeline,
@@ -36,6 +37,7 @@ impl Panel {
         match self {
             Panel::Project => "프로젝트",
             Panel::Info => "정보",
+            Panel::Effects => "효과",
             Panel::History => "작업 내역",
             Panel::Tools => "도구",
             Panel::Timeline => "타임라인",
@@ -55,6 +57,7 @@ impl Panel {
             Panel::Timeline => Some(egui::Key::Num3),
             Panel::Program => Some(egui::Key::Num4),
             Panel::EffectControls => Some(egui::Key::Num5),
+            Panel::Effects => Some(egui::Key::Num7),
             _ => None,
         }
     }
@@ -68,7 +71,9 @@ impl Panel {
     fn home(self) -> &'static [Panel] {
         match self {
             Panel::Source | Panel::EffectControls => &[Panel::Source, Panel::EffectControls],
-            Panel::Project | Panel::Info | Panel::History => &[Panel::Project, Panel::Info, Panel::History],
+            Panel::Project | Panel::Info | Panel::Effects | Panel::History => {
+                &[Panel::Project, Panel::Info, Panel::Effects, Panel::History]
+            }
             Panel::Program => &[Panel::Program],
             Panel::Properties => &[Panel::Properties],
             Panel::Tools => &[Panel::Tools],
@@ -118,7 +123,7 @@ fn editing() -> DockState<Panel> {
     let [top, bottom] = tree.split_below(
         NodeIndex::root(),
         0.57,
-        vec![Panel::Project, Panel::Info, Panel::History],
+        vec![Panel::Project, Panel::Info, Panel::Effects, Panel::History],
     );
     let [monitors, _properties] = tree.split_right(top, 0.72, vec![Panel::Properties]);
     let [_source, _program] = tree.split_right(monitors, 0.5, vec![Panel::Program]);

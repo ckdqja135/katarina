@@ -440,7 +440,7 @@ impl Sequence {
     /// 삽입: 패치된 트랙의 `at`에 소스 구간을 넣고, 그 트랙과 동기화 잠금된 트랙의 뒤쪽을 그
     /// 길이만큼 민다. 놓은 클립들을 돌려준다.
     pub fn insert(&mut self, source: &SourceRange<'_>, at: SeqFrame, ids: &mut Ids) -> Result<Vec<ClipId>, EditError> {
-        self.place(source, at, self.patched_tracks(), true, ids)
+        self.place(source, at, self.patched_tracks(), true, false, ids)
     }
 
     /// 덮어쓰기: 패치된 트랙의 `[at, at + 길이)`를 소스 구간으로 바꾼다. 다른 트랙은 그대로다.
@@ -450,20 +450,34 @@ impl Sequence {
         at: SeqFrame,
         ids: &mut Ids,
     ) -> Result<Vec<ClipId>, EditError> {
-        self.place(source, at, self.patched_tracks(), false, ids)
+        self.place(source, at, self.patched_tracks(), false, false, ids)
     }
 
     /// 소스 구간을 `tracks`(비디오, 오디오)의 `at`에 놓는다. `insert`면 그 트랙과 동기화 잠금된
-    /// 트랙의 뒤쪽을 그 길이만큼 밀고, 아니면 그 자리를 덮어쓴다. 놓은 클립들을 돌려준다.
+    /// 트랙의 뒤쪽을 그 길이만큼 밀고, 아니면 그 자리를 덮어쓴다. `crossfade`면 덮어쓸 때 앞뒤
+    /// 클립과 겹친 만큼 전환이 생긴다(타임라인으로 끌어 놓기). 놓은 클립들을 돌려준다.
+    #[allow(clippy::too_many_arguments)]
     pub fn place(
         &mut self,
         source: &SourceRange<'_>,
         at: SeqFrame,
         tracks: (Option<TrackId>, Option<TrackId>),
         insert: bool,
+        crossfade: bool,
         ids: &mut Ids,
     ) -> Result<Vec<ClipId>, EditError> {
         let placed = self.new_clips(source, at, tracks, ids)?;
+        let end = SeqFrame(at.0 + source.frames);
+        let overlaps: Vec<_> = placed
+            .iter()
+            .map(|(track, _)| {
+                if crossfade && !insert {
+                    self.overlap(*track, at, end)
+                } else {
+                    Default::default()
+                }
+            })
+            .collect();
         let rate = self.frame_rate();
         let mut links = LinkMap::default();
         if insert {
@@ -482,8 +496,10 @@ impl Sequence {
             }
         }
         let made = placed.iter().map(|(_, c)| c.id).collect();
-        for (track, clip) in placed {
+        for ((track, clip), overlap) in placed.into_iter().zip(overlaps) {
+            let id = clip.id;
             self.track_mut(track).expect("target").place(clip);
+            self.crossfade_overlap(track, id, overlap, ids);
         }
         Ok(made)
     }
@@ -608,6 +624,17 @@ impl Sequence {
                     }
                 }
             }
+            // 덮어써 놓으면 앞뒤 클립과 겹친 만큼 전환이 생긴다.
+            let overlaps: Vec<_> = moving
+                .iter()
+                .map(|(dest, c)| {
+                    if insert {
+                        Default::default()
+                    } else {
+                        seq.overlap(*dest, c.start, c.end())
+                    }
+                })
+                .collect();
             let mut links = LinkMap::default();
             if insert {
                 let at = moving.iter().map(|(_, c)| c.start).min().expect("not empty");
@@ -626,8 +653,10 @@ impl Sequence {
                 }
             }
             let placed = moving.iter().map(|(_, c)| c.id).collect();
-            for (dest, clip) in moving {
+            for ((dest, clip), overlap) in moving.into_iter().zip(overlaps) {
+                let id = clip.id;
                 seq.track_mut(dest).expect("dest").place(clip);
+                seq.crossfade_overlap(dest, id, overlap, ids);
             }
             Ok(placed)
         })

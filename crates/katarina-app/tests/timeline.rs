@@ -49,6 +49,59 @@ fn editor() -> Editor {
     Editor { harness, _dir: dir }
 }
 
+/// 고른 회색 화면과 일정한 소리로 된 4초짜리 30fps 클립 두 개(밝은 `light.mov`, 어두운
+/// `dark.mov`)를 가져온 편집 화면. 시퀀스에는 밝은 클립만 놓인다.
+fn flat_editor() -> Editor {
+    let dir = tempfile::tempdir().unwrap();
+    let tools = kit::tools();
+    let make = |name: &str, gray: u8, level: f32| -> PathBuf {
+        let path = dir.path().join(name);
+        kit::run(
+            std::process::Command::new(&tools.ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c=0x{gray:02X}{gray:02X}{gray:02X}:s=320x180:r=30:d=4"))
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("aevalsrc={level}|{level}:s=48000:d=4"))
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-qp",
+                    "0",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "pcm_s16le",
+                ])
+                .arg(&path),
+        );
+        path
+    };
+    let files = VecDeque::from([make("light.mov", 200, 0.5), make("dark.mov", 50, 0.25)]);
+    let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(files));
+    let services = Services {
+        pick_import: Box::new(move || imports.borrow_mut().pop_front()),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    for count in [1, 2] {
+        harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+        let started = Instant::now();
+        while harness.state().project().assets().len() != count || harness.state().is_importing() {
+            harness.step();
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "import {count} did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    harness.step();
+    harness.step();
+    assert_eq!(harness.state().project().duration(), 120);
+    Editor { harness, _dir: dir }
+}
+
 impl Editor {
     fn app(&self) -> &KatarinaApp {
         self.harness.state()
@@ -871,6 +924,152 @@ fn transitions_are_applied_at_the_playhead_selected_and_cleared() {
 }
 
 #[test]
+fn overlapping_clips_crossfade_and_transitions_can_be_changed_in_the_real_player() {
+    let mut e = flat_editor();
+    let spans = |e: &Editor, name: &str| -> Vec<(i64, i64)> {
+        let seq = e.app().project().sequence().unwrap();
+        let t = seq.tracks().find(|t| t.name == name).unwrap();
+        t.transitions()
+            .iter()
+            .map(|x| {
+                let (s, e, _) = t.transition_span(x).unwrap();
+                (s.0, e.0)
+            })
+            .collect()
+    };
+    let kind = |e: &Editor| e.app().project().sequence().unwrap().video_tracks()[0].transitions()[0].kind;
+    // 어두운 클립을 끌어 밝은 클립 끝 30프레임(90–120)에 겹쳐 놓으면, 밝은 클립은 잘리지 않고 겹친
+    // 30프레임 동안 서서히 바뀐다. 경계는 겹친 구간 가운데(105)다.
+    let item = e
+        .harness
+        .get_by_role_and_label(eframe::egui::Role::ListItem, "dark.mov")
+        .rect()
+        .center();
+    let to = e.edge("V1", 90, 0.0);
+    e.drag(item, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.lane("V1"), [(0, 105, 0), (105, 210, 15)]);
+    assert_eq!(spans(&e, "V1"), [(90, 120)]);
+    assert_eq!(spans(&e, "A1"), [(90, 120)], "소리도 크로스페이드");
+    assert_eq!(kind(&e), katarina_core::TransitionKind::CrossDissolve);
+    e.press(Key::Backslash);
+
+    let shown = |e: &Editor| e.app().player_snapshot().and_then(|s| s.frame.clone());
+    let settle = |e: &mut Editor, at: i64, done: &dyn Fn(f64) -> bool| -> f64 {
+        let started = Instant::now();
+        loop {
+            e.harness.step();
+            if let Some(f) = shown(e)
+                && f.seq_frame.0 == at
+                && done(brightness(&f))
+            {
+                return brightness(&f);
+            }
+            let now = shown(e).map(|f| (f.seq_frame.0, brightness(&f)));
+            assert!(started.elapsed() < Duration::from_secs(20), "frame {at}: shows {now:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // 멈춘 화면: 겹치기 전은 밝고, 겹친 가운데는 중간 밝기, 지나면 어둡다.
+    let at = e.ruler(40);
+    e.click(at);
+    let light = settle(&mut e, 40, &|b| b > 150.0);
+    let at = e.ruler(160);
+    e.click(at);
+    let dark = settle(&mut e, 160, &|b| b < 80.0);
+    let at = e.ruler(105);
+    e.click(at);
+    let middle = (light + dark) / 2.0;
+    settle(&mut e, 105, &|b| (b - middle).abs() < 8.0);
+
+    // 재생하면 90부터 120까지 밝은 화면에서 어두운 화면으로 고르게 바뀐다.
+    let start = e.ruler(80);
+    e.click(start);
+    e.press(Key::Space);
+    let mut seen: Vec<(i64, f64)> = Vec::new();
+    let started = Instant::now();
+    while seen.last().is_none_or(|(n, _)| *n < 130) {
+        e.harness.step();
+        if let Some(f) = shown(&e)
+            && seen.last().is_none_or(|(n, _)| *n != f.seq_frame.0)
+        {
+            seen.push((f.seq_frame.0, brightness(&f)));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "playback stalled: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    e.press(Key::Space);
+    let during: Vec<&(i64, f64)> = seen.iter().filter(|(n, _)| (90..120).contains(n)).collect();
+    assert!(
+        during.len() >= 10,
+        "too few frames of the crossfade were shown: {seen:?}"
+    );
+    for (n, b) in &during {
+        let want = light + (dark - light) * (n - 90) as f64 / 30.0;
+        assert!((b - want).abs() < 8.0, "frame {n}: {b} vs {want}; {seen:?}");
+    }
+
+    // 효과 패널(프로젝트 옆 "효과" 탭)의 비디오 전환 ▸ 디졸브 ▸ 검정으로 물들이기를 경계에 끌어 놓으면
+    // 그 자리의 전환이 바뀐다.
+    e.harness.get_by_role_and_label(Role::Tab, "효과").click();
+    e.steps(2);
+    e.harness.get_by_label("비디오 전환").click();
+    e.steps(2);
+    e.harness.get_by_label("디졸브").click();
+    e.steps(2);
+    let item = e
+        .harness
+        .get_by_role_and_label(eframe::egui::Role::ListItem, "검정으로 물들이기")
+        .rect()
+        .center();
+    let cut = e.at("V1", 105);
+    e.drag(item, cut, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.labels().last(), Some(&"비디오 전환 적용"));
+    assert_eq!(spans(&e, "V1"), [(90, 120)], "컷 중앙에 30프레임");
+    assert_eq!(kind(&e), katarina_core::TransitionKind::DipToBlack);
+    let at = e.ruler(105);
+    e.click(at);
+    settle(&mut e, 105, &|b| b < light * 0.05);
+
+    // 전환의 오른쪽 끝을 끌면 그쪽 길이만 바뀐다.
+    let edge = e.edge("V1", 120, -2.0);
+    let to = e.edge("V1", 130, -2.0);
+    e.drag(edge, to, Modifiers::NONE, Modifiers::NONE);
+    assert_eq!(e.labels().last(), Some(&"전환 지속 시간 설정"));
+    assert_eq!(spans(&e, "V1"), [(90, 130)]);
+
+    // 두 번 누르면 길이를 입력한다. Enter는 입력을 끝내고 적용한다.
+    let middle = e.at("V1", 110);
+    common::double_click(&mut e.harness, middle);
+    e.steps(2);
+    e.harness.get_by_label("전환 지속 시간 설정");
+    e.harness.get_by_role(eframe::egui::Role::SpinButton).click();
+    e.steps(2);
+    e.harness.get_by_role(eframe::egui::Role::SpinButton).type_text("20");
+    e.steps(1);
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    // 컷 앞 15·뒤 25(40)에서 20으로: 양쪽이 같이 10씩 준다.
+    assert_eq!(spans(&e, "V1"), [(100, 120)]);
+
+    // 오른쪽 클릭으로 교차 디졸브로 되돌린다.
+    let box_at = e.at("V1", 110);
+    e.right_click(box_at);
+    e.menu(&["교차 디졸브"]);
+    assert_eq!(e.labels().last(), Some(&"교차 디졸브 적용"));
+    assert_eq!(kind(&e), katarina_core::TransitionKind::CrossDissolve);
+
+    // 효과 패널의 항목을 두 번 누르면 고른 클립의 양 끝(전환이 없는 곳)에 놓는다.
+    let first = e.at("V1", 40);
+    e.click(first);
+    common::double_click_item(&mut e.harness, "교차 디졸브");
+    e.steps(2);
+    assert_eq!(spans(&e, "V1"), [(0, 30), (100, 120)]);
+}
+
+#[test]
 fn clips_show_a_thumbnail_and_a_waveform() {
     let mut e = editor();
     let started = Instant::now();
@@ -909,4 +1108,74 @@ fn clips_show_a_thumbnail_and_a_waveform() {
     };
     assert_eq!(pixel(bottom(15.6)), [iris[0] / 2, iris[1] / 2, iris[2] / 2]);
     assert_eq!(pixel(bottom(22.0)), iris);
+}
+
+/// 화면에 보이는 프로그램 프레임의 평균 밝기(초록 채널).
+fn brightness(frame: &katarina_media::VideoFrame) -> f64 {
+    let sum: f64 = frame.rgba.as_chunks::<4>().0.iter().map(|p| f64::from(p[1])).sum();
+    sum / f64::from(frame.width * frame.height)
+}
+
+#[test]
+fn the_program_monitor_shows_the_fade_while_paused_and_playing() {
+    let mut e = editor();
+    let shown = |e: &Editor| e.app().player_snapshot().and_then(|s| s.frame.clone());
+    // 화면이 `at`의 새 프레임으로 바뀔 때까지 그린다(편집 전 프레임이 잠시 남아 있을 수 있다).
+    let settle = |e: &mut Editor, at: i64, done: &dyn Fn(f64) -> bool| -> f64 {
+        let started = Instant::now();
+        loop {
+            e.harness.step();
+            if let Some(f) = shown(e)
+                && f.seq_frame.0 == at
+                && done(brightness(&f))
+            {
+                return brightness(&f);
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "frame {at} never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    e.cut_at(120);
+    let before = settle(&mut e, 120, &|b| b > 40.0);
+    // 컷에 ⌘D는 교차 디졸브다. 같은 영상을 나눈 두 조각 사이라 화면은 그대로 이어진다.
+    e.chord(Modifiers::COMMAND, Key::D);
+    assert_eq!(e.labels().last(), Some(&"비디오 전환 적용"));
+    settle(&mut e, 120, &|b| (b - before).abs() < 3.0);
+    // 오른쪽 클릭으로 검정으로 물들이기로 바꾸면 들어오는 클립의 첫 프레임은 검은 화면이다.
+    let box_at = e.at("V1", 120);
+    e.right_click(box_at);
+    e.menu(&["검정으로 물들이기"]);
+    settle(&mut e, 120, &|b| b < 1.0);
+    // 재생하면 컷 앞뒤로 어두워졌다가 밝아진다.
+    let start = e.ruler(95);
+    e.click(start);
+    e.press(Key::Space);
+    let mut seen: Vec<(i64, f64)> = Vec::new();
+    let started = Instant::now();
+    while seen.last().is_none_or(|(n, _)| *n < 140) {
+        e.harness.step();
+        if let Some(f) = shown(&e)
+            && seen.last().is_none_or(|(n, _)| *n != f.seq_frame.0)
+        {
+            seen.push((f.seq_frame.0, brightness(&f)));
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "playback stalled: {seen:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let at = |n: i64| seen.iter().find(|(f, _)| *f == n).map(|(_, b)| *b);
+    for n in [115, 118, 120, 122, 125] {
+        if let Some(b) = at(n) {
+            assert!(
+                b < before * 0.5,
+                "frame {n} is not faded: {b} (unfaded {before}); {seen:?}"
+            );
+        }
+    }
+    assert!(
+        seen.iter().any(|(n, _)| (114..=126).contains(n)),
+        "no frame of the fade was shown: {seen:?}"
+    );
 }

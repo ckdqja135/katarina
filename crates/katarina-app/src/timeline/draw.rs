@@ -599,6 +599,30 @@ pub(super) fn playhead(painter: &Painter, layout: &Layout, at: SeqFrame) {
 /// 끌기 표시: 사각형 선택, 편집점 괄호, 자르기 자리, 끌어 온 원본이 놓일 자리, 스냅 선.
 pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
     let p = painter.with_clip_rect(Rect::from_min_max(layout.ruler.min, layout.content.max));
+    // 끌어 온 전환이 놓일 자리: 파란 칸과 빗금, 컷의 굵은 선, 정렬 이름(FilmCraft와 같다).
+    if let Some((rect, cut, label, at)) = outcome.transition_drop {
+        let accent = theme::ACCENT;
+        p.rect_filled(rect, 2.0, accent.gamma_multiply(0.35));
+        let hatch = Color32::from_rgba_unmultiplied(0xd9, 0xd9, 0xd9, 110);
+        let cp = p.with_clip_rect(rect.intersect(p.clip_rect()));
+        let mut x = rect.left() - rect.height();
+        while x < rect.right() {
+            cp.line_segment(
+                [pos2(x, rect.bottom()), pos2(x + rect.height(), rect.top())],
+                Stroke::new(1.0, hatch),
+            );
+            x += 4.0;
+        }
+        p.rect_stroke(rect, 2.0, Stroke::new(2.0, accent), StrokeKind::Inside);
+        p.line_segment(
+            [pos2(cut, rect.top()), pos2(cut, rect.bottom())],
+            Stroke::new(3.0, accent),
+        );
+        let galley = p.layout_no_wrap(label.to_string(), theme::ui(11.0), accent);
+        let tag = Rect::from_center_size(at, vec2(galley.size().x + 8.0, 15.0));
+        p.rect_filled(tag, 2.0, theme::PANEL_BG);
+        p.galley(tag.center() - galley.size() / 2.0, galley, accent);
+    }
     // FilmCraft와 같이 반투명한 흰 칸에 흰 테두리, 삽입이면 첫 칸 위에 "삽입".
     for (k, band) in outcome.drop.iter().enumerate() {
         p.rect_filled(*band, 3.0, Color32::from_white_alpha(40));

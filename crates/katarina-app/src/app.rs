@@ -12,12 +12,14 @@
 //!
 //! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
 
+mod effects_panel;
 mod export_page;
 mod modes;
 mod panels;
 mod project_panel;
 mod source;
 mod tracks_dialog;
+mod transition_dialog;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,7 +29,8 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use katarina_core::{
-    AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId, TrackKind, TransitionId,
+    AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId, TrackKind,
+    TransitionId, TransitionKind,
 };
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
@@ -160,6 +163,10 @@ enum Action {
     SelectGap(TrackId, SeqFrame),
     /// 전환을 고른다(`true`면 더하거나 뺀다).
     SelectTransition(TransitionId, bool),
+    /// 효과 패널에서 전환을 끌기 시작했다(타임라인에 놓을 수 있다).
+    DragTransition(TransitionKind),
+    /// 전환 지속 시간 설정을 연다.
+    TransitionDuration(TransitionId),
     /// 원본을 소스 모니터에 연다.
     OpenSource(AssetId),
     /// 타임라인 클립을 소스 모니터에 연다.
@@ -277,6 +284,12 @@ pub struct KatarinaApp {
     prompt: Option<Prompt>,
     /// 트랙 추가·삭제 대화상자.
     track_dialog: Option<tracks_dialog::TrackDialog>,
+    /// 전환 지속 시간 설정 대화상자.
+    duration_dialog: Option<transition_dialog::DurationDialog>,
+    /// 효과 패널에서 끄는 전환.
+    transition_drag: Option<TransitionKind>,
+    /// 효과 패널의 검색어.
+    effects_search: String,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
     /// 설정(최근 프로젝트).
@@ -342,6 +355,9 @@ impl KatarinaApp {
             program_view: MonitorView::new(MonitorKind::Program),
             prompt: None,
             track_dialog: None,
+            duration_dialog: None,
+            transition_drag: None,
+            effects_search: String::new(),
             closing: false,
             prefs,
             export_form,
@@ -873,9 +889,11 @@ impl KatarinaApp {
     /// 재생을 멈추고 편집 명령을 실행한다. 사용자에게 알릴 실패는 알린다.
     fn edit(&mut self, command: EditCommand) {
         self.pause();
+        let label = command.label();
         match self.project.apply(command) {
             Ok(()) => self.sync_player(),
             Err(error) => {
+                log::debug!("edit {label} failed: {error:?}");
                 if let Some(message) = text::edit_error(&error) {
                     self.say(MessageKind::Error, message);
                 }
@@ -927,6 +945,7 @@ impl KatarinaApp {
 
     fn run(&mut self, command: Command) {
         if !self.enabled(command) {
+            log::debug!("{command:?} is not available now");
             return;
         }
         // 재생과 프레임 이동은 소스 패널에 포커스가 있으면 소스 모니터에 쓴다.
@@ -988,11 +1007,11 @@ impl KatarinaApp {
                 self.edit(EditCommand::RemoveTransitions { transitions });
             }
             Command::ApplyVideoTransition | Command::ApplyAudioTransition => {
-                let kind = if command == Command::ApplyVideoTransition {
+                let kind = TransitionKind::for_track(if command == Command::ApplyVideoTransition {
                     TrackKind::Video
                 } else {
                     TrackKind::Audio
-                };
+                });
                 self.edit(EditCommand::ApplyTransition {
                     kind,
                     at: self.project.playhead(),
@@ -1166,6 +1185,8 @@ impl KatarinaApp {
                 self.project.select_gap(track, at);
             }
             Action::SelectTransition(id, add) => self.project.select_transition(id, add),
+            Action::DragTransition(kind) => self.transition_drag = Some(kind),
+            Action::TransitionDuration(id) => self.open_transition_duration(id),
             Action::OpenSource(asset) => self.open_source(asset, 0),
             Action::OpenClipInSource(clip) => self.open_clip_in_source(clip),
             Action::Monitor(kind, event) => match event {
@@ -1335,13 +1356,26 @@ impl KatarinaApp {
     /// 선택)을 건너뛰어 입력란이 받게 한다. macOS 메뉴 막대가 받는 단축키(⌘·⌥ 조합)는 메뉴가
     /// 처리한다.
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
-        if self.prompt.is_some() || self.track_dialog.is_some() {
+        if self.prompt.is_some() || self.track_dialog.is_some() || self.duration_dialog.is_some() {
             return;
         }
         let typing = ui.ctx().egui_wants_keyboard_input();
         let text = ui.ctx().text_edit_focused();
         let native = self.integrated_titlebar();
         ui.input_mut(|input| {
+            // 메뉴 막대가 받지 못하고 창으로 들어온 ⌘ 조합(진단용).
+            for event in &input.events {
+                if let Event::Key {
+                    key,
+                    modifiers,
+                    pressed: true,
+                    ..
+                } = event
+                    && modifiers.command
+                {
+                    log::debug!("key reached the window: {key:?} {modifiers:?}");
+                }
+            }
             // Windows·Linux에서는 Ctrl+X·C·V가 키 대신 잘라내기·복사·붙여넣기 사건으로 들어온다.
             if !text {
                 let shift = input.modifiers.shift;
@@ -1627,6 +1661,7 @@ impl eframe::App for KatarinaApp {
         #[cfg(target_os = "macos")]
         if let Some(menu) = &self.native_menu {
             for command in menu.take_commands() {
+                log::debug!("menu bar: {command:?}");
                 if !to_text_field(ui.ctx(), command) {
                     actions.push(Action::Command(command));
                 }
@@ -1681,11 +1716,13 @@ impl eframe::App for KatarinaApp {
         self.status_bar(ui, status, &mut actions);
         self.prompt_dialog(ui.ctx(), &mut actions);
         self.tracks_dialog(ui.ctx(), &mut actions);
+        self.transition_duration_dialog(ui.ctx(), &mut actions);
 
         for action in actions {
             self.apply(action);
         }
         project_panel::drag_ghost(self, ui.ctx());
+        effects_panel::drag_ghost(self, ui.ctx());
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.native_menu.take() {
             let recent = self.recent_names();

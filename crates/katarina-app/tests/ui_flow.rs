@@ -267,6 +267,7 @@ fn import_edit_preview_export() {
         Panel::Properties,
         Panel::Project,
         Panel::Info,
+        Panel::Effects,
         Panel::History,
         Panel::Tools,
         Panel::Timeline,
@@ -274,7 +275,7 @@ fn import_edit_preview_export() {
     ] {
         assert!(panels.contains(&panel), "{panel:?} is missing from {panels:?}");
     }
-    assert_eq!(panels.len(), 10, "{panels:?}");
+    assert_eq!(panels.len(), 11, "{panels:?}");
     assert!(flow.app().project().sequence().is_none());
     assert!(!flow.app().project().can_export());
     flow.screenshot("empty");
@@ -663,7 +664,7 @@ fn import_edit_preview_export() {
 
     // ── 창 ▸ 작업 영역 ▸ 저장된 레이아웃으로 재설정 ─────────────────
     flow.menu(&["창", "작업 영역", "저장된 레이아웃으로 재설정"]);
-    assert_eq!(flow.app().panels().len(), 10);
+    assert_eq!(flow.app().panels().len(), 11);
     assert_eq!(flow.app().mode(), Mode::Edit);
 
     // ── 창을 닫을 때도 저장하지 않은 변경을 묻는다 ─────────────────────

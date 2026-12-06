@@ -89,27 +89,44 @@ pub struct Track {
     pub(crate) transitions: Vec<Transition>,
 }
 
-/// 전환의 종류. 영상은 검정으로 물들이기, 소리는 일정 파워 페이드다.
+/// 전환의 종류.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransitionKind {
+    /// 교차 디졸브: 나가는 클립이 들어오는 클립으로 겹치며 바뀐다. 한쪽뿐이면 검정에서 나타나거나
+    /// 검정으로 사라진다.
+    CrossDissolve,
     /// 검정으로 물들이기: 나가는 클립이 검게 사라지고 들어오는 클립이 검정에서 나타난다.
     DipToBlack,
-    /// 일정 파워: 소리가 사인 곡선으로 줄고 커진다.
+    /// 일정 파워: 소리가 사인 곡선으로 엇갈려 줄고 커진다(두 클립 사이면 겹쳐 더한다).
     ConstantPower,
 }
 
 impl TransitionKind {
-    /// 트랙 종류의 기본 전환.
+    /// 트랙 종류의 기본 전환(FilmCraft와 같다: 영상은 교차 디졸브, 소리는 일정 파워).
     pub fn for_track(kind: TrackKind) -> Self {
         match kind {
-            TrackKind::Video => TransitionKind::DipToBlack,
+            TrackKind::Video => TransitionKind::CrossDissolve,
             TrackKind::Audio => TransitionKind::ConstantPower,
         }
+    }
+
+    /// 놓일 수 있는 트랙 종류.
+    pub fn track(self) -> TrackKind {
+        match self {
+            TransitionKind::CrossDissolve | TransitionKind::DipToBlack => TrackKind::Video,
+            TransitionKind::ConstantPower => TrackKind::Audio,
+        }
+    }
+
+    /// 두 클립 사이에서 두 클립을 겹쳐 섞는지(아니면 검정·무음을 거친다).
+    pub fn mixes(self) -> bool {
+        matches!(self, TransitionKind::CrossDissolve | TransitionKind::ConstantPower)
     }
 
     /// 이름(FilmCraft 한국어 용어).
     pub fn name(self) -> &'static str {
         match self {
+            TransitionKind::CrossDissolve => "교차 디졸브",
             TransitionKind::DipToBlack => "검정으로 물들이기",
             TransitionKind::ConstantPower => "일정 파워",
         }

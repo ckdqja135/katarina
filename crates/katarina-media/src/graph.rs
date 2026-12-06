@@ -35,11 +35,21 @@
 //! `afade`(`curve=qsin`, 일정 파워)를 거친다. 두 필터 모두 원본 쪽 타임스탬프로 계산하므로
 //! 조각이 페이드 중간부터 시작해도(재생 위치에서 자른 조각) 같은 값이 나온다. 페이드 인은
 //! `k/n`, 페이드 아웃은 `1 − k/n`(`k`는 페이드 안의 프레임·샘플 번호)이다.
+//!
+//! # 섞기(교차 디졸브·크로스페이드)
+//!
+//! 섞는 구간은 입력 둘로 따로 만든다. 영상은 두 원본을 전환 시작부터 전환 길이만큼 읽어
+//! `xfade=transition=fade`로 섞고 구간에 해당하는 장만 남긴다. 소리는 두 원본을 구간만큼 읽어
+//! 전환 시작 기준의 타임스탬프로 나가는 쪽은 `afade=t=out`, 들어오는 쪽은 `afade=t=in`(둘 다
+//! `qsin`)을 건 뒤 더한다. 원본 앞은 첫 프레임·무음, 원본 끝 뒤는 마지막 프레임·무음이다.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use katarina_core::{AudioSpan, Fade, FrameRate, MediaAsset, MediaKind, RenderPlan, Segment, VideoStreamInfo};
+use katarina_core::{
+    AssetId, AudioSpan, Fade, FrameRate, MediaAsset, MediaKind, Mix, RenderPlan, Segment, SeqFrame, SrcFrame,
+    VideoStreamInfo,
+};
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
 pub const GLOBAL_ARGS: [&str; 6] = [
@@ -279,6 +289,11 @@ impl Graph {
         let mut labels = Vec::new();
         for (g, group) in group_segments(segments, max_gap, max_inputs).iter().enumerate() {
             let prefix = format!("{out}{g}");
+            // 섞는 구간은 언제나 혼자 한 묶음이다.
+            if let Some(mix) = group[0].mix {
+                labels.push(self.video_mix(plan, &group[0], mix, size, flags, &prefix));
+                continue;
+            }
             let Some((asset, video)) = video_source(plan, &group[0]) else {
                 let label = format!("{prefix}k");
                 self.statements
@@ -320,6 +335,10 @@ impl Graph {
             let mut labels = Vec::new();
             for (g, group) in group_segments(lane, max_gap, max_inputs).iter().enumerate() {
                 let prefix = format!("{out}{t}x{g}");
+                if let Some(mix) = group[0].mix {
+                    labels.push(self.audio_mix(plan, &group[0], mix, &prefix));
+                    continue;
+                }
                 let stream = group[0]
                     .asset
                     .and_then(|id| plan.asset(id))
@@ -374,6 +393,189 @@ impl Graph {
                 true
             }
         }
+    }
+}
+
+impl Graph {
+    /// 교차 디졸브 구간: 두 원본을 전환 시작부터 전환 길이만큼 읽어 `xfade`로 섞고 이 구간에
+    /// 해당하는 장만 남긴다(구간이 전환 중간부터 시작할 수 있다). 출력 라벨을 돌려준다.
+    fn video_mix(
+        &mut self,
+        plan: &RenderPlan,
+        segment: &Segment,
+        mix: Mix,
+        size: (u32, u32),
+        flags: &str,
+        prefix: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let a = self.clip_frames(
+            plan,
+            segment.asset,
+            mix.from.0,
+            mix.frames,
+            size,
+            flags,
+            &format!("{prefix}a"),
+        );
+        let b = self.clip_frames(
+            plan,
+            Some(mix.asset),
+            mix.to.0,
+            mix.frames,
+            size,
+            flags,
+            &format!("{prefix}b"),
+        );
+        let skip = mix.offset(segment);
+        let out = format!("{prefix}x");
+        self.statements.push(format!(
+            "[{a}][{b}]xfade=transition=fade:duration={}us:offset=0,\
+             trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS[{out}]",
+            rate.frame_to_units(mix.frames, 1_000_000),
+            skip + segment.frames(),
+        ));
+        out
+    }
+
+    /// 원본의 `[start, start + frames)`(시퀀스 프레임 격자)를 `size`로 읽는다. 0보다 앞은 첫
+    /// 프레임을, 원본 끝 뒤는 마지막 프레임을 되풀이한다. 영상이 없으면 검은 화면이다.
+    #[allow(clippy::too_many_arguments)]
+    fn clip_frames(
+        &mut self,
+        plan: &RenderPlan,
+        asset: Option<AssetId>,
+        start: i64,
+        frames: i64,
+        size: (u32, u32),
+        flags: &str,
+        prefix: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let first = start.max(0);
+        let last = (start + frames).max(first + 1);
+        let piece = Segment {
+            asset,
+            src_in: SrcFrame(first),
+            src_out: SrcFrame(last),
+            seq_start: SeqFrame(0),
+            fade: None,
+            mix: None,
+        };
+        let Some((source, video)) = video_source(plan, &piece) else {
+            let label = format!("{prefix}k");
+            self.statements.push(black(&label, frames, size, rate));
+            return label;
+        };
+        let seek = video_seek(source, first, rate);
+        let input = self.add_input(seek.input_args(&source.info.path));
+        let part = video_part(
+            &format!("{input}:{}", video.index),
+            prefix,
+            &[piece],
+            seek,
+            rate,
+            &fit(video, size, flags),
+        );
+        self.statements.extend(part.statements);
+        let label = part.outputs.last().expect("one piece").clone();
+        let before = frames - (last - first);
+        if before <= 0 {
+            return label;
+        }
+        let padded = format!("{prefix}p");
+        self.statements
+            .push(format!("[{label}]tpad=start={before}:start_mode=clone[{padded}]"));
+        padded
+    }
+
+    /// 크로스페이드 구간: 두 원본을 이 구간만큼 읽어 전환 시작 기준으로 나가는 쪽은 줄이고
+    /// 들어오는 쪽은 키운 뒤(일정 파워) 더한다. 출력 라벨을 돌려준다.
+    fn audio_mix(&mut self, plan: &RenderPlan, segment: &Segment, mix: Mix, prefix: &str) -> String {
+        let rate = plan.output.frame_rate;
+        let output_rate = plan.sample_rate;
+        let skip = mix.offset(segment);
+        let begin = segment.seq_start.0 - skip;
+        let sample = |frame: i64| rate.sample_at_frame(frame, output_rate);
+        let shift = sample(segment.seq_start.0) - sample(begin);
+        let total = sample(begin + mix.frames) - sample(begin);
+        let mut sides = Vec::new();
+        for (asset, start, kind, name) in [
+            (segment.asset, mix.from.0, "out", "a"),
+            (Some(mix.asset), mix.to.0, "in", "b"),
+        ] {
+            let label = format!("{prefix}{name}");
+            let read = self.audio_frames(plan, asset, start + skip, segment, &label);
+            let faded = format!("{label}f");
+            self.statements.push(format!(
+                "[{read}]asetpts=(N+{shift})/SR/TB,afade=t={kind}:ss=0:ns={total}:curve=qsin,\
+                 asetpts=PTS-STARTPTS[{faded}]"
+            ));
+            sides.push(faded);
+        }
+        let out = format!("{prefix}m");
+        self.statements.push(format!(
+            "[{}][{}]amix=inputs=2:duration=longest:normalize=0[{out}]",
+            sides[0], sides[1]
+        ));
+        out
+    }
+
+    /// 원본의 `start`(시퀀스 프레임 격자)부터 `segment` 길이만큼의 소리를 출력 샘플 레이트
+    /// 스테레오로 읽는다. 0보다 앞과 원본 끝 뒤는 무음이다. 소리가 없으면 무음이다.
+    fn audio_frames(
+        &mut self,
+        plan: &RenderPlan,
+        asset: Option<AssetId>,
+        start: i64,
+        segment: &Segment,
+        prefix: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let output_rate = plan.sample_rate;
+        let len = segment.frames();
+        let samples = |from: i64, frames: i64| {
+            rate.sample_at_frame(from + frames, output_rate) - rate.sample_at_frame(from, output_rate)
+        };
+        let stream = asset
+            .and_then(|id| plan.asset(id))
+            .and_then(|a| Some((a, a.info.audio.as_ref()?)));
+        let silent = (-start).clamp(0, len);
+        let Some((source, stream)) = stream.filter(|_| silent < len) else {
+            let label = format!("{prefix}q");
+            self.statements
+                .push(silence(&label, samples(segment.seq_start.0, len), output_rate));
+            return label;
+        };
+        let piece = Segment {
+            asset,
+            src_in: SrcFrame(start + silent),
+            src_out: SrcFrame(start + len),
+            seq_start: SeqFrame(segment.seq_start.0 + silent),
+            fade: None,
+            mix: None,
+        };
+        let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
+        let input = self.add_input(seek.input_args(&source.info.path));
+        let part = audio_part(
+            &format!("{input}:{}", stream.index),
+            prefix,
+            &[piece.audio_span(rate, stream.sample_rate, output_rate)],
+            &[],
+            stream.sample_rate,
+            output_rate,
+        );
+        self.statements.extend(part.statements);
+        let label = part.outputs.last().expect("one piece").clone();
+        if silent == 0 {
+            return label;
+        }
+        let quiet = format!("{prefix}q");
+        self.statements
+            .push(silence(&quiet, samples(segment.seq_start.0, silent), output_rate));
+        let joined = format!("{prefix}j");
+        self.statements.push(join(&[quiet, label], true, "anull", &joined));
+        joined
     }
 }
 
@@ -465,10 +667,15 @@ pub fn join(labels: &[String], audio: bool, tail: &str, out: &str) -> String {
 pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> Vec<Vec<Segment>> {
     // 경계 i는 segments[i - 1]과 segments[i] 사이. 합칠 수 없으면 None.
     // 간격 구간은 어느 쪽과도 합치지 않는다.
+    // 섞는 구간은 입력이 둘이라 어느 쪽과도 합치지 않는다.
     let gap = |i: usize| {
         let (prev, next) = (&segments[i - 1], &segments[i]);
-        (prev.asset.is_some() && prev.asset == next.asset && next.src_in >= prev.src_out)
-            .then(|| next.src_in.0 - prev.src_out.0)
+        (prev.asset.is_some()
+            && prev.asset == next.asset
+            && next.src_in >= prev.src_out
+            && prev.mix.is_none()
+            && next.mix.is_none())
+        .then(|| next.src_in.0 - prev.src_out.0)
     };
     let mut breaks: Vec<usize> = (1..segments.len())
         .filter(|&i| gap(i).is_none_or(|g| g > max_gap))
@@ -520,6 +727,7 @@ mod tests {
                     src_out: SrcFrame(b),
                     seq_start: SeqFrame(at),
                     fade: None,
+                    mix: None,
                 };
                 at += b - a;
                 s

@@ -8,6 +8,8 @@
 //! - **페이드**: 전환이 걸친 구간은 따로 나누고 페이드([`Fade`])를 단다. 영상은 검정에서
 //!   나타나거나 검정으로 사라지고(선형), 소리는 무음에서 커지거나 무음으로 줄어든다(일정 파워).
 //!   맨 위에 보이는 클립의 전환만 영상에 반영한다.
+//! - **섞기**: 두 클립 사이의 교차 디졸브·크로스페이드는 구간 하나([`Mix`])로 만든다. 나가는 클립은
+//!   끝 뒤로, 들어오는 클립은 시작 앞으로 원본을 이어 읽어 전환 동안 둘을 겹쳐 섞는다.
 //! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
 //!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
 //!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
@@ -32,6 +34,30 @@ pub struct Segment {
     pub seq_start: SeqFrame,
     /// 이 구간에 걸친 페이드. 구간이 페이드 중간에서 시작할 수도 있다(재생 위치에서 자른 구간).
     pub fade: Option<Fade>,
+    /// 이 구간(나가는 클립)에 들어오는 클립을 겹쳐 섞는다(교차 디졸브·크로스페이드).
+    pub mix: Option<Mix>,
+}
+
+/// 두 클립 사이의 교차 디졸브·크로스페이드. 구간의 원본이 나가는 클립이고, 전환 시작에서 0번째,
+/// `frames`프레임 동안 나가는 클립에서 들어오는 클립으로 바뀐다. 위치는 원본 쪽 프레임(시퀀스
+/// 프레임 격자)이라 구간을 잘라도 그대로다. 들어오는 쪽은 클립 시작보다 앞이라 0보다 작을 수
+/// 있고, 원본에 없는 프레임은 끝 프레임(소리는 무음)으로 채운다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mix {
+    /// 들어오는 클립의 원본.
+    pub asset: AssetId,
+    /// 전환이 시작하는 자리의 나가는 클립 원본 위치.
+    pub from: SrcFrame,
+    /// 전환이 시작하는 자리의 들어오는 클립 원본 위치.
+    pub to: SrcFrame,
+    pub frames: i64,
+}
+
+impl Mix {
+    /// 구간이 전환 시작에서 몇 프레임 뒤에서 시작하는지.
+    pub fn offset(&self, segment: &Segment) -> i64 {
+        segment.src_in.0 - self.from.0
+    }
 }
 
 /// 페이드: 검정·무음에서 나타나거나(`out`이 아니면) 검정·무음으로 사라진다. 위치는 원본 쪽
@@ -66,6 +92,7 @@ impl Segment {
             src_out: SrcFrame(frames),
             seq_start,
             fade: None,
+            mix: None,
         }
     }
 
@@ -149,6 +176,7 @@ fn flatten(
     assets: &[MediaAsset],
     usable: impl Fn(&MediaAsset) -> bool,
 ) -> Result<Vec<Segment>, RenderError> {
+    let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
     // 클립 경계와 전환의 시작·컷·끝에서 나눈다.
     let mut edges: Vec<i64> = tracks
         .iter()
@@ -177,18 +205,29 @@ fn flatten(
             .find_map(|t| t.clip_at(from).filter(|c| !c.disabled).map(|c| (*t, c)));
         let piece = match clip {
             Some((track, clip)) => {
-                let asset = assets
-                    .iter()
-                    .find(|a| a.id == clip.asset)
-                    .ok_or(RenderError::MissingAsset(clip.asset))?;
+                let asset = find(clip.asset)?;
                 if usable(asset) {
-                    let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
-                    Segment {
-                        asset: Some(clip.asset),
-                        src_in,
-                        src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
-                        seq_start: from,
-                        fade: fade_at(track, clip, from, rate),
+                    match mix_at(track, clip, from, rate) {
+                        // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다.
+                        Some((out, mix, start)) if usable(find(out)?) && usable(find(mix.asset)?) => Segment {
+                            asset: Some(out),
+                            src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
+                            src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
+                            seq_start: from,
+                            fade: None,
+                            mix: Some(mix),
+                        },
+                        _ => {
+                            let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
+                            Segment {
+                                asset: Some(clip.asset),
+                                src_in,
+                                src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
+                                seq_start: from,
+                                fade: fade_at(track, clip, from, rate),
+                                mix: None,
+                            }
+                        }
                     }
                 } else {
                     Segment::gap(from, to.0 - from.0)
@@ -202,7 +241,8 @@ fn flatten(
                 if !piece.is_gap()
                     && last.asset == piece.asset
                     && last.src_out == piece.src_in
-                    && last.fade == piece.fade =>
+                    && last.fade == piece.fade
+                    && last.mix == piece.mix =>
             {
                 last.src_out = piece.src_out
             }
@@ -210,6 +250,30 @@ fn flatten(
         }
     }
     Ok(segments)
+}
+
+/// 클립의 `at` 자리에 걸친, 두 클립을 섞는 전환: (나가는 클립의 원본, 섞기, 전환 시작). 어느 한
+/// 클립을 쓰지 않으면 섞지 않는다(페이드가 된다).
+fn mix_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<(AssetId, Mix, SeqFrame)> {
+    track.transitions().iter().find_map(|t| {
+        let (a, b) = (track.clip(t.from?)?, track.clip(t.to?)?);
+        if !t.kind.mixes() || a.disabled || b.disabled {
+            return None;
+        }
+        let (start, end, cut) = track.transition_span(t)?;
+        let here = (clip.id == a.id && start <= at && at < cut) || (clip.id == b.id && cut <= at && at < end);
+        if !here {
+            return None;
+        }
+        let source = |c: &Clip| SrcFrame(rate.tick_to_frame(c.source_at(start, rate)));
+        let mix = Mix {
+            asset: b.asset,
+            from: source(a),
+            to: source(b),
+            frames: t.frames,
+        };
+        Some((a.asset, mix, start))
+    })
 }
 
 /// 클립의 `at` 자리에 걸친 전환의 페이드: 나가는 쪽(컷 앞)이면 사라지고, 들어오는 쪽(컷
@@ -301,6 +365,7 @@ impl RenderPlan {
             src_out: SrcFrame(total),
             seq_start: SeqFrame(0),
             fade: None,
+            mix: None,
         };
         RenderPlan {
             output: OutputSettings {
@@ -419,6 +484,7 @@ mod tests {
                     src_out: SrcFrame(b),
                     seq_start: SeqFrame(seq_start),
                     fade: None,
+                    mix: None,
                 };
                 seq_start += b - a;
                 s
@@ -446,6 +512,7 @@ mod tests {
             src_out: SrcFrame(60),
             seq_start: SeqFrame(90),
             fade: None,
+            mix: None,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -469,6 +536,7 @@ mod tests {
                 src_out: SrcFrame(120),
                 seq_start: SeqFrame(10),
                 fade: None,
+                mix: None,
             },
         ];
         assert_eq!(
@@ -480,6 +548,7 @@ mod tests {
                     src_out: SrcFrame(10),
                     seq_start: SeqFrame(4),
                     fade: None,
+                    mix: None,
                 },
                 segments[1],
             ]

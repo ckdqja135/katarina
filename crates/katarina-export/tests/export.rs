@@ -990,3 +990,113 @@ fn a_range_exports_at_another_size_rate_and_layout_in_two_passes() {
         .collect();
     assert_eq!(numbers, (60..120).step_by(2).collect::<Vec<u32>>());
 }
+
+#[test]
+fn a_cross_dissolve_and_crossfade_are_in_the_exported_file() {
+    let fx = Fixture::new();
+    // 고른 회색 화면과 일정한 소리의 4초 클립 두 개: 밝은 것(0.5), 어두운 것(0.25).
+    let flat = |name: &str, gray: u8, level: f32| -> MediaInfo {
+        let path = fx.path(name);
+        kit::run(
+            Command::new(&fx.tools.ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c=0x{gray:02X}{gray:02X}{gray:02X}:s=320x180:r=30:d=4"))
+                .args(["-f", "lavfi", "-i"])
+                .arg(format!("aevalsrc={level}|{level}:s=48000:d=4"))
+                .args([
+                    "-c:v",
+                    "libx264",
+                    "-qp",
+                    "0",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "pcm_s16le",
+                ])
+                .arg(&path),
+        );
+        probe(&fx.tools, &path).unwrap()
+    };
+    let mut project = Project::new();
+    project.load_media(flat("light.mov", 200, 0.5));
+    project.apply(EditCommand::Import(flat("dark.mov", 50, 0.25))).unwrap();
+    let dark = project.assets()[1].id;
+    let seq = project.sequence().unwrap();
+    let (v1, a1) = (seq.video_tracks()[0].id, seq.audio_tracks()[0].id);
+    // 밝은 클립 끝을 90으로 다듬고(그 뒤 30프레임은 원본의 여분), 어두운 클립을 맞붙여 놓는다.
+    let light = seq.video_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::Trim {
+            clip: light,
+            edge: katarina_core::Edge::Out,
+            delta: -30,
+            ripple: false,
+            linked: true,
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::Place {
+            asset: dark,
+            source_in: Tick(katarina_core::TICKS_PER_SECOND as i64),
+            frames: 90,
+            at: SeqFrame(90),
+            video: Some(katarina_core::PlaceTrack::Track(v1)),
+            audio: Some(katarina_core::PlaceTrack::Track(a1)),
+            insert: false,
+        })
+        .unwrap();
+    for kind in [
+        katarina_core::TransitionKind::CrossDissolve,
+        katarina_core::TransitionKind::ConstantPower,
+    ] {
+        project
+            .apply(EditCommand::ApplyTransition {
+                kind,
+                at: SeqFrame(90),
+                clips: Vec::new(),
+            })
+            .unwrap();
+    }
+    let out = fx.path("crossfade.mp4");
+    assert_eq!(
+        fx.export(project.render_plan().unwrap(), &out),
+        ExportStatus::Succeeded(out.clone())
+    );
+
+    let frames: Vec<f64> = kit::decode_gray(&fx.tools, &out, (320, 180))
+        .iter()
+        .map(|f| f.iter().map(|&p| f64::from(p)).sum::<f64>() / f.len() as f64)
+        .collect();
+    assert_eq!(frames.len(), 180);
+    let (light, dark) = (frames[40], frames[150]);
+    assert!(light > 170.0 && dark < 70.0, "{light} {dark}");
+    for k in [0usize, 10, 15, 20, 29] {
+        let want = light + (dark - light) * k as f64 / 30.0;
+        assert!(
+            (frames[75 + k] - want).abs() < 4.0,
+            "frame {}: {} vs {want}",
+            75 + k,
+            frames[75 + k]
+        );
+    }
+
+    // 소리(AAC): 1초 동안 일정 파워 곡선을 따라 바뀐다. 20ms 구간의 크기로 본다. 모노로 내려 읽으므로
+    // 두 채널이 합쳐진 크기다. 섞이지 않은 곳에서 두 크기를 잰다.
+    let audio = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
+    let level = |at: usize| -> f64 {
+        let w = &audio[at..at + 960];
+        w.iter().map(|s| f64::from(*s)).sum::<f64>() / w.len() as f64
+    };
+    let (a, b) = (level(60_000), level(250_000));
+    assert!((a / b - 2.0).abs() < 0.05, "{a} {b}");
+    for i in [6_000usize, 24_000, 40_000] {
+        let p = std::f64::consts::FRAC_PI_2 * i as f64 / 48_000.0;
+        let want = a * p.cos() + b * p.sin();
+        let at = 75 * 1600 + i - 480;
+        assert!(
+            (level(at) - want).abs() < 0.02,
+            "crossfade {i}: {} vs {want}",
+            level(at)
+        );
+    }
+}

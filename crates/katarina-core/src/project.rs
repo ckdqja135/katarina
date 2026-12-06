@@ -14,7 +14,8 @@ use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
-use crate::timeline::{Ids, Marks, OutputSettings, Sequence, TrackKind};
+use crate::timeline::{Ids, Marks, OutputSettings, Sequence, TrackKind, TransitionKind};
+use crate::transition::Align;
 
 /// 되돌릴 수 있는 단계 수.
 pub const HISTORY_LIMIT: usize = 200;
@@ -115,16 +116,34 @@ pub enum EditCommand {
     RippleDelete {
         clips: Vec<ClipId>,
     },
-    /// 재생 헤드 `at`의 편집점에, `clips`가 있으면 그 클립들의 양 끝에 `kind` 트랙의 기본 전환
-    /// (영상은 검정으로 물들이기, 소리는 일정 파워)을 놓는다.
+    /// 재생 헤드 `at`의 편집점에, `clips`가 있으면 그 클립들의 양 끝에 `kind` 전환을 놓는다
+    /// (⌘D·⌘⇧D, 효과 패널에서 두 번 누르기).
     ApplyTransition {
-        kind: TrackKind,
+        kind: TransitionKind,
         at: SeqFrame,
         clips: Vec<ClipId>,
+    },
+    /// 효과 패널에서 끌어 놓은 전환: `clip`의 시작이나 끝 편집점에 `kind`를 `align`대로 놓는다.
+    PlaceTransition {
+        kind: TransitionKind,
+        clip: ClipId,
+        edge: Edge,
+        align: Align,
+    },
+    /// 전환이 컷 앞 `before`, 뒤 `after`프레임에 걸치게 한다(끝을 끌거나 길이를 입력).
+    SetTransitionSpan {
+        transition: TransitionId,
+        before: i64,
+        after: i64,
     },
     /// 전환을 지운다.
     RemoveTransitions {
         transitions: Vec<TransitionId>,
+    },
+    /// 전환의 종류를 바꾼다(같은 트랙 종류의 전환으로만).
+    SetTransitionKind {
+        transitions: Vec<TransitionId>,
+        kind: TransitionKind,
     },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
@@ -241,12 +260,18 @@ impl EditCommand {
             EditCommand::AddEditAllTracks { .. } => "모든 트랙에 편집점 추가",
             EditCommand::Razor { .. } => "자르기",
             EditCommand::Clear { .. } | EditCommand::RemoveTransitions { .. } => "지우기",
-            EditCommand::ApplyTransition {
-                kind: TrackKind::Video, ..
-            } => "비디오 전환 적용",
-            EditCommand::ApplyTransition {
-                kind: TrackKind::Audio, ..
-            } => "오디오 전환 적용",
+            EditCommand::ApplyTransition { kind, .. } | EditCommand::PlaceTransition { kind, .. } => {
+                match kind.track() {
+                    TrackKind::Video => "비디오 전환 적용",
+                    TrackKind::Audio => "오디오 전환 적용",
+                }
+            }
+            EditCommand::SetTransitionSpan { .. } => "전환 지속 시간 설정",
+            EditCommand::SetTransitionKind { kind, .. } => match kind {
+                TransitionKind::CrossDissolve => "교차 디졸브 적용",
+                TransitionKind::DipToBlack => "검정으로 물들이기 적용",
+                TransitionKind::ConstantPower => "일정 파워 적용",
+            },
             EditCommand::RippleDelete { .. } | EditCommand::CloseGap { .. } => "리플 삭제",
             EditCommand::CloseGaps => "빈 구간 제거",
             EditCommand::Insert { .. } => "삽입",
@@ -909,7 +934,21 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
                 seq.apply_transitions_to_clips(kind, &clips, ids)?;
             }
         }
+        EditCommand::PlaceTransition {
+            kind,
+            clip,
+            edge,
+            align,
+        } => {
+            seq.place_transition_at(kind, clip, edge, align, ids)?;
+        }
+        EditCommand::SetTransitionSpan {
+            transition,
+            before,
+            after,
+        } => seq.set_transition_span(transition, before, after)?,
         EditCommand::RemoveTransitions { transitions } => seq.remove_transitions(&transitions)?,
+        EditCommand::SetTransitionKind { transitions, kind } => seq.set_transition_kind(&transitions, kind)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();
             effect.removed = seq.close_gaps(start, end)?;
@@ -956,7 +995,7 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             let video = resolve(video, TrackKind::Video, source.info.video.is_some());
             let audio = resolve(audio, TrackKind::Audio, source.info.audio.is_some());
             // 놓은 클립이 선택되고 재생 헤드는 그대로다(FilmCraft와 같다).
-            effect.select = Some(seq.place(&source, at, (video, audio), insert, ids)?);
+            effect.select = Some(seq.place(&source, at, (video, audio), insert, true, ids)?);
         }
         EditCommand::Lift { start, end } => seq.lift(start, end, ids)?,
         EditCommand::Extract { start, end } => {

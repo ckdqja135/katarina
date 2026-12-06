@@ -55,11 +55,49 @@ pub fn video_command(
     group: &[Segment],
     size: (u32, u32),
 ) -> Result<Command, String> {
+    // 섞는 구간(교차 디졸브)은 원본 둘을 함께 읽는다.
+    if let Some(mix) = group.first().and_then(|s| s.mix) {
+        let mut g = graph::Graph::default();
+        g.video(plan, group, size, "bilinear", 0, usize::MAX, "null", "out");
+        let assets = [group[0].asset, Some(mix.asset)]
+            .into_iter()
+            .flatten()
+            .filter_map(|id| plan.asset(id));
+        return raw_frames(tools, &g.inputs, &g.statements, assets);
+    }
     let (asset, video) = group
         .first()
         .and_then(|s| graph::video_source(plan, s))
         .ok_or("no video to decode")?;
     frames_command(tools, asset, video, group, plan.output.frame_rate, size)
+}
+
+/// 필터 그래프의 `[out]`을 RGBA 프레임으로 표준 출력에 쓰는 명령.
+fn raw_frames<'a>(
+    tools: &FfmpegTools,
+    inputs: &[std::ffi::OsString],
+    statements: &[String],
+    assets: impl IntoIterator<Item = &'a MediaAsset>,
+) -> Result<Command, String> {
+    let mut cmd = command(&tools.ffmpeg);
+    cmd.args(GLOBAL_ARGS)
+        .args(inputs)
+        .args(["-filter_complex", &statements.join(";"), "-map", "[out]"])
+        .args([
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-fps_mode",
+            "passthrough",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(dir) = hdr::prepare(assets).map_err(|e| format!("could not write the HDR conversion table: {e}"))? {
+        cmd.current_dir(dir);
+    }
+    Ok(cmd)
 }
 
 /// 원본 하나의 `frame`(원본 자신의 프레임 격자)을 `size` 크기의 RGBA 한 장으로 쓰는 명령.
@@ -77,6 +115,7 @@ pub fn source_frame_command(
         src_out: SrcFrame(frame + 1),
         seq_start: SeqFrame(0),
         fade: None,
+        mix: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }
@@ -100,26 +139,7 @@ fn frames_command(
     );
     let mut statements = part.statements;
     statements.push(graph::join(&part.outputs, false, "null", "out"));
-
-    let mut cmd = command(&tools.ffmpeg);
-    cmd.args(GLOBAL_ARGS)
-        .args(seek.input_args(&asset.info.path))
-        .args(["-filter_complex", &statements.join(";"), "-map", "[out]"])
-        .args([
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgba",
-            "-fps_mode",
-            "passthrough",
-            "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if let Some(dir) = hdr::prepare([asset]).map_err(|e| format!("could not write the HDR conversion table: {e}"))? {
-        cmd.current_dir(dir);
-    }
-    Ok(cmd)
+    raw_frames(tools, &seek.input_args(&asset.info.path), &statements, [asset])
 }
 
 /// `from`부터 시퀀스 끝까지 들리는 트랙들을 섞은 소리를 `sample_rate`Hz 스테레오 32비트

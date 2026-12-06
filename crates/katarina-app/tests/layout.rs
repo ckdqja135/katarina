@@ -130,7 +130,7 @@ fn the_default_layout_has_filmcrafts_proportions_and_keeps_narrow_panels_fixed()
     );
     assert_eq!(
         harness.state().panel_group(Panel::Project),
-        [Panel::Project, Panel::Info, Panel::History]
+        [Panel::Project, Panel::Info, Panel::Effects, Panel::History]
     );
     assert!(timeline.left() > rect(&harness, Panel::Tools).right());
 
@@ -181,7 +181,7 @@ fn dividers_and_tabs_can_be_dragged_and_the_workspace_reset() {
     click_button(&mut harness, "저장된 레이아웃으로 재설정");
     assert_eq!(
         harness.state().panel_group(Panel::Info),
-        [Panel::Project, Panel::Info, Panel::History]
+        [Panel::Project, Panel::Info, Panel::Effects, Panel::History]
     );
     assert!((rect(&harness, Panel::Tools).width() - 64.0).abs() <= 1.0);
     common::check_names(&harness);
@@ -206,7 +206,7 @@ fn a_closed_panel_comes_back_from_the_window_menu() {
     assert!(!harness.state().panels().contains(&Panel::Info));
     assert_eq!(
         harness.state().panel_group(Panel::Project),
-        [Panel::Project, Panel::History]
+        [Panel::Project, Panel::Effects, Panel::History]
     );
 
     // 창 ▸ 정보로 다시 열면 원래 묶음으로 돌아가 앞에 나온다.
@@ -214,7 +214,7 @@ fn a_closed_panel_comes_back_from_the_window_menu() {
     click_button(&mut harness, "정보");
     assert_eq!(
         harness.state().panel_group(Panel::Info),
-        [Panel::Project, Panel::History, Panel::Info]
+        [Panel::Project, Panel::Effects, Panel::History, Panel::Info]
     );
     assert_eq!(harness.state().focused_panel(), Some(Panel::Info));
 }

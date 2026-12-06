@@ -4,7 +4,10 @@
 //! `timeline/snap.rs`)와 같다.
 //!
 //! - 선택 도구로 클립을 누르면 클립과 연결 클립을 고른다. ⌥는 한쪽만, ⇧는 더하거나 뺀다.
-//!   클립 아래쪽(이름 띠 아래)의 전환을 누르면 전환을 고른다.
+//!   클립 아래쪽(이름 띠 아래)의 전환을 누르면 전환을 고르고, 끝을 끌면 길이가 바뀌고, 두 번 누르면
+//!   길이를 입력한다.
+//! - 효과 패널에서 끌어 온 전환은 포인터 아래 클립의 가까운 끝에 놓이고, 포인터가 컷의 어느 쪽에
+//!   있는지에 따라 컷 끝·컷 중앙·컷 시작으로 정렬된다.
 //! - 클립을 끌면 옮긴다. 놓을 때 ⌘는 삽입, ⌥는 복사다.
 //! - 편집점(클립 끝 안팎 7점)을 끌면 다듬는다. ⌘는 리플, ⌘⇧는 롤링, ⌥는 연결 클립 없이.
 //! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 풀고 두 클립 사이의 빈 구간을 고른다
@@ -18,7 +21,8 @@
 
 use eframe::egui::{Button, Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
 use katarina_core::{
-    ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind, TransitionId,
+    Align, ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind, TransitionId,
+    TransitionKind,
 };
 
 use super::layout::Layout;
@@ -69,6 +73,16 @@ pub(crate) enum Drag {
         origin_x: f32,
         scroll: f64,
     },
+    /// 전환의 끝을 끈다(길이 바꾸기).
+    TransitionEdge {
+        id: TransitionId,
+        edge: Edge,
+        /// 끌기 시작 때 컷 앞·뒤로 걸친 프레임 수.
+        before: i64,
+        after: i64,
+        grab_frame: f64,
+        delta: i64,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,16 +98,28 @@ pub(crate) enum MenuTarget {
     /// 오른쪽으로 누른 클립.
     Clip(ClipId),
     Gap,
+    Transition(TransitionId),
 }
 
 /// 포인터 아래에 있는 것.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Hit {
     Ruler,
-    Edge { clip: ClipId, edge: Edge },
-    Body { clip: ClipId },
-    Transition { id: TransitionId },
-    Empty { track: TrackId },
+    Edge {
+        clip: ClipId,
+        edge: Edge,
+    },
+    Body {
+        clip: ClipId,
+    },
+    /// 전환. `edge`는 잡은 끝(가운데면 `None`).
+    Transition {
+        id: TransitionId,
+        edge: Option<Edge>,
+    },
+    Empty {
+        track: TrackId,
+    },
     Nothing,
 }
 
@@ -111,6 +137,8 @@ pub(super) struct Outcome {
     /// 끌어 온 원본이 놓일 자리(트랙마다 하나)와 삽입인지.
     pub drop: Vec<Rect>,
     pub drop_insert: bool,
+    /// 끌어 온 전환이 놓일 자리: (칸, 컷의 x, 정렬 이름, 이름을 쓸 자리).
+    pub transition_drop: Option<(Rect, f32, &'static str, Pos2)>,
 }
 
 /// 누르기·끌기·놓기를 해석해 사건을 만들고, 그릴 것을 돌려준다.
@@ -197,13 +225,17 @@ pub(super) fn handle(
         click(view, layout, sequence, tool, modifiers, p, events);
     }
 
-    // 선택 도구로 클립을 두 번 누르면 소스 모니터에 연다(끝 말고 몸통).
+    // 선택 도구로 클립을 두 번 누르면 소스 모니터에 연다(끝 말고 몸통). 전환을 두 번 누르면 길이를
+    // 입력한다(전환 지속 시간 설정).
     if response.double_clicked()
         && tool == Tool::Selection
         && let Some(p) = response.interact_pointer_pos()
-        && let Hit::Body { clip } = hit(layout, sequence, p, tool)
     {
-        events.push(TimelineEvent::Open(clip));
+        match hit(layout, sequence, p, tool) {
+            Hit::Body { clip } => events.push(TimelineEvent::Open(clip)),
+            Hit::Transition { id, .. } => events.push(TimelineEvent::TransitionDuration(id)),
+            _ => {}
+        }
     }
 
     // 오른쪽 클릭: 고르지 않은 클립은 먼저 고르고(연결 클립과 함께) 클립 메뉴를, 두 클립 사이는
@@ -212,6 +244,12 @@ pub(super) fn handle(
         && let Some(p) = response.interact_pointer_pos()
     {
         view.menu = match hit(layout, sequence, p, Tool::Selection) {
+            Hit::Transition { id, .. } => {
+                if !project.selected_transitions().contains(&id) {
+                    events.push(TimelineEvent::SelectTransition(id, false));
+                }
+                Some(MenuTarget::Transition(id))
+            }
             Hit::Body { clip } | Hit::Edge { clip, .. } => {
                 if !project.selection().contains(&clip) {
                     events.push(TimelineEvent::Select(group_of(view, sequence, clip, false)));
@@ -247,6 +285,81 @@ pub(super) fn handle(
         ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
     }
     out
+}
+
+/// 효과 패널에서 끌어 온 전환: 포인터 아래 클립의 가까운 끝 편집점에 놓일 자리와 정렬을 보이고,
+/// 버튼을 놓으면 놓는다. 포인터가 컷에서 전환 길이의 반보다 왼쪽이면 컷 끝, 오른쪽이면 컷 시작,
+/// 그 사이면 컷 중앙이다(FilmCraft와 같다). 놓은 뒤에는 그 클립을 고른다.
+pub(super) fn transition_drop(
+    ui: &Ui,
+    layout: &Layout,
+    project: &Project,
+    sequence: &Sequence,
+    kind: TransitionKind,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let Some(row) = layout.row_at(p) else {
+        return;
+    };
+    let Some(track) = sequence.track(row.track).filter(|t| t.kind == kind.track()) else {
+        return;
+    };
+    let at = layout.frame_f(p.x);
+    let Some(clip) = track
+        .clips()
+        .iter()
+        .find(|c| (c.start.0 as f64) <= at && at < c.end().0 as f64)
+    else {
+        return;
+    };
+    let (left, right) = (layout.x_of(clip.start.0 as f64), layout.x_of(clip.end().0 as f64));
+    let edge = if p.x - left < right - p.x { Edge::In } else { Edge::Out };
+    let cut = if edge == Edge::In { clip.start } else { clip.end() };
+    let half = sequence.default_transition_frames(track.kind) as f64 / 2.0;
+    let align = if at < cut.0 as f64 - half {
+        Align::End
+    } else if at > cut.0 as f64 + half {
+        Align::Start
+    } else {
+        Align::Center
+    };
+    let command = EditCommand::PlaceTransition {
+        kind,
+        clip: clip.id,
+        edge,
+        align,
+    };
+    let Ok(preview) = project.preview(command.clone()) else {
+        ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        return;
+    };
+    let placed = preview.track(track.id).and_then(|t| {
+        t.transitions()
+            .iter()
+            .filter_map(|x| t.transition_span(x).map(|s| (x, s)))
+            .find(|(_, (_, _, c))| *c == cut)
+    });
+    let Some((placed, (start, end, _))) = placed else {
+        return;
+    };
+    let label = match (placed.from, placed.to) {
+        (Some(_), None) => Align::End.name(),
+        (None, Some(_)) => Align::Start.name(),
+        _ => align.name(),
+    };
+    let rect = Rect::from_min_max(
+        pos2(layout.x_of(start.0 as f64), row.rect.top() + 1.0),
+        pos2(layout.x_of(end.0 as f64), row.rect.bottom() - 1.0),
+    );
+    out.transition_drop = Some((rect, layout.x_of(cut.0 as f64), label, pos2(p.x, row.rect.top() + 10.0)));
+    if ui.input(|i| i.pointer.any_released()) {
+        events.push(TimelineEvent::Edit(Box::new(command)));
+        events.push(TimelineEvent::Select(vec![clip.id]));
+    }
 }
 
 /// 끌어 온 원본: 포인터가 트랙 위에 있으면 놓일 자리를 보여 주고, 버튼을 놓으면 놓는다.
@@ -357,7 +470,7 @@ fn press(
             let at = snapped_playhead(view, layout, sequence, p.x);
             events.push(TimelineEvent::Seek(at));
         }
-        Hit::Transition { id } => events.push(TimelineEvent::SelectTransition(id, modifiers.shift)),
+        Hit::Transition { id, .. } => events.push(TimelineEvent::SelectTransition(id, modifiers.shift)),
         Hit::Body { clip } | Hit::Edge { clip, .. }
             if matches!(
                 tool,
@@ -398,6 +511,7 @@ fn context_menu(
     theme::menu_style(ui.style_mut());
     ui.set_min_width(180.0);
     let clip = match target {
+        MenuTarget::Transition(id) => return transition_menu(ui, project, sequence, id, events),
         MenuTarget::Gap => {
             let ripple = Command::RippleDelete;
             if ui
@@ -447,6 +561,56 @@ fn context_menu(
                 ui.close();
             }
         }
+    }
+}
+
+/// 전환 메뉴: 종류(영상은 교차 디졸브·검정으로 물들이기, 소리는 일정 파워)와 지우기. 고른 전환이
+/// 여럿이면 같은 트랙 종류의 고른 전환을 함께 바꾼다.
+fn transition_menu(
+    ui: &mut Ui,
+    project: &Project,
+    sequence: &Sequence,
+    id: TransitionId,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let Some((track, current)) = sequence.transition(id) else {
+        ui.close();
+        return;
+    };
+    let chosen: Vec<TransitionId> = if project.selected_transitions().contains(&id) {
+        project
+            .selected_transitions()
+            .iter()
+            .copied()
+            .filter(|t| sequence.transition(*t).is_some_and(|(tr, _)| tr.kind == track.kind))
+            .collect()
+    } else {
+        vec![id]
+    };
+    let kinds: &[TransitionKind] = match track.kind {
+        TrackKind::Video => &[TransitionKind::CrossDissolve, TransitionKind::DipToBlack],
+        TrackKind::Audio => &[TransitionKind::ConstantPower],
+    };
+    for &kind in kinds {
+        let label = if current.kind == kind {
+            format!("✓ {}", kind.name())
+        } else {
+            kind.name().to_string()
+        };
+        if ui.button(label).clicked() {
+            if current.kind != kind {
+                events.push(TimelineEvent::Edit(Box::new(EditCommand::SetTransitionKind {
+                    transitions: chosen.clone(),
+                    kind,
+                })));
+            }
+            ui.close();
+        }
+    }
+    ui.separator();
+    if ui.button(Command::Clear.label()).clicked() {
+        events.push(TimelineEvent::Command(Command::Clear));
+        ui.close();
     }
 }
 
@@ -546,6 +710,20 @@ fn start_drag(
     let grab_frame = layout.frame_f(origin.x);
     match hit(layout, sequence, origin, tool) {
         Hit::Ruler => Some(Drag::Scrub),
+        Hit::Transition {
+            id, edge: Some(edge), ..
+        } => {
+            let (_, t) = sequence.transition(id)?;
+            Some(Drag::TransitionEdge {
+                id,
+                edge,
+                before: t.before,
+                after: t.frames - t.before,
+                grab_frame,
+                delta: 0,
+            })
+        }
+        Hit::Transition { .. } => None,
         _ if tool == Tool::Hand => Some(Drag::Hand {
             origin_x: origin.x,
             scroll: view.scroll,
@@ -752,6 +930,21 @@ fn update_drag(
             view.clamp_scroll(layout.content.width());
             Drag::Hand { origin_x, scroll }
         }
+        Drag::TransitionEdge {
+            id,
+            edge,
+            before,
+            after,
+            grab_frame,
+            ..
+        } => Drag::TransitionEdge {
+            id,
+            edge,
+            before,
+            after,
+            grab_frame,
+            delta: (here - grab_frame).round() as i64,
+        },
     }
 }
 
@@ -799,6 +992,19 @@ fn command_of(drag: &Drag, sequence: &Sequence, modifiers: Modifiers) -> Option<
         Drag::Slide { clip, delta, .. } if *delta != 0 => Some(EditCommand::Slide {
             clip: *clip,
             delta: *delta,
+        }),
+        // 왼쪽 끝은 시작을, 오른쪽 끝은 끝을 옮긴다.
+        Drag::TransitionEdge {
+            id,
+            edge,
+            before,
+            after,
+            delta,
+            ..
+        } if *delta != 0 => Some(EditCommand::SetTransitionSpan {
+            transition: *id,
+            before: if *edge == Edge::In { before - delta } else { *before },
+            after: if *edge == Edge::Out { after + delta } else { *after },
         }),
         _ => None,
     }
@@ -889,12 +1095,21 @@ fn hit(layout: &Layout, sequence: &Sequence, p: Pos2, tool: Tool) -> Hit {
     if matches!(
         tool,
         Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide
-    ) && let Some(t) = track.transitions().iter().find(|t| {
-        track
-            .transition_span(t)
-            .is_some_and(|(start, end, _)| layout.transition_rect(row, start, end).contains(p))
+    ) && let Some((t, r)) = track.transitions().iter().find_map(|t| {
+        let (start, end, _) = track.transition_span(t)?;
+        let r = layout.transition_rect(row, start, end);
+        r.contains(p).then_some((t, r))
     }) {
-        return Hit::Transition { id: t.id };
+        // 끝은 짧은 전환이면 좁아져 가운데도 잡을 수 있다(FilmCraft와 같다).
+        let zone = EDGE_PX.min(r.width() / 3.0);
+        let edge = if p.x - r.left() <= zone {
+            Some(Edge::In)
+        } else if r.right() - p.x <= zone {
+            Some(Edge::Out)
+        } else {
+            None
+        };
+        return Hit::Transition { id: t.id, edge };
     }
     let edges_matter = matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling);
     if edges_matter {
@@ -1018,6 +1233,7 @@ fn hover(
             Some(CursorIcon::Crosshair)
         }
         (Tool::Slip | Tool::Slide, Hit::Body { .. } | Hit::Edge { .. }) => Some(CursorIcon::ResizeHorizontal),
+        (_, Hit::Transition { edge: Some(_), .. }) => Some(CursorIcon::ResizeColumn),
         (_, Hit::Edge { clip, edge }) => {
             let mode = match tool {
                 Tool::Ripple => TrimMode::Ripple,

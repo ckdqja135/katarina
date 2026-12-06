@@ -21,6 +21,7 @@ pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     RelinkError, TrackChange, playhead_after_removal,
 };
-pub use render::{AudioSpan, Fade, RenderError, RenderPlan, Segment, tail_of};
+pub use render::{AudioSpan, Fade, Mix, RenderError, RenderPlan, Segment, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind, Transition, TransitionKind};
+pub use transition::Align;
