@@ -3,9 +3,9 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, FrameRate, Gap, HISTORY_LIMIT, Marks,
-    MediaInfo, MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError, STILL_DEFAULT_SECONDS,
-    SeqFrame, SrcFrame, Tick, TrackChange, TrackId, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, Fade, FrameRate, Gap, HISTORY_LIMIT,
+    Marks, MediaInfo, MediaKind, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError,
+    STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TrackKind, TransitionKind, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -1714,4 +1714,189 @@ fn deleting_tracks_takes_their_clips_and_keeps_one_track_of_each_kind() {
         p.apply(EditCommand::DeleteTracks { tracks: vec![v2, a1] }),
         Err(EditError::NoSuchTrack)
     );
+}
+
+/// 트랙의 전환: (시작, 끝, 컷, 나가는 클립이 있는지, 들어오는 클립이 있는지).
+fn fades_on(p: &Project, name: &str) -> Vec<(i64, i64, i64, bool, bool)> {
+    let seq = p.sequence().unwrap();
+    let t = seq.tracks().find(|t| t.name == name).unwrap();
+    t.transitions()
+        .iter()
+        .map(|x| {
+            let (s, e, cut) = t.transition_span(x).unwrap();
+            (s.0, e.0, cut.0, x.from.is_some(), x.to.is_some())
+        })
+        .collect()
+}
+
+#[test]
+fn a_transition_goes_on_the_edit_point_at_the_playhead() {
+    let mut p = split_twice();
+    // 두 클립 사이에는 컷의 가운데에 30프레임(영상), 한쪽뿐이면 그 끝에서 1초(소리).
+    p.apply(EditCommand::ApplyTransition {
+        kind: TrackKind::Video,
+        at: SeqFrame(121),
+        clips: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "비디오 전환 적용");
+    assert_eq!(fades_on(&p, "V1"), [(105, 135, 120, true, true)]);
+    assert!(fades_on(&p, "A1").is_empty(), "영상 전환은 소리에 걸리지 않는다");
+    let v1 = track(&p, "V1");
+    let kind = p.sequence().unwrap().track(v1).unwrap().transitions()[0].kind;
+    assert_eq!(kind, TransitionKind::DipToBlack);
+    p.apply(EditCommand::ApplyTransition {
+        kind: TrackKind::Audio,
+        at: SeqFrame(0),
+        clips: Vec::new(),
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "오디오 전환 적용");
+    assert_eq!(fades_on(&p, "A1"), [(0, 30, 0, false, true)]);
+    // 편집점에서 3프레임 이상 떨어져 있으면 놓을 곳이 없다.
+    assert_eq!(
+        p.apply(EditCommand::ApplyTransition {
+            kind: TrackKind::Video,
+            at: SeqFrame(60),
+            clips: Vec::new(),
+        }),
+        Err(EditError::NoEditPoint)
+    );
+    // 대상이 아니거나 잠긴 트랙에는 놓지 않는다.
+    p.apply(EditCommand::Track {
+        track: v1,
+        change: TrackChange::Lock(true),
+    })
+    .unwrap();
+    assert_eq!(
+        p.apply(EditCommand::ApplyTransition {
+            kind: TrackKind::Video,
+            at: SeqFrame(240),
+            clips: Vec::new(),
+        }),
+        Err(EditError::TrackLocked(v1))
+    );
+}
+
+#[test]
+fn selected_clips_get_transitions_on_both_ends_and_they_are_cleared_like_clips() {
+    let mut p = split_twice();
+    let middle = ids_on(&p, "V1")[1];
+    let apply = EditCommand::ApplyTransition {
+        kind: TrackKind::Video,
+        at: SeqFrame(0),
+        clips: vec![middle],
+    };
+    p.apply(apply.clone()).unwrap();
+    assert_eq!(
+        fades_on(&p, "V1"),
+        [(105, 135, 120, true, true), (225, 255, 240, true, true)]
+    );
+    // 이미 전환이 있는 컷은 그대로 둔다.
+    assert_eq!(p.apply(apply), Err(EditError::NoEditPoint));
+    // 전환을 고르면 고른 클립은 풀리고, 지우면 사라진다.
+    let seq = p.sequence().unwrap();
+    let first = seq.video_tracks()[0].transitions()[0].id;
+    p.select(Some(middle));
+    p.select_transition(first, false);
+    assert!(p.selection().is_empty());
+    assert_eq!(p.selected_transitions(), [first]);
+    p.apply(EditCommand::RemoveTransitions {
+        transitions: vec![first],
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "지우기");
+    assert_eq!(fades_on(&p, "V1"), [(225, 255, 240, true, true)]);
+    assert!(p.selected_transitions().is_empty());
+    p.undo();
+    assert_eq!(fades_on(&p, "V1").len(), 2);
+    // 저장했다 열어도 남는다.
+    let reopened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(fades_on(&reopened, "V1").len(), 2);
+}
+
+#[test]
+fn transitions_follow_their_clips() {
+    let mut p = split_twice();
+    let clips = ids_on(&p, "V1");
+    p.apply(EditCommand::ApplyTransition {
+        kind: TrackKind::Video,
+        at: SeqFrame(0),
+        clips: vec![clips[1]],
+    })
+    .unwrap();
+    // 클립을 나누면 끝의 전환은 오른쪽 조각을 따라간다.
+    p.apply(EditCommand::Razor {
+        clip: clips[1],
+        at: SeqFrame(180),
+    })
+    .unwrap();
+    assert_eq!(
+        fades_on(&p, "V1"),
+        [(105, 135, 120, true, true), (225, 255, 240, true, true)]
+    );
+    // 앞 클립을 리플 삭제하면 그 클립에 걸린 전환은 사라지고 남은 전환은 함께 당겨진다.
+    p.apply(EditCommand::RippleDelete { clips: vec![clips[0]] }).unwrap();
+    assert_eq!(fades_on(&p, "V1"), [(105, 135, 120, true, true)]);
+    // 클립이 짧아지면 전환도 그 안으로 줄어든다.
+    let last = ids_on(&p, "V1")[2];
+    p.apply(EditCommand::Trim {
+        clip: last,
+        edge: Edge::Out,
+        delta: -110,
+        ripple: false,
+        linked: true,
+    })
+    .unwrap();
+    assert_eq!(fades_on(&p, "V1"), [(105, 130, 120, true, true)]);
+}
+
+#[test]
+fn the_render_plan_fades_the_visible_clip_and_its_sound() {
+    let mut p = split_twice();
+    for kind in [TrackKind::Video, TrackKind::Audio] {
+        p.apply(EditCommand::ApplyTransition {
+            kind,
+            at: SeqFrame(120),
+            clips: Vec::new(),
+        })
+        .unwrap();
+    }
+    let plan = p.render_plan().unwrap();
+    let fade = |out: bool, start: i64, frames: i64| {
+        Some(Fade {
+            out,
+            start: SrcFrame(start),
+            frames,
+        })
+    };
+    let video: Vec<(i64, i64, Option<Fade>)> = plan
+        .segments
+        .iter()
+        .map(|s| (s.seq_start.0, s.seq_end().0, s.fade))
+        .collect();
+    assert_eq!(
+        video,
+        [
+            (0, 105, None),
+            (105, 120, fade(true, 105, 15)),
+            (120, 135, fade(false, 120, 15)),
+            (135, 360, None)
+        ]
+    );
+    // 소리는 1초 전환이 컷 가운데에 걸친다.
+    let audio: Vec<(i64, Option<Fade>)> = plan.audio[0].iter().map(|s| (s.seq_start.0, s.fade)).collect();
+    assert_eq!(
+        audio,
+        [
+            (0, None),
+            (105, fade(true, 105, 15)),
+            (120, fade(false, 120, 15)),
+            (135, None)
+        ]
+    );
+    // 페이드 중간에서 자른 구간도 같은 페이드를 가리킨다.
+    let tail = plan.tail_from(SeqFrame(110));
+    assert_eq!((tail[0].src_in, tail[0].fade), (SrcFrame(110), fade(true, 105, 15)));
+    assert_eq!(plan.frame_at(SeqFrame(125)).unwrap().fade, fade(false, 120, 15));
 }

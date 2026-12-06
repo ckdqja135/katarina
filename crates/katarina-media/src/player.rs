@@ -25,7 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use katarina_core::{FrameRate, RenderPlan, Segment, SeqFrame, SrcFrame};
+use katarina_core::{FrameRate, RenderPlan, Segment, SeqFrame};
 
 use crate::audio_out::{AudioOutput, Session, SessionClock, SimulatedAudio};
 use crate::decode::{VideoFrame, audio_command, preview_size, read_frame, video_command};
@@ -946,15 +946,9 @@ fn decode_still(
         return Err("position is outside the sequence".to_string());
     }
     let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
-    // 간격은 검은 화면이다.
-    let Some((asset, source)) = plan.to_source(at) else {
+    // 간격은 검은 화면이다. 페이드가 걸친 프레임은 페이드를 반영한다.
+    let Some(segment) = plan.frame_at(at) else {
         return Ok(Arc::new(black_frame(at, size)));
-    };
-    let segment = Segment {
-        asset: Some(asset),
-        src_in: source,
-        src_out: SrcFrame(source.0 + 1),
-        seq_start: at,
     };
     let mut command = video_command(tools, plan, &[segment], size)?;
     let mut child = command.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;

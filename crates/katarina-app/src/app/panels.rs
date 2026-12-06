@@ -204,6 +204,7 @@ impl Body<'_> {
             TimelineEvent::Seek(to) => Action::Seek(to),
             TimelineEvent::Select(clips) => Action::Select(clips),
             TimelineEvent::SelectGap(track, at) => Action::SelectGap(track, at),
+            TimelineEvent::SelectTransition(id, add) => Action::SelectTransition(id, add),
             TimelineEvent::Command(command) => Action::Command(command),
             TimelineEvent::Edit(command) => Action::Edit(command),
             TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),

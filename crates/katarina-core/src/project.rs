@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
-use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
+use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{Ids, Marks, OutputSettings, Sequence, TrackKind};
@@ -114,6 +114,17 @@ pub enum EditCommand {
     /// 클립을 지우고 뒤를 당긴다.
     RippleDelete {
         clips: Vec<ClipId>,
+    },
+    /// 재생 헤드 `at`의 편집점에, `clips`가 있으면 그 클립들의 양 끝에 `kind` 트랙의 기본 전환
+    /// (영상은 검정으로 물들이기, 소리는 일정 파워)을 놓는다.
+    ApplyTransition {
+        kind: TrackKind,
+        at: SeqFrame,
+        clips: Vec<ClipId>,
+    },
+    /// 전환을 지운다.
+    RemoveTransitions {
+        transitions: Vec<TransitionId>,
     },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
@@ -229,7 +240,13 @@ impl EditCommand {
             EditCommand::AddEdit { .. } => "편집점 추가",
             EditCommand::AddEditAllTracks { .. } => "모든 트랙에 편집점 추가",
             EditCommand::Razor { .. } => "자르기",
-            EditCommand::Clear { .. } => "지우기",
+            EditCommand::Clear { .. } | EditCommand::RemoveTransitions { .. } => "지우기",
+            EditCommand::ApplyTransition {
+                kind: TrackKind::Video, ..
+            } => "비디오 전환 적용",
+            EditCommand::ApplyTransition {
+                kind: TrackKind::Audio, ..
+            } => "오디오 전환 적용",
             EditCommand::RippleDelete { .. } | EditCommand::CloseGap { .. } => "리플 삭제",
             EditCommand::CloseGaps => "빈 구간 제거",
             EditCommand::Insert { .. } => "삽입",
@@ -300,6 +317,8 @@ pub struct Project {
     selection: Vec<ClipId>,
     /// 고른 빈 구간. 클립 선택과 함께 있지 않다.
     gap: Option<Gap>,
+    /// 고른 전환. 클립·빈 구간 선택과 함께 있지 않다.
+    transitions: Vec<TransitionId>,
 }
 
 /// 타임라인에서 고른 빈 구간: 한 트랙의 `[start, end)`.
@@ -342,6 +361,7 @@ impl Project {
             playhead: SeqFrame(0),
             selection: Vec::new(),
             gap: None,
+            transitions: Vec::new(),
         };
         project.set_playhead(playhead);
         project
@@ -388,6 +408,7 @@ impl Project {
     /// 클립을 고른다. 연결 클립도 함께 고른다. 시퀀스에 없는 클립이나 `None`이면 선택을 비운다.
     pub fn select(&mut self, clip: Option<ClipId>) {
         self.gap = None;
+        self.transitions.clear();
         self.selection = match (clip, self.doc.sequence.as_ref()) {
             (Some(id), Some(seq)) => seq.linked(id),
             _ => Vec::new(),
@@ -415,6 +436,7 @@ impl Project {
     /// 고른 빈 구간은 풀린다.
     pub fn set_selection(&mut self, clips: Vec<ClipId>) {
         self.gap = None;
+        self.transitions.clear();
         let sequence = self.doc.sequence.as_ref();
         let mut selection: Vec<ClipId> = Vec::new();
         for id in clips {
@@ -465,8 +487,30 @@ impl Project {
             .map(|(start, end)| Gap { track, start, end });
         if self.gap.is_some() {
             self.selection.clear();
+            self.transitions.clear();
         }
         self.gap.is_some()
+    }
+
+    /// 고른 전환.
+    pub fn selected_transitions(&self) -> &[TransitionId] {
+        &self.transitions
+    }
+
+    /// 전환을 고른다(`add`면 더하거나 뺀다). 고른 클립과 빈 구간은 풀린다.
+    pub fn select_transition(&mut self, id: TransitionId, add: bool) {
+        if self.doc.sequence.as_ref().and_then(|s| s.transition(id)).is_none() {
+            return;
+        }
+        self.selection.clear();
+        self.gap = None;
+        if !add {
+            self.transitions = vec![id];
+        } else if let Some(i) = self.transitions.iter().position(|t| *t == id) {
+            self.transitions.remove(i);
+        } else {
+            self.transitions.push(id);
+        }
     }
 
     /// 고른 빈 구간을 닫을 수 있는지(동기화 잠금된 트랙의 클립이 막으면 닫을 수 없다).
@@ -544,6 +588,8 @@ impl Project {
                 .and_then(|s| s.track(g.track))
                 .is_some_and(|t| t.gaps().contains(&(g.start, g.end)))
         });
+        self.transitions
+            .retain(|id| sequence.is_some_and(|s| s.transition(*id).is_some()));
         self.set_playhead(playhead);
     }
 
@@ -681,6 +727,10 @@ impl Project {
             }
             let used = seq.largest_id();
             doc.ids.at_least(used);
+        }
+        // 맞지 않는 전환(없는 클립, 떨어진 클립)은 버린다.
+        if let Some(seq) = doc.sequence.as_mut() {
+            seq.settle_transitions();
         }
         let largest_asset = doc.assets.iter().map(|a| a.id.0).max().unwrap_or(0);
         doc.ids.at_least(largest_asset);
@@ -852,6 +902,14 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             effect.clear_selection = true;
         }
         EditCommand::CloseGap { track, at } => effect.removed.push(seq.close_gap(track, at)?),
+        EditCommand::ApplyTransition { kind, at, clips } => {
+            if clips.is_empty() {
+                seq.apply_transition(kind, at, ids)?;
+            } else {
+                seq.apply_transitions_to_clips(kind, &clips, ids)?;
+            }
+        }
+        EditCommand::RemoveTransitions { transitions } => seq.remove_transitions(&transitions)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();
             effect.removed = seq.close_gaps(start, end)?;
@@ -974,6 +1032,8 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             }
         }
     }
+    // 전환은 클립을 따라간다(지워진 클립의 전환은 사라진다).
+    seq.settle_transitions();
     Ok(effect)
 }
 

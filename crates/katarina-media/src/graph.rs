@@ -28,11 +28,18 @@
 //!   변환한 뒤 출력 샘플 수에 정확히 맞춘다.
 //! - **간격**: 영상은 검은 화면, 소리는 무음을 정확한 길이만큼 만든다.
 //! - **트랙**: 들리는 오디오 트랙들을 정규화 없이 더한다(프리미어와 같다).
+//!
+//! # 페이드
+//!
+//! 페이드가 걸친 조각은 자른 뒤(타임스탬프를 0으로 되돌리기 전) 영상은 `fade`, 소리는
+//! `afade`(`curve=qsin`, 일정 파워)를 거친다. 두 필터 모두 원본 쪽 타임스탬프로 계산하므로
+//! 조각이 페이드 중간부터 시작해도(재생 위치에서 자른 조각) 같은 값이 나온다. 페이드 인은
+//! `k/n`, 페이드 아웃은 `1 − k/n`(`k`는 페이드 안의 프레임·샘플 번호)이다.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use katarina_core::{AudioSpan, FrameRate, MediaAsset, MediaKind, RenderPlan, Segment, VideoStreamInfo};
+use katarina_core::{AudioSpan, Fade, FrameRate, MediaAsset, MediaKind, RenderPlan, Segment, VideoStreamInfo};
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
 pub const GLOBAL_ARGS: [&str; 6] = [
@@ -128,7 +135,32 @@ pub fn video_part(
         nanos % 1_000_000_000,
     );
     let ranges: Vec<(i64, i64)> = segments.iter().map(|s| (s.src_in.0, s.src_out.0)).collect();
-    cut(head, prefix, "v", "split", "trim", "setpts", &ranges, &[])
+    let fades: Vec<String> = segments.iter().map(|s| video_fade(s.fade, rate)).collect();
+    cut(head, prefix, "v", "split", "trim", "setpts", &ranges, &fades, &[])
+}
+
+/// 영상 조각의 페이드 필터(앞에 쉼표). 원본 쪽 시각으로 시작과 길이를 준다.
+fn video_fade(fade: Option<Fade>, rate: FrameRate) -> String {
+    let Some(fade) = fade else { return String::new() };
+    let micros = |frames: i64| rate.frame_to_units(frames, 1_000_000);
+    format!(
+        ",fade=t={}:st={}us:d={}us",
+        if fade.out { "out" } else { "in" },
+        micros(fade.start.0),
+        micros(fade.frames),
+    )
+}
+
+/// 소리 조각의 페이드 필터(앞에 쉼표). 원본 쪽 샘플 번호로 시작과 길이를 준다.
+fn audio_fade(fade: Option<Fade>, rate: FrameRate, source_rate: u32) -> String {
+    let Some(fade) = fade else { return String::new() };
+    let start = rate.sample_at_frame(fade.start.0, source_rate);
+    let end = rate.sample_at_frame(fade.start.0 + fade.frames, source_rate);
+    format!(
+        ",afade=t={}:ss={start}:ns={}:curve=qsin",
+        if fade.out { "out" } else { "in" },
+        end - start,
+    )
 }
 
 /// 원본을 `size` 안에 비율을 지켜 맞추고 남는 곳을 검게 채우는 필터.
@@ -308,10 +340,15 @@ impl Graph {
                     .iter()
                     .map(|s| s.audio_span(rate, stream.sample_rate, output_rate))
                     .collect();
+                let fades: Vec<String> = group
+                    .iter()
+                    .map(|s| audio_fade(s.fade, rate, stream.sample_rate))
+                    .collect();
                 let part = audio_part(
                     &format!("{input}:{}", stream.index),
                     &prefix,
                     &spans,
+                    &fades,
                     stream.sample_rate,
                     output_rate,
                 );
@@ -341,8 +378,16 @@ impl Graph {
 }
 
 /// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터. 조각마다 `output_rate`Hz
-/// 스테레오로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에 정확히 맞춘다.
-pub fn audio_part(input: &str, prefix: &str, spans: &[AudioSpan], source_rate: u32, output_rate: u32) -> Part {
+/// 스테레오로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에 정확히 맞춘다. `fades`는 조각마다
+/// 자른 뒤 붙일 페이드 필터다(없으면 빈 문자열).
+pub fn audio_part(
+    input: &str,
+    prefix: &str,
+    spans: &[AudioSpan],
+    fades: &[String],
+    source_rate: u32,
+    output_rate: u32,
+) -> Part {
     // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
     let first = spans.first().map_or(0, |s| s.src_start);
     let head = format!("[{input}]aresample=async=1:first_pts={first},apad");
@@ -358,7 +403,7 @@ pub fn audio_part(input: &str, prefix: &str, spans: &[AudioSpan], source_rate: u
             format!("{convert},{STEREO}")
         })
         .collect();
-    cut(head, prefix, "a", "asplit", "atrim", "asetpts", &ranges, &tails)
+    cut(head, prefix, "a", "asplit", "atrim", "asetpts", &ranges, fades, &tails)
 }
 
 /// 섞기 전에 모든 소리 조각을 맞추는 형식.
@@ -373,13 +418,15 @@ fn cut(
     trim: &str,
     setpts: &str,
     ranges: &[(i64, i64)],
+    fades: &[String],
     tails: &[String],
 ) -> Part {
     let mut part = Part::default();
     let piece = |i: usize, (start, end): (i64, i64)| {
+        let fade = fades.get(i).map_or("", String::as_str);
         let tail = tails.get(i).map_or("", String::as_str);
         (
-            format!("{trim}=start_pts={start}:end_pts={end},{setpts}=PTS-STARTPTS{tail}"),
+            format!("{trim}=start_pts={start}:end_pts={end}{fade},{setpts}=PTS-STARTPTS{tail}"),
             format!("{prefix}{kind}t{i}"),
         )
     };
@@ -472,6 +519,7 @@ mod tests {
                     src_in: SrcFrame(a),
                     src_out: SrcFrame(b),
                     seq_start: SeqFrame(at),
+                    fade: None,
                 };
                 at += b - a;
                 s
@@ -563,7 +611,7 @@ mod tests {
     fn audio_uses_sample_positions() {
         let segs = segments(&[(100, 121), (241, 300)]);
         let spans: Vec<AudioSpan> = segs.iter().map(|s| s.audio_span(ntsc(), 48_000, 48_000)).collect();
-        let part = audio_part("0:1", "g0", &spans, 48_000, 48_000);
+        let part = audio_part("0:1", "g0", &spans, &[], 48_000, 48_000);
         assert_eq!(
             part.statements,
             [
@@ -578,7 +626,7 @@ mod tests {
             .iter()
             .map(|s| s.audio_span(fps30(), 44_100, 48_000))
             .collect();
-        let part = audio_part("0:1", "g0", &spans, 44_100, 48_000);
+        let part = audio_part("0:1", "g0", &spans, &[], 44_100, 48_000);
         assert_eq!(
             part.statements,
             [

@@ -4,6 +4,7 @@
 //! `timeline/snap.rs`)와 같다.
 //!
 //! - 선택 도구로 클립을 누르면 클립과 연결 클립을 고른다. ⌥는 한쪽만, ⇧는 더하거나 뺀다.
+//!   클립 아래쪽(이름 띠 아래)의 전환을 누르면 전환을 고른다.
 //! - 클립을 끌면 옮긴다. 놓을 때 ⌘는 삽입, ⌥는 복사다.
 //! - 편집점(클립 끝 안팎 7점)을 끌면 다듬는다. ⌘는 리플, ⌘⇧는 롤링, ⌥는 연결 클립 없이.
 //! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 풀고 두 클립 사이의 빈 구간을 고른다
@@ -16,7 +17,9 @@
 //!   삽입한다. 트랙 위아래의 빈 곳에 놓으면 새 트랙을 만든다.
 
 use eframe::egui::{Button, Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
-use katarina_core::{ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind};
+use katarina_core::{
+    ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind, TransitionId,
+};
 
 use super::layout::Layout;
 use super::{AUDIO_H, Dropping, EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool, VIDEO_H};
@@ -89,6 +92,7 @@ enum Hit {
     Ruler,
     Edge { clip: ClipId, edge: Edge },
     Body { clip: ClipId },
+    Transition { id: TransitionId },
     Empty { track: TrackId },
     Nothing,
 }
@@ -353,6 +357,7 @@ fn press(
             let at = snapped_playhead(view, layout, sequence, p.x);
             events.push(TimelineEvent::Seek(at));
         }
+        Hit::Transition { id } => events.push(TimelineEvent::SelectTransition(id, modifiers.shift)),
         Hit::Body { clip } | Hit::Edge { clip, .. }
             if matches!(
                 tool,
@@ -880,6 +885,17 @@ fn hit(layout: &Layout, sequence: &Sequence, p: Pos2, tool: Tool) -> Hit {
     let Some(track) = sequence.track(row.track) else {
         return Hit::Nothing;
     };
+    // 전환은 클립 끝보다 먼저 잡힌다(FilmCraft와 같다).
+    if matches!(
+        tool,
+        Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide
+    ) && let Some(t) = track.transitions().iter().find(|t| {
+        track
+            .transition_span(t)
+            .is_some_and(|(start, end, _)| layout.transition_rect(row, start, end).contains(p))
+    }) {
+        return Hit::Transition { id: t.id };
+    }
     let edges_matter = matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling);
     if edges_matter {
         // (거리, 안쪽인지, 뒤 클립의 시작인지)로 가장 나은 편집점을 고른다.

@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, ClipId, LinkId, TrackId};
+use crate::model::{AssetId, ClipId, LinkId, TrackId, TransitionId};
 use crate::time::{FrameRate, SeqFrame, Tick};
 
 /// 시퀀스의 출력 설정.
@@ -84,6 +84,51 @@ pub struct Track {
     /// 이 값이 없던 때 저장한 프로젝트는 패치 없이 열린다.
     #[serde(default)]
     pub patched: bool,
+    /// 이 트랙의 전환(시작 위치 순서).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) transitions: Vec<Transition>,
+}
+
+/// 전환의 종류. 영상은 검정으로 물들이기, 소리는 일정 파워 페이드다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransitionKind {
+    /// 검정으로 물들이기: 나가는 클립이 검게 사라지고 들어오는 클립이 검정에서 나타난다.
+    DipToBlack,
+    /// 일정 파워: 소리가 사인 곡선으로 줄고 커진다.
+    ConstantPower,
+}
+
+impl TransitionKind {
+    /// 트랙 종류의 기본 전환.
+    pub fn for_track(kind: TrackKind) -> Self {
+        match kind {
+            TrackKind::Video => TransitionKind::DipToBlack,
+            TrackKind::Audio => TransitionKind::ConstantPower,
+        }
+    }
+
+    /// 이름(FilmCraft 한국어 용어).
+    pub fn name(self) -> &'static str {
+        match self {
+            TransitionKind::DipToBlack => "검정으로 물들이기",
+            TransitionKind::ConstantPower => "일정 파워",
+        }
+    }
+}
+
+/// 트랙 위의 전환: 두 클립 사이(컷)나 클립 한쪽 끝에 걸친다. 자리는 클립을 따라간다: 컷보다
+/// `before`프레임 앞에서 시작해 `frames`프레임 이어진다. 컷은 `from`의 끝(없으면 `to`의 시작)이다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Transition {
+    pub id: TransitionId,
+    pub kind: TransitionKind,
+    /// 나가는 클립(왼쪽). 없으면 검정·무음에서 나타나는 페이드 인이다.
+    pub from: Option<ClipId>,
+    /// 들어오는 클립(오른쪽). 없으면 검정·무음으로 사라지는 페이드 아웃이다.
+    pub to: Option<ClipId>,
+    pub frames: i64,
+    /// 컷 앞에 걸친 프레임 수(0..=frames).
+    pub before: i64,
 }
 
 impl Track {
@@ -100,7 +145,24 @@ impl Track {
             sync_lock: true,
             targeted: true,
             patched: false,
+            transitions: Vec::new(),
         }
+    }
+
+    /// 이 트랙의 전환(시작 위치 순서).
+    pub fn transitions(&self) -> &[Transition] {
+        &self.transitions
+    }
+
+    /// 전환이 걸친 `[시작, 끝)`과 컷. 그 클립이 이 트랙에 없으면 `None`.
+    pub fn transition_span(&self, t: &Transition) -> Option<(SeqFrame, SeqFrame, SeqFrame)> {
+        let cut = match (t.from, t.to) {
+            (Some(from), _) => self.clip(from)?.end(),
+            (None, Some(to)) => self.clip(to)?.start,
+            (None, None) => return None,
+        };
+        let start = SeqFrame(cut.0 - t.before);
+        Some((start, SeqFrame(start.0 + t.frames), cut))
     }
 
     pub fn clips(&self) -> &[Clip] {
@@ -176,8 +238,12 @@ impl Track {
             disabled: left.disabled,
         };
         left.frames = at.0 - left.start.0;
-        let id = right.id;
+        let (left_id, id) = (left.id, right.id);
         self.clips.insert(index + 1, right);
+        // 나눈 클립 끝에 걸린 전환은 끝을 가진 오른쪽 조각을 따라간다.
+        for t in self.transitions.iter_mut().filter(|t| t.from == Some(left_id)) {
+            t.from = Some(id);
+        }
         Some(id)
     }
 
@@ -413,6 +479,12 @@ impl Sequence {
         self.tracks().flat_map(|t| t.clips.iter())
     }
 
+    /// 전환과 그 트랙.
+    pub fn transition(&self, id: TransitionId) -> Option<(&Track, &Transition)> {
+        self.tracks()
+            .find_map(|t| t.transitions.iter().find(|x| x.id == id).map(|x| (t, x)))
+    }
+
     /// 클립과 그 트랙.
     pub fn clip(&self, id: ClipId) -> Option<(&Track, &Clip)> {
         self.tracks().find_map(|t| t.clip(id).map(|c| (t, c)))
@@ -469,11 +541,13 @@ impl Sequence {
     pub(crate) fn largest_id(&self) -> u64 {
         self.tracks()
             .flat_map(|t| {
-                std::iter::once(t.id.0).chain(
-                    t.clips
-                        .iter()
-                        .flat_map(|c| [c.id.0, c.asset.0, c.link.map_or(0, |l| l.0)]),
-                )
+                std::iter::once(t.id.0)
+                    .chain(
+                        t.clips
+                            .iter()
+                            .flat_map(|c| [c.id.0, c.asset.0, c.link.map_or(0, |l| l.0)]),
+                    )
+                    .chain(t.transitions.iter().map(|x| x.id.0))
             })
             .max()
             .unwrap_or(0)

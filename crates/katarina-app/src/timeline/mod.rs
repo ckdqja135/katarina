@@ -10,7 +10,9 @@ mod layout;
 mod scrollbars;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
-use katarina_core::{AssetId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind};
+use katarina_core::{
+    AssetId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind, TransitionId,
+};
 
 use crate::icons::Icon;
 use crate::menu::Command;
@@ -132,6 +134,8 @@ pub enum TimelineEvent {
     Select(Vec<ClipId>),
     /// 트랙의 이 자리에 있는 빈 구간을 고른다(빈 곳 누르기).
     SelectGap(TrackId, SeqFrame),
+    /// 전환을 고른다(`true`면 ⇧로 더하거나 뺀다).
+    SelectTransition(TransitionId, bool),
     /// 메뉴 명령을 실행한다(트랙 헤더 메뉴의 트랙 추가…·삭제…).
     Command(crate::menu::Command),
     /// 편집 명령을 실행한다.

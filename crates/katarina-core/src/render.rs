@@ -5,6 +5,9 @@
 //!   화면) 구간이다.
 //! - **소리**: 들리는 오디오 트랙마다 같은 방식의 구간 목록(간격은 무음)을 만든다. 재생과
 //!   내보내기는 트랙들을 더해 섞는다. 음소거·솔로·트랙 끄기를 반영한다.
+//! - **페이드**: 전환이 걸친 구간은 따로 나누고 페이드([`Fade`])를 단다. 영상은 검정에서
+//!   나타나거나 검정으로 사라지고(선형), 소리는 무음에서 커지거나 무음으로 줄어든다(일정 파워).
+//!   맨 위에 보이는 클립의 전환만 영상에 반영한다.
 //! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
 //!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
 //!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
@@ -13,7 +16,7 @@ use std::fmt;
 
 use crate::model::{AssetId, MediaAsset};
 use crate::time::{FrameRate, SeqFrame, SrcFrame};
-use crate::timeline::{OutputSettings, Sequence, Track};
+use crate::timeline::{Clip, OutputSettings, Sequence, Track};
 
 /// 시퀀스의 한 구간: 원본에서 연속으로 이어지는 내용이거나 간격.
 ///
@@ -27,6 +30,18 @@ pub struct Segment {
     pub src_in: SrcFrame,
     pub src_out: SrcFrame,
     pub seq_start: SeqFrame,
+    /// 이 구간에 걸친 페이드. 구간이 페이드 중간에서 시작할 수도 있다(재생 위치에서 자른 구간).
+    pub fade: Option<Fade>,
+}
+
+/// 페이드: 검정·무음에서 나타나거나(`out`이 아니면) 검정·무음으로 사라진다. 위치는 원본 쪽
+/// 프레임(시퀀스 프레임 격자)이라 구간을 잘라도 그대로다. `start`에서 0번째, `frames`프레임 동안
+/// 이어진다(FFmpeg의 `fade`·`afade`와 같은 계산).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fade {
+    pub out: bool,
+    pub start: SrcFrame,
+    pub frames: i64,
 }
 
 /// 구간의 오디오 샘플 범위.
@@ -50,6 +65,7 @@ impl Segment {
             src_in: SrcFrame(0),
             src_out: SrcFrame(frames),
             seq_start,
+            fade: None,
         }
     }
 
@@ -133,9 +149,18 @@ fn flatten(
     assets: &[MediaAsset],
     usable: impl Fn(&MediaAsset) -> bool,
 ) -> Result<Vec<Segment>, RenderError> {
+    // 클립 경계와 전환의 시작·컷·끝에서 나눈다.
     let mut edges: Vec<i64> = tracks
         .iter()
-        .flat_map(|t| t.clips().iter().flat_map(|c| [c.start.0, c.end().0]))
+        .flat_map(|t| {
+            let clips = t.clips().iter().flat_map(|c| [c.start.0, c.end().0]);
+            let fades = t
+                .transitions()
+                .iter()
+                .filter_map(|x| t.transition_span(x))
+                .flat_map(|(s, e, cut)| [s.0, e.0, cut.0]);
+            clips.chain(fades).collect::<Vec<_>>()
+        })
         .chain([0, duration])
         .filter(|&e| e <= duration)
         .collect();
@@ -149,9 +174,9 @@ fn flatten(
         let clip = tracks
             .iter()
             .rev()
-            .find_map(|t| t.clip_at(from).filter(|c| !c.disabled));
+            .find_map(|t| t.clip_at(from).filter(|c| !c.disabled).map(|c| (*t, c)));
         let piece = match clip {
-            Some(clip) => {
+            Some((track, clip)) => {
                 let asset = assets
                     .iter()
                     .find(|a| a.id == clip.asset)
@@ -163,6 +188,7 @@ fn flatten(
                         src_in,
                         src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
                         seq_start: from,
+                        fade: fade_at(track, clip, from, rate),
                     }
                 } else {
                     Segment::gap(from, to.0 - from.0)
@@ -172,13 +198,42 @@ fn flatten(
         };
         match segments.last_mut() {
             Some(last) if last.is_gap() && piece.is_gap() => last.src_out.0 += piece.frames(),
-            Some(last) if !piece.is_gap() && last.asset == piece.asset && last.src_out == piece.src_in => {
+            Some(last)
+                if !piece.is_gap()
+                    && last.asset == piece.asset
+                    && last.src_out == piece.src_in
+                    && last.fade == piece.fade =>
+            {
                 last.src_out = piece.src_out
             }
             _ => segments.push(piece),
         }
     }
     Ok(segments)
+}
+
+/// 클립의 `at` 자리에 걸친 전환의 페이드: 나가는 쪽(컷 앞)이면 사라지고, 들어오는 쪽(컷
+/// 뒤)이면 나타난다.
+fn fade_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<Fade> {
+    let source = |x: SeqFrame| SrcFrame(rate.tick_to_frame(clip.source_at(x, rate)));
+    track.transitions().iter().find_map(|t| {
+        let (start, end, cut) = track.transition_span(t)?;
+        if t.from == Some(clip.id) && start <= at && at < cut {
+            Some(Fade {
+                out: true,
+                start: source(start),
+                frames: cut.0 - start.0,
+            })
+        } else if t.to == Some(clip.id) && cut <= at && at < end {
+            Some(Fade {
+                out: false,
+                start: source(cut),
+                frames: end.0 - cut.0,
+            })
+        } else {
+            None
+        }
+    })
 }
 
 /// 구간 목록에서 `at`부터 끝까지. `at`이 구간 중간이면 그 구간의 앞을 잘라낸다.
@@ -189,10 +244,9 @@ pub fn tail_of(segments: &[Segment], at: SeqFrame) -> Vec<Segment> {
         .map(|s| {
             let skip = (at.0 - s.seq_start.0).max(0);
             Segment {
-                asset: s.asset,
                 src_in: SrcFrame(s.src_in.0 + skip),
-                src_out: s.src_out,
                 seq_start: SeqFrame(s.seq_start.0 + skip),
+                ..*s
             }
         })
         .collect()
@@ -246,6 +300,7 @@ impl RenderPlan {
             src_in: SrcFrame(0),
             src_out: SrcFrame(total),
             seq_start: SeqFrame(0),
+            fade: None,
         };
         RenderPlan {
             output: OutputSettings {
@@ -278,6 +333,15 @@ impl RenderPlan {
         !self.audio.is_empty()
     }
 
+    /// 시퀀스 위치 `at`의 한 프레임짜리 영상 구간(페이드 포함). 간격이면 `None`.
+    pub fn frame_at(&self, at: SeqFrame) -> Option<Segment> {
+        let s = tail_of(&self.segments, at).into_iter().next()?;
+        (!s.is_gap() && s.seq_start == at).then_some(Segment {
+            src_out: SrcFrame(s.src_in.0 + 1),
+            ..s
+        })
+    }
+
     /// 시퀀스 위치를 소스 위치로 바꾼다. 간격이면 `None`.
     pub fn to_source(&self, at: SeqFrame) -> Option<(AssetId, SrcFrame)> {
         self.segments
@@ -307,10 +371,9 @@ impl RenderPlan {
                 .map(|s| {
                     let over = (s.seq_end().0 - end.0).max(0);
                     Segment {
-                        asset: s.asset,
-                        src_in: s.src_in,
                         src_out: SrcFrame(s.src_out.0 - over),
                         seq_start: SeqFrame(s.seq_start.0 - start.0),
+                        ..s
                     }
                 })
                 .collect()
@@ -355,6 +418,7 @@ mod tests {
                     src_in: SrcFrame(a),
                     src_out: SrcFrame(b),
                     seq_start: SeqFrame(seq_start),
+                    fade: None,
                 };
                 seq_start += b - a;
                 s
@@ -381,6 +445,7 @@ mod tests {
             src_in: SrcFrame(30),
             src_out: SrcFrame(60),
             seq_start: SeqFrame(90),
+            fade: None,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -403,6 +468,7 @@ mod tests {
                 src_in: SrcFrame(100),
                 src_out: SrcFrame(120),
                 seq_start: SeqFrame(10),
+                fade: None,
             },
         ];
         assert_eq!(
@@ -413,6 +479,7 @@ mod tests {
                     src_in: SrcFrame(4),
                     src_out: SrcFrame(10),
                     seq_start: SeqFrame(4),
+                    fade: None,
                 },
                 segments[1],
             ]

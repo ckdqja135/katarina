@@ -102,6 +102,23 @@ impl Layout {
         }
     }
 
+    /// 줄 안에서 전환을 그리고 누르는 칸의 위쪽(줄이 50점 이상이면 이름 띠 아래, FilmCraft와 같다).
+    pub fn transition_top(row: Rect) -> f32 {
+        if row.height() < 50.0 {
+            row.top() + 1.0
+        } else {
+            row.top() + 17.0
+        }
+    }
+
+    /// 트랙의 전환이 차지하는 사각형.
+    pub fn transition_rect(&self, row: &Row, start: SeqFrame, end: SeqFrame) -> Rect {
+        Rect::from_min_max(
+            pos2(self.x_of(start.0 as f64), Self::transition_top(row.rect)),
+            pos2(self.x_of(end.0 as f64), row.rect.bottom() - 1.0),
+        )
+    }
+
     pub fn row(&self, track: TrackId) -> Option<&Row> {
         self.rows.iter().find(|r| r.track == track)
     }

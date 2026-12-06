@@ -8,6 +8,7 @@ use std::process::Command;
 
 use katarina_core::{
     EditCommand, Hdr, MediaInfo, MediaKind, MediaNotice, Project, RenderPlan, Segment, SeqFrame, SrcFrame, TrackChange,
+    TrackKind,
 };
 use katarina_media::decode::{audio_command, preview_size, video_command};
 use katarina_media::{FfmpegTools, ProbeError, ToolError, Unsupported, probe};
@@ -336,6 +337,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 src_in: SrcFrame(n),
                 src_out: SrcFrame(n + 1),
                 seq_start: SeqFrame(n),
+                fade: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -1092,5 +1094,90 @@ fn sound_files_play_on_the_sequence_grid() {
         }
         let worst = ours.iter().map(|(k, at)| (at - k * 24_000).abs()).max().unwrap();
         println!("{name}: matches the file; up to {worst} samples from the ideal positions");
+    }
+}
+
+#[test]
+fn transitions_fade_the_picture_to_black_and_the_sound_to_silence() {
+    let fx = Fixture::new();
+    // 4초짜리 고른 회색 화면과 크기가 일정한 소리(0.5).
+    let path = fx.derive(
+        "flat.mov",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xC8C8C8:s=320x180:r=30:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=0.5|0.5:s=48000:d=4",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    let mut project = Project::new();
+    project.load_media(probe(&fx.tools, &path).unwrap());
+    // 처음에 영상·소리 페이드 인, 끝에 영상 페이드 아웃.
+    for (kind, at) in [(TrackKind::Video, 0), (TrackKind::Audio, 0), (TrackKind::Video, 120)] {
+        project
+            .apply(EditCommand::ApplyTransition {
+                kind,
+                at: SeqFrame(at),
+                clips: Vec::new(),
+            })
+            .unwrap();
+    }
+    let plan = project.render_plan().unwrap();
+    let size = (320, 180);
+    let brightness = |segments: &[Segment]| -> Vec<f64> {
+        let raw = kit::run(&mut video_command(&fx.tools, &plan, segments, size).unwrap());
+        let pixels = (size.0 * size.1) as usize;
+        raw.chunks_exact(pixels * 4)
+            .map(|f| f.as_chunks::<4>().0.iter().map(|p| f64::from(p[1])).sum::<f64>() / pixels as f64)
+            .collect()
+    };
+    let frames = brightness(&plan.segments);
+    assert_eq!(frames.len(), 120);
+    let full = frames[60];
+    assert!(full > 150.0, "{full}");
+    // 페이드 인은 k/30, 페이드 아웃은 1 − k/30(FFmpeg fade와 같다).
+    for k in [0, 1, 10, 15, 29] {
+        let want = full * k as f64 / 30.0;
+        assert!((frames[k] - want).abs() < 3.0, "in {k}: {} vs {want}", frames[k]);
+        let want = full * (1.0 - k as f64 / 30.0);
+        assert!(
+            (frames[90 + k] - want).abs() < 3.0,
+            "out {k}: {} vs {want}",
+            frames[90 + k]
+        );
+    }
+    // 페이드 중간에서 시작해도(재생 위치에서 자른 구간) 같은 밝기다.
+    let from_ten = brightness(&plan.tail_from(SeqFrame(10))[..1]);
+    assert!(
+        (from_ten[0] - frames[10]).abs() < 1.0,
+        "{} vs {}",
+        from_ten[0],
+        frames[10]
+    );
+
+    // 소리는 1초(48000샘플) 동안 사인 곡선으로 커진다.
+    let left: Vec<f32> = fx
+        .audio(&plan, SeqFrame(0), 48_000)
+        .iter()
+        .step_by(2)
+        .copied()
+        .collect();
+    assert_eq!(left.len(), 4 * 48_000);
+    for i in [0usize, 4_800, 24_000, 47_999, 96_000] {
+        let gain = (std::f64::consts::FRAC_PI_2 * (i as f64 / 48_000.0).min(1.0)).sin();
+        let want = 0.5 * gain as f32;
+        assert!((left[i] - want).abs() < 0.002, "sample {i}: {} vs {want}", left[i]);
     }
 }

@@ -821,6 +821,56 @@ fn right_clicking_a_clip_or_a_gap_opens_its_menu() {
 }
 
 #[test]
+fn transitions_are_applied_at_the_playhead_selected_and_cleared() {
+    let mut e = editor();
+    let spans = |e: &Editor, name: &str| -> Vec<(i64, i64)> {
+        let seq = e.app().project().sequence().unwrap();
+        let t = seq.tracks().find(|t| t.name == name).unwrap();
+        t.transitions()
+            .iter()
+            .map(|x| {
+                let (s, e, _) = t.transition_span(x).unwrap();
+                (s.0, e.0)
+            })
+            .collect()
+    };
+    // 재생 헤드를 컷에 두고 ⌘D는 영상, ⌘⇧D는 소리에 전환을 놓는다.
+    e.cut_at(120);
+    e.chord(Modifiers::COMMAND, Key::D);
+    assert_eq!(e.labels().last(), Some(&"비디오 전환 적용"));
+    assert_eq!(spans(&e, "V1"), [(105, 135)]);
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::D);
+    assert_eq!(e.labels().last(), Some(&"오디오 전환 적용"));
+    assert_eq!(spans(&e, "A1"), [(105, 135)]);
+    // 타임라인에 어두운 칸으로 그린다.
+    let inside = e.at("V1", 110);
+    let image = e.harness.render().expect("render");
+    let c = image.get_pixel(inside.x as u32, inside.y as u32 + 10).0;
+    assert!(c[0] < 120 && c[2] < 140, "{c:?}");
+
+    // 누르면 골라지고 Delete로 지운다.
+    e.click(inside);
+    assert_eq!(e.app().project().selected_transitions().len(), 1);
+    assert!(e.app().project().selection().is_empty());
+    e.press(Key::Delete);
+    assert_eq!(e.labels().last(), Some(&"지우기"));
+    assert!(spans(&e, "V1").is_empty());
+    assert_eq!(e.lane("V1"), [(0, 120, 0), (120, 360, 120)], "클립은 그대로다");
+
+    // 클립을 고르고 ⌘D는 그 클립의 양 끝에 놓는다.
+    let second = e.at("V1", 200);
+    e.click(second);
+    e.chord(Modifiers::COMMAND, Key::D);
+    assert_eq!(spans(&e, "V1"), [(105, 135), (330, 360)]);
+    // 편집점에서 먼 곳이면 알려 준다.
+    e.chord(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    let far = e.ruler(60);
+    e.click(far);
+    e.chord(Modifiers::COMMAND, Key::D);
+    assert_eq!(spans(&e, "V1").len(), 2);
+}
+
+#[test]
 fn clips_show_a_thumbnail_and_a_waveform() {
     let mut e = editor();
     let started = Instant::now();

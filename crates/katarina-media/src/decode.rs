@@ -76,6 +76,7 @@ pub fn source_frame_command(
         src_in: SrcFrame(frame),
         src_out: SrcFrame(frame + 1),
         seq_start: SeqFrame(0),
+        fade: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }

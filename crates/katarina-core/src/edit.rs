@@ -60,6 +60,10 @@ pub enum EditError {
     NoGap,
     /// 추가하거나 지울 트랙이 없다(종류마다 한 트랙은 남는다).
     NoTracks,
+    /// 재생 헤드 가까이(고른 클립 끝)에 전환을 놓을 편집점이 없다.
+    NoEditPoint,
+    /// 그런 전환이 없다.
+    NoTransition,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -128,7 +132,7 @@ impl Sequence {
             .ok_or(EditError::ClipNotFound(clip))
     }
 
-    fn unlocked(&self, track: TrackId) -> Result<(), EditError> {
+    pub(crate) fn unlocked(&self, track: TrackId) -> Result<(), EditError> {
         match self.track(track) {
             Some(t) if t.locked => Err(EditError::TrackLocked(track)),
             Some(_) => Ok(()),

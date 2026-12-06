@@ -10,7 +10,7 @@ use katarina_core::{
 use katarina_media::overview::{PEAK_RATE, SAMPLES_PER_PEAK};
 
 use super::interact::Outcome;
-use super::layout::Layout;
+use super::layout::{Layout, Row};
 use super::{DIVIDER, TimelineEvent, TimelineView};
 use crate::icons::{self, Icon};
 use crate::overview::OverviewCache;
@@ -184,6 +184,72 @@ pub(super) fn clips(
                     StrokeKind::Inside,
                 );
             }
+        }
+        transitions(&p, layout, row, track, project);
+    }
+}
+
+/// 트랙의 전환: 클립 이름 띠 아래에 반투명한 빗금 칸을 그리고, 영상은 이름을, 소리는 엇갈린
+/// 페이드 곡선을 그린다. 고른 전환은 파란 테두리다(FilmCraft와 같다).
+fn transitions(p: &Painter, layout: &Layout, row: &Row, track: &katarina_core::Track, project: &Project) {
+    for t in track.transitions() {
+        let Some((start, end, _)) = track.transition_span(t) else {
+            continue;
+        };
+        let r = layout.transition_rect(row, start, end);
+        if r.right() < p.clip_rect().left() || r.left() > p.clip_rect().right() {
+            continue;
+        }
+        let cp = p.with_clip_rect(r.intersect(p.clip_rect()));
+        cp.rect_filled(r, 0.0, Color32::from_black_alpha(90));
+        let hatch = Color32::from_rgba_unmultiplied(0xd9, 0xd9, 0xd9, 110);
+        let mut x = r.left() - r.height();
+        while x < r.right() {
+            cp.line_segment(
+                [pos2(x, r.bottom()), pos2(x + r.height(), r.top())],
+                Stroke::new(1.0, hatch),
+            );
+            x += 4.0;
+        }
+        let audio = track.kind == TrackKind::Audio;
+        if audio {
+            let curve = |rise: bool| -> Vec<eframe::egui::Pos2> {
+                (0..=16)
+                    .map(|i| {
+                        let f = i as f32 / 16.0;
+                        let g = (f * std::f32::consts::FRAC_PI_2).sin();
+                        let g = if rise {
+                            g
+                        } else {
+                            (f * std::f32::consts::FRAC_PI_2).cos()
+                        };
+                        pos2(r.left() + r.width() * f, r.top() + r.height() * (1.0 - g))
+                    })
+                    .collect()
+            };
+            for rise in [true, false] {
+                cp.add(Shape::line(curve(rise), Stroke::new(1.0, Color32::WHITE)));
+            }
+        }
+        cp.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(1.0, Color32::from_rgb(0xeb, 0xeb, 0xeb)),
+            StrokeKind::Inside,
+        );
+        if project.selected_transitions().contains(&t.id) {
+            cp.rect_stroke(r, 0.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+        }
+        if r.width() > 34.0 && !audio {
+            let tag = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2((r.width() - 4.0).min(80.0), 13.0));
+            cp.rect_filled(tag, 0.0, Color32::from_black_alpha(170));
+            cp.text(
+                pos2(tag.left() + 3.0, tag.center().y),
+                Align2::LEFT_CENTER,
+                t.kind.name(),
+                theme::ui(10.5),
+                Color32::from_rgb(0xd9, 0xd9, 0xd9),
+            );
         }
     }
 }

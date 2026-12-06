@@ -40,6 +40,9 @@ pub enum Command {
     AddEditAllTracks,
     Lift,
     Extract,
+    /// 재생 헤드의 편집점(고른 클립이 있으면 그 양 끝)에 기본 영상·소리 전환을 놓는다.
+    ApplyVideoTransition,
+    ApplyAudioTransition,
     /// 고른 빈 구간을 닫고, 고른 것이 없으면 시작·끝 표시 사이의 빈 구간을 모두 닫는다.
     CloseGap,
     GoToNextGap,
@@ -133,6 +136,8 @@ impl Command {
             Command::AddEditAllTracks => "모든 트랙에 편집점 추가".into(),
             Command::Lift => "구간 삭제 (간격 유지)".into(),
             Command::Extract => "구간 삭제 (간격 닫기)".into(),
+            Command::ApplyVideoTransition => "비디오 전환 적용".into(),
+            Command::ApplyAudioTransition => "오디오 전환 적용".into(),
             Command::CloseGap => "빈 구간 제거".into(),
             Command::GoToNextGap => "시퀀스의 다음 항목".into(),
             Command::GoToPreviousGap => "시퀀스의 이전 항목".into(),
@@ -214,6 +219,8 @@ impl Command {
             Command::AddEditAllTracks => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::K),
             Command::Lift => key(Modifiers::NONE, Key::Semicolon),
             Command::Extract => key(Modifiers::NONE, Key::Quote),
+            Command::ApplyVideoTransition => key(Modifiers::COMMAND, Key::D),
+            Command::ApplyAudioTransition => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::D),
             Command::CloseGap | Command::GoToNextGapInTrack | Command::GoToPreviousGapInTrack => None,
             Command::GoToNextGap => key(Modifiers::SHIFT, Key::Semicolon),
             Command::GoToPreviousGap => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Semicolon),
@@ -355,6 +362,9 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::Lift),
             Item::Command(Command::Extract),
+            Item::Separator,
+            Item::Command(Command::ApplyVideoTransition),
+            Item::Command(Command::ApplyAudioTransition),
             Item::Separator,
             Item::Command(Command::CloseGap),
             Item::Submenu(

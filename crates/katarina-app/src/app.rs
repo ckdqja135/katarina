@@ -26,7 +26,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
-use katarina_core::{AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId};
+use katarina_core::{
+    AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId, TrackKind, TransitionId,
+};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
     AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
@@ -156,6 +158,8 @@ enum Action {
     Select(Vec<ClipId>),
     /// 트랙의 이 자리에 있는 빈 구간을 고른다.
     SelectGap(TrackId, SeqFrame),
+    /// 전환을 고른다(`true`면 더하거나 뺀다).
+    SelectTransition(TransitionId, bool),
     /// 원본을 소스 모니터에 연다.
     OpenSource(AssetId),
     /// 타임라인 클립을 소스 모니터에 연다.
@@ -516,7 +520,11 @@ impl KatarinaApp {
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
-            Command::Clear | Command::RippleDelete => self.project.can_delete() || self.project.can_close_gap(),
+            Command::Clear | Command::RippleDelete => {
+                self.project.can_delete()
+                    || self.project.can_close_gap()
+                    || !self.project.selected_transitions().is_empty()
+            }
             // 입력란에 커서가 있으면 그 입력란의 글자를 자르고 복사하고 붙여 넣는다.
             Command::Cut => self.ctx.text_edit_focused() || self.project.can_delete(),
             Command::Copy => self.ctx.text_edit_focused() || !self.project.selection().is_empty(),
@@ -526,7 +534,11 @@ impl KatarinaApp {
             Command::SelectAll => {
                 self.ctx.text_edit_focused() || self.project.sequence().is_some_and(|s| s.clips().next().is_some())
             }
-            Command::DeselectAll => !self.project.selection().is_empty() || self.project.gap().is_some(),
+            Command::DeselectAll => {
+                !self.project.selection().is_empty()
+                    || self.project.gap().is_some()
+                    || !self.project.selected_transitions().is_empty()
+            }
             Command::Enable => self.project.can_delete(),
             // 마커는 시퀀스에만 둔다(소스 모니터에 포커스가 있으면 쓰지 않는다).
             Command::AddMarker => has_sequence && !self.source_focused(),
@@ -542,6 +554,7 @@ impl KatarinaApp {
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
             Command::AddTracks | Command::DeleteTracks => self.project.sequence().is_some(),
+            Command::ApplyVideoTransition | Command::ApplyAudioTransition => has_sequence,
             // 고른 빈 구간이 있으면 그것을, 없으면 표시 사이의 빈 구간을 닫는다.
             Command::CloseGap => match self.project.gap() {
                 Some(_) => self.project.can_close_gap(),
@@ -967,6 +980,25 @@ impl KatarinaApp {
                     self.say(MessageKind::Info, format!("{what}: {label}"));
                 }
             }
+            // 고른 전환은 지우기나 리플 삭제로 지운다(FilmCraft와 같다).
+            Command::Clear | Command::RippleDelete
+                if self.project.selection().is_empty() && !self.project.selected_transitions().is_empty() =>
+            {
+                let transitions = self.project.selected_transitions().to_vec();
+                self.edit(EditCommand::RemoveTransitions { transitions });
+            }
+            Command::ApplyVideoTransition | Command::ApplyAudioTransition => {
+                let kind = if command == Command::ApplyVideoTransition {
+                    TrackKind::Video
+                } else {
+                    TrackKind::Audio
+                };
+                self.edit(EditCommand::ApplyTransition {
+                    kind,
+                    at: self.project.playhead(),
+                    clips: self.project.selection().to_vec(),
+                });
+            }
             Command::Clear | Command::RippleDelete | Command::CloseGap
                 if self.project.selection().is_empty()
                     && let Some(gap) = self.project.gap() =>
@@ -1133,6 +1165,7 @@ impl KatarinaApp {
             Action::SelectGap(track, at) => {
                 self.project.select_gap(track, at);
             }
+            Action::SelectTransition(id, add) => self.project.select_transition(id, add),
             Action::OpenSource(asset) => self.open_source(asset, 0),
             Action::OpenClipInSource(clip) => self.open_clip_in_source(clip),
             Action::Monitor(kind, event) => match event {

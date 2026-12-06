@@ -22,6 +22,11 @@ pub struct ClipId(pub u64);
 #[serde(transparent)]
 pub struct TrackId(pub u64);
 
+/// 전환(페이드) 식별자.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct TransitionId(pub u64);
+
 /// 함께 움직이는 클립 묶음(같은 원본의 영상과 소리)의 식별자.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

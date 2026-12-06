@@ -10,16 +10,17 @@ mod project;
 mod render;
 mod time;
 mod timeline;
+mod transition;
 
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use model::{
     AssetId, AudioStreamInfo, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
-    STILL_DEFAULT_SECONDS, TrackId, VideoStreamInfo,
+    STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
 };
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     RelinkError, TrackChange, playhead_after_removal,
 };
-pub use render::{AudioSpan, RenderError, RenderPlan, Segment, tail_of};
+pub use render::{AudioSpan, Fade, RenderError, RenderPlan, Segment, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
-pub use timeline::{Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind};
+pub use timeline::{Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind, Transition, TransitionKind};
