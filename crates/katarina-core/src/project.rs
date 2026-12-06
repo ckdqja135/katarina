@@ -10,8 +10,9 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
-use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
+use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{Ids, Marks, OutputSettings, Sequence, TrackKind, TransitionKind};
@@ -145,6 +146,36 @@ pub enum EditCommand {
         transitions: Vec<TransitionId>,
         kind: TransitionKind,
     },
+    /// 재생 헤드 `at`에 3초짜리 자막을 넣는다(첫 자막 트랙, 없으면 만든다).
+    AddCaption {
+        at: SeqFrame,
+    },
+    /// 새 자막 트랙을 더한다.
+    AddCaptionTrack,
+    /// 자막 글을 바꾼다.
+    SetCaptionText {
+        caption: CaptionId,
+        text: String,
+    },
+    /// 자막들을 옮긴다.
+    MoveCaptions {
+        captions: Vec<CaptionId>,
+        delta: i64,
+    },
+    /// 자막의 시작이나 끝을 옮긴다.
+    TrimCaption {
+        caption: CaptionId,
+        edge: Edge,
+        delta: i64,
+    },
+    /// 자막들을 지운다.
+    DeleteCaptions {
+        captions: Vec<CaptionId>,
+    },
+    /// 자막 파일(SRT)의 자막으로 새 자막 트랙을 만든다.
+    ImportCaptions {
+        cues: Vec<Cue>,
+    },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
         track: TrackId,
@@ -267,6 +298,13 @@ impl EditCommand {
                 }
             }
             EditCommand::SetTransitionSpan { .. } => "전환 지속 시간 설정",
+            EditCommand::AddCaption { .. } => "자막 추가",
+            EditCommand::AddCaptionTrack => "자막 트랙 추가",
+            EditCommand::SetCaptionText { .. } => "자막 텍스트 편집",
+            EditCommand::MoveCaptions { .. } => "자막 이동",
+            EditCommand::TrimCaption { .. } => "자막 다듬기",
+            EditCommand::DeleteCaptions { .. } => "자막 삭제",
+            EditCommand::ImportCaptions { .. } => "자막 가져오기",
             EditCommand::SetTransitionKind { kind, .. } => match kind {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
@@ -344,6 +382,8 @@ pub struct Project {
     gap: Option<Gap>,
     /// 고른 전환. 클립·빈 구간 선택과 함께 있지 않다.
     transitions: Vec<TransitionId>,
+    /// 고른 자막. 다른 선택과 함께 있지 않다.
+    captions: Vec<CaptionId>,
 }
 
 /// 타임라인에서 고른 빈 구간: 한 트랙의 `[start, end)`.
@@ -368,6 +408,8 @@ struct Effect {
     clear_selection: bool,
     /// 편집 뒤에 고를 클립(옮기거나 복사해 놓은 클립).
     select: Option<Vec<ClipId>>,
+    /// 편집 뒤에 고를 자막(추가한 자막).
+    select_captions: Option<Vec<CaptionId>>,
 }
 
 impl Project {
@@ -387,6 +429,7 @@ impl Project {
             selection: Vec::new(),
             gap: None,
             transitions: Vec::new(),
+            captions: Vec::new(),
         };
         project.set_playhead(playhead);
         project
@@ -434,6 +477,7 @@ impl Project {
     pub fn select(&mut self, clip: Option<ClipId>) {
         self.gap = None;
         self.transitions.clear();
+        self.captions.clear();
         self.selection = match (clip, self.doc.sequence.as_ref()) {
             (Some(id), Some(seq)) => seq.linked(id),
             _ => Vec::new(),
@@ -462,6 +506,7 @@ impl Project {
     pub fn set_selection(&mut self, clips: Vec<ClipId>) {
         self.gap = None;
         self.transitions.clear();
+        self.captions.clear();
         let sequence = self.doc.sequence.as_ref();
         let mut selection: Vec<ClipId> = Vec::new();
         for id in clips {
@@ -513,8 +558,31 @@ impl Project {
         if self.gap.is_some() {
             self.selection.clear();
             self.transitions.clear();
+            self.captions.clear();
         }
         self.gap.is_some()
+    }
+
+    /// 고른 자막.
+    pub fn selected_captions(&self) -> &[CaptionId] {
+        &self.captions
+    }
+
+    /// 자막을 고른다(`add`면 더하거나 뺀다). 다른 선택은 풀린다.
+    pub fn select_caption(&mut self, id: CaptionId, add: bool) {
+        if self.doc.sequence.as_ref().and_then(|s| s.caption(id)).is_none() {
+            return;
+        }
+        self.selection.clear();
+        self.gap = None;
+        self.transitions.clear();
+        if !add {
+            self.captions = vec![id];
+        } else if let Some(i) = self.captions.iter().position(|c| *c == id) {
+            self.captions.remove(i);
+        } else {
+            self.captions.push(id);
+        }
     }
 
     /// 고른 전환.
@@ -529,6 +597,7 @@ impl Project {
         }
         self.selection.clear();
         self.gap = None;
+        self.captions.clear();
         if !add {
             self.transitions = vec![id];
         } else if let Some(i) = self.transitions.iter().position(|t| *t == id) {
@@ -598,6 +667,12 @@ impl Project {
         if let Some(clips) = effect.select {
             self.selection = clips;
         }
+        if let Some(captions) = effect.select_captions {
+            self.selection.clear();
+            self.gap = None;
+            self.transitions.clear();
+            self.captions = captions;
+        }
         self.settle(playhead);
         Ok(())
     }
@@ -615,6 +690,8 @@ impl Project {
         });
         self.transitions
             .retain(|id| sequence.is_some_and(|s| s.transition(*id).is_some()));
+        self.captions
+            .retain(|id| sequence.is_some_and(|s| s.caption(*id).is_some()));
         self.set_playhead(playhead);
     }
 
@@ -948,6 +1025,19 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             after,
         } => seq.set_transition_span(transition, before, after)?,
         EditCommand::RemoveTransitions { transitions } => seq.remove_transitions(&transitions)?,
+        EditCommand::AddCaption { at } => {
+            effect.select_captions = Some(vec![seq.add_caption(at, NEW_CAPTION_TEXT, ids)?]);
+        }
+        EditCommand::AddCaptionTrack => {
+            seq.add_caption_track(ids);
+        }
+        EditCommand::SetCaptionText { caption, text } => seq.set_caption_text(caption, &text)?,
+        EditCommand::MoveCaptions { captions, delta } => seq.move_captions(&captions, delta)?,
+        EditCommand::TrimCaption { caption, edge, delta } => seq.trim_caption(caption, edge, delta)?,
+        EditCommand::DeleteCaptions { captions } => seq.delete_captions(&captions)?,
+        EditCommand::ImportCaptions { cues } => {
+            seq.import_captions(&cues, ids)?;
+        }
         EditCommand::SetTransitionKind { transitions, kind } => seq.set_transition_kind(&transitions, kind)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();
@@ -1056,6 +1146,16 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
             seq.unlink(&clips)?;
             // 선택을 풀어, 다음에 누르는 클립(영상이나 소리) 하나만 골라 따로 끌 수 있게 한다.
             effect.clear_selection = true;
+        }
+        // 자막 트랙은 잠금·눈·동기화 잠금만 있다.
+        EditCommand::Track { track, change } if seq.caption_track_mut(track).is_some() => {
+            let t = seq.caption_track_mut(track).expect("found above");
+            match change {
+                TrackChange::Lock(on) => t.locked = on,
+                TrackChange::Enable(on) => t.visible = on,
+                TrackChange::SyncLock(on) => t.sync_lock = on,
+                _ => return Err(EditError::NoSuchTrack),
+            }
         }
         EditCommand::Track { track, change } => {
             let t = seq.track_mut(track).ok_or(EditError::NoSuchTrack)?;

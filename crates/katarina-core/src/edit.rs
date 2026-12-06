@@ -64,6 +64,16 @@ pub enum EditError {
     NoEditPoint,
     /// 그런 전환이 없다.
     NoTransition,
+    /// 그 자리에 이미 자막이 있다.
+    CaptionHere,
+    /// 자막이 같은 트랙의 다른 자막과 겹친다.
+    CaptionOverlap,
+    /// 자막이 1프레임보다 짧아진다.
+    TooShortCaption,
+    /// 그런 자막이 없다.
+    NoCaption,
+    /// 자막 파일에 자막이 없다.
+    NoCaptions,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -304,6 +314,7 @@ impl Sequence {
                     }
                     seq.track_mut(track).expect("listed").shift(end, -len);
                 }
+                seq.captions_remove(start, end);
                 removed.push(Removed { start, len });
             }
             Ok(removed)
@@ -337,6 +348,7 @@ impl Sequence {
         for id in self.ripple_tracks(&[track]) {
             self.track_mut(id).expect("listed").shift(end, -len);
         }
+        self.captions_remove(start, end);
         Ok(Removed { start, len })
     }
 
@@ -357,6 +369,7 @@ impl Sequence {
             for track in self.tracks_mut() {
                 track.shift(e, -len);
             }
+            self.captions_remove(s, e);
             removed.push(Removed { start: s, len });
         }
         Ok(removed)
@@ -487,6 +500,7 @@ impl Sequence {
                 t.split(at, rate, ids, &mut links);
                 t.shift(at, source.frames);
             }
+            self.captions_insert(at, source.frames);
         } else {
             let end = SeqFrame(at.0 + source.frames);
             for (track, _) in &placed {
@@ -548,6 +562,7 @@ impl Sequence {
             t.clear(start, end, rate, ids, &mut links);
             t.shift(end, -len);
         }
+        self.captions_remove(start, end);
         Ok(Removed { start, len })
     }
 
@@ -645,6 +660,7 @@ impl Sequence {
                     t.split(at, rate, ids, &mut links);
                     t.shift(at, end.0 - at.0);
                 }
+                seq.captions_insert(at, end.0 - at.0);
             } else {
                 for (dest, clip) in &moving {
                     seq.track_mut(*dest)
@@ -742,6 +758,7 @@ impl Sequence {
                     t.split(at, rate, ids, &mut links);
                     t.shift(at, end.0 - at.0);
                 }
+                seq.captions_insert(at, end.0 - at.0);
             } else {
                 for (dest, clip) in &placing {
                     seq.track_mut(*dest)
@@ -851,6 +868,11 @@ impl Sequence {
                     for c in t.clips.iter_mut().filter(|c| c.start >= at && !group.contains(&c.id)) {
                         c.start.0 += shift;
                     }
+                }
+                if shift > 0 {
+                    seq.captions_insert(at, shift);
+                } else {
+                    seq.captions_remove(SeqFrame(at.0 + shift), at);
                 }
             }
             Ok(())

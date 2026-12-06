@@ -1100,3 +1100,141 @@ fn a_cross_dissolve_and_crossfade_are_in_the_exported_file() {
         );
     }
 }
+
+#[test]
+fn overlays_are_burned_in_at_their_place_for_their_frames() {
+    let fx = Fixture::new();
+    // 30fps와 29.97fps에서 모두 그림이 정확히 그 프레임들에만 보여야 한다.
+    for (rate, name) in [("30", "30"), ("30000/1001", "ntsc")] {
+        // 4초 어두운 회색 화면과 소리(소리 입력이 그림 흐름 입력의 번호를 밀어도 맞아야 한다).
+        let path = fx.path(&format!("dark-{name}.mov"));
+        kit::run(
+            Command::new(&fx.tools.ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c=0x202020:s=320x180:r={rate}:d=4"))
+                .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4"])
+                .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+                .arg(&path),
+        );
+        let mut project = Project::new();
+        project.load_media(probe(&fx.tools, &path).unwrap());
+        let plan = project.render_plan().unwrap();
+        // 그림 칸은 (10, 10)에서 140×150. 30–60프레임에는 (100, 140)에 흰 40×20 상자,
+        // 90–120프레임에는 (10, 10)에 반투명 흰 20×20 상자.
+        let (w, h) = (140usize, 150usize);
+        let picture = |x0: usize, y0: usize, bw: usize, bh: usize, alpha: u8| {
+            let mut rgba = vec![0u8; w * h * 4];
+            for y in y0..y0 + bh {
+                for x in x0..x0 + bw {
+                    rgba[(y * w + x) * 4..][..4].copy_from_slice(&[255, 255, 255, alpha]);
+                }
+            }
+            rgba
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let overlay = katarina_export::write_overlay(
+            dir.path(),
+            plan.output.frame_rate,
+            (10, 10, w as u32, h as u32),
+            [
+                katarina_export::Picture {
+                    start: 30,
+                    end: 60,
+                    rgba: picture(90, 130, 40, 20, 255),
+                },
+                katarina_export::Picture {
+                    start: 90,
+                    end: 120,
+                    rgba: picture(0, 0, 20, 20, 128),
+                },
+            ],
+        )
+        .unwrap();
+        let settings = ExportSettings {
+            overlay: Some(overlay),
+            ..fast()
+        };
+        let out = fx.path(&format!("burned-{name}.mp4"));
+        let status = fx.start(plan, &out, &settings).expect("export starts").wait();
+        assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+        let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+        assert_eq!(frames.len(), 120, "{name}");
+        let at = |f: &[u8], x: usize, y: usize| f[y * 320 + x];
+        for (n, f) in frames.iter().enumerate() {
+            let inside = at(f, 120, 150);
+            let corner = at(f, 20, 20);
+            if (30..60).contains(&n) {
+                assert!(inside > 230, "{name} frame {n}: box missing ({inside})");
+            } else {
+                assert!(inside < 60, "{name} frame {n}: box shown outside its frames ({inside})");
+            }
+            if (90..120).contains(&n) {
+                assert!((100..180).contains(&corner), "{name} frame {n}: half box {corner}");
+            } else {
+                assert!(corner < 60, "{name} frame {n}: half box shown ({corner})");
+            }
+            // 상자 바로 바깥(왼쪽·오른쪽·아래)과 그림 칸 밖은 늘 그대로다.
+            for (x, y) in [(96, 150), (144, 150), (120, 164), (300, 170), (40, 40)] {
+                let v = at(f, x, y);
+                assert!(v < 60, "{name} frame {n}: ({x}, {y}) changed to {v}");
+            }
+        }
+    }
+}
+
+#[test]
+fn many_overlay_pictures_go_through_one_input_frame_by_frame() {
+    let fx = Fixture::new();
+    // 10초 29.97fps. 짝수 프레임마다 흰 그림, 홀수 프레임은 비어 있다(그림 150개, 바뀜 300번).
+    let path = fx.path("dark.mov");
+    kit::run(
+        Command::new(&fx.tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=0x202020:s=320x180:r=30000/1001:d=10.01")
+            .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p"])
+            .arg(&path),
+    );
+    let mut project = Project::new();
+    project.load_media(probe(&fx.tools, &path).unwrap());
+    let plan = project.render_plan().unwrap();
+    let total = plan.total_frames;
+    assert_eq!(total, 300);
+    let dir = tempfile::tempdir().unwrap();
+    let pictures: Vec<katarina_export::Picture> = (0..total)
+        .step_by(2)
+        .map(|k| katarina_export::Picture {
+            start: k,
+            end: k + 1,
+            rgba: [255u8; 16 * 16 * 4].to_vec(),
+        })
+        .collect();
+    let overlay =
+        katarina_export::write_overlay(dir.path(), plan.output.frame_rate, (150, 80, 16, 16), pictures).unwrap();
+    let args = katarina_export::build_args(
+        &plan,
+        &ExportSettings {
+            overlay: Some(overlay.clone()),
+            ..fast()
+        },
+        &fx.path("x.mp4"),
+    );
+    // 입력은 원본 하나와 그림 흐름 하나뿐이다.
+    assert_eq!(args.iter().filter(|a| *a == "-i").count(), 2);
+    let settings = ExportSettings {
+        overlay: Some(overlay),
+        ..fast()
+    };
+    let out = fx.path("blink.mp4");
+    let status = fx.start(plan, &out, &settings).expect("export starts").wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+    assert_eq!(frames.len(), 300);
+    for (n, f) in frames.iter().enumerate() {
+        let v = f[88 * 320 + 158];
+        if n % 2 == 0 {
+            assert!(v > 200, "frame {n}: picture missing ({v})");
+        } else {
+            assert!(v < 80, "frame {n}: picture shown ({v})");
+        }
+    }
+}

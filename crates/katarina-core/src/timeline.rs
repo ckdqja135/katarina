@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AssetId, ClipId, LinkId, TrackId, TransitionId};
+use crate::model::{AssetId, CaptionId, ClipId, LinkId, TrackId, TransitionId};
 use crate::time::{FrameRate, SeqFrame, Tick};
 
 /// 시퀀스의 출력 설정.
@@ -353,6 +353,48 @@ pub struct Sequence {
     /// 시퀀스 마커(시간순). 삽입·리플 삭제로 밀리지 않는다(FilmCraft의 기본값과 같다).
     #[serde(default)]
     pub(crate) markers: Vec<Marker>,
+    /// 자막 트랙(C1부터, 타임라인 맨 위부터).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) captions: Vec<CaptionTrack>,
+}
+
+/// 자막 트랙: 겹치지 않는 자막이 시간순으로 놓인다. 동기화 잠금이면 리플 편집 때 영상과 함께
+/// 밀리고 당겨진다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptionTrack {
+    pub id: TrackId,
+    pub name: String,
+    pub(crate) captions: Vec<Caption>,
+    /// 눈: 프로그램 모니터와 번인에 보인다.
+    pub visible: bool,
+    pub locked: bool,
+    pub sync_lock: bool,
+}
+
+/// 자막 한 칸: `[start, start + frames)` 동안 보이는 글(줄바꿈은 `\n`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Caption {
+    pub id: CaptionId,
+    pub start: SeqFrame,
+    pub frames: i64,
+    pub text: String,
+}
+
+impl Caption {
+    pub fn end(&self) -> SeqFrame {
+        SeqFrame(self.start.0 + self.frames)
+    }
+}
+
+impl CaptionTrack {
+    pub fn captions(&self) -> &[Caption] {
+        &self.captions
+    }
+
+    /// `at`에 보이는 자막.
+    pub fn caption_at(&self, at: SeqFrame) -> Option<&Caption> {
+        self.captions.iter().find(|c| c.start <= at && at < c.end())
+    }
 }
 
 /// 시퀀스 마커: 눈금자 위의 표시.
@@ -389,6 +431,7 @@ impl Sequence {
             audio,
             marks: Marks::default(),
             markers: Vec::new(),
+            captions: Vec::new(),
         }
     }
 
@@ -507,9 +550,32 @@ impl Sequence {
         self.tracks().find_map(|t| t.clip(id).map(|c| (t, c)))
     }
 
-    /// 시퀀스 길이: 가장 늦게 끝나는 클립의 끝(프레임).
+    /// 시퀀스 길이: 가장 늦게 끝나는 클립이나 자막의 끝(프레임).
     pub fn duration(&self) -> i64 {
-        self.tracks().map(|t| t.end().0).max().unwrap_or(0)
+        let clips = self.tracks().map(|t| t.end().0);
+        let captions = self.captions.iter().flat_map(|t| t.captions.last().map(|c| c.end().0));
+        clips.chain(captions).max().unwrap_or(0)
+    }
+
+    /// 자막 트랙(C1부터).
+    pub fn caption_tracks(&self) -> &[CaptionTrack] {
+        &self.captions
+    }
+
+    /// 자막과 그 트랙.
+    pub fn caption(&self, id: CaptionId) -> Option<(&CaptionTrack, &Caption)> {
+        self.captions
+            .iter()
+            .find_map(|t| t.captions.iter().find(|c| c.id == id).map(|c| (t, c)))
+    }
+
+    /// `at`에 보이는 자막들(보이는 트랙만, C1부터).
+    pub fn captions_at(&self, at: SeqFrame) -> Vec<&Caption> {
+        self.captions
+            .iter()
+            .filter(|t| t.visible)
+            .filter_map(|t| t.caption_at(at))
+            .collect()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -525,9 +591,13 @@ impl Sequence {
         }
     }
 
-    /// 시퀀스의 빈 구간: 어느 트랙에도 클립이 없는 구간 중 `[start, end)` 안에 있는 것.
+    /// 시퀀스의 빈 구간: 어느 트랙에도 클립이나 자막이 없는 구간 중 `[start, end)` 안에 있는 것.
     pub fn gaps(&self, start: SeqFrame, end: SeqFrame) -> Vec<(SeqFrame, SeqFrame)> {
-        let mut spans: Vec<(SeqFrame, SeqFrame)> = self.clips().map(|c| (c.start, c.end())).collect();
+        let captions = self
+            .captions
+            .iter()
+            .flat_map(|t| t.captions.iter().map(|c| (c.start, c.end())));
+        let mut spans: Vec<(SeqFrame, SeqFrame)> = self.clips().map(|c| (c.start, c.end())).chain(captions).collect();
         spans.sort_unstable();
         let mut gaps = gaps_of(spans.into_iter());
         gaps.retain(|&(s, e)| s >= start && e <= end);
@@ -566,6 +636,11 @@ impl Sequence {
                     )
                     .chain(t.transitions.iter().map(|x| x.id.0))
             })
+            .chain(
+                self.captions
+                    .iter()
+                    .flat_map(|t| std::iter::once(t.id.0).chain(t.captions.iter().map(|c| c.id.0))),
+            )
             .max()
             .unwrap_or(0)
     }

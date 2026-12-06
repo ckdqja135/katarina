@@ -7,6 +7,8 @@
 
 mod args;
 mod job;
+mod overlay;
 
 pub use args::{BitrateMode, ExportSettings, Pass, Profile, Scaling, build_args, build_pass_args};
 pub use job::{ExportError, ExportJob, ExportStatus};
+pub use overlay::{Overlay, Picture, write_overlay};

@@ -11,7 +11,9 @@ use eframe::egui::{
     self, Align2, Color32, ComboBox, CornerRadius, DragValue, Rect, RichText, Sense, Stroke, Ui, pos2, vec2,
 };
 use katarina_core::{FrameRate, RenderPlan, SeqFrame};
-use katarina_export::{BitrateMode, ExportJob, ExportSettings, ExportStatus, Profile, Scaling};
+use katarina_export::{
+    BitrateMode, ExportJob, ExportSettings, ExportStatus, Overlay, Picture, Profile, Scaling, write_overlay,
+};
 
 use super::{Action, KatarinaApp};
 use crate::icons::{self, Icon};
@@ -44,6 +46,34 @@ const LEVELS: [&str; 12] = [
 const SAMPLE_RATES: [u32; 4] = [32_000, 44_100, 48_000, 96_000];
 const AUDIO_BITRATES: [u32; 5] = [128, 160, 192, 256, 320];
 
+/// 자막 내보내기 옵션(FilmCraft와 같은 세 가지). 기본은 번인이다(FilmCraft는 없음): 자막을 넣고
+/// 내보냈는데 자막이 없으면 빠뜨린 것처럼 보이기 때문이다. 이름은 FilmCraft의 번역("자막을 비디오에
+/// 번인", "사이드카 파일 만들기") 대신 쉬운 말로 쓴다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptionExport {
+    None,
+    #[default]
+    Burn,
+    Sidecar,
+}
+
+impl CaptionExport {
+    fn name(self) -> &'static str {
+        match self {
+            CaptionExport::None => "없음",
+            CaptionExport::Burn => "영상에 자막 새기기",
+            CaptionExport::Sidecar => "영상 + 자막 파일(.srt) 따로",
+        }
+    }
+}
+
+/// 내보내는 동안 기억할 자막 일: 번인 그림을 둔 임시 폴더, 사이드카로 쓸 범위.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct CaptionJob {
+    pub burned: Option<PathBuf>,
+    pub sidecar: Option<(SeqFrame, SeqFrame)>,
+}
+
 /// 내보낼 범위.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportRange {
@@ -65,6 +95,9 @@ pub struct ExportForm {
     video_open: bool,
     audio_open: bool,
     mux_open: bool,
+    captions_open: bool,
+    /// 자막 내보내기 옵션.
+    pub captions: CaptionExport,
     /// 마지막으로 맞춘 시퀀스 표시(바뀌면 범위를 다시 고른다).
     range_for: Option<(Option<i64>, Option<i64>)>,
 }
@@ -82,6 +115,8 @@ impl ExportForm {
             video_open: true,
             audio_open: true,
             mux_open: false,
+            captions_open: true,
+            captions: CaptionExport::default(),
             range_for: None,
         }
     }
@@ -152,17 +187,115 @@ impl KatarinaApp {
     /// 내보낼 계획: 범위로 자른 시퀀스.
     pub(super) fn export_plan(&self) -> Option<RenderPlan> {
         let plan = self.project.render_plan().ok()?;
+        if self.export_form.range == ExportRange::Entire {
+            return Some(plan);
+        }
+        let (start, end) = self.export_span()?;
+        Some(plan.slice(start, end))
+    }
+
+    /// 내보낼 시퀀스 구간 `[start, end)`.
+    fn export_span(&self) -> Option<(SeqFrame, SeqFrame)> {
         let sequence = self.project.sequence()?;
-        let fps = plan.output.frame_rate.as_f64();
+        let fps = sequence.frame_rate().as_f64();
         let (start, end) = match self.export_form.range {
-            ExportRange::Entire => return Some(plan),
+            ExportRange::Entire => (SeqFrame(0), SeqFrame(sequence.duration())),
             ExportRange::InOut => sequence.marked_range(),
             ExportRange::Custom => (
                 SeqFrame((self.export_form.custom_range.0 * fps).round() as i64),
                 SeqFrame((self.export_form.custom_range.1 * fps).round() as i64),
             ),
         };
-        (end > start).then(|| plan.slice(start, end))
+        (end > start).then_some((start, end))
+    }
+
+    /// 범위 안의 자막을 시퀀스 크기로 그려 임시 폴더에 두고, 얹을 그림 흐름을 돌려준다. 그림은 모두
+    /// 자막 칸들을 다 덮는 같은 크기의 칸에 그린다(FFmpeg 입력 하나로 얹기 위해).
+    fn burn_captions(&self, start: SeqFrame, end: SeqFrame) -> std::io::Result<Option<(PathBuf, Overlay)>> {
+        let Some(sequence) = self.project.sequence() else {
+            return Ok(None);
+        };
+        let spans = sequence.caption_spans(start, end);
+        if spans.is_empty() {
+            return Ok(None);
+        }
+        let output = sequence.output();
+        let mut burner = crate::captions::Burner::default();
+        let burned: Vec<(i64, i64, Vec<crate::captions::Burned>)> = spans
+            .iter()
+            .map(|(a, b, texts)| {
+                let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+                (*a, *b, burner.burn(&texts, output.width, output.height))
+            })
+            .collect();
+        let images = || burned.iter().flat_map(|(_, _, images)| images);
+        let (Some(x0), Some(y0), Some(x1), Some(y1)) = (
+            images().map(|i| i.x).min(),
+            images().map(|i| i.y).min(),
+            images().map(|i| i.x + i.width).max(),
+            images().map(|i| i.y + i.height).max(),
+        ) else {
+            return Ok(None);
+        };
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let pictures = burned.iter().map(|(a, b, images)| {
+            let mut rgba = vec![0u8; w * h * 4];
+            for image in images {
+                let (dx, dy) = ((image.x - x0) as usize, (image.y - y0) as usize);
+                let row = image.width as usize * 4;
+                for (r, line) in image.rgba.chunks_exact(row).enumerate() {
+                    let at = ((dy + r) * w + dx) * 4;
+                    rgba[at..at + row].copy_from_slice(line);
+                }
+            }
+            Picture {
+                start: *a,
+                end: *b,
+                rgba,
+            }
+        });
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("katarina-captions-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        match write_overlay(&dir, sequence.frame_rate(), (x0, y0, w as u32, h as u32), pictures) {
+            Ok(overlay) => Ok(Some((dir, overlay))),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    /// 내보내기가 끝났을 때: 번인 그림을 지우고, 성공했으면 사이드카 SRT를 쓴다. 알릴 말을 돌려준다.
+    pub(super) fn finish_captions(&mut self, video: Option<&Path>) -> Option<String> {
+        let job = std::mem::take(&mut self.export_captions);
+        if let Some(dir) = job.burned {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        let ((start, end), video, sequence) = (job.sidecar?, video?, self.project.sequence()?);
+        let rate = sequence.frame_rate();
+        let mut written = Vec::new();
+        for (k, track) in sequence.caption_tracks().iter().enumerate() {
+            let srt = katarina_core::write_srt_range(track, rate, start, end);
+            if srt.is_empty() {
+                continue;
+            }
+            // 첫 자막 트랙은 영상과 같은 이름, 나머지는 트랙 이름을 붙인다. 있는 파일은 덮어쓰지 않는다.
+            let path = if k == 0 {
+                video.with_extension("srt")
+            } else {
+                video.with_extension(format!("{}.srt", track.name))
+            };
+            if path.exists() || std::fs::write(&path, srt).is_err() {
+                return Some(format!(
+                    "자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {}",
+                    path.display()
+                ));
+            }
+            written.push(path);
+        }
+        (!written.is_empty()).then(|| format!("자막 파일 {}개를 만들었습니다.", written.len()))
     }
 
     /// 내보낼 파일 경로.
@@ -184,15 +317,37 @@ impl KatarinaApp {
         };
         self.pause();
         let destination = self.export_destination();
+        let mut settings = self.export_form.settings.clone();
+        let mut captions = CaptionJob::default();
+        let span = self.export_span();
+        match (self.export_form.captions, span) {
+            (CaptionExport::Burn, Some((start, end))) => match self.burn_captions(start, end) {
+                Ok(Some((dir, overlay))) => {
+                    settings.overlay = Some(overlay);
+                    captions.burned = Some(dir);
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    self.say(super::MessageKind::Error, format!("자막을 그리지 못했습니다: {e}"));
+                    return;
+                }
+            },
+            (CaptionExport::Sidecar, span) => captions.sidecar = span,
+            _ => {}
+        }
         let ctx = self.ctx.clone();
-        match ExportJob::start(&tools, plan, &destination, &self.export_form.settings, move || {
-            ctx.request_repaint()
-        }) {
+        match ExportJob::start(&tools, plan, &destination, &settings, move || ctx.request_repaint()) {
             Ok(job) => {
                 self.export = Some(job);
+                self.export_captions = captions;
                 self.message = None;
             }
-            Err(error) => self.say(super::MessageKind::Error, text::export_error(&error)),
+            Err(error) => {
+                if let Some(dir) = captions.burned {
+                    let _ = std::fs::remove_dir_all(dir);
+                }
+                self.say(super::MessageKind::Error, text::export_error(&error));
+            }
         }
     }
 
@@ -256,6 +411,10 @@ impl KatarinaApp {
     /// 가운데: 미디어 파일 설정.
     fn settings_column(&mut self, ui: &mut Ui) {
         let plan = self.project.render_plan().ok();
+        let has_captions = self
+            .project
+            .sequence()
+            .is_some_and(|s| s.caption_tracks().iter().any(|t| !t.captions().is_empty()));
         let form = &mut self.export_form;
         let before = form.settings.clone();
         ui.label(
@@ -486,6 +645,28 @@ impl KatarinaApp {
                 ui.label(RichText::new("MP4").color(theme::TEXT_DIM));
             });
         }
+        if section(ui, "자막", &mut form.captions_open) {
+            if !has_captions {
+                ui.label(
+                    RichText::new("시퀀스에 자막 트랙이 없습니다.")
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                );
+            }
+            field(ui, "내보내기 옵션", |ui| {
+                let width = ui.available_width();
+                combo(ui, "내보내기 옵션", form.captions.name(), Some(width), |ui| {
+                    for option in [CaptionExport::None, CaptionExport::Burn, CaptionExport::Sidecar] {
+                        ui.selectable_value(&mut form.captions, option, option.name());
+                    }
+                });
+            });
+            if form.captions == CaptionExport::Sidecar {
+                field(ui, "파일 형식", |ui| {
+                    ui.label(RichText::new("SubRip 자막 (.srt)").color(theme::TEXT_DIM));
+                });
+            }
+        }
         if form.settings != before {
             form.custom = true;
         }
@@ -513,12 +694,17 @@ impl KatarinaApp {
         if let Some(texture) = &self.texture {
             let image = texture.resolution_vec2();
             let fit = (frame.width() / image.x).min(frame.height() / image.y);
+            let shown = Rect::from_center_size(frame.center(), image * fit);
             painter.image(
                 texture.id(),
-                Rect::from_center_size(frame.center(), image * fit),
+                shown,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
+            // 번인하면 내보낸 영상처럼 자막을 얹어 보인다.
+            if self.export_form.captions == CaptionExport::Burn {
+                crate::captions::paint(&painter, shown, &self.shown_captions());
+            }
         }
 
         // 타임코드, 스크럽 막대, 재생 단추.

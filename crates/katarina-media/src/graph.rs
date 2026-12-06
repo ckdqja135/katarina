@@ -264,6 +264,11 @@ pub struct Graph {
 }
 
 impl Graph {
+    /// 지금까지 더한 입력 수(다음 입력의 번호).
+    pub fn input_count(&self) -> usize {
+        self.count
+    }
+
     fn add_input(&mut self, args: Vec<OsString>) -> usize {
         self.inputs.extend(args);
         self.count += 1;

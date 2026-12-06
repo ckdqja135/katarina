@@ -198,6 +198,7 @@ fn install_fonts(ctx: &egui::Context) {
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, "jbmono".into());
+    crate::captions::add_font(&mut fonts);
     // 굵은 글꼴에 없는 글자는 기본 글꼴 묶음으로, 그래도 없으면(한글) 운영체제 글꼴로 대신한다.
     let rest: Vec<String> = fonts.families[&FontFamily::Proportional].clone();
     for (name, face) in [("semibold", "inter-semibold"), ("medium", "inter-medium")] {

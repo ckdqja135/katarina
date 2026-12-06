@@ -18,6 +18,7 @@ mod modes;
 mod panels;
 mod project_panel;
 mod source;
+mod text_panel;
 mod tracks_dialog;
 mod transition_dialog;
 
@@ -29,7 +30,7 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use katarina_core::{
-    AssetId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId, TrackKind,
+    AssetId, CaptionId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId, TrackKind,
     TransitionId, TransitionKind,
 };
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
@@ -92,7 +93,8 @@ const IMPORT_EXTENSIONS: &[&str] = &[
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mxf", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "ogv",
     // 사진(GIF는 움직이면 영상)
     "png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif", // 소리
-    "wav", "mp3", "flac", "m4a", "aif", "aiff", "ogg", "oga", "opus",
+    "wav", "mp3", "flac", "m4a", "aif", "aiff", "ogg", "oga", "opus", // 자막
+    "srt",
 ];
 
 impl Services {
@@ -167,6 +169,10 @@ enum Action {
     DragTransition(TransitionKind),
     /// 전환 지속 시간 설정을 연다.
     TransitionDuration(TransitionId),
+    /// 자막을 고른다(`true`면 더하거나 뺀다).
+    SelectCaption(CaptionId, bool),
+    /// 텍스트 패널에서 자막 글을 고친다.
+    EditCaption(CaptionId),
     /// 원본을 소스 모니터에 연다.
     OpenSource(AssetId),
     /// 타임라인 클립을 소스 모니터에 연다.
@@ -256,6 +262,8 @@ pub struct KatarinaApp {
     shown: Option<Arc<VideoFrame>>,
     importing: Option<Import>,
     export: Option<ExportJob>,
+    /// 내보내는 동안의 자막 일(번인 그림 폴더, 사이드카 범위).
+    export_captions: export_page::CaptionJob,
     message: Option<Message>,
     timeline: TimelineView,
     /// 타임라인 클립의 썸네일과 파형.
@@ -290,6 +298,10 @@ pub struct KatarinaApp {
     transition_drag: Option<TransitionKind>,
     /// 효과 패널의 검색어.
     effects_search: String,
+    /// 텍스트 패널에서 고치는 중인 자막과 그 글.
+    caption_edit: Option<(CaptionId, String)>,
+    /// 텍스트 패널에서 입력란으로 갈 자막(타임라인에서 두 번 누름).
+    focus_caption: Option<CaptionId>,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
     /// 설정(최근 프로젝트).
@@ -336,6 +348,7 @@ impl KatarinaApp {
             shown: None,
             importing: None,
             export: None,
+            export_captions: Default::default(),
             message: None,
             timeline: TimelineView::default(),
             overview: OverviewCache::new(cc.egui_ctx.clone()),
@@ -358,6 +371,8 @@ impl KatarinaApp {
             duration_dialog: None,
             transition_drag: None,
             effects_search: String::new(),
+            caption_edit: None,
+            focus_caption: None,
             closing: false,
             prefs,
             export_form,
@@ -375,6 +390,19 @@ impl KatarinaApp {
     /// 이번 프레임에 읽은 플레이어 상태.
     pub fn player_snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
+    }
+
+    /// 화면에 보이는 프레임(재생 중이면 플레이어가 낸 프레임)의 자막들(C1부터).
+    fn shown_captions(&self) -> Vec<&str> {
+        let shown = self
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.frame.as_ref())
+            .map_or(self.project.playhead(), |f| f.seq_frame);
+        self.project
+            .sequence()
+            .map(|s| s.captions_at(shown).into_iter().map(|c| c.text.as_str()).collect())
+            .unwrap_or_default()
     }
 
     pub fn message(&self) -> Option<&Message> {
@@ -540,6 +568,7 @@ impl KatarinaApp {
                 self.project.can_delete()
                     || self.project.can_close_gap()
                     || !self.project.selected_transitions().is_empty()
+                    || !self.project.selected_captions().is_empty()
             }
             // 입력란에 커서가 있으면 그 입력란의 글자를 자르고 복사하고 붙여 넣는다.
             Command::Cut => self.ctx.text_edit_focused() || self.project.can_delete(),
@@ -554,6 +583,7 @@ impl KatarinaApp {
                 !self.project.selection().is_empty()
                     || self.project.gap().is_some()
                     || !self.project.selected_transitions().is_empty()
+                    || !self.project.selected_captions().is_empty()
             }
             Command::Enable => self.project.can_delete(),
             // 마커는 시퀀스에만 둔다(소스 모니터에 포커스가 있으면 쓰지 않는다).
@@ -571,6 +601,15 @@ impl KatarinaApp {
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
             Command::AddTracks | Command::DeleteTracks => self.project.sequence().is_some(),
             Command::ApplyVideoTransition | Command::ApplyAudioTransition => has_sequence,
+            // 자막은 C1에 넣는다. 재생 헤드에 이미 자막이 있으면 쓸 수 없다(FilmCraft와 같다).
+            Command::AddCaption => self.project.sequence().is_some_and(|s| {
+                s.caption_tracks()
+                    .first()
+                    .is_none_or(|t| t.caption_at(self.project.playhead()).is_none())
+            }),
+            Command::AddCaptionTrack => self.project.sequence().is_some(),
+            Command::NextCaption => self.next_caption(true).is_some(),
+            Command::PreviousCaption => self.next_caption(false).is_some(),
             // 고른 빈 구간이 있으면 그것을, 없으면 표시 사이의 빈 구간을 닫는다.
             Command::CloseGap => match self.project.gap() {
                 Some(_) => self.project.can_close_gap(),
@@ -659,9 +698,17 @@ impl KatarinaApp {
             .filter(|s| !matches!(s, ExportStatus::Running { .. }))
         {
             self.export = None;
+            let captions = self.finish_captions(match &status {
+                ExportStatus::Succeeded(path) => Some(path.as_path()),
+                _ => None,
+            });
             match status {
                 ExportStatus::Succeeded(path) => {
-                    self.say(MessageKind::Success, format!("내보내기 완료: {}", path.display()))
+                    let mut text = format!("내보내기 완료: {}", path.display());
+                    if let Some(captions) = captions {
+                        text.push_str(&format!(" · {captions}"));
+                    }
+                    self.say(MessageKind::Success, text)
                 }
                 ExportStatus::Failed(error) => self.say(MessageKind::Error, text::export_error(&error)),
                 ExportStatus::Cancelled => self.say(
@@ -921,6 +968,10 @@ impl KatarinaApp {
         let Some(path) = (self.services.pick_import)() else {
             return;
         };
+        // 자막 파일(SRT)은 시퀀스에 새 자막 트랙으로 넣는다.
+        if relink.is_none() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) {
+            return self.import_captions(&path);
+        }
         let (tx, result) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (ctx, worker_cancel) = (self.ctx.clone(), cancel.clone());
@@ -934,6 +985,38 @@ impl KatarinaApp {
             thread,
             relink,
         });
+    }
+
+    /// SRT 파일을 읽어 새 자막 트랙으로 넣는다.
+    fn import_captions(&mut self, path: &std::path::Path) {
+        let Some(rate) = self.project.sequence().map(|s| s.frame_rate()) else {
+            self.say(
+                MessageKind::Error,
+                "자막을 넣을 시퀀스가 없습니다. 영상을 먼저 가져오세요.",
+            );
+            return;
+        };
+        let text = match std::fs::read(path) {
+            Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+            Err(e) => {
+                self.say(MessageKind::Error, format!("자막 파일을 읽을 수 없습니다: {e}"));
+                return;
+            }
+        };
+        let cues = katarina_core::parse_srt(&text, rate);
+        if cues.is_empty() {
+            self.say(MessageKind::Error, "자막 파일에서 자막을 찾지 못했습니다.");
+            return;
+        }
+        // 겹치는 자막은 앞 자막 뒤로 잘리거나 빠지므로 새 트랙에 들어간 수를 알린다.
+        self.edit(EditCommand::ImportCaptions { cues });
+        if let Some(track) = self.project.sequence().and_then(|s| s.caption_tracks().last()) {
+            let (name, count) = (track.name.clone(), track.captions().len());
+            self.say(
+                MessageKind::Info,
+                format!("자막 {count}개를 {name} 트랙으로 가져왔습니다."),
+            );
+        }
     }
 
     /// 영상 확인을 그만둔다. 작업 스레드가 ffprobe를 종료시키며, 기다리지 않고 바로 다음 가져오기를 받을 수 있다.
@@ -997,6 +1080,22 @@ impl KatarinaApp {
                 if let Some(label) = done {
                     self.sync_player();
                     self.say(MessageKind::Info, format!("{what}: {label}"));
+                }
+            }
+            // 고른 자막은 지우기나 리플 삭제로 지운다.
+            Command::Clear | Command::RippleDelete
+                if self.project.selection().is_empty() && !self.project.selected_captions().is_empty() =>
+            {
+                let captions = self.project.selected_captions().to_vec();
+                self.edit(EditCommand::DeleteCaptions { captions });
+            }
+            Command::AddCaption => self.edit(EditCommand::AddCaption {
+                at: self.project.playhead(),
+            }),
+            Command::AddCaptionTrack => self.edit(EditCommand::AddCaptionTrack),
+            Command::NextCaption | Command::PreviousCaption => {
+                if let Some(at) = self.next_caption(command == Command::NextCaption) {
+                    self.seek(at);
                 }
             }
             // 고른 전환은 지우기나 리플 삭제로 지운다(FilmCraft와 같다).
@@ -1187,6 +1286,13 @@ impl KatarinaApp {
             Action::SelectTransition(id, add) => self.project.select_transition(id, add),
             Action::DragTransition(kind) => self.transition_drag = Some(kind),
             Action::TransitionDuration(id) => self.open_transition_duration(id),
+            Action::SelectCaption(id, add) => self.project.select_caption(id, add),
+            Action::EditCaption(id) => {
+                self.project.select_caption(id, false);
+                self.focus_caption = Some(id);
+                self.mode = Mode::Edit;
+                self.layout.show_panel(Panel::Text);
+            }
             Action::OpenSource(asset) => self.open_source(asset, 0),
             Action::OpenClipInSource(clip) => self.open_clip_in_source(clip),
             Action::Monitor(kind, event) => match event {
@@ -1317,6 +1423,21 @@ impl KatarinaApp {
             starts.filter(|g| *g > now).min()
         } else {
             starts.filter(|g| *g < now).max()
+        }
+    }
+
+    /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 자막 시작(모든 자막 트랙).
+    fn next_caption(&self, forward: bool) -> Option<SeqFrame> {
+        let sequence = self.project.sequence()?;
+        let now = self.project.playhead();
+        let starts = sequence
+            .caption_tracks()
+            .iter()
+            .flat_map(|t| t.captions().iter().map(|c| c.start));
+        if forward {
+            starts.filter(|s| *s > now).min()
+        } else {
+            starts.filter(|s| *s < now).max()
         }
     }
 

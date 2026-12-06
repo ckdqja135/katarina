@@ -76,6 +76,8 @@ pub struct MonitorInput<'a> {
     pub enabled: &'a dyn Fn(Command) -> bool,
     /// 소스 모니터에서 타임라인으로 끌어 낼 수 있는 것(비디오, 오디오). 프로그램 모니터는 `None`.
     pub drag: Option<(bool, bool)>,
+    /// 화면 위에 보일 자막(C1부터). 프로그램 모니터만 쓴다.
+    pub captions: Vec<&'a str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +290,7 @@ impl MonitorView {
                 Color32::WHITE,
             );
         }
+        crate::captions::paint(&clipped, target, &input.captions);
         if let Some(error) = input.error {
             let first_line = error.lines().next().unwrap_or_default();
             painter.text(

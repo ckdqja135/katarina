@@ -22,6 +22,11 @@ pub struct ClipId(pub u64);
 #[serde(transparent)]
 pub struct TrackId(pub u64);
 
+/// 자막 식별자.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct CaptionId(pub u64);
+
 /// 전환(페이드) 식별자.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

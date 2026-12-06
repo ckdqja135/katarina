@@ -3,6 +3,7 @@
 //! 배치, 치수, 색, 조작은 FilmCraft의 타임라인(`crates/ui-egui/src/panels/timeline.rs`와
 //! `timeline/`)을 따른다. 그리기와 입력 해석만 하고, 바꿀 것은 [`TimelineEvent`]로 돌려준다.
 
+mod captions;
 mod draw;
 mod headers;
 mod interact;
@@ -11,7 +12,7 @@ mod scrollbars;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
 use katarina_core::{
-    AssetId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind, TransitionId,
+    AssetId, CaptionId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind, TransitionId,
 };
 
 use crate::icons::Icon;
@@ -140,6 +141,10 @@ pub enum TimelineEvent {
     Command(crate::menu::Command),
     /// 전환의 길이를 입력한다(전환을 두 번 누름).
     TransitionDuration(TransitionId),
+    /// 자막을 고른다(`true`면 더하거나 뺀다).
+    SelectCaption(CaptionId, bool),
+    /// 자막 글을 고친다(자막을 두 번 누름).
+    EditCaption(CaptionId),
     /// 편집 명령을 실행한다.
     Edit(Box<EditCommand>),
     /// 클립을 소스 모니터에 연다(선택 도구로 두 번 누름).
@@ -195,6 +200,8 @@ pub struct TimelineView {
     cancelled: bool,
     /// 오른쪽 클릭 메뉴의 대상.
     menu: Option<interact::MenuTarget>,
+    /// 끄는 자막.
+    caption_drag: Option<captions::CaptionDrag>,
     /// 이번에 그리는 재생 헤드(스냅 자리).
     last_playhead: SeqFrame,
     /// 마지막으로 그린 시퀀스의 길이(초).
@@ -218,6 +225,7 @@ impl Default for TimelineView {
             drag: None,
             cancelled: false,
             menu: None,
+            caption_drag: None,
             last_playhead: SeqFrame(0),
             duration_seconds: 0.0,
             layout: None,
@@ -277,6 +285,13 @@ impl TimelineView {
     pub fn lane_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
         let id = sequence.tracks().find(|t| t.name == track)?.id;
         self.layout.as_ref()?.point(id, frame)
+    }
+
+    /// `index`번째 자막 트랙(C1이 0) 줄의 가운데 높이에서 프레임 경계 `frame`의 화면 좌표.
+    pub fn caption_point(&self, index: usize, frame: i64) -> Option<Pos2> {
+        let layout = self.layout.as_ref()?;
+        let row = layout.caption_rows.get(index)?;
+        Some(pos2(layout.x_of(frame as f64), row.center().y))
     }
 
     /// 트랙(이름) 줄의 가운데 높이에서 프레임 경계 `frame`(클립 끝)의 화면 좌표.
@@ -381,9 +396,17 @@ impl TimelineView {
         self.pps = self.pps.clamp(min, max);
         self.clamp_scroll(content.width());
 
+        // 자막 트랙 줄은 눈금자 바로 아래의 자기 칸에 두고, 나머지를 비디오·오디오 칸이 나눈다.
+        let caption_rows: Vec<Rect> = (0..sequence.caption_tracks().len())
+            .map(|i| {
+                let top = content.top() + i as f32 * captions::ROW_H;
+                Rect::from_min_max(pos2(content.left(), top), pos2(content.right(), top + captions::ROW_H))
+            })
+            .collect();
+        let tracks_top = caption_rows.last().map_or(content.top(), |r| r.bottom() + 2.0);
         // 트랙 줄.
-        let split_y = content.top() + (content.height() - DIVIDER) * self.split;
-        let video_area = Rect::from_min_max(pos2(panel.left(), content.top()), pos2(content.right(), split_y));
+        let split_y = tracks_top + (content.bottom() - tracks_top - DIVIDER).max(0.0) * self.split;
+        let video_area = Rect::from_min_max(pos2(panel.left(), tracks_top), pos2(content.right(), split_y));
         let audio_area = Rect::from_min_max(
             pos2(panel.left(), split_y + DIVIDER),
             pos2(content.right(), content.bottom()),
@@ -416,6 +439,7 @@ impl TimelineView {
             video_area,
             audio_area,
             rows,
+            caption_rows,
             rate,
             pps: self.pps,
             scroll: self.scroll,
@@ -458,6 +482,7 @@ impl TimelineView {
         draw::lanes(&painter, &layout, shown);
         draw::clips(&painter, &layout, shown, input.project, input.overview);
         headers::show(ui, &layout, shown, &mut events);
+        captions::show(ui, self, &layout, shown, input.project, &mut events);
         draw::divider(ui, self, &layout);
         draw::top(ui, self, &layout, input.project, rate, &mut events);
         draw::playhead(&painter, &layout, input.project.playhead());

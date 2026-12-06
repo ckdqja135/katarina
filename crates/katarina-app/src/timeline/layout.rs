@@ -29,6 +29,8 @@ pub(super) struct Layout {
     pub video_area: Rect,
     pub audio_area: Rect,
     pub rows: Vec<Row>,
+    /// 자막 트랙 줄(C1부터, 내용 칸 너비). 눈금자 바로 아래의 자기 칸에 있다.
+    pub caption_rows: Vec<Rect>,
     pub rate: FrameRate,
     /// 초당 점.
     pub pps: f64,

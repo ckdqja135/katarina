@@ -6,6 +6,8 @@ use std::path::Path;
 use katarina_core::{FrameRate, RenderPlan};
 use katarina_media::graph::{GLOBAL_ARGS, Graph};
 
+use crate::overlay::Overlay;
+
 /// 컷 사이 간격이 이보다 짧으면 같은 입력에서 디코딩으로 건너뛴다(밀리초).
 /// 더 길면 입력을 하나 더 열어 그 위치로 탐색한다.
 const MAX_GAP_MS: i64 = 10_000;
@@ -73,6 +75,8 @@ pub struct ExportSettings {
     /// 1(모노) 또는 2(스테레오).
     pub channels: u32,
     pub audio_bitrate_kbps: u32,
+    /// 영상 위에 얹을 그림 흐름(번인할 자막). 시퀀스 크기에서 얹고, 출력 크기가 다르면 함께 바뀐다.
+    pub overlay: Option<Overlay>,
 }
 
 impl Default for ExportSettings {
@@ -93,6 +97,7 @@ impl Default for ExportSettings {
             sample_rate: Some(48_000),
             channels: 2,
             audio_bitrate_kbps: 320,
+            overlay: None,
         }
     }
 }
@@ -183,8 +188,10 @@ pub fn build_pass_args(
     let max_gap = rate.units_to_frame(MAX_GAP_MS, 1000);
     let size = (plan.output.width, plan.output.height);
     let ((out_w, out_h), out_rate) = settings.output(plan);
-    // 시퀀스 크기·프레임으로 만든 뒤, 다르면 출력 크기와 프레임 레이트로 바꾼다.
-    let mut finish = format!("settb=expr={}/{},setpts=N", rate.den(), rate.num());
+    // 시퀀스 크기·프레임으로 만들고(번인할 자막은 여기서 얹는다), 다르면 출력 크기와 프레임 레이트로
+    // 바꾼다.
+    let base = format!("settb=expr={}/{},setpts=N", rate.den(), rate.num());
+    let mut finish = String::new();
     if (out_w, out_h) != size {
         finish.push(',');
         finish.push_str(&match settings.scaling {
@@ -205,7 +212,23 @@ pub fn build_pass_args(
     // 이어 붙인 뒤 타임스탬프를 프레임 번호·샘플 번호로 다시 매긴다.
     // 영상은 n번째 프레임이 정확히 n/fps초, 오디오는 n번째 샘플이 정확히 n/샘플레이트초가 된다.
     let mut graph = Graph::default();
-    graph.video(plan, &plan.segments, size, "bicubic", max_gap, MAX_INPUTS, &finish, "v");
+    let overlay = settings.overlay.as_ref();
+    let video_out = if overlay.is_none() { "v" } else { "vb" };
+    let video_finish = if overlay.is_none() {
+        format!("{base}{finish}")
+    } else {
+        base.clone()
+    };
+    graph.video(
+        plan,
+        &plan.segments,
+        size,
+        "bicubic",
+        max_gap,
+        MAX_INPUTS,
+        &video_finish,
+        video_out,
+    );
     let audio = settings.export_audio
         && pass != Pass::First
         && graph.audio(
@@ -216,11 +239,27 @@ pub fn build_pass_args(
             &format!("asettb=expr=1/{},asetpts=N", plan.sample_rate),
             "a",
         );
+    if let Some(o) = overlay {
+        // 그림 흐름은 영상·소리 입력이 모두 붙은 뒤의 입력이다. 끝나면 마지막(투명한) 그림이 남는다.
+        // overlay는 영상이 끝난 뒤의 그림에도 프레임을 하나 더 내므로 영상 길이로 자르고, 두 입력의
+        // 공통 시간 단위로 내보내므로 프레임 번호로 다시 매긴다.
+        graph.statements.push(format!(
+            "[vb][{}:v]overlay=x={}:y={}:eof_action=repeat,trim=end_frame={},{base}{finish}[v]",
+            graph.input_count(),
+            o.x,
+            o.y,
+            plan.total_frames,
+        ));
+    }
 
     let mut args: Vec<OsString> = GLOBAL_ARGS.iter().map(OsString::from).collect();
     // 출력 경로는 방금 이 작업이 새로 만든 임시 파일이므로 덮어써도 된다.
     args.push("-y".into());
     args.extend(graph.inputs);
+    if let Some(o) = overlay {
+        args.extend(["-f", "concat", "-safe", "0", "-i"].map(OsString::from));
+        args.push(o.list.clone().into());
+    }
     let text = |s: String| OsString::from(s);
     args.extend([
         "-filter_complex".into(),

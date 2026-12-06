@@ -4,6 +4,7 @@
 //! 파일 형식을 담는다. UI·FFmpeg·파일 I/O에 의존하지 않으며, 미리보기와 내보내기는
 //! 모두 여기서 만든 [`RenderPlan`]을 통해 같은 편집 결과를 읽는다.
 
+mod captions;
 mod edit;
 mod model;
 mod project;
@@ -12,9 +13,10 @@ mod time;
 mod timeline;
 mod transition;
 
+pub use captions::{CAPTION_SECONDS, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt, write_srt_range};
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use model::{
-    AssetId, AudioStreamInfo, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
+    AssetId, AudioStreamInfo, CaptionId, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
     STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
 };
 pub use project::{
@@ -23,5 +25,8 @@ pub use project::{
 };
 pub use render::{AudioSpan, Fade, Mix, RenderError, RenderPlan, Segment, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
-pub use timeline::{Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind, Transition, TransitionKind};
+pub use timeline::{
+    Caption, CaptionTrack, Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind, Transition,
+    TransitionKind,
+};
 pub use transition::Align;

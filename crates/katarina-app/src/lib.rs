@@ -7,6 +7,7 @@
 //! 가져온 값과 번역의 출처는 `ATTRIBUTION.md`에 있다.
 
 pub mod app;
+pub mod captions;
 pub mod dock;
 mod header;
 mod icons;

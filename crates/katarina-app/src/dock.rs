@@ -30,6 +30,7 @@ pub enum Panel {
     EffectControls,
     Program,
     Properties,
+    Text,
 }
 
 impl Panel {
@@ -46,6 +47,7 @@ impl Panel {
             Panel::EffectControls => "효과 컨트롤",
             Panel::Program => "프로그램",
             Panel::Properties => "속성",
+            Panel::Text => "텍스트",
         }
     }
 
@@ -75,7 +77,7 @@ impl Panel {
                 &[Panel::Project, Panel::Info, Panel::Effects, Panel::History]
             }
             Panel::Program => &[Panel::Program],
-            Panel::Properties => &[Panel::Properties],
+            Panel::Properties | Panel::Text => &[Panel::Properties, Panel::Text],
             Panel::Tools => &[Panel::Tools],
             Panel::Timeline => &[Panel::Timeline],
             Panel::AudioMeters => &[Panel::AudioMeters],
@@ -125,7 +127,7 @@ fn editing() -> DockState<Panel> {
         0.57,
         vec![Panel::Project, Panel::Info, Panel::Effects, Panel::History],
     );
-    let [monitors, _properties] = tree.split_right(top, 0.72, vec![Panel::Properties]);
+    let [monitors, _properties] = tree.split_right(top, 0.72, vec![Panel::Properties, Panel::Text]);
     let [_source, _program] = tree.split_right(monitors, 0.5, vec![Panel::Program]);
     // 도구와 오디오 미터의 비율은 그릴 때 너비(점)에 맞춰 다시 정한다.
     let [_project, tools] = tree.split_right(bottom, 0.29, vec![Panel::Tools]);

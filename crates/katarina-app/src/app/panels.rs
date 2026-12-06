@@ -47,6 +47,7 @@ impl PanelBody for Body<'_> {
             Panel::EffectControls => self.effect_controls(ui),
             Panel::Program => self.program(ui),
             Panel::Properties => self.properties(ui),
+            Panel::Text => super::text_panel::show(self.app, ui, self.actions),
         }
     }
 }
@@ -134,6 +135,7 @@ impl Body<'_> {
         let sequence = app.project.sequence();
         let marks = app.project.sequence_marks();
         let error = app.snapshot.as_ref().and_then(|s| s.error.clone());
+        let captions = app.shown_captions();
         let input = MonitorInput {
             texture: app.texture.as_ref(),
             picture: sequence.map(|s| (s.output().width, s.output().height)),
@@ -149,6 +151,7 @@ impl Body<'_> {
             empty: "(시퀀스 없음)",
             enabled: &|command| app.enabled(command),
             drag: None,
+            captions,
         };
         let events = view.show(ui, &input);
         self.app.program_view = view;
@@ -181,6 +184,7 @@ impl Body<'_> {
                 .filter(|_| app.project.sequence().is_some())
                 .and_then(|s| app.project.asset(s.asset))
                 .map(|a| (a.info.video.is_some(), a.info.audio.is_some())),
+            captions: Vec::new(),
         };
         let events = view.show(ui, &input);
         self.app.source_view = view;
@@ -209,6 +213,8 @@ impl Body<'_> {
             TimelineEvent::SelectTransition(id, add) => Action::SelectTransition(id, add),
             TimelineEvent::Command(command) => Action::Command(command),
             TimelineEvent::TransitionDuration(id) => Action::TransitionDuration(id),
+            TimelineEvent::SelectCaption(id, add) => Action::SelectCaption(id, add),
+            TimelineEvent::EditCaption(id) => Action::EditCaption(id),
             TimelineEvent::Edit(command) => Action::Edit(command),
             TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
         }));

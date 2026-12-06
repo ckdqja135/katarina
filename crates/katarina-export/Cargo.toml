@@ -10,6 +10,8 @@ publish.workspace = true
 katarina-core.workspace = true
 katarina-media.workspace = true
 log = "0.4"
+# egui(epaint)가 이미 쓰는 PNG 인코더. 번인할 자막 그림을 쓴다.
+png = "0.18"
 
 [dev-dependencies]
 katarina-testkit.workspace = true
