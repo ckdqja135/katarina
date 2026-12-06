@@ -410,6 +410,7 @@ impl Body<'_> {
             source_rate.tick_to_frame(clip.source_in),
             source_rate.tick_to_frame(clip.source_out(rate)),
         );
+        let (app, actions) = (&*self.app, &mut *self.actions);
         padded(ui, |ui| {
             ui.horizontal(|ui| {
                 for label in [format!("소스 · {name}"), format!("시퀀스 · {name}")] {
@@ -421,6 +422,7 @@ impl Body<'_> {
                         .galley(rect.center() - galley.size() / 2.0, galley, theme::TEXT);
                 }
             });
+            super::effect_controls::show(ui, app, actions);
             section(ui, "클립");
             row(ui, "시퀀스 시작", smpte(start.0, rate));
             row(ui, "시퀀스 끝", smpte(clip.end().0, rate));

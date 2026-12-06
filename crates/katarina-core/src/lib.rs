@@ -6,6 +6,7 @@
 
 mod captions;
 mod edit;
+mod effects;
 mod model;
 mod project;
 mod render;
@@ -15,6 +16,7 @@ mod transition;
 
 pub use captions::{CAPTION_SECONDS, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt, write_srt_range};
 pub use edit::{Clipboard, Edge, EditError, Removed};
+pub use effects::{EffectEdit, Effects, OPACITY_RANGE, POSITION_RANGE, ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE};
 pub use model::{
     AssetId, AudioStreamInfo, CaptionId, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
     STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
@@ -23,7 +25,7 @@ pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     RelinkError, TrackChange, playhead_after_removal,
 };
-pub use render::{AudioSpan, Fade, Mix, RenderError, RenderPlan, Segment, tail_of};
+pub use render::{AudioSpan, Fade, Layer, Mix, RenderError, RenderPlan, Segment, Stack, tail_of};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{
     Caption, CaptionTrack, Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind, Transition,

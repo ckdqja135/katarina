@@ -1873,6 +1873,7 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
             out,
             start: SrcFrame(start),
             frames,
+            black: false,
         })
     };
     // 처음은 검정에서 나타나고, 컷에서는 두 클립을 30프레임 동안 섞는다(들어오는 클립은 시작
@@ -1882,6 +1883,7 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
         from: SrcFrame(105),
         to: SrcFrame(105),
         frames: 30,
+        incoming: Default::default(),
     };
     let mix = Some(mixed);
     type Shape = (i64, i64, i64, Option<Fade>, Option<Mix>);
@@ -1917,11 +1919,18 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
     .unwrap();
     assert_eq!(p.history().last().unwrap().label, "검정으로 물들이기 적용");
     let plan = p.render_plan().unwrap();
+    // 검정을 거치는 페이드다(위 트랙이어도 아래 트랙이 비치지 않는다).
+    let dip = |out, start| {
+        Some(Fade {
+            black: true,
+            ..fade(out, start, 15).unwrap()
+        })
+    };
     assert_eq!(
         shape(&plan.segments)[2..4],
         [
-            (105, 120, 105, fade(true, 105, 15), None),
-            (120, 135, 120, fade(false, 120, 15), None)
+            (105, 120, 105, dip(true, 105), None),
+            (120, 135, 120, dip(false, 120), None)
         ]
     );
     // 소리 전환은 영상 전환으로 바꿀 수 없다.

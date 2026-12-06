@@ -3,7 +3,7 @@
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
 
-use katarina_core::{FrameRate, MediaAsset, RenderPlan, Segment, SeqFrame, SrcFrame, VideoStreamInfo};
+use katarina_core::{Effects, FrameRate, MediaAsset, RenderPlan, Segment, SeqFrame, SrcFrame, VideoStreamInfo};
 
 use crate::graph::{self, GLOBAL_ARGS};
 use crate::hdr;
@@ -55,14 +55,12 @@ pub fn video_command(
     group: &[Segment],
     size: (u32, u32),
 ) -> Result<Command, String> {
-    // 섞는 구간(교차 디졸브)은 원본 둘을 함께 읽는다.
-    if let Some(mix) = group.first().and_then(|s| s.mix) {
+    // 섞는 구간(교차 디졸브)과 겹쳐 그리는 구간은 원본 여럿을 함께 읽는다.
+    if let Some(first) = group.first().filter(|s| s.mix.is_some() || s.stack.is_some()) {
         let mut g = graph::Graph::default();
         g.video(plan, group, size, "bilinear", 0, usize::MAX, "null", "out");
-        let assets = [group[0].asset, Some(mix.asset)]
-            .into_iter()
-            .flatten()
-            .filter_map(|id| plan.asset(id));
+        let ids = graph::segment_assets(plan, first);
+        let assets = ids.iter().filter_map(|&id| plan.asset(id));
         return raw_frames(tools, &g.inputs, &g.statements, assets);
     }
     let (asset, video) = group
@@ -116,6 +114,8 @@ pub fn source_frame_command(
         seq_start: SeqFrame(0),
         fade: None,
         mix: None,
+        effects: Effects::default(),
+        stack: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }

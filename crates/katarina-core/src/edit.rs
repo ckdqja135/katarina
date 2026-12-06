@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use crate::effects::Effects;
 use crate::model::{AssetId, ClipId, LinkId, MediaInfo, TrackId};
 use crate::project::TrackChange;
 use crate::time::{SeqFrame, Tick};
@@ -74,6 +75,8 @@ pub enum EditError {
     NoCaption,
     /// 자막 파일에 자막이 없다.
     NoCaptions,
+    /// 바꿀 것이 없다(이미 그 값이다).
+    Unchanged,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -444,6 +447,7 @@ impl Sequence {
                     source_in: source.source_in,
                     link,
                     disabled: false,
+                    effects: Effects::default(),
                 },
             )
         };

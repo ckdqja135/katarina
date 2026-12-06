@@ -1238,3 +1238,68 @@ fn many_overlay_pictures_go_through_one_input_frame_by_frame() {
         }
     }
 }
+
+#[test]
+fn an_exported_file_stacks_a_small_upper_clip_over_the_lower_one() {
+    let fx = Fixture::new();
+    let flat = |name: &str, gray: &str| {
+        let path = fx.path(name);
+        kit::run(
+            Command::new(&fx.tools.ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+                .arg(format!("color=c={gray}:s=320x180:r=30:d=4"))
+                .args(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4"])
+                .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv420p", "-c:a", "aac"])
+                .arg(&path),
+        );
+        probe(&fx.tools, &path).unwrap()
+    };
+    let mut project = Project::new();
+    project.load_media(flat("light.mov", "0xC8C8C8"));
+    project
+        .apply(EditCommand::Import(flat("dark.mov", "0x323232")))
+        .unwrap();
+    let dark = project.assets()[1].id;
+    let v2 = project.sequence().unwrap().video_tracks()[1].id;
+    project
+        .apply(EditCommand::Place {
+            asset: dark,
+            source_in: katarina_core::Tick(0),
+            frames: 60,
+            at: SeqFrame(30),
+            video: Some(katarina_core::PlaceTrack::Track(v2)),
+            audio: None,
+            insert: false,
+        })
+        .unwrap();
+    let clip = project.sequence().unwrap().video_tracks()[1].clips()[0].id;
+    // 반 크기로 오른쪽 위(가운데 240, 60).
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: katarina_core::Effects {
+                scale: 500,
+                position: Some((2400, 600)),
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+        })
+        .unwrap();
+    let out = fx.path("stacked.mp4");
+    let status = fx
+        .start(project.render_plan().unwrap(), &out, &fast())
+        .expect("export starts")
+        .wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+    assert_eq!(frames.len(), 120);
+    for (n, f) in frames.iter().enumerate() {
+        let (inside, outside) = (f[60 * 320 + 240], f[140 * 320 + 80]);
+        assert!(outside > 180, "frame {n}: V1 is covered ({outside})");
+        if (30..90).contains(&n) {
+            assert!(inside < 70, "frame {n}: V2 is missing ({inside})");
+        } else {
+            assert!(inside > 180, "frame {n}: V2 outside its time ({inside})");
+        }
+    }
+}

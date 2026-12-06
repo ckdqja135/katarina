@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
+use crate::effects::{EffectEdit, Effects};
 use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -176,6 +177,12 @@ pub enum EditCommand {
     ImportCaptions {
         cues: Vec<Cue>,
     },
+    /// 클립의 모션·불투명도·볼륨을 바꾼다(효과 컨트롤). `edit`은 무엇을 바꿨는지다.
+    SetEffects {
+        clip: ClipId,
+        effects: Effects,
+        edit: EffectEdit,
+    },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
         track: TrackId,
@@ -305,6 +312,7 @@ impl EditCommand {
             EditCommand::TrimCaption { .. } => "자막 다듬기",
             EditCommand::DeleteCaptions { .. } => "자막 삭제",
             EditCommand::ImportCaptions { .. } => "자막 가져오기",
+            EditCommand::SetEffects { edit, .. } => edit.label(),
             EditCommand::SetTransitionKind { kind, .. } => match kind {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
@@ -654,6 +662,26 @@ impl Project {
             self.past.remove(0);
         }
         self.future.clear();
+        self.after_edit(effect);
+        Ok(())
+    }
+
+    /// 끌기처럼 이어지는 편집의 다음 변경: 새 단계를 만들지 않고 마지막 단계에 합친다(되돌리면
+    /// 끌기 전으로 간다). 마지막 단계가 같은 이름이 아니거나 되돌린 단계가 있으면 [`Self::apply`]와 같다.
+    pub fn apply_continuing(&mut self, command: EditCommand) -> Result<(), EditError> {
+        let label = command.label();
+        if !self.future.is_empty() || self.past.last().is_none_or(|s| s.label != label) {
+            return self.apply(command);
+        }
+        let mut doc = self.doc.clone();
+        let effect = execute(&mut doc, command)?;
+        self.doc = doc;
+        self.after_edit(effect);
+        Ok(())
+    }
+
+    /// 편집한 뒤: 새 상태 번호를 주고 재생 헤드와 선택을 맞춘다.
+    fn after_edit(&mut self, effect: Effect) {
         self.state = self.next_state;
         self.next_state += 1;
 
@@ -674,7 +702,6 @@ impl Project {
             self.captions = captions;
         }
         self.settle(playhead);
-        Ok(())
     }
 
     /// 편집이나 되돌리기 뒤에 재생 헤드를 범위 안으로, 선택을 남아 있는 클립으로 맞춘다.
@@ -1038,6 +1065,7 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         EditCommand::ImportCaptions { cues } => {
             seq.import_captions(&cues, ids)?;
         }
+        EditCommand::SetEffects { clip, effects, .. } => seq.set_effects(clip, effects)?,
         EditCommand::SetTransitionKind { transitions, kind } => seq.set_transition_kind(&transitions, kind)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();

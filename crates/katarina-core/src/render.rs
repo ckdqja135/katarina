@@ -10,15 +10,21 @@
 //!   맨 위에 보이는 클립의 전환만 영상에 반영한다.
 //! - **섞기**: 두 클립 사이의 교차 디졸브·크로스페이드는 구간 하나([`Mix`])로 만든다. 나가는 클립은
 //!   끝 뒤로, 들어오는 클립은 시작 앞으로 원본을 이어 읽어 전환 동안 둘을 겹쳐 섞는다.
+//! - **겹쳐 그리기**: 맨 위 클립이 화면을 다 가리지 않으면(모션·불투명도를 바꿨거나, 화면 비율이
+//!   다르거나, 투명한 부분이 있거나, 투명해지는 페이드 중이면) 그 아래 트랙의 클립을 화면을 다 가리는
+//!   클립이 나올 때까지 모아 층([`Stack`])으로 겹쳐 그린다. 다 가리는 클립 하나만 보이면 지금처럼
+//!   그 클립만 그린다.
+//! - **볼륨**: 소리 구간은 클립의 볼륨([`Effects::volume`])을 갖는다.
 //! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
 //!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
 //!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
 
 use std::fmt;
 
+use crate::effects::Effects;
 use crate::model::{AssetId, MediaAsset};
 use crate::time::{FrameRate, SeqFrame, SrcFrame};
-use crate::timeline::{Clip, OutputSettings, Sequence, Track};
+use crate::timeline::{Clip, OutputSettings, Sequence, Track, TransitionKind};
 
 /// 시퀀스의 한 구간: 원본에서 연속으로 이어지는 내용이거나 간격.
 ///
@@ -36,6 +42,36 @@ pub struct Segment {
     pub fade: Option<Fade>,
     /// 이 구간(나가는 클립)에 들어오는 클립을 겹쳐 섞는다(교차 디졸브·크로스페이드).
     pub mix: Option<Mix>,
+    /// 클립의 고정 효과. 영상 구간은 겹쳐 그리지 않으면 언제나 기본값이고, 소리 구간은 볼륨을 쓴다.
+    pub effects: Effects,
+    /// 겹쳐 그리는 구간이면 [`RenderPlan::stacks`]의 번호. 이때 `asset`·`src_in`은 맨 위 층의 것이다.
+    pub stack: Option<usize>,
+}
+
+/// 겹쳐 그리는 구간의 층들(아래부터 위로).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub layers: Vec<Layer>,
+    /// 맨 아래 층이 화면을 다 가린다(그 아래 검은 바탕이 보이지 않는다).
+    pub covered: bool,
+}
+
+/// 겹쳐 그리는 한 층: 보이는 클립 하나.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layer {
+    pub asset: AssetId,
+    /// 이 층의 원본 위치에서 구간(맨 위 층)의 원본 위치를 뺀 값. 구간을 잘라도 그대로다.
+    pub shift: i64,
+    pub fade: Option<Fade>,
+    pub mix: Option<Mix>,
+    pub effects: Effects,
+}
+
+impl Layer {
+    /// 구간 `segment`가 시작하는 자리에서 이 층의 원본 위치.
+    pub fn src_in(&self, segment: &Segment) -> SrcFrame {
+        SrcFrame(segment.src_in.0 + self.shift)
+    }
 }
 
 /// 두 클립 사이의 교차 디졸브·크로스페이드. 구간의 원본이 나가는 클립이고, 전환 시작에서 0번째,
@@ -51,6 +87,8 @@ pub struct Mix {
     /// 전환이 시작하는 자리의 들어오는 클립 원본 위치.
     pub to: SrcFrame,
     pub frames: i64,
+    /// 들어오는 클립의 고정 효과(겹쳐 그리는 층의 모션·불투명도, 소리의 볼륨).
+    pub incoming: Effects,
 }
 
 impl Mix {
@@ -68,6 +106,8 @@ pub struct Fade {
     pub out: bool,
     pub start: SrcFrame,
     pub frames: i64,
+    /// 검정을 거친다(검정으로 물들이기). 아니면 투명해져 아래 트랙이 비친다(맨 아래면 검정).
+    pub black: bool,
 }
 
 /// 구간의 오디오 샘플 범위.
@@ -93,6 +133,8 @@ impl Segment {
             seq_start,
             fade: None,
             mix: None,
+            effects: Effects::default(),
+            stack: None,
         }
     }
 
@@ -148,6 +190,8 @@ pub struct RenderPlan {
     pub segments: Vec<Segment>,
     /// 소리: 들리는 오디오 트랙마다 빈틈 없이 이어지는 구간(간격 포함). 섞어서 쓴다.
     pub audio: Vec<Vec<Segment>>,
+    /// 겹쳐 그리는 구간들의 층([`Segment::stack`]이 가리킨다).
+    pub stacks: Vec<Stack>,
     pub assets: Vec<MediaAsset>,
 }
 
@@ -168,16 +212,8 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// 트랙들을 위에서부터 펼친 구간 목록. `tracks`는 아래 트랙부터 놓여 있다.
-fn flatten(
-    tracks: &[&Track],
-    duration: i64,
-    rate: FrameRate,
-    assets: &[MediaAsset],
-    usable: impl Fn(&MediaAsset) -> bool,
-) -> Result<Vec<Segment>, RenderError> {
-    let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
-    // 클립 경계와 전환의 시작·컷·끝에서 나눈다.
+/// 트랙들의 클립 경계와 전환의 시작·컷·끝(0과 `duration` 포함, 정렬).
+fn edges(tracks: &[&Track], duration: i64) -> Vec<i64> {
     let mut edges: Vec<i64> = tracks
         .iter()
         .flat_map(|t| {
@@ -194,67 +230,197 @@ fn flatten(
         .collect();
     edges.sort_unstable();
     edges.dedup();
+    edges
+}
 
-    let mut segments: Vec<Segment> = Vec::new();
-    for pair in edges.windows(2) {
-        let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
-        // 쓰지 않는 클립은 없는 것처럼 아래 트랙이 보이고, 소리는 나지 않는다.
-        let clip = tracks
-            .iter()
-            .rev()
-            .find_map(|t| t.clip_at(from).filter(|c| !c.disabled).map(|c| (*t, c)));
-        let piece = match clip {
-            Some((track, clip)) => {
-                let asset = find(clip.asset)?;
-                if usable(asset) {
-                    match mix_at(track, clip, from, rate) {
-                        // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다.
-                        Some((out, mix, start)) if usable(find(out)?) && usable(find(mix.asset)?) => Segment {
-                            asset: Some(out),
-                            src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
-                            src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
-                            seq_start: from,
-                            fade: None,
-                            mix: Some(mix),
-                        },
-                        _ => {
-                            let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
-                            Segment {
-                                asset: Some(clip.asset),
-                                src_in,
-                                src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
-                                seq_start: from,
-                                fade: fade_at(track, clip, from, rate),
-                                mix: None,
-                            }
-                        }
-                    }
-                } else {
-                    Segment::gap(from, to.0 - from.0)
-                }
+/// 클립 하나의 `[from, to)` 구간(섞기·페이드 포함). 섞는 구간이면 나가는 클립의 원본을 이어 읽는다.
+fn clip_piece(
+    track: &Track,
+    clip: &Clip,
+    from: SeqFrame,
+    to: SeqFrame,
+    rate: FrameRate,
+    can_mix: impl Fn(AssetId) -> bool,
+) -> Segment {
+    match mix_at(track, clip, from, rate) {
+        // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다.
+        Some((out, mix, start, out_effects)) if can_mix(out) && can_mix(mix.asset) => Segment {
+            asset: Some(out),
+            src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
+            src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
+            seq_start: from,
+            fade: None,
+            mix: Some(mix),
+            effects: out_effects,
+            stack: None,
+        },
+        _ => {
+            let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
+            Segment {
+                asset: Some(clip.asset),
+                src_in,
+                src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
+                seq_start: from,
+                fade: fade_at(track, clip, from, rate),
+                mix: None,
+                effects: clip.effects,
+                stack: None,
             }
-            None => Segment::gap(from, to.0 - from.0),
-        };
-        match segments.last_mut() {
-            Some(last) if last.is_gap() && piece.is_gap() => last.src_out.0 += piece.frames(),
-            Some(last)
-                if !piece.is_gap()
-                    && last.asset == piece.asset
-                    && last.src_out == piece.src_in
-                    && last.fade == piece.fade
-                    && last.mix == piece.mix =>
-            {
-                last.src_out = piece.src_out
-            }
-            _ => segments.push(piece),
         }
+    }
+}
+
+/// 앞 구간에 이어 붙일 수 있으면 붙이고, 아니면 새 구간으로 넣는다.
+fn push_piece(segments: &mut Vec<Segment>, piece: Segment) {
+    match segments.last_mut() {
+        Some(last) if last.is_gap() && piece.is_gap() => last.src_out.0 += piece.frames(),
+        Some(last)
+            if !piece.is_gap()
+                && last.asset == piece.asset
+                && last.src_out == piece.src_in
+                && last.fade == piece.fade
+                && last.mix == piece.mix
+                && last.effects == piece.effects
+                && last.stack == piece.stack =>
+        {
+            last.src_out = piece.src_out
+        }
+        _ => segments.push(piece),
+    }
+}
+
+/// 소리 트랙 하나를 펼친 구간 목록. 쓰지 않는 클립과 `usable`이 아닌 원본은 무음이다.
+fn flatten_audio(
+    track: &Track,
+    duration: i64,
+    rate: FrameRate,
+    assets: &[MediaAsset],
+    usable: impl Fn(&MediaAsset) -> bool,
+) -> Result<Vec<Segment>, RenderError> {
+    let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
+    let mut segments: Vec<Segment> = Vec::new();
+    for pair in edges(&[track], duration).windows(2) {
+        let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
+        let piece = match track.clip_at(from).filter(|c| !c.disabled) {
+            Some(clip) if usable(find(clip.asset)?) => {
+                for id in mix_at(track, clip, from, rate)
+                    .map(|m| [m.0, m.1.asset])
+                    .into_iter()
+                    .flatten()
+                {
+                    find(id)?;
+                }
+                clip_piece(track, clip, from, to, rate, |id| find(id).is_ok_and(&usable))
+            }
+            _ => Segment::gap(from, to.0 - from.0),
+        };
+        push_piece(&mut segments, piece);
     }
     Ok(segments)
 }
 
-/// 클립의 `at` 자리에 걸친, 두 클립을 섞는 전환: (나가는 클립의 원본, 섞기, 전환 시작). 어느 한
-/// 클립을 쓰지 않으면 섞지 않는다(페이드가 된다).
-fn mix_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<(AssetId, Mix, SeqFrame)> {
+/// 보이는 비디오 트랙들을 펼친 구간 목록. `tracks`는 아래 트랙부터 놓여 있다. 겹쳐 그리는 구간의
+/// 층은 `stacks`에 더한다.
+fn flatten_video(
+    tracks: &[&Track],
+    duration: i64,
+    output: OutputSettings,
+    assets: &[MediaAsset],
+    stacks: &mut Vec<Stack>,
+) -> Result<Vec<Segment>, RenderError> {
+    let rate = output.frame_rate;
+    let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
+    let mut segments: Vec<Segment> = Vec::new();
+    for pair in edges(tracks, duration).windows(2) {
+        let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
+        // 위 트랙부터 보이는 클립을 모은다. 화면을 다 가리는 클립이 나오면 그 아래는 보이지 않는다.
+        // 쓰지 않는 클립은 없는 것처럼 아래 트랙이 보인다.
+        let mut pieces: Vec<Segment> = Vec::new();
+        let mut covered = false;
+        for track in tracks.iter().rev() {
+            let Some(clip) = track.clip_at(from).filter(|c| !c.disabled) else {
+                continue;
+            };
+            find(clip.asset)?;
+            let piece = clip_piece(track, clip, from, to, rate, |id| find(id).is_ok());
+            if let Some(mix) = piece.mix {
+                find(mix.asset)?;
+            }
+            covered = covers(&piece, assets, output);
+            pieces.push(piece);
+            if covered {
+                break;
+            }
+        }
+        let piece = match pieces.as_slice() {
+            [] => Segment::gap(from, to.0 - from.0),
+            // 하나만 보이고 모션·불투명도가 기본이면 지금처럼 그 클립만 그린다(남는 곳·페이드·투명한
+            // 부분은 검정).
+            [only] if only.effects.is_plain_picture() && only.mix.is_none_or(|m| m.incoming.is_plain_picture()) => {
+                Segment {
+                    effects: Effects::default(),
+                    ..*only
+                }
+            }
+            [top, ..] => {
+                let layers: Vec<Layer> = pieces
+                    .iter()
+                    .rev()
+                    .map(|p| Layer {
+                        asset: p.asset.expect("a clip piece has a source"),
+                        shift: p.src_in.0 - top.src_in.0,
+                        fade: p.fade,
+                        mix: p.mix,
+                        effects: p.effects,
+                    })
+                    .collect();
+                let stack = Stack { layers, covered };
+                // 앞 구간과 층이 같으면 그 번호를 쓴다(이어 붙는다).
+                let index = match segments.last().and_then(|l| l.stack) {
+                    Some(i) if stacks[i] == stack => i,
+                    _ => {
+                        stacks.push(stack);
+                        stacks.len() - 1
+                    }
+                };
+                Segment {
+                    asset: top.asset,
+                    src_in: top.src_in,
+                    src_out: top.src_out,
+                    seq_start: from,
+                    fade: None,
+                    mix: None,
+                    effects: Effects::default(),
+                    stack: Some(index),
+                }
+            }
+        };
+        push_piece(&mut segments, piece);
+    }
+    Ok(segments)
+}
+
+/// 클립 조각이 화면을 다 가리는지: 모션·불투명도가 기본이고, 원본이 투명한 부분 없이 시퀀스와 같은
+/// 화면 비율이고, 투명해지는 페이드 중이 아니다. 섞는 조각은 두 클립이 모두 가려야 한다.
+fn covers(piece: &Segment, assets: &[MediaAsset], output: OutputSettings) -> bool {
+    let fills = |id: Option<AssetId>, effects: Effects| {
+        let video = id
+            .and_then(|id| assets.iter().find(|a| a.id == id))
+            .and_then(|a| a.info.video.as_ref());
+        effects.is_plain_picture()
+            && video.is_some_and(|v| {
+                !v.has_alpha()
+                    && u64::from(v.width) * u64::from(output.height) == u64::from(v.height) * u64::from(output.width)
+            })
+    };
+    fills(piece.asset, piece.effects)
+        && piece.fade.is_none_or(|f| f.black)
+        && piece.mix.is_none_or(|m| fills(Some(m.asset), m.incoming))
+}
+
+/// 클립의 `at` 자리에 걸친, 두 클립을 섞는 전환: (나가는 클립의 원본, 섞기, 전환 시작, 나가는 클립의
+/// 고정 효과). 어느 한 클립을 쓰지 않으면 섞지 않는다(페이드가 된다).
+fn mix_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<(AssetId, Mix, SeqFrame, Effects)> {
     track.transitions().iter().find_map(|t| {
         let (a, b) = (track.clip(t.from?)?, track.clip(t.to?)?);
         if !t.kind.mixes() || a.disabled || b.disabled {
@@ -271,8 +437,9 @@ fn mix_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<(
             from: source(a),
             to: source(b),
             frames: t.frames,
+            incoming: b.effects,
         };
-        Some((a.asset, mix, start))
+        Some((a.asset, mix, start, a.effects))
     })
 }
 
@@ -282,17 +449,20 @@ fn fade_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<
     let source = |x: SeqFrame| SrcFrame(rate.tick_to_frame(clip.source_at(x, rate)));
     track.transitions().iter().find_map(|t| {
         let (start, end, cut) = track.transition_span(t)?;
+        let black = t.kind == TransitionKind::DipToBlack;
         if t.from == Some(clip.id) && start <= at && at < cut {
             Some(Fade {
                 out: true,
                 start: source(start),
                 frames: cut.0 - start.0,
+                black,
             })
         } else if t.to == Some(clip.id) && cut <= at && at < end {
             Some(Fade {
                 out: false,
                 start: source(cut),
                 frames: end.0 - cut.0,
+                black,
             })
         } else {
             None
@@ -325,7 +495,8 @@ impl RenderPlan {
         }
         let rate = sequence.frame_rate();
         let visible: Vec<&Track> = sequence.video_tracks().iter().filter(|t| t.enabled).collect();
-        let segments = flatten(&visible, duration, rate, assets, |_| true)?;
+        let mut stacks = Vec::new();
+        let segments = flatten_video(&visible, duration, sequence.output(), assets, &mut stacks)?;
 
         // 솔로인 트랙이 있으면 솔로 트랙만, 없으면 음소거하지 않은 트랙이 들린다.
         let tracks = sequence.audio_tracks();
@@ -336,7 +507,7 @@ impl RenderPlan {
             if !audible || track.clips().is_empty() {
                 continue;
             }
-            let lane = flatten(&[track], duration, rate, assets, |a| a.info.audio.is_some())?;
+            let lane = flatten_audio(track, duration, rate, assets, |a| a.info.audio.is_some())?;
             if lane.iter().any(|s| !s.is_gap()) {
                 audio.push(lane);
             }
@@ -347,6 +518,7 @@ impl RenderPlan {
             total_frames: duration,
             segments,
             audio,
+            stacks,
             assets: assets.to_vec(),
         })
     }
@@ -366,6 +538,8 @@ impl RenderPlan {
             seq_start: SeqFrame(0),
             fade: None,
             mix: None,
+            effects: Effects::default(),
+            stack: None,
         };
         RenderPlan {
             output: OutputSettings {
@@ -385,6 +559,7 @@ impl RenderPlan {
             } else {
                 Vec::new()
             },
+            stacks: Vec::new(),
             assets: vec![asset.clone()],
         }
     }
@@ -454,6 +629,7 @@ impl RenderPlan {
                 .map(|lane| cut(lane))
                 .filter(|lane| lane.iter().any(|s| !s.is_gap()))
                 .collect(),
+            stacks: self.stacks.clone(),
             assets: self.assets.clone(),
         }
     }
@@ -485,6 +661,8 @@ mod tests {
                     seq_start: SeqFrame(seq_start),
                     fade: None,
                     mix: None,
+                    effects: Effects::default(),
+                    stack: None,
                 };
                 seq_start += b - a;
                 s
@@ -513,6 +691,8 @@ mod tests {
             seq_start: SeqFrame(90),
             fade: None,
             mix: None,
+            effects: Effects::default(),
+            stack: None,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -537,6 +717,8 @@ mod tests {
                 seq_start: SeqFrame(10),
                 fade: None,
                 mix: None,
+                effects: Effects::default(),
+                stack: None,
             },
         ];
         assert_eq!(
@@ -549,6 +731,8 @@ mod tests {
                     seq_start: SeqFrame(4),
                     fade: None,
                     mix: None,
+                    effects: Effects::default(),
+                    stack: None,
                 },
                 segments[1],
             ]

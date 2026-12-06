@@ -59,6 +59,16 @@ pub struct VideoStreamInfo {
     pub pixel_aspect: Option<(u32, u32)>,
 }
 
+impl VideoStreamInfo {
+    /// 투명도가 있는 픽셀 형식인지(팔레트는 투명색이 있을 수 있어 포함한다).
+    pub fn has_alpha(&self) -> bool {
+        ["yuva", "gbrap", "rgba", "bgra", "argb", "abgr", "ya8", "ya16"]
+            .iter()
+            .any(|prefix| self.pix_fmt.starts_with(prefix))
+            || self.pix_fmt == "pal8"
+    }
+}
+
 /// HDR 전송 특성(BT.2100).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Hdr {

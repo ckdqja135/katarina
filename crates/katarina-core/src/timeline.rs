@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::effects::Effects;
 use crate::model::{AssetId, CaptionId, ClipId, LinkId, TrackId, TransitionId};
 use crate::time::{FrameRate, SeqFrame, Tick};
 
@@ -40,6 +41,9 @@ pub struct Clip {
     /// 쓰지 않는 클립(클립 ▸ 사용을 끈 것): 자리는 차지하지만 보이지도 들리지도 않는다.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub disabled: bool,
+    /// 모션·불투명도·볼륨(효과 컨트롤).
+    #[serde(default, skip_serializing_if = "Effects::is_default")]
+    pub effects: Effects,
 }
 
 impl Clip {
@@ -253,6 +257,7 @@ impl Track {
             source_in: left.source_at(at, rate),
             link: links.relink(left.link, ids),
             disabled: left.disabled,
+            effects: left.effects,
         };
         left.frames = at.0 - left.start.0;
         let (left_id, id) = (left.id, right.id);

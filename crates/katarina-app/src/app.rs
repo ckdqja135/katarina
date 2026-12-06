@@ -12,6 +12,7 @@
 //!
 //! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
 
+mod effect_controls;
 mod effects_panel;
 mod export_page;
 mod modes;
@@ -30,8 +31,8 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use katarina_core::{
-    AssetId, CaptionId, ClipId, Clipboard, EditCommand, MediaAsset, MediaInfo, Project, SeqFrame, TrackId, TrackKind,
-    TransitionId, TransitionKind,
+    AssetId, CaptionId, ClipId, Clipboard, EditCommand, EffectEdit, Effects, MediaAsset, MediaInfo, Project, SeqFrame,
+    TrackId, TrackKind, TransitionId, TransitionKind,
 };
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
@@ -169,6 +170,15 @@ enum Action {
     DragTransition(TransitionKind),
     /// 전환 지속 시간 설정을 연다.
     TransitionDuration(TransitionId),
+    /// 효과 컨트롤의 값을 바꾼다. `dragging`이면 끄는 중이라 같은 끌기의 앞 변경에 합친다.
+    SetEffects {
+        clip: ClipId,
+        effects: Effects,
+        edit: EffectEdit,
+        dragging: bool,
+    },
+    /// 효과 컨트롤에서 값을 끌기 시작했다(다음 변경은 새 단계).
+    EffectsDragStarted,
     /// 자막을 고른다(`true`면 더하거나 뺀다).
     SelectCaption(CaptionId, bool),
     /// 텍스트 패널에서 자막 글을 고친다.
@@ -298,6 +308,8 @@ pub struct KatarinaApp {
     transition_drag: Option<TransitionKind>,
     /// 효과 패널의 검색어.
     effects_search: String,
+    /// 효과 컨트롤에서 끌기를 막 시작했다(다음 변경은 새 작업 내역 단계).
+    effects_drag_started: bool,
     /// 텍스트 패널에서 고치는 중인 자막과 그 글.
     caption_edit: Option<(CaptionId, String)>,
     /// 텍스트 패널에서 입력란으로 갈 자막(타임라인에서 두 번 누름).
@@ -371,6 +383,7 @@ impl KatarinaApp {
             duration_dialog: None,
             transition_drag: None,
             effects_search: String::new(),
+            effects_drag_started: false,
             caption_edit: None,
             focus_caption: None,
             closing: false,
@@ -935,9 +948,19 @@ impl KatarinaApp {
 
     /// 재생을 멈추고 편집 명령을 실행한다. 사용자에게 알릴 실패는 알린다.
     fn edit(&mut self, command: EditCommand) {
+        self.edit_with(command, false);
+    }
+
+    /// 편집을 적용한다. `continuing`이면 끌기처럼 앞 단계에 합친다.
+    fn edit_with(&mut self, command: EditCommand, continuing: bool) {
         self.pause();
         let label = command.label();
-        match self.project.apply(command) {
+        let applied = if continuing {
+            self.project.apply_continuing(command)
+        } else {
+            self.project.apply(command)
+        };
+        match applied {
             Ok(()) => self.sync_player(),
             Err(error) => {
                 log::debug!("edit {label} failed: {error:?}");
@@ -1286,6 +1309,17 @@ impl KatarinaApp {
             Action::SelectTransition(id, add) => self.project.select_transition(id, add),
             Action::DragTransition(kind) => self.transition_drag = Some(kind),
             Action::TransitionDuration(id) => self.open_transition_duration(id),
+            Action::EffectsDragStarted => self.effects_drag_started = true,
+            Action::SetEffects {
+                clip,
+                effects,
+                edit,
+                dragging,
+            } => {
+                // 끄는 동안의 변경은 끌기를 시작한 뒤 첫 변경의 단계에 합친다.
+                let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
+                self.edit_with(EditCommand::SetEffects { clip, effects, edit }, continuing);
+            }
             Action::SelectCaption(id, add) => self.project.select_caption(id, add),
             Action::EditCaption(id) => {
                 self.project.select_caption(id, false);

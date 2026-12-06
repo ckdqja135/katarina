@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use katarina_core::{
-    EditCommand, Hdr, MediaInfo, MediaKind, MediaNotice, Project, RenderPlan, Segment, SeqFrame, SrcFrame, TrackChange,
-    TransitionKind,
+    EditCommand, Effects, Hdr, MediaInfo, MediaKind, MediaNotice, Project, RenderPlan, Segment, SeqFrame, SrcFrame,
+    TrackChange, TransitionKind,
 };
 use katarina_media::decode::{audio_command, preview_size, video_command};
 use katarina_media::{FfmpegTools, ProbeError, ToolError, Unsupported, probe};
@@ -339,6 +339,8 @@ fn seek_returns_exactly_the_requested_frame() {
                 seq_start: SeqFrame(n),
                 fade: None,
                 mix: None,
+                effects: Effects::default(),
+                stack: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -1326,4 +1328,275 @@ fn a_cross_dissolve_between_two_clips_mixes_them_using_their_handles() {
         .copied()
         .collect();
     assert!((late[1000] - left[85 * 1600 + 1000]).abs() < 0.003);
+}
+
+/// 밝은 V1(200) 위 30–90프레임에 어두운 V2(50)를 놓은 계획과 V2 클립.
+fn two_layers(fx: &Fixture) -> (Project, katarina_core::ClipId) {
+    let mut project = Project::new();
+    project.load_media(flat_clip(fx, "light.mov", 200, 0.5));
+    project
+        .apply(EditCommand::Import(flat_clip(fx, "dark.mov", 50, 0.25)))
+        .unwrap();
+    let dark = project.assets()[1].id;
+    let v2 = project.sequence().unwrap().video_tracks()[1].id;
+    project
+        .apply(EditCommand::Place {
+            asset: dark,
+            source_in: katarina_core::Tick(0),
+            frames: 60,
+            at: SeqFrame(30),
+            video: Some(katarina_core::PlaceTrack::Track(v2)),
+            audio: None,
+            insert: false,
+        })
+        .unwrap();
+    let clip = project.sequence().unwrap().video_tracks()[1].clips()[0].id;
+    (project, clip)
+}
+
+/// 계획의 `at` 한 장(320×180)의 초록 값.
+fn green_at(fx: &Fixture, plan: &RenderPlan, at: i64) -> Vec<u8> {
+    let segment = plan.frame_at(SeqFrame(at)).unwrap();
+    let raw = kit::run(&mut video_command(&fx.tools, plan, &[segment], (320, 180)).unwrap());
+    raw.as_chunks::<4>().0.iter().map(|p| p[1]).collect()
+}
+
+#[test]
+fn upper_tracks_are_placed_scaled_rotated_and_blended_over_lower_tracks() {
+    let fx = Fixture::new();
+    let (mut project, clip) = two_layers(&fx);
+    let mut look = |effects: katarina_core::Effects| {
+        project
+            .apply(EditCommand::SetEffects {
+                clip,
+                effects,
+                edit: katarina_core::EffectEdit::Motion,
+            })
+            .unwrap();
+        project.render_plan().unwrap()
+    };
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+    let dark = |v: u8| v < 70;
+    let light = |v: u8| v > 180;
+
+    // 반 크기로 오른쪽 위(가운데 240, 60): 상자는 x 160–320, y 15–105.
+    let small = katarina_core::Effects {
+        scale: 500,
+        position: Some((2400, 600)),
+        ..Default::default()
+    };
+    let plan = look(small);
+    let g = green_at(&fx, &plan, 60);
+    for (x, y) in [(240, 60), (170, 25), (310, 95)] {
+        assert!(dark(px(&g, x, y)), "({x}, {y}) should show V2: {}", px(&g, x, y));
+    }
+    for (x, y) in [(80, 140), (150, 60), (240, 115), (240, 8)] {
+        assert!(light(px(&g, x, y)), "({x}, {y}) should show V1: {}", px(&g, x, y));
+    }
+    // V2가 없는 자리는 V1만 그린다.
+    assert!(light(px(&green_at(&fx, &plan, 10), 240, 60)));
+
+    // 불투명도 50%: 두 화면의 가운데.
+    let plan = look(katarina_core::Effects { opacity: 500, ..small });
+    let mid = px(&green_at(&fx, &plan, 60), 240, 60);
+    assert!((115..=135).contains(&mid), "half opacity: {mid}");
+
+    // 90도 돌리면 세로로 선다(x 195–285, y 0–140).
+    let plan = look(katarina_core::Effects { rotation: 900, ..small });
+    let g = green_at(&fx, &plan, 60);
+    assert!(dark(px(&g, 240, 130)) && dark(px(&g, 205, 60)), "rotated box");
+    assert!(
+        light(px(&g, 175, 60)) && light(px(&g, 300, 60)),
+        "outside the rotated box"
+    );
+    // 돌린 그림의 가장자리에 색이 묻지 않는다(검은 바탕 위, 두 원본 모두 회색이다).
+    let mut alone = Project::new();
+    alone.load_media(flat_clip(&fx, "light.mov", 200, 0.5));
+    let v1 = alone.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    alone
+        .apply(EditCommand::SetEffects {
+            clip: v1,
+            effects: katarina_core::Effects {
+                scale: 400,
+                rotation: 300,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+        })
+        .unwrap();
+    let plan_alone = alone.render_plan().unwrap();
+    let segment = plan_alone.frame_at(SeqFrame(10)).unwrap();
+    let raw = kit::run(&mut video_command(&fx.tools, &plan_alone, &[segment], (320, 180)).unwrap());
+    let tinted = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[1].abs_diff(p[0]) > 12 || p[1].abs_diff(p[2]) > 12)
+        .count();
+    assert_eq!(tinted, 0, "coloured fringe around the rotated picture");
+
+    // 크게 키우면(1000%) 화면 밖은 잘라 내고 화면을 다 덮는다.
+    let plan = look(katarina_core::Effects {
+        scale: 10_000,
+        ..Default::default()
+    });
+    let g = green_at(&fx, &plan, 60);
+    assert!(g.iter().all(|&v| dark(v)), "zoomed V2 covers the frame");
+
+    // 재생처럼 이어서 디코딩해도 경계 프레임이 맞다.
+    let plan = look(small);
+    let mut frames = Vec::new();
+    for group in katarina_media::graph::group_segments(&plan.segments, 30, usize::MAX) {
+        let raw = kit::run(&mut video_command(&fx.tools, &plan, &group, (320, 180)).unwrap());
+        let frame = (320 * 180 * 4) as usize;
+        frames.extend(raw.chunks_exact(frame).map(|f| f[(60 * 320 + 240) * 4 + 1]));
+    }
+    assert_eq!(frames.len(), 120);
+    for (n, &v) in frames.iter().enumerate() {
+        assert_eq!(dark(v), (30..90).contains(&n), "frame {n}: {v}");
+    }
+}
+
+#[test]
+fn a_cross_dissolve_at_the_end_of_an_upper_clip_reveals_the_track_below() {
+    let fx = Fixture::new();
+    let (mut project, clip) = two_layers(&fx);
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: TransitionKind::CrossDissolve,
+            at: SeqFrame(90),
+            clips: vec![clip],
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    // 양 끝 30프레임씩: 30–60에 나타나고 60–90에 사라지며, 그동안 V1이 비친다(검정이 아니다).
+    let centre = |at| green_at(&fx, &plan, at)[90 * 320 + 160];
+    let (start, middle, end) = (centre(30), centre(60), centre(89));
+    assert!(start > 180, "fading in from V1: {start}");
+    assert!(middle < 70, "{middle}");
+    assert!(end > 180, "fading out to V1: {end}");
+    // 가운데(75)에서 두 화면이 반씩 보인다.
+    let half = centre(75);
+    assert!((110..=140).contains(&half), "halfway: {half}");
+}
+
+#[test]
+fn the_transparent_parts_of_an_upper_picture_show_the_track_below() {
+    let fx = Fixture::new();
+    // 가운데 80×80만 불투명한 검정이고 나머지는 투명한 그림(로고 같은 것).
+    let path = fx.path("badge.png");
+    kit::run(
+        Command::new(&fx.tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=black@0:s=320x180,format=rgba,drawbox=x=120:y=50:w=80:h=80:c=black@1:t=fill:replace=1")
+            .args(["-frames:v", "1"])
+            .arg(&path),
+    );
+    let mut project = Project::new();
+    project.load_media(flat_clip(&fx, "light.mov", 200, 0.5));
+    project
+        .apply(EditCommand::Import(probe(&fx.tools, &path).unwrap()))
+        .unwrap();
+    let badge = project.assets()[1].id;
+    let v2 = project.sequence().unwrap().video_tracks()[1].id;
+    project
+        .apply(EditCommand::Place {
+            asset: badge,
+            source_in: katarina_core::Tick(0),
+            frames: 30,
+            at: SeqFrame(0),
+            video: Some(katarina_core::PlaceTrack::Track(v2)),
+            audio: None,
+            insert: false,
+        })
+        .unwrap();
+    let g = green_at(&fx, &project.render_plan().unwrap(), 10);
+    assert!(
+        g[90 * 320 + 160] < 30,
+        "the opaque badge is drawn: {}",
+        g[90 * 320 + 160]
+    );
+    assert!(
+        g[20 * 320 + 30] > 180,
+        "V1 shows through the transparent part: {}",
+        g[20 * 320 + 30]
+    );
+}
+
+#[test]
+fn small_upper_clips_cross_dissolve_in_their_own_places_and_volume_changes_the_sound() {
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(flat_clip(&fx, "light.mov", 200, 0.5));
+    project
+        .apply(EditCommand::Import(flat_clip(&fx, "dark.mov", 50, 0.25)))
+        .unwrap();
+    project
+        .apply(EditCommand::Import(flat_clip(&fx, "grey.mov", 100, 0.25)))
+        .unwrap();
+    let (dark, grey) = (project.assets()[1].id, project.assets()[2].id);
+    let v2 = project.sequence().unwrap().video_tracks()[1].id;
+    // V2: 어두운 클립(30–90)은 왼쪽 반, 회색 클립(90–150, 원본 1초부터)은 오른쪽 반에 놓고 컷에 교차 디졸브.
+    for (asset, at, source) in [(dark, 30, 0), (grey, 90, katarina_core::TICKS_PER_SECOND as i64)] {
+        project
+            .apply(EditCommand::Place {
+                asset,
+                source_in: katarina_core::Tick(source),
+                frames: 60,
+                at: SeqFrame(at),
+                video: Some(katarina_core::PlaceTrack::Track(v2)),
+                audio: None,
+                insert: false,
+            })
+            .unwrap();
+    }
+    let clips: Vec<_> = project.sequence().unwrap().video_tracks()[1]
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    for (clip, x) in [(clips[0], 800), (clips[1], 2400)] {
+        project
+            .apply(EditCommand::SetEffects {
+                clip,
+                effects: katarina_core::Effects {
+                    scale: 500,
+                    position: Some((x, 900)),
+                    ..Default::default()
+                },
+                edit: katarina_core::EffectEdit::Motion,
+            })
+            .unwrap();
+    }
+    project.set_playhead(SeqFrame(90));
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: TransitionKind::CrossDissolve,
+            at: SeqFrame(90),
+            clips: Vec::new(),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    // 전환 가운데(90): 두 상자가 각자 자리에서 반씩 보이고 V1이 나머지 반이다(어두워지지 않는다).
+    let g = green_at(&fx, &plan, 90);
+    let (left, right) = (g[90 * 320 + 80], g[90 * 320 + 240]);
+    assert!((110..=140).contains(&left), "dark box halfway: {left}");
+    assert!((135..=165).contains(&right), "grey box halfway: {right}");
+    assert!(g[170 * 320 + 160] > 180, "V1 elsewhere: {}", g[170 * 320 + 160]);
+
+    // 볼륨: A1 클립을 -6dB로 줄이면 0.5가 0.25가 된다.
+    let a1 = project.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::SetEffects {
+            clip: a1,
+            effects: katarina_core::Effects {
+                volume: -60,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Volume,
+        })
+        .unwrap();
+    let sound = fx.audio(&project.render_plan().unwrap(), SeqFrame(0), 48_000);
+    let level = sound[48_000];
+    assert!((level - 0.2506).abs() < 0.003, "{level}");
 }

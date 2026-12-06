@@ -1,0 +1,279 @@
+//! 고정 효과(모션·불투명도·볼륨): 바꾸기·되돌리기·끌기 합치기·저장, 그리고 겹쳐 그리는 렌더 계획.
+
+use std::path::PathBuf;
+
+use katarina_core::{
+    AssetId, AudioStreamInfo, ClipId, EditCommand, EditError, EffectEdit, Effects, FrameRate, MediaInfo, MediaKind,
+    PlaceTrack, Project, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TransitionKind, VideoStreamInfo,
+};
+
+fn fps30() -> FrameRate {
+    FrameRate::new(30, 1).unwrap()
+}
+
+/// `width × height` 원본(`pix_fmt`, 12초, 소리 있음).
+fn media(name: &str, width: u32, height: u32, pix_fmt: &str) -> MediaInfo {
+    MediaInfo {
+        path: PathBuf::from(format!("/videos/{name}.mp4")),
+        kind: MediaKind::Movie,
+        frame_rate: fps30(),
+        frame_count: 360,
+        video: Some(VideoStreamInfo {
+            hdr: None,
+            interlaced: false,
+            pixel_aspect: None,
+            index: 0,
+            codec: "h264".into(),
+            width,
+            height,
+            pix_fmt: pix_fmt.into(),
+            color_space: None,
+        }),
+        audio: Some(AudioStreamInfo {
+            index: 1,
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+        notices: Vec::new(),
+    }
+}
+
+/// 1280×720 영상 하나를 V1·A1에 놓은 프로젝트.
+fn loaded() -> Project {
+    let mut p = Project::new();
+    p.load_media(media("바다", 1280, 720, "yuv420p"));
+    p
+}
+
+fn track(p: &Project, name: &str) -> TrackId {
+    p.sequence().unwrap().tracks().find(|t| t.name == name).unwrap().id
+}
+
+fn clip_on(p: &Project, name: &str) -> ClipId {
+    let seq = p.sequence().unwrap();
+    seq.tracks().find(|t| t.name == name).unwrap().clips()[0].id
+}
+
+/// 원본을 가져와 V2의 `[at, at + frames)`에 놓는다(소리 없이).
+fn place_on_v2(p: &mut Project, info: MediaInfo, at: i64, frames: i64) -> (AssetId, ClipId) {
+    p.apply(EditCommand::Import(info)).unwrap();
+    let asset = p.assets().last().unwrap().id;
+    p.apply(EditCommand::Place {
+        asset,
+        source_in: Tick(0),
+        frames,
+        at: SeqFrame(at),
+        video: Some(PlaceTrack::Track(track(p, "V2"))),
+        audio: None,
+        insert: false,
+    })
+    .unwrap();
+    (asset, clip_on(p, "V2"))
+}
+
+fn set(p: &mut Project, clip: ClipId, effects: Effects, edit: EffectEdit) -> Result<(), EditError> {
+    p.apply(EditCommand::SetEffects { clip, effects, edit })
+}
+
+fn effects_of(p: &Project, clip: ClipId) -> Effects {
+    p.sequence().unwrap().clip(clip).unwrap().1.effects
+}
+
+#[test]
+fn effects_are_changed_undone_clamped_kept_by_split_and_saved() {
+    let mut p = loaded();
+    let v1 = clip_on(&p, "V1");
+    let half = Effects {
+        scale: 500,
+        position: Some((3200, 1800)),
+        ..Effects::default()
+    };
+    set(&mut p, v1, half, EffectEdit::Motion).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "모션 변경");
+    assert_eq!(effects_of(&p, v1), half);
+    // 같은 값이면 바꾸지 않고, 범위 밖의 값은 범위 안으로 맞춘다.
+    assert_eq!(set(&mut p, v1, half, EffectEdit::Motion), Err(EditError::Unchanged));
+    let loud = Effects {
+        volume: 500,
+        opacity: -10,
+        ..half
+    };
+    set(&mut p, v1, loud, EffectEdit::Volume).unwrap();
+    assert_eq!((effects_of(&p, v1).volume, effects_of(&p, v1).opacity), (150, 0));
+    p.undo();
+    assert_eq!(effects_of(&p, v1), half);
+    // 나눈 두 조각은 같은 효과를 갖는다.
+    p.apply(EditCommand::AddEdit { at: SeqFrame(100) }).unwrap();
+    let seq = p.sequence().unwrap();
+    assert!(seq.video_tracks()[0].clips().iter().all(|c| c.effects == half));
+    // 저장했다 열어도 남고, 기본값인 클립은 효과를 저장하지 않는다.
+    let json = p.to_json();
+    assert_eq!(json.matches("\"effects\"").count(), 2, "{json}");
+    let reopened = Project::from_json(&json).unwrap();
+    assert_eq!(reopened.sequence(), p.sequence());
+    // 잠긴 트랙의 클립은 바꾸지 않는다.
+    let v1_track = track(&p, "V1");
+    p.apply(EditCommand::Track {
+        track: v1_track,
+        change: TrackChange::Lock(true),
+    })
+    .unwrap();
+    let first = clip_on(&p, "V1");
+    assert_eq!(
+        set(&mut p, first, Effects::default(), EffectEdit::Reset),
+        Err(EditError::TrackLocked(v1_track))
+    );
+}
+
+#[test]
+fn a_drag_becomes_one_history_step() {
+    let mut p = loaded();
+    let v1 = clip_on(&p, "V1");
+    let steps = p.history().len();
+    for scale in [1010, 1020, 1050, 1100] {
+        p.apply_continuing(EditCommand::SetEffects {
+            clip: v1,
+            effects: Effects {
+                scale,
+                ..Effects::default()
+            },
+            edit: EffectEdit::Motion,
+        })
+        .unwrap();
+    }
+    // 첫 변경은 새 단계를 만들고, 그 뒤의 변경은 그 단계에 합쳐진다.
+    assert_eq!(p.history().len(), steps + 1);
+    assert_eq!(effects_of(&p, v1).scale, 1100);
+    assert!(p.is_dirty());
+    p.undo();
+    assert_eq!(effects_of(&p, v1), Effects::default());
+    // 다른 이름의 변경은 합치지 않는다.
+    p.redo();
+    p.apply_continuing(EditCommand::SetEffects {
+        clip: v1,
+        effects: Effects {
+            scale: 1100,
+            opacity: 500,
+            ..Effects::default()
+        },
+        edit: EffectEdit::Opacity,
+    })
+    .unwrap();
+    assert_eq!(p.history().len(), steps + 2);
+}
+
+#[test]
+fn the_plan_stacks_layers_only_where_the_top_clip_does_not_cover_the_screen() {
+    let mut p = loaded();
+    let (_, v2) = place_on_v2(&mut p, media("하늘", 1280, 720, "yuv420p"), 60, 120);
+    // 다 가리는 V2 클립은 그것만 그린다(지금과 같다).
+    let plan = p.render_plan().unwrap();
+    assert!(plan.segments.iter().all(|s| s.stack.is_none()));
+    assert!(plan.stacks.is_empty());
+
+    // V2를 반으로 줄이면 V2가 있는 동안 V1 위에 V2를 얹는다.
+    let small = Effects {
+        scale: 500,
+        ..Effects::default()
+    };
+    set(&mut p, v2, small, EffectEdit::Motion).unwrap();
+    let plan = p.render_plan().unwrap();
+    let spans: Vec<(i64, i64, Option<usize>)> = plan
+        .segments
+        .iter()
+        .map(|s| (s.seq_start.0, s.seq_end().0, s.stack))
+        .collect();
+    assert_eq!(spans, [(0, 60, None), (60, 180, Some(0)), (180, 360, None)]);
+    let stack = &plan.stacks[0];
+    assert!(stack.covered, "V1 covers the screen under V2");
+    let v1_asset = p.assets()[0].id;
+    let layers: Vec<(AssetId, i64, Effects)> = stack.layers.iter().map(|l| (l.asset, l.shift, l.effects)).collect();
+    // 아래부터: V1(원본 60에서 시작, V2의 원본 0보다 60 뒤), V2.
+    let v2_asset = p.assets()[1].id;
+    assert_eq!(layers, [(v1_asset, 60, Effects::default()), (v2_asset, 0, small)]);
+    // 구간을 잘라도 층의 원본 위치는 맞다.
+    let tail = plan.tail_from(SeqFrame(100));
+    assert_eq!((tail[0].src_in, tail[0].stack), (SrcFrame(40), Some(0)));
+    assert_eq!(stack.layers[0].src_in(&tail[0]), SrcFrame(100));
+    let still = plan.frame_at(SeqFrame(150)).unwrap();
+    assert_eq!((still.stack, stack.layers[0].src_in(&still)), (Some(0), SrcFrame(150)));
+    let range = plan.slice(SeqFrame(90), SeqFrame(120));
+    assert_eq!(range.segments[0].stack, Some(0));
+    assert_eq!(range.stacks, plan.stacks);
+
+    // V1을 쓰지 않으면 아래는 검은 바탕이다(다 가리지 않는다).
+    let v1 = clip_on(&p, "V1");
+    p.apply(EditCommand::Enable { clips: vec![v1] }).unwrap();
+    let plan = p.render_plan().unwrap();
+    let stack = &plan.stacks[plan.segments[1].stack.unwrap()];
+    assert!(!stack.covered);
+    assert_eq!(stack.layers.len(), 1);
+}
+
+#[test]
+fn transparent_parts_wrong_aspect_and_see_through_fades_show_the_track_below() {
+    // 화면 비율이 다른 원본(4:3)과 투명한 부분이 있는 원본(PNG 같은 rgba)은 아래 트랙이 비친다.
+    for info in [media("네모", 1024, 768, "yuv420p"), media("로고", 1280, 720, "rgba")] {
+        let mut p = loaded();
+        place_on_v2(&mut p, info, 0, 30);
+        let plan = p.render_plan().unwrap();
+        assert_eq!(plan.segments[0].stack, Some(0));
+        assert_eq!(plan.stacks[0].layers.len(), 2);
+    }
+    // 아래 트랙이 없으면 지금처럼 그 클립만 그린다(남는 곳은 검정).
+    let mut p = Project::new();
+    p.load_media(media("네모", 1024, 768, "yuv420p"));
+    p.apply(EditCommand::Import(media("바다", 1280, 720, "yuv420p")))
+        .unwrap();
+    let plan = p.render_plan().unwrap();
+    assert!(plan.stacks.is_empty());
+
+    // V2 클립 끝의 교차 디졸브는 아래 V1이 비치고, 검정으로 물들이기는 검정을 거친다.
+    let mut p = loaded();
+    let (_, v2) = place_on_v2(&mut p, media("하늘", 1280, 720, "yuv420p"), 60, 120);
+    p.apply(EditCommand::ApplyTransition {
+        kind: TransitionKind::CrossDissolve,
+        at: SeqFrame(180),
+        clips: vec![v2],
+    })
+    .unwrap();
+    let plan = p.render_plan().unwrap();
+    let fading: Vec<(i64, i64, bool)> = plan
+        .segments
+        .iter()
+        .map(|s| (s.seq_start.0, s.seq_end().0, s.stack.is_some()))
+        .collect();
+    assert!(fading.contains(&(150, 180, true)), "{fading:?}");
+    // 고른 클립에 적용하면 양 끝에 걸린다: 150–180은 사라지는 쪽이다.
+    let at = plan.frame_at(SeqFrame(150)).unwrap();
+    let layer = plan.stacks[at.stack.unwrap()].layers[1];
+    assert!(layer.fade.is_some_and(|f| f.out && !f.black));
+    let fades = p.sequence().unwrap().video_tracks()[1]
+        .transitions()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    p.apply(EditCommand::SetTransitionKind {
+        transitions: fades,
+        kind: TransitionKind::DipToBlack,
+    })
+    .unwrap();
+    assert!(p.render_plan().unwrap().stacks.is_empty());
+}
+
+#[test]
+fn sound_segments_carry_the_clip_volume() {
+    let mut p = loaded();
+    let a1 = clip_on(&p, "A1");
+    let quiet = Effects {
+        volume: -60,
+        ..Effects::default()
+    };
+    set(&mut p, a1, quiet, EffectEdit::Volume).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "볼륨 변경");
+    let plan = p.render_plan().unwrap();
+    assert_eq!(plan.audio[0][0].effects.volume, -60);
+    // 영상은 볼륨과 상관없이 그대로다.
+    assert!(plan.stacks.is_empty());
+}

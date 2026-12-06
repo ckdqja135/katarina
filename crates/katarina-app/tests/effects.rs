@@ -1,0 +1,189 @@
+//! 효과 컨트롤의 모션·불투명도·볼륨을 실제 앱으로: 값을 끌면 프로그램 모니터가 바뀌고 작업 내역에는
+//! 한 단계로 남으며, ↺로 되돌리고, 실행 취소된다.
+
+mod common;
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Key, Modifiers, Pos2, Role, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use katarina_app::{KatarinaApp, Services};
+use katarina_core::{Effects, SeqFrame};
+use katarina_testkit::{self as kit, ClipSpec};
+
+struct Editor {
+    harness: Harness<'static, KatarinaApp>,
+    _dir: tempfile::TempDir,
+}
+
+/// 12초 영상을 가져와 V1·A1에 놓고 V1 클립을 고른 편집 화면(효과 컨트롤 패널을 앞에).
+fn editor() -> Editor {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("원본.mp4");
+    kit::make_clip(&kit::tools(), &source, &ClipSpec::standard());
+    let mut queue = Some(source);
+    let services = Services {
+        pick_import: Box::new(move || queue.take()),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    let started = Instant::now();
+    while harness.state().project().duration() != 360 {
+        harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the clip did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut e = Editor { harness, _dir: dir };
+    e.steps(2);
+    let clip = e
+        .app()
+        .timeline()
+        .lane_point(e.app().project().sequence().unwrap(), "V1", 200)
+        .unwrap();
+    e.click(clip);
+    e.harness.get_by_role_and_label(Role::Tab, "효과 컨트롤").click();
+    e.steps(2);
+    e
+}
+
+impl Editor {
+    fn app(&self) -> &KatarinaApp {
+        self.harness.state()
+    }
+
+    fn steps(&mut self, n: usize) {
+        for _ in 0..n {
+            self.harness.step();
+        }
+    }
+
+    fn click(&mut self, p: Pos2) {
+        self.harness.hover_at(p);
+        self.steps(1);
+        self.harness.drag_at(p);
+        self.steps(1);
+        self.harness.drop_at(p);
+        self.steps(2);
+    }
+
+    fn labels(&self) -> Vec<&'static str> {
+        self.app().project().history().iter().map(|h| h.label).collect()
+    }
+
+    /// (V1 클립, A1 클립)의 효과.
+    fn effects(&self) -> (Effects, Effects) {
+        let seq = self.app().project().sequence().unwrap();
+        (
+            seq.video_tracks()[0].clips()[0].effects,
+            seq.audio_tracks()[0].clips()[0].effects,
+        )
+    }
+
+    /// 이름이 `label`인 숫자를 오른쪽으로 `dx`점 끈다(여러 번에 나눠 움직인다).
+    fn drag_number(&mut self, label: &str, dx: f32) {
+        let from = self
+            .harness
+            .get_by_role_and_label(Role::SpinButton, label)
+            .rect()
+            .center();
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.drag_at(from);
+        self.steps(1);
+        for k in 1..=4 {
+            self.harness.hover_at(from + vec2(dx * k as f32 / 4.0, 0.0));
+            self.steps(1);
+        }
+        self.harness.drop_at(from + vec2(dx, 0.0));
+        self.steps(2);
+    }
+
+    /// 프로그램 모니터에 `frame`이 보일 때까지 그린다.
+    fn wait_for_frame(&mut self, frame: i64) {
+        let started = Instant::now();
+        loop {
+            let shown = self
+                .app()
+                .player_snapshot()
+                .and_then(|s| s.frame.as_ref())
+                .map(|f| f.seq_frame.0);
+            if shown == Some(frame) {
+                break;
+            }
+            self.harness.step();
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "frame {frame} never showed"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.steps(2);
+    }
+
+    /// 지금 보이는 미리보기 프레임의 밝기 합(그림이 바뀌었는지 보기 위해).
+    fn picture(&self) -> Vec<u8> {
+        let frame = self.app().player_snapshot().and_then(|s| s.frame.as_ref()).unwrap();
+        frame.rgba.as_chunks::<4>().0.iter().map(|p| p[1]).collect()
+    }
+}
+
+#[test]
+fn effect_controls_change_the_picture_and_the_sound_in_one_step_each() {
+    let mut e = editor();
+    for name in ["위치 X", "위치 Y", "비율", "회전", "불투명도", "레벨"] {
+        e.harness.get_by_role_and_label(Role::SpinButton, name);
+    }
+    e.harness.get_by_role_and_label(Role::Button, "모션 재설정");
+    common::check_names(&e.harness);
+    let before = e.labels().len();
+    e.wait_for_frame(0);
+    let full = e.picture();
+
+    // 비율을 왼쪽으로 끌면 줄어들고, 끄는 동안의 변경은 작업 내역 한 단계다.
+    e.drag_number("비율", -120.0);
+    let (video, _) = e.effects();
+    assert!(video.scale < 800, "scale {}", video.scale);
+    assert_eq!(e.labels().len(), before + 1, "{:?}", e.labels());
+    assert_eq!(e.labels().last(), Some(&"모션 변경"));
+    // 프로그램 모니터의 그림이 바뀐다(작아진 그림 둘레에 검은 바탕).
+    let started = Instant::now();
+    let changed = loop {
+        e.steps(1);
+        let now = e.picture();
+        let changed = now.iter().zip(&full).filter(|(a, b)| a.abs_diff(**b) > 30).count();
+        if changed > now.len() / 10 || started.elapsed() > Duration::from_secs(10) {
+            break changed;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(
+        changed > full.len() / 10,
+        "the program monitor did not change ({changed})"
+    );
+
+    // 두 번째 끌기는 새 단계다.
+    e.drag_number("회전", 60.0);
+    assert!(e.effects().0.rotation > 0);
+    assert_eq!(e.labels().len(), before + 2);
+
+    // ↺: 모션을 기본값으로.
+    e.harness.get_by_role_and_label(Role::Button, "모션 재설정").click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 재설정"));
+    assert_eq!(e.effects().0, Effects::default());
+
+    // 소리: 레벨을 왼쪽으로 끌면 줄어든다(연결된 소리 클립).
+    e.drag_number("레벨", -80.0);
+    let (_, audio) = e.effects();
+    assert!(audio.volume < 0, "volume {}", audio.volume);
+    assert_eq!(e.labels().last(), Some(&"볼륨 변경"));
+
+    // 실행 취소는 한 단계씩.
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    e.steps(2);
+    assert_eq!(e.effects().1, Effects::default());
+    assert_eq!(e.app().project().playhead(), SeqFrame(0));
+}
