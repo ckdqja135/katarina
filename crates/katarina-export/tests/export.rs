@@ -1283,6 +1283,7 @@ fn an_exported_file_stacks_a_small_upper_clip_over_the_lower_one() {
                 ..Default::default()
             },
             edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(0),
         })
         .unwrap();
     let out = fx.path("stacked.mp4");

@@ -4,18 +4,27 @@
 //! 값은 좌우로 끌거나 눌러서 입력한다. 끄는 동안의 변경은 작업 내역의 한 단계로 합쳐진다. ↺는 그
 //! 효과를 기본값으로 되돌린다. 영상 클립에는 모션과 불투명도가, 소리 클립에는 볼륨이 있고, 연결된
 //! 영상과 소리를 고르면 모두 보인다. 잠긴 트랙의 클립은 바꿀 수 없다.
+//!
+//! 줄마다 왼쪽의 시계를 누르면 그 값이 시간에 따라 바뀐다(키프레임). 보이는 값은 재생 헤드 자리의
+//! 값이고, 시계가 켜진 값을 바꾸면 재생 헤드 자리의 키프레임이 된다. 시계가 켜지면 ◀ ◆ ▶(이전
+//! 키프레임으로, 넣기·빼기, 다음 키프레임으로)와, 오른쪽 작은 타임라인에 클립 구간의 키프레임(◆)과
+//! 재생 헤드가 보인다. ◆를 누르면 그 자리로 간다.
 
-use eframe::egui::{self, DragValue, RichText, Ui};
+use eframe::egui::{self, Color32, DragValue, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use katarina_core::{
-    Clip, ClipId, EffectEdit, Effects, OPACITY_RANGE, POSITION_RANGE, ROTATION_RANGE, SCALE_RANGE, TrackKind,
-    VOLUME_RANGE,
+    Clip, ClipId, EditCommand, EffectEdit, Effects, FrameRate, OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE,
+    SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
 };
 
 use super::{Action, KatarinaApp};
 use crate::theme;
 
-/// 이름 칸 너비.
+/// 이름 칸 너비(시계 포함).
 const NAME_W: f32 = 96.0;
+/// 시계·◀ ◆ ▶ 단추 하나의 크기.
+const ICON: f32 = 16.0;
+/// 값 칸의 너비: 줄마다 ◀ ◆ ▶와 키프레임 타임라인이 같은 자리에서 시작한다.
+const VALUES_W: f32 = 124.0;
 /// 패널 오른쪽 끝에 떠 있는 스크롤 막대의 자리.
 const SCROLL_BAR_SPACE: f32 = 14.0;
 
@@ -42,100 +51,291 @@ fn chosen(app: &KatarinaApp) -> (Picked, Picked) {
     (first(TrackKind::Video), first(TrackKind::Audio))
 }
 
+/// 속성 한 줄을 그리는 데 필요한 것.
+struct Line<'a> {
+    clip: &'a Clip,
+    locked: bool,
+    rate: FrameRate,
+    playhead: SeqFrame,
+}
+
 /// 고른 클립의 고정 효과 칸들. 고른 클립이 없으면 아무것도 그리지 않고 `false`.
 pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) -> bool {
     let (video, audio) = chosen(app);
-    if video.is_none() && audio.is_none() {
+    let Some(sequence) = app.project.sequence().filter(|_| video.is_some() || audio.is_some()) else {
         return false;
-    }
-    let size = app
-        .project
-        .sequence()
-        .map_or((1920, 1080), |s| (s.output().width, s.output().height));
-    if let Some((clip, locked)) = video {
-        let e = clip.effects;
+    };
+    let size = (sequence.output().width, sequence.output().height);
+    let (rate, playhead) = (sequence.frame_rate(), app.project.playhead());
+    if let Some((clip, locked)) = &video {
+        let line = Line {
+            clip,
+            locked: *locked,
+            rate,
+            playhead,
+        };
+        // 보이는 값은 재생 헤드 자리의 값(키프레임 반영)이다.
+        let e = clip.effects_at(playhead, rate);
         let (cx, cy) = e.center(size.0, size.1);
-        heading(ui, "모션", !locked && moved(&e) != e, clip.id, moved(&e), actions);
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.horizontal(|ui| {
-                name(ui, "위치");
-                let (mut x, mut y) = (cx, cy);
-                let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", "위치 X");
-                let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", "위치 Y");
-                let moved = Effects {
-                    position: Some((tenths(x), tenths(y))),
-                    ..e
-                };
-                report(clip.id, moved, EffectEdit::Motion, &rx, actions);
-                report(clip.id, moved, EffectEdit::Motion, &ry, actions);
-            });
-            ui.horizontal(|ui| {
-                name(ui, "비율");
-                let mut scale = f64::from(e.scale) / 10.0;
-                let r = number(ui, &mut scale, 0.5, SCALE_RANGE, "", "비율");
-                let scaled = Effects {
-                    scale: tenths(scale),
-                    ..e
-                };
-                report(clip.id, scaled, EffectEdit::Motion, &r, actions);
-            });
-            ui.horizontal(|ui| {
-                name(ui, "회전");
-                let mut rotation = f64::from(e.rotation) / 10.0;
-                let r = number(ui, &mut rotation, 0.5, ROTATION_RANGE, "°", "회전");
-                let turned = Effects {
-                    rotation: tenths(rotation),
-                    ..e
-                };
-                report(clip.id, turned, EffectEdit::Motion, &r, actions);
-            });
+        let selected = app.motion_box == Some(clip.id);
+        heading(
+            ui,
+            "모션",
+            Some(selected),
+            !locked && moved(&e) != e,
+            clip.id,
+            moved(&e),
+            actions,
+        );
+        property_line(ui, &line, Property::Position, actions, |ui, actions| {
+            let (mut x, mut y) = (cx, cy);
+            let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", "위치 X");
+            let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", "위치 Y");
+            let moved = Effects {
+                position: Some((tenths(x), tenths(y))),
+                ..e
+            };
+            report(clip.id, moved, EffectEdit::Motion, &rx, actions);
+            report(clip.id, moved, EffectEdit::Motion, &ry, actions);
+        });
+        property_line(ui, &line, Property::Scale, actions, |ui, actions| {
+            let mut scale = f64::from(e.scale) / 10.0;
+            let r = number(ui, &mut scale, 0.5, SCALE_RANGE, "", "비율");
+            let scaled = Effects {
+                scale: tenths(scale),
+                ..e
+            };
+            report(clip.id, scaled, EffectEdit::Motion, &r, actions);
+        });
+        property_line(ui, &line, Property::Rotation, actions, |ui, actions| {
+            let mut rotation = f64::from(e.rotation) / 10.0;
+            let r = number(ui, &mut rotation, 0.5, ROTATION_RANGE, "°", "회전");
+            let turned = Effects {
+                rotation: tenths(rotation),
+                ..e
+            };
+            report(clip.id, turned, EffectEdit::Motion, &r, actions);
         });
         let reset = Effects {
             opacity: Effects::default().opacity,
             ..e
         };
-        heading(ui, "불투명도", !locked && reset != e, clip.id, reset, actions);
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.horizontal(|ui| {
-                name(ui, "불투명도");
-                let mut opacity = f64::from(e.opacity) / 10.0;
-                let r = number(ui, &mut opacity, 0.5, OPACITY_RANGE, " %", "불투명도");
-                report(
-                    clip.id,
-                    Effects {
-                        opacity: tenths(opacity),
-                        ..e
-                    },
-                    EffectEdit::Opacity,
-                    &r,
-                    actions,
-                );
-            });
+        heading(ui, "불투명도", None, !locked && reset != e, clip.id, reset, actions);
+        property_line(ui, &line, Property::Opacity, actions, |ui, actions| {
+            let mut opacity = f64::from(e.opacity) / 10.0;
+            let r = number(ui, &mut opacity, 0.5, OPACITY_RANGE, " %", "불투명도");
+            let faded = Effects {
+                opacity: tenths(opacity),
+                ..e
+            };
+            report(clip.id, faded, EffectEdit::Opacity, &r, actions);
         });
     }
-    if let Some((clip, locked)) = audio {
-        let e = clip.effects;
+    if let Some((clip, locked)) = &audio {
+        let line = Line {
+            clip,
+            locked: *locked,
+            rate,
+            playhead,
+        };
+        let e = clip.effects_at(playhead, rate);
         let reset = Effects { volume: 0, ..e };
-        heading(ui, "볼륨", !locked && reset != e, clip.id, reset, actions);
-        ui.add_enabled_ui(!locked, |ui| {
-            ui.horizontal(|ui| {
-                name(ui, "레벨");
-                let mut level = f64::from(e.volume) / 10.0;
-                let r = number(ui, &mut level, 0.1, VOLUME_RANGE, " dB", "레벨");
-                report(
-                    clip.id,
-                    Effects {
-                        volume: tenths(level),
-                        ..e
-                    },
-                    EffectEdit::Volume,
-                    &r,
-                    actions,
-                );
-            });
+        heading(ui, "볼륨", None, !locked && reset != e, clip.id, reset, actions);
+        property_line(ui, &line, Property::Volume, actions, |ui, actions| {
+            let mut level = f64::from(e.volume) / 10.0;
+            let r = number(ui, &mut level, 0.1, VOLUME_RANGE, " dB", "레벨");
+            let louder = Effects {
+                volume: tenths(level),
+                ..e
+            };
+            report(clip.id, louder, EffectEdit::Volume, &r, actions);
         });
     }
     true
+}
+
+/// 속성 한 줄: 시계, 이름, 값(`values`), 시계가 켜졌으면 ◀ ◆ ▶, 오른쪽에 키프레임 타임라인.
+fn property_line(
+    ui: &mut Ui,
+    line: &Line<'_>,
+    property: Property,
+    actions: &mut Vec<Action>,
+    values: impl FnOnce(&mut Ui, &mut Vec<Action>),
+) {
+    let (clip, rate, playhead) = (line.clip, line.rate, line.playhead);
+    let name = property.name();
+    let keys: Vec<i64> = clip
+        .keyframes
+        .of(property)
+        .iter()
+        .map(|k| clip.key_frame(k.at, rate).0)
+        .collect();
+    let animated = !keys.is_empty();
+    let edit = |command| Action::Edit(Box::new(command));
+    ui.add_enabled_ui(!line.locked, |ui| {
+        ui.horizontal(|ui| {
+            // 시계: 키프레임 켜기·끄기.
+            let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
+            let enabled = ui.is_enabled();
+            watch.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, animated, format!("{name} 애니메이션 전환"))
+            });
+            stopwatch(ui, rect, animated, watch.hovered());
+            if watch.on_hover_text("애니메이션 전환").clicked() {
+                actions.push(edit(EditCommand::ToggleAnimation {
+                    clip: clip.id,
+                    property,
+                    at: playhead,
+                }));
+            }
+            super::panels::cell(
+                ui,
+                NAME_W - ICON - ui.spacing().item_spacing.x,
+                RichText::new(name).color(theme::TEXT_DIM),
+            );
+            ui.allocate_ui_with_layout(
+                vec2(VALUES_W, ICON + 4.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(VALUES_W);
+                    values(ui, actions);
+                },
+            );
+            if !animated {
+                return;
+            }
+            // ◀ ◆ ▶
+            let here = clip.key_time(playhead, rate);
+            let on_key = clip.keyframes.of(property).iter().any(|k| k.at == here);
+            let previous = keys.iter().rev().find(|&&f| f < playhead.0).copied();
+            let next = keys.iter().find(|&&f| f > playhead.0).copied();
+            for (what, target, shape) in [
+                ("이전 키프레임", previous, Glyph::Left),
+                ("키프레임 추가/제거", None, Glyph::Diamond(on_key)),
+                ("다음 키프레임", next, Glyph::Right),
+            ] {
+                let can = matches!(shape, Glyph::Diamond(_)) || target.is_some();
+                let (rect, response) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
+                let enabled = ui.is_enabled() && can;
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} {what}")));
+                glyph(ui, rect, shape, enabled, response.hovered());
+                if enabled && response.on_hover_text(what).clicked() {
+                    actions.push(match target {
+                        Some(frame) => Action::Seek(SeqFrame(frame)),
+                        None => edit(EditCommand::ToggleKeyframe {
+                            clip: clip.id,
+                            property,
+                            at: playhead,
+                        }),
+                    });
+                }
+            }
+            lane(ui, line, name, &keys, actions);
+        });
+    });
+}
+
+/// 오른쪽 작은 타임라인: 클립 구간에 키프레임(◆)과 재생 헤드. ◆를 누르면 그 자리로 간다.
+fn lane(ui: &mut Ui, line: &Line<'_>, name: &str, keys: &[i64], actions: &mut Vec<Action>) {
+    let width = ui.available_width() - SCROLL_BAR_SPACE;
+    if width < 24.0 {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(width, ICON), Sense::hover());
+    let painter = ui.painter().with_clip_rect(rect.expand(4.0));
+    painter.rect_filled(rect, 2.0, theme::APP_BG);
+    let (start, end) = (line.clip.start.0, line.clip.end().0.max(line.clip.start.0 + 1));
+    let x_of = |frame: i64| rect.left() + 4.0 + (rect.width() - 8.0) * (frame - start) as f32 / (end - start) as f32;
+    if (start..end).contains(&line.playhead.0) {
+        let x = x_of(line.playhead.0);
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, theme::PLAYHEAD));
+    }
+    for (n, &frame) in keys.iter().enumerate().filter(|(_, f)| (start..end).contains(*f)) {
+        let at = pos2(x_of(frame), rect.center().y);
+        let hit = Rect::from_center_size(at, vec2(10.0, ICON));
+        let response = ui.interact(hit, egui::Id::unique(("effect-key", name, n)), Sense::click());
+        response
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} 키프레임 {}", n + 1)));
+        diamond(&painter, at, 4.5, frame == line.playhead.0, response.hovered());
+        if response.clicked() {
+            actions.push(Action::Seek(SeqFrame(frame)));
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Glyph {
+    Left,
+    Right,
+    /// 채운 ◆면 재생 헤드 자리에 키프레임이 있다.
+    Diamond(bool),
+}
+
+fn tint(enabled: bool, hovered: bool) -> Color32 {
+    match (enabled, hovered) {
+        (false, _) => theme::TEXT_FAINT,
+        (true, true) => theme::TEXT,
+        (true, false) => theme::TEXT_DIM,
+    }
+}
+
+/// 시계: 원과 바늘. 켜지면 파랗다.
+fn stopwatch(ui: &Ui, rect: Rect, on: bool, hovered: bool) {
+    let painter = ui.painter();
+    let color = if on {
+        theme::ACCENT
+    } else {
+        tint(ui.is_enabled(), hovered)
+    };
+    let c = rect.center() + vec2(0.0, 1.0);
+    painter.circle_stroke(c, 5.0, Stroke::new(1.2, color));
+    painter.line_segment([c, c + vec2(0.0, -3.5)], Stroke::new(1.2, color));
+    painter.line_segment([c + vec2(-1.5, -7.5), c + vec2(1.5, -7.5)], Stroke::new(1.2, color));
+}
+
+fn diamond(painter: &egui::Painter, at: Pos2, r: f32, filled: bool, hovered: bool) {
+    let points = vec![
+        at + vec2(0.0, -r),
+        at + vec2(r, 0.0),
+        at + vec2(0.0, r),
+        at + vec2(-r, 0.0),
+    ];
+    let color = if hovered { theme::TEXT } else { theme::ACCENT };
+    if filled {
+        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    } else {
+        painter.add(Shape::closed_line(points, Stroke::new(1.2, color)));
+    }
+}
+
+fn glyph(ui: &Ui, rect: Rect, shape: Glyph, enabled: bool, hovered: bool) {
+    let painter = ui.painter();
+    let (c, color) = (rect.center(), tint(enabled, hovered));
+    match shape {
+        Glyph::Left | Glyph::Right => {
+            let d = if matches!(shape, Glyph::Left) { -1.0 } else { 1.0 };
+            let points = vec![
+                c + vec2(3.5 * d, 0.0),
+                c + vec2(-2.5 * d, -4.0),
+                c + vec2(-2.5 * d, 4.0),
+            ];
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        }
+        Glyph::Diamond(filled) => {
+            let points = vec![
+                c + vec2(0.0, -4.5),
+                c + vec2(4.5, 0.0),
+                c + vec2(0.0, 4.5),
+                c + vec2(-4.5, 0.0),
+            ];
+            if filled {
+                painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+            } else {
+                painter.add(Shape::closed_line(points, Stroke::new(1.2, color)));
+            }
+        }
+    }
 }
 
 /// 모션만 기본값으로 되돌린 효과.
@@ -154,11 +354,25 @@ fn tenths(value: f64) -> i32 {
     (value * 10.0).round() as i32
 }
 
-/// 효과 이름 줄과 ↺(기본값으로, `reset`이 지금과 다를 때만 누를 수 있다).
-fn heading(ui: &mut Ui, title: &str, can_reset: bool, clip: ClipId, reset: Effects, actions: &mut Vec<Action>) {
+/// 효과 이름 줄과 ↺(기본값으로, `reset`이 지금과 다를 때만 누를 수 있다). 이름을 누르면 그 효과를
+/// 고른다: 모션(`motion`이 고른 상태)을 고르면 프로그램 모니터에 모션 상자가 그려지고, 다시 누르거나
+/// 다른 효과를 고르면 놓는다.
+#[allow(clippy::too_many_arguments)]
+fn heading(
+    ui: &mut Ui,
+    title: &str,
+    motion: Option<bool>,
+    can_reset: bool,
+    clip: ClipId,
+    reset: Effects,
+    actions: &mut Vec<Action>,
+) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::TEXT));
+        let text = RichText::new(title).font(theme::semibold(12.0)).color(theme::TEXT);
+        if ui.selectable_label(motion == Some(true), text).clicked() {
+            actions.push(Action::SelectMotion((motion == Some(false)).then_some(clip)));
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // 오른쪽 끝은 스크롤 막대가 떠 있는 자리라 비워 둔다.
             ui.add_space(SCROLL_BAR_SPACE);
@@ -178,10 +392,6 @@ fn heading(ui: &mut Ui, title: &str, can_reset: bool, clip: ClipId, reset: Effec
     });
 }
 
-fn name(ui: &mut Ui, text: &str) {
-    super::panels::cell(ui, NAME_W, RichText::new(text).color(theme::TEXT_DIM));
-}
-
 /// 끌거나 눌러 입력하는 숫자(소수 한 자리). `range`는 0.1 단위다.
 fn number(ui: &mut Ui, value: &mut f64, speed: f64, range: (i32, i32), suffix: &str, label: &str) -> egui::Response {
     let response = ui.add(
@@ -198,6 +408,10 @@ fn number(ui: &mut Ui, value: &mut f64, speed: f64, range: (i32, i32), suffix: &
 
 /// 값이 바뀌었으면 효과를 바꾸는 동작을 넣는다. 끌기를 시작하면 다음 변경이 새 단계가 된다.
 fn report(clip: ClipId, effects: Effects, edit: EffectEdit, response: &egui::Response, actions: &mut Vec<Action>) {
+    // 모션의 값을 만지면 모션을 고른다(모니터에 상자가 보인다).
+    if edit == EffectEdit::Motion && (response.drag_started() || response.changed() || response.gained_focus()) {
+        actions.push(Action::SelectMotion(Some(clip)));
+    }
     if response.drag_started() {
         actions.push(Action::EffectsDragStarted);
     }

@@ -13,6 +13,7 @@ use crate::icons::{self, Icon};
 use crate::menu::Command;
 use crate::text::smpte;
 use crate::theme;
+use crate::transform_box::{self, MotionDrag, MotionEvent, MotionTarget};
 
 /// 조작 칸의 높이(28 + 24 + 15 + 36)와 좁을 때 늘어나는 높이.
 const CONTROLS_H: f32 = 103.0;
@@ -49,6 +50,10 @@ pub struct MonitorView {
     /// 작은 눈금자에서 끄는 중인 표시와 포인터가 있는 프레임.
     marks_drag: Option<MarksDrag>,
     drag_to: Option<i64>,
+    /// 모션 상자를 끄는 중이면 그 끌기.
+    motion_drag: Option<MotionDrag>,
+    /// 지난번에 시퀀스 화면을 그린 사각형.
+    picture_rect: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -78,9 +83,11 @@ pub struct MonitorInput<'a> {
     pub drag: Option<(bool, bool)>,
     /// 화면 위에 보일 자막(C1부터). 프로그램 모니터만 쓴다.
     pub captions: Vec<&'a str>,
+    /// 모션 상자를 그릴 클립(프로그램 모니터에서 모션을 고른 클립).
+    pub motion: Option<MotionTarget>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum MonitorEvent {
     Seek(i64),
     Command(Command),
@@ -91,6 +98,10 @@ pub enum MonitorEvent {
         video: bool,
         audio: bool,
     },
+    /// 모션 상자를 끌었거나 놓았다.
+    Motion(MotionEvent),
+    /// 화면을 두 번 눌렀다(시퀀스 픽셀 위치).
+    PictureDoubleClicked(Pos2),
 }
 
 impl MonitorView {
@@ -102,7 +113,14 @@ impl MonitorView {
             range: None,
             marks_drag: None,
             drag_to: None,
+            motion_drag: None,
+            picture_rect: None,
         }
+    }
+
+    /// 지난번에 화면(시퀀스나 원본)을 그린 사각형.
+    pub fn picture_rect(&self) -> Option<Rect> {
+        self.picture_rect
     }
 
     /// 작은 눈금자에서 표시를 끄는 중인지(그동안 Esc는 끌기를 취소한다).
@@ -138,7 +156,27 @@ impl MonitorView {
         )
         .shrink(4.0);
 
-        self.picture(&painter, picture_area, input);
+        let picture = self.picture(&painter, picture_area, input);
+        self.picture_rect = picture;
+        if let (Some(rect), Some(target)) = (picture, input.motion) {
+            let mut motion = Vec::new();
+            transform_box::show(ui, rect, picture_area, &target, &mut self.motion_drag, &mut motion);
+            events.extend(motion.into_iter().map(MonitorEvent::Motion));
+        } else {
+            self.motion_drag = None;
+        }
+        // 화면을 두 번 누르면 그 자리를 시퀀스 픽셀로 알린다(그 자리의 클립에 모션 상자).
+        if let (Some(rect), Some((w, h))) = (picture, input.picture)
+            && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary))
+            && let Some(p) = ui.input(|i| i.pointer.interact_pos()).filter(|p| rect.contains(*p))
+            && ui.rect_contains_pointer(picture_area)
+        {
+            let at = pos2(
+                (p.x - rect.left()) / rect.width() * w as f32,
+                (p.y - rect.top()) / rect.height() * h as f32,
+            );
+            events.push(MonitorEvent::PictureDoubleClicked(at));
+        }
         // 소스 모니터는 화면을 끌면 표시한 구간의 비디오와 오디오를 타임라인으로 가져간다(FilmCraft와 같다).
         if let Some((video, audio)) = input.drag.filter(|_| input.total > 0) {
             let response = ui.interact(picture_area, Id::unique(("monitor-picture", self.kind)), Sense::drag());
@@ -263,7 +301,8 @@ impl MonitorView {
         (start, end)
     }
 
-    fn picture(&self, painter: &Painter, area: Rect, input: &MonitorInput<'_>) {
+    /// 화면을 그리고 그 사각형을 돌려준다(그릴 것이 없으면 `None`).
+    fn picture(&self, painter: &Painter, area: Rect, input: &MonitorInput<'_>) -> Option<Rect> {
         let Some((w, h)) = input.picture.filter(|_| input.total > 0) else {
             painter.text(
                 area.center(),
@@ -272,7 +311,7 @@ impl MonitorView {
                 theme::ui(12.0),
                 theme::TEXT_FAINT,
             );
-            return;
+            return None;
         };
         let size = vec2(w.max(1) as f32, h.max(1) as f32);
         let scale = match self.zoom {
@@ -301,6 +340,7 @@ impl MonitorView {
                 theme::DANGER,
             );
         }
+        Some(target)
     }
 
     /// 작은 눈금자의 보이는 구간(프레임).

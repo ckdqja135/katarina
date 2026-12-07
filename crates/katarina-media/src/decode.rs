@@ -116,6 +116,7 @@ pub fn source_frame_command(
         mix: None,
         effects: Effects::default(),
         stack: None,
+        animation: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }

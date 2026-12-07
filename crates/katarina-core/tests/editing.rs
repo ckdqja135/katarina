@@ -1884,6 +1884,7 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
         to: SrcFrame(105),
         frames: 30,
         incoming: Default::default(),
+        incoming_animation: None,
     };
     let mix = Some(mixed);
     type Shape = (i64, i64, i64, Option<Fade>, Option<Mix>);

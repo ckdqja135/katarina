@@ -22,6 +22,7 @@ mod project_file;
 mod text;
 mod theme;
 pub mod timeline;
+pub mod transform_box;
 mod update;
 
 pub use app::{CheckUpdate, KatarinaApp, Message, MessageKind, Services};

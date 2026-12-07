@@ -46,6 +46,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
+use crate::animate;
 use katarina_core::{
     AssetId, AudioSpan, Effects, Fade, FrameRate, Layer, MediaAsset, MediaKind, Mix, RenderPlan, Segment, SeqFrame,
     SrcFrame, Stack, VideoStreamInfo,
@@ -130,10 +131,12 @@ pub fn video_part(
     rate: FrameRate,
     prepare: &str,
 ) -> Part {
-    layer_part(input, prefix, segments, seek, rate, prepare, false)
+    layer_part(input, prefix, segments, seek, rate, prepare, false, "")
 }
 
 /// [`video_part`]와 같고, `layer`면 투명해지는 페이드가 검정 대신 투명도를 줄인다(겹쳐 그리는 층).
+/// `tail`(앞에 쉼표)은 조각마다 자르고 시각을 0부터 다시 매긴 뒤에 붙인다.
+#[allow(clippy::too_many_arguments)]
 fn layer_part(
     input: &str,
     prefix: &str,
@@ -142,6 +145,7 @@ fn layer_part(
     rate: FrameRate,
     prepare: &str,
     layer: bool,
+    tail: &str,
 ) -> Part {
     let nanos = rate.frame_to_units(seek.first_frame, 1_000_000_000);
     // 디인터레이스는 원래 프레임 순서에서 앞뒤 프레임을 봐야 하므로 fps보다 앞에 둔다.
@@ -159,7 +163,8 @@ fn layer_part(
     );
     let ranges: Vec<(i64, i64)> = segments.iter().map(|s| (s.src_in.0, s.src_out.0)).collect();
     let fades: Vec<String> = segments.iter().map(|s| video_fade(s.fade, rate, layer)).collect();
-    cut(head, prefix, "v", "split", "trim", "setpts", &ranges, &fades, &[])
+    let tails = vec![tail.to_string(); segments.len()];
+    cut(head, prefix, "v", "split", "trim", "setpts", &ranges, &fades, &tails)
 }
 
 /// 영상 조각의 페이드 필터(앞에 쉼표). 원본 쪽 시각으로 시작과 길이를 준다. 겹쳐 그리는 층(`layer`)의
@@ -174,14 +179,6 @@ fn video_fade(fade: Option<Fade>, rate: FrameRate, layer: bool) -> String {
         micros(fade.frames),
         if layer && !fade.black { ":alpha=1" } else { "" },
     )
-}
-
-/// 소리 조각의 볼륨 필터(앞에 쉼표). 0dB면 비어 있다.
-fn audio_volume(effects: Effects) -> String {
-    if effects.volume == 0 {
-        return String::new();
-    }
-    format!(",volume={}dB", f64::from(effects.volume) / 10.0)
 }
 
 /// 소리 조각의 페이드 필터(앞에 쉼표). 원본 쪽 샘플 번호로 시작과 길이를 준다.
@@ -513,7 +510,10 @@ impl Graph {
                     .collect();
                 let fades: Vec<String> = group
                     .iter()
-                    .map(|s| audio_fade(s.fade, rate, stream.sample_rate) + &audio_volume(s.effects))
+                    .map(|s| {
+                        let animation = s.animation.and_then(|i| plan.animations.get(i));
+                        audio_fade(s.fade, rate, stream.sample_rate) + &animate::volume(&s.effects, animation, rate, 0)
+                    })
                     .collect();
                 let part = audio_part(
                     &format!("{input}:{}", stream.index),
@@ -572,6 +572,7 @@ impl Graph {
             mix: layer.mix,
             effects: Effects::default(),
             stack: None,
+            animation: None,
         };
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
@@ -591,14 +592,15 @@ impl Graph {
             let out = format!("{name}o");
             if let Some(mix) = layer.mix {
                 // 두 클립을 각자 자리에 놓은 투명한 화면으로 만들어 섞는다(곱한 투명도로 섞어야
-                // 가운데에서 어두워지지 않는다).
+                // 가운데에서 어두워지지 않는다). 섞은 뒤 곱하기를 되돌려 보통 투명도로 얹는다(x86의
+                // overlay는 곱한 투명도 옵션을 빠른 경로에서 따르지 않아 어두워진다).
                 let skip = layer.src_in(segment).0 - mix.from.0;
                 let a = self.layer_frames(
                     plan,
                     layer.asset,
                     mix.from.0,
                     mix.frames,
-                    layer.effects,
+                    (layer.effects, layer.animation),
                     size,
                     flags,
                     &format!("{name}a"),
@@ -608,30 +610,72 @@ impl Graph {
                     mix.asset,
                     mix.to.0,
                     mix.frames,
-                    mix.incoming,
+                    (mix.incoming, mix.incoming_animation),
                     size,
                     flags,
                     &format!("{name}b"),
                 );
                 self.statements.push(format!(
-                    "[{a}][{b}]xfade=transition=fade:duration={}us:offset=0,\
+                    "[{a}][{b}]xfade=transition=fade:duration={}us:offset=0,unpremultiply=inplace=1,\
                      trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS[{name}x]",
                     rate.frame_to_units(mix.frames, 1_000_000),
                     skip + frames,
                 ));
-                self.statements
-                    .push(format!("[{below}][{name}x]overlay=alpha=premultiplied[{out}]"));
+                self.statements.push(format!("[{below}][{name}x]overlay[{out}]"));
                 below = out;
                 continue;
             }
             let Some((source, video)) = plan.asset(layer.asset).and_then(|a| Some((a, a.info.video.as_ref()?))) else {
                 continue;
             };
+            let read = piece(layer, layer.fade);
+            let seek = video_seek(source, read.src_in.0, rate);
+            // 키프레임으로 모양이나 불투명도가 바뀌는 층은 출력 크기의 투명한 화면으로 그려 (0, 0)에 얹는다.
+            if let Some(animation) = layer
+                .animation
+                .and_then(|i| plan.animations.get(i))
+                .filter(|a| a.changes_picture())
+            {
+                let animated = animate::animated_layer(
+                    video,
+                    &layer.effects,
+                    animation,
+                    read.src_in.0,
+                    output,
+                    size,
+                    |scale, end| convert(video, false, "", &format!("{scale}:flags={flags}"), flags, end),
+                );
+                let input = self.add_input(seek.input_args(&source.info.path));
+                let part = layer_part(
+                    &format!("{input}:{}", video.index),
+                    &name,
+                    &[read],
+                    seek,
+                    rate,
+                    &animated.prepare,
+                    true,
+                    &animated.tail,
+                );
+                self.statements.extend(part.statements);
+                let mut picture = part.outputs[0].clone();
+                if let Some(opacity) = &animated.opacity {
+                    picture = animate::fade_alpha(
+                        &mut self.statements,
+                        &picture,
+                        opacity,
+                        frames,
+                        size,
+                        rate,
+                        &format!("{name}f"),
+                    );
+                }
+                self.statements.push(format!("[{below}][{picture}]overlay[{out}]"));
+                below = out;
+                continue;
+            }
             let Some(place) = placement(video, layer.effects, output, size, flags) else {
                 continue;
             };
-            let read = piece(layer, layer.fade);
-            let seek = video_seek(source, read.src_in.0, rate);
             let input = self.add_input(seek.input_args(&source.info.path));
             let part = layer_part(
                 &format!("{input}:{}", video.index),
@@ -641,6 +685,7 @@ impl Graph {
                 rate,
                 &place.prepare,
                 true,
+                "",
             );
             self.statements.extend(part.statements);
             let picture = &part.outputs[0];
@@ -654,8 +699,8 @@ impl Graph {
     }
 
     /// 겹쳐 그리는 층 하나를 원본의 `[start, start + frames)`(시퀀스 프레임 격자)만큼 읽어 자기 자리에
-    /// 놓은 `size` 크기의 투명한 화면(곱한 투명도)으로 만든다. 0보다 앞은 첫 프레임을, 원본 끝 뒤는
-    /// 마지막 프레임을 되풀이한다.
+    /// 놓은 `size` 크기의 투명한 화면(곱한 투명도)으로 만든다. `look`은 고정 효과와 키프레임이다. 0보다
+    /// 앞은 첫 프레임을, 원본 끝 뒤는 마지막 프레임을 되풀이한다.
     #[allow(clippy::too_many_arguments)]
     fn layer_frames(
         &mut self,
@@ -663,19 +708,23 @@ impl Graph {
         asset: AssetId,
         start: i64,
         frames: i64,
-        effects: Effects,
+        look: (Effects, Option<usize>),
         size: (u32, u32),
         flags: &str,
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
+        let output = (plan.output.width, plan.output.height);
+        let (effects, animation) = look;
+        let animation = animation
+            .and_then(|i| plan.animations.get(i))
+            .filter(|a| a.changes_picture());
         let canvas = format!("{prefix}c");
-        self.statements.push(transparent(&canvas, frames, size, rate));
         let out = format!("{prefix}m");
         let video = plan.asset(asset).and_then(|a| Some((a, a.info.video.as_ref()?)));
-        let place =
-            video.and_then(|(_, v)| placement(v, effects, (plan.output.width, plan.output.height), size, flags));
-        let (Some((source, video)), Some(place)) = (video, place) else {
+        let place = video.and_then(|(_, v)| placement(v, effects, output, size, flags));
+        let Some((source, video)) = video.filter(|_| animation.is_some() || place.is_some()) else {
+            self.statements.push(transparent(&canvas, frames, size, rate));
             self.statements.push(format!("[{canvas}]null[{out}]"));
             return out;
         };
@@ -690,17 +739,29 @@ impl Graph {
             mix: None,
             effects: Effects::default(),
             stack: None,
+            animation: None,
         };
         let seek = video_seek(source, first, rate);
         let input = self.add_input(seek.input_args(&source.info.path));
+        let animated = animation.map(|a| {
+            animate::animated_layer(video, &effects, a, first, output, size, |scale, end| {
+                convert(video, false, "", &format!("{scale}:flags={flags}"), flags, end)
+            })
+        });
+        let (prepare, tail) = match (&animated, &place) {
+            (Some(a), _) => (a.prepare.as_str(), a.tail.as_str()),
+            (None, Some(p)) => (p.prepare.as_str(), ""),
+            (None, None) => unreachable!("checked above"),
+        };
         let part = layer_part(
             &format!("{input}:{}", video.index),
             prefix,
             &[read],
             seek,
             rate,
-            &place.prepare,
+            prepare,
             true,
+            tail,
         );
         self.statements.extend(part.statements);
         let mut picture = part.outputs[0].clone();
@@ -711,10 +772,32 @@ impl Graph {
                 .push(format!("[{picture}]tpad=start={before}:start_mode=clone[{padded}]"));
             picture = padded;
         }
-        self.statements.push(format!(
-            "[{canvas}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2:format=yuv444,premultiply=inplace=1[{out}]",
-            place.center.0, place.center.1
-        ));
+        match (animated, place) {
+            // 키프레임이 있으면 이미 출력 크기의 화면이다.
+            (Some(a), _) => {
+                if let Some(opacity) = a.opacity {
+                    let at_start = opacity.replace(&format!("(N+{first})"), &format!("(N+{start})"));
+                    picture = animate::fade_alpha(
+                        &mut self.statements,
+                        &picture,
+                        &at_start,
+                        frames,
+                        size,
+                        rate,
+                        &format!("{prefix}f"),
+                    );
+                }
+                self.statements.push(format!("[{picture}]premultiply=inplace=1[{out}]"));
+            }
+            (None, Some(place)) => {
+                self.statements.push(transparent(&canvas, frames, size, rate));
+                self.statements.push(format!(
+                    "[{canvas}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2:format=yuv444,premultiply=inplace=1[{out}]",
+                    place.center.0, place.center.1
+                ));
+            }
+            (None, None) => unreachable!("checked above"),
+        }
         out
     }
 
@@ -784,6 +867,7 @@ impl Graph {
             mix: None,
             effects: Effects::default(),
             stack: None,
+            animation: None,
         };
         let Some((source, video)) = video_source(plan, &piece) else {
             let label = format!("{prefix}k");
@@ -823,9 +907,23 @@ impl Graph {
         let shift = sample(segment.seq_start.0) - sample(begin);
         let total = sample(begin + mix.frames) - sample(begin);
         let mut sides = Vec::new();
-        for (asset, start, kind, name, effects) in [
-            (segment.asset, mix.from.0, "out", "a", segment.effects),
-            (Some(mix.asset), mix.to.0, "in", "b", mix.incoming),
+        for (asset, start, kind, name, effects, animation) in [
+            (
+                segment.asset,
+                mix.from.0,
+                "out",
+                "a",
+                segment.effects,
+                segment.animation,
+            ),
+            (
+                Some(mix.asset),
+                mix.to.0,
+                "in",
+                "b",
+                mix.incoming,
+                mix.incoming_animation,
+            ),
         ] {
             let label = format!("{prefix}{name}");
             let read = self.audio_frames(plan, asset, start + skip, segment, &label);
@@ -833,7 +931,8 @@ impl Graph {
             self.statements.push(format!(
                 "[{read}]asetpts=(N+{shift})/SR/TB,afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
                  asetpts=PTS-STARTPTS[{faded}]",
-                audio_volume(effects)
+                // 전환 시작부터의 시각(초)에 원본 프레임을 맞춘다.
+                animate::volume(&effects, animation.and_then(|i| plan.animations.get(i)), rate, start)
             ));
             sides.push(faded);
         }
@@ -880,6 +979,7 @@ impl Graph {
             mix: None,
             effects: Effects::default(),
             stack: None,
+            animation: None,
         };
         let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
         let input = self.add_input(seek.input_args(&source.info.path));
@@ -1058,6 +1158,7 @@ mod tests {
                     mix: None,
                     effects: Effects::default(),
                     stack: None,
+                    animation: None,
                 };
                 at += b - a;
                 s

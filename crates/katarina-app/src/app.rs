@@ -50,6 +50,7 @@ use crate::project_file;
 use crate::text;
 use crate::theme;
 use crate::timeline::{TimelineView, Tool};
+use crate::transform_box::{MotionEvent, MotionTarget};
 use crate::update;
 
 /// 가져올 파일을 사용자가 고른다.
@@ -179,6 +180,8 @@ enum Action {
     },
     /// 효과 컨트롤에서 값을 끌기 시작했다(다음 변경은 새 단계).
     EffectsDragStarted,
+    /// 모션을 고르거나(프로그램 모니터에 그 클립의 모션 상자) 놓는다.
+    SelectMotion(Option<ClipId>),
     /// 자막을 고른다(`true`면 더하거나 뺀다).
     SelectCaption(CaptionId, bool),
     /// 텍스트 패널에서 자막 글을 고친다.
@@ -310,6 +313,8 @@ pub struct KatarinaApp {
     effects_search: String,
     /// 효과 컨트롤에서 끌기를 막 시작했다(다음 변경은 새 작업 내역 단계).
     effects_drag_started: bool,
+    /// 모션을 고른 클립: 프로그램 모니터에 모션 상자를 그린다.
+    motion_box: Option<ClipId>,
     /// 텍스트 패널에서 고치는 중인 자막과 그 글.
     caption_edit: Option<(CaptionId, String)>,
     /// 텍스트 패널에서 입력란으로 갈 자막(타임라인에서 두 번 누름).
@@ -384,6 +389,7 @@ impl KatarinaApp {
             transition_drag: None,
             effects_search: String::new(),
             effects_drag_started: false,
+            motion_box: None,
             caption_edit: None,
             focus_caption: None,
             closing: false,
@@ -398,6 +404,16 @@ impl KatarinaApp {
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// 프로그램 모니터에서 시퀀스 화면을 그린 사각형.
+    pub fn program_picture(&self) -> Option<Rect> {
+        self.program_view.picture_rect()
+    }
+
+    /// 프로그램 모니터에 모션 상자가 그려지는 클립.
+    pub fn motion_box(&self) -> Option<ClipId> {
+        self.motion_target().and(self.motion_box)
     }
 
     /// 이번 프레임에 읽은 플레이어 상태.
@@ -1310,6 +1326,7 @@ impl KatarinaApp {
             Action::DragTransition(kind) => self.transition_drag = Some(kind),
             Action::TransitionDuration(id) => self.open_transition_duration(id),
             Action::EffectsDragStarted => self.effects_drag_started = true,
+            Action::SelectMotion(clip) => self.motion_box = clip,
             Action::SetEffects {
                 clip,
                 effects,
@@ -1318,7 +1335,16 @@ impl KatarinaApp {
             } => {
                 // 끄는 동안의 변경은 끌기를 시작한 뒤 첫 변경의 단계에 합친다.
                 let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
-                self.edit_with(EditCommand::SetEffects { clip, effects, edit }, continuing);
+                let at = self.project.playhead();
+                self.edit_with(
+                    EditCommand::SetEffects {
+                        clip,
+                        effects,
+                        edit,
+                        at,
+                    },
+                    continuing,
+                );
             }
             Action::SelectCaption(id, add) => self.project.select_caption(id, add),
             Action::EditCaption(id) => {
@@ -1352,6 +1378,28 @@ impl KatarinaApp {
                             audio,
                             from_source: true,
                         });
+                    }
+                }
+                MonitorEvent::Motion(MotionEvent::Changed { effects, started }) => {
+                    if let Some(clip) = self.motion_box {
+                        self.effects_drag_started |= started;
+                        self.apply(Action::SetEffects {
+                            clip,
+                            effects,
+                            edit: EffectEdit::Motion,
+                            dragging: true,
+                        });
+                    }
+                }
+                MonitorEvent::Motion(MotionEvent::LetGo) => self.motion_box = None,
+                MonitorEvent::PictureDoubleClicked(at) => {
+                    // 그 자리에 화면이 보이는 맨 위 클립을 고르고 모션 상자를 그린다.
+                    if let Some(clip) = self.clip_picture_at(at) {
+                        if !self.project.selection().contains(&clip) {
+                            self.project.select(Some(clip));
+                        }
+                        self.motion_box = Some(clip);
+                        self.layout.show_panel(Panel::EffectControls);
                     }
                 }
                 MonitorEvent::Resolution(divisor) => {
@@ -1458,6 +1506,49 @@ impl KatarinaApp {
         } else {
             starts.filter(|g| *g < now).max()
         }
+    }
+
+    /// 프로그램 모니터에 모션 상자를 그릴 클립: 선택 도구로, 모션을 고른 클립이 골라져 있고 재생 헤드
+    /// 아래에 보일 때.
+    fn motion_target(&self) -> Option<MotionTarget> {
+        if self.tool != Tool::Selection {
+            return None;
+        }
+        let id = self.motion_box.filter(|id| self.project.selection().contains(id))?;
+        let sequence = self.project.sequence()?;
+        let (track, clip) = sequence.clip(id)?;
+        if track.kind != TrackKind::Video || !track.enabled || clip.disabled || !clip.contains(self.project.playhead())
+        {
+            return None;
+        }
+        self.picture_of(clip)
+    }
+
+    /// 클립의 모션 상자 계산에 쓰는 값: 재생 헤드 자리의 효과(키프레임 반영). 영상이 없는 원본이면 `None`.
+    fn picture_of(&self, clip: &katarina_core::Clip) -> Option<MotionTarget> {
+        let video = self.project.asset(clip.asset)?.info.video.as_ref()?;
+        let sequence = self.project.sequence()?;
+        let output = sequence.output();
+        Some(MotionTarget {
+            effects: clip.effects_at(self.project.playhead(), sequence.frame_rate()),
+            source: (video.width, video.height),
+            sequence: (output.width, output.height),
+        })
+    }
+
+    /// 재생 헤드에서 시퀀스 픽셀 `at`에 화면이 보이는 맨 위 클립.
+    fn clip_picture_at(&self, at: eframe::egui::Pos2) -> Option<ClipId> {
+        let sequence = self.project.sequence()?;
+        let playhead = self.project.playhead();
+        sequence
+            .video_tracks()
+            .iter()
+            .rev()
+            .filter(|t| t.enabled)
+            .filter_map(|t| t.clip_at(playhead))
+            .filter(|c| !c.disabled)
+            .find(|c| self.picture_of(c).is_some_and(|t| crate::transform_box::covers(&t, at)))
+            .map(|c| c.id)
     }
 
     /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 자막 시작(모든 자막 트랙).

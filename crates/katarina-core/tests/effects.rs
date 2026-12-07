@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use katarina_core::{
     AssetId, AudioStreamInfo, ClipId, EditCommand, EditError, EffectEdit, Effects, FrameRate, MediaInfo, MediaKind,
-    PlaceTrack, Project, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TransitionKind, VideoStreamInfo,
+    PlaceTrack, Project, Property, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TransitionKind, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -73,7 +73,12 @@ fn place_on_v2(p: &mut Project, info: MediaInfo, at: i64, frames: i64) -> (Asset
 }
 
 fn set(p: &mut Project, clip: ClipId, effects: Effects, edit: EffectEdit) -> Result<(), EditError> {
-    p.apply(EditCommand::SetEffects { clip, effects, edit })
+    p.apply(EditCommand::SetEffects {
+        clip,
+        effects,
+        edit,
+        at: SeqFrame(0),
+    })
 }
 
 fn effects_of(p: &Project, clip: ClipId) -> Effects {
@@ -139,6 +144,7 @@ fn a_drag_becomes_one_history_step() {
                 ..Effects::default()
             },
             edit: EffectEdit::Motion,
+            at: SeqFrame(0),
         })
         .unwrap();
     }
@@ -158,6 +164,7 @@ fn a_drag_becomes_one_history_step() {
             ..Effects::default()
         },
         edit: EffectEdit::Opacity,
+        at: SeqFrame(0),
     })
     .unwrap();
     assert_eq!(p.history().len(), steps + 2);
@@ -276,4 +283,137 @@ fn sound_segments_carry_the_clip_volume() {
     assert_eq!(plan.audio[0][0].effects.volume, -60);
     // 영상은 볼륨과 상관없이 그대로다.
     assert!(plan.stacks.is_empty());
+}
+
+fn toggle(p: &mut Project, clip: ClipId, property: Property, at: i64) -> Result<(), EditError> {
+    p.apply(EditCommand::ToggleAnimation {
+        clip,
+        property,
+        at: SeqFrame(at),
+    })
+}
+
+fn set_at(p: &mut Project, clip: ClipId, effects: Effects, at: i64) -> Result<(), EditError> {
+    p.apply(EditCommand::SetEffects {
+        clip,
+        effects,
+        edit: EffectEdit::Motion,
+        at: SeqFrame(at),
+    })
+}
+
+fn value(p: &Project, clip: ClipId, at: i64) -> Effects {
+    let seq = p.sequence().unwrap();
+    seq.clip(clip).unwrap().1.effects_at(SeqFrame(at), fps30())
+}
+
+#[test]
+fn keyframes_change_values_over_time_and_stay_on_the_content() {
+    let mut p = loaded();
+    let v1 = clip_on(&p, "V1");
+    // 시계가 꺼진 속성에는 키프레임을 넣을 수 없다.
+    assert_eq!(
+        p.apply(EditCommand::ToggleKeyframe {
+            clip: v1,
+            property: Property::Scale,
+            at: SeqFrame(0)
+        }),
+        Err(EditError::NotAnimated)
+    );
+    // 0에서 시계를 켜면 지금 값(100%)으로 첫 키프레임, 90에서 50%로 바꾸면 두 번째 키프레임.
+    toggle(&mut p, v1, Property::Scale, 0).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "애니메이션 전환");
+    let half = Effects {
+        scale: 500,
+        ..value(&p, v1, 90)
+    };
+    set_at(&mut p, v1, half, 90).unwrap();
+    let keys: Vec<(i64, i32)> = p
+        .sequence()
+        .unwrap()
+        .clip(v1)
+        .unwrap()
+        .1
+        .keyframes
+        .scale
+        .iter()
+        .map(|k| (fps30().tick_to_frame(k.at), k.value.0))
+        .collect();
+    assert_eq!(keys, [(0, 1000), (90, 500)]);
+    // 사이는 선형, 앞뒤는 끝 값. 시계가 꺼진 다른 속성은 고정값이다.
+    assert_eq!(value(&p, v1, 45).scale, 750);
+    assert_eq!(value(&p, v1, 200).scale, 500);
+    let turned = Effects {
+        rotation: 100,
+        ..value(&p, v1, 45)
+    };
+    set_at(&mut p, v1, turned, 45).unwrap();
+    assert_eq!(p.sequence().unwrap().clip(v1).unwrap().1.effects.rotation, 100);
+    assert_eq!(p.sequence().unwrap().clip(v1).unwrap().1.keyframes.scale.len(), 2);
+
+    // ◆: 45에 넣고(지금 값 750), 다시 누르면 뺀다.
+    let key = |p: &mut Project, at| {
+        p.apply(EditCommand::ToggleKeyframe {
+            clip: v1,
+            property: Property::Scale,
+            at: SeqFrame(at),
+        })
+    };
+    key(&mut p, 45).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "키프레임 추가/제거");
+    assert_eq!(p.sequence().unwrap().clip(v1).unwrap().1.keyframes.scale.len(), 3);
+    key(&mut p, 45).unwrap();
+    assert_eq!(p.sequence().unwrap().clip(v1).unwrap().1.keyframes.scale.len(), 2);
+
+    // 클립을 옮겨도 키프레임은 영상 내용에 붙어 따라간다.
+    p.apply(EditCommand::Move {
+        clips: vec![v1],
+        delta: 30,
+        video_tracks: 0,
+        audio_tracks: 0,
+        insert: false,
+        copy: false,
+    })
+    .unwrap();
+    assert_eq!(value(&p, v1, 75).scale, 750);
+
+    // 저장했다 열어도 남는다.
+    let reopened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(reopened.sequence(), p.sequence());
+
+    // 렌더 계획: 키프레임이 있는 클립은 겹쳐 그리고, 키프레임을 원본 프레임으로 센다.
+    let plan = p.render_plan().unwrap();
+    let segment = plan.frame_at(SeqFrame(60)).unwrap();
+    let layer = plan.stacks[segment.stack.unwrap()].layers[0];
+    let animation = &plan.animations[layer.animation.unwrap()];
+    assert_eq!(animation.of(Property::Scale), [(0, (1000, 0)), (90, (500, 0))]);
+    assert!(animation.changes_picture());
+
+    // 45(옮긴 뒤 75)에서 시계를 끄면 그 값이 남고 키프레임이 사라진다.
+    toggle(&mut p, v1, Property::Scale, 75).unwrap();
+    let clip = p.sequence().unwrap().clip(v1).unwrap().1.clone();
+    assert_eq!((clip.effects.scale, clip.keyframes.scale.len()), (750, 0));
+}
+
+#[test]
+fn sound_keyframes_only_touch_the_sound() {
+    let mut p = loaded();
+    let a1 = clip_on(&p, "A1");
+    toggle(&mut p, a1, Property::Volume, 0).unwrap();
+    p.apply(EditCommand::SetEffects {
+        clip: a1,
+        effects: Effects {
+            volume: -200,
+            ..Effects::default()
+        },
+        edit: EffectEdit::Volume,
+        at: SeqFrame(300),
+    })
+    .unwrap();
+    assert_eq!(value(&p, a1, 150).volume, -100);
+    let plan = p.render_plan().unwrap();
+    assert!(plan.stacks.is_empty(), "the picture is unchanged");
+    let animation = &plan.animations[plan.audio[0][0].animation.unwrap()];
+    assert_eq!(animation.of(Property::Volume), [(0, (0, 0)), (300, (-200, 0))]);
+    assert!(!animation.changes_picture());
 }

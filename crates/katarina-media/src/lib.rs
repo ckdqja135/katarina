@@ -4,6 +4,7 @@
 //! 프레임과 PCM을 디코딩하고, 오디오 장치로 소리를 낸다. 어떤 프레임과
 //! 샘플을 쓸지는 `katarina-core`의 [`katarina_core::RenderPlan`]이 정한다.
 
+mod animate;
 mod audio_out;
 pub mod decode;
 pub mod graph;

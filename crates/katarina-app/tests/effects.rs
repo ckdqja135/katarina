@@ -69,6 +69,26 @@ impl Editor {
         self.steps(2);
     }
 
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.drag_at(from);
+        self.steps(1);
+        for k in 1..=4 {
+            self.harness.hover_at(from + (to - from) * (k as f32 / 4.0));
+            self.steps(1);
+        }
+        self.harness.drop_at(to);
+        self.steps(2);
+    }
+
+    /// 눈금자를 눌러 재생 헤드를 `frame`으로 옮긴다.
+    fn seek(&mut self, frame: i64) {
+        let p = self.app().timeline().ruler_point(frame).unwrap();
+        self.click(p);
+        assert_eq!(self.app().project().playhead(), SeqFrame(frame));
+    }
+
     fn labels(&self) -> Vec<&'static str> {
         self.app().project().history().iter().map(|h| h.label).collect()
     }
@@ -186,4 +206,132 @@ fn effect_controls_change_the_picture_and_the_sound_in_one_step_each() {
     e.steps(2);
     assert_eq!(e.effects().1, Effects::default());
     assert_eq!(e.app().project().playhead(), SeqFrame(0));
+}
+
+#[test]
+fn the_motion_box_on_the_program_monitor_moves_scales_and_turns_the_clip() {
+    let mut e = editor();
+    let clip = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    assert_eq!(e.app().motion_box(), None);
+    // 효과 컨트롤의 "모션"을 누르면 프로그램 모니터에 상자가 그려진다.
+    e.harness.get_by_label("모션").click();
+    e.steps(2);
+    assert_eq!(e.app().motion_box(), Some(clip));
+    let picture = e.app().program_picture().unwrap();
+    let per_point = 320.0 / picture.width();
+    let before = e.labels().len();
+
+    // 안을 끌면 옮긴다(한 번 끈 것은 작업 내역 한 단계).
+    let start = picture.center();
+    e.drag(start, start + vec2(40.0, -20.0));
+    let moved = e.effects().0;
+    let (x, y) = moved.position.unwrap();
+    assert!(
+        (f64::from(x) / 10.0 - (160.0 + 40.0 * f64::from(per_point))).abs() < 1.0,
+        "x {x}"
+    );
+    assert!(
+        (f64::from(y) / 10.0 - (90.0 - 20.0 * f64::from(per_point))).abs() < 1.0,
+        "y {y}"
+    );
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"모션 변경"));
+
+    // 왼쪽 아래 모서리(오른쪽 위로 옮겨 화면 안에 있다)를 가운데 쪽으로 반 끌면 반 크기가 된다.
+    let centre = picture.center() + vec2(40.0, -20.0);
+    let corner = centre + vec2(-picture.width(), picture.height()) / 2.0;
+    e.drag(corner, centre + (corner - centre) * 0.5);
+    let scale = e.effects().0.scale;
+    assert!((480..=520).contains(&scale), "scale {scale}");
+
+    // 상자 바로 위 바깥에서 오른쪽으로 끌면 시계 방향으로 돈다.
+    let top = centre - vec2(0.0, picture.height() / 4.0 + 12.0);
+    e.drag(top, top + vec2(60.0, 0.0));
+    assert!(e.effects().0.rotation > 0, "rotation {}", e.effects().0.rotation);
+    assert_eq!(e.labels().len(), before + 3);
+
+    // 상자 옆을 누르면 놓는다. 화면을 두 번 누르면 그 자리의 클립에 다시 그린다.
+    let beside = centre - vec2(picture.width() / 4.0 + 40.0, 0.0);
+    e.click(beside);
+    assert_eq!(e.app().motion_box(), None);
+    common::double_click(&mut e.harness, centre);
+    assert_eq!(e.app().motion_box(), Some(clip));
+}
+
+#[test]
+fn keyframes_are_set_navigated_and_removed_from_effect_controls() {
+    let mut e = editor();
+    let clip = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let keys = |e: &Editor| -> Vec<i64> {
+        let seq = e.app().project().sequence().unwrap();
+        let c = seq.clip(clip).unwrap().1;
+        c.keyframes
+            .scale
+            .iter()
+            .map(|k| c.key_frame(k.at, seq.frame_rate()).0)
+            .collect()
+    };
+    let scale_at = |e: &Editor, at: i64| {
+        let seq = e.app().project().sequence().unwrap();
+        seq.clip(clip)
+            .unwrap()
+            .1
+            .effects_at(SeqFrame(at), seq.frame_rate())
+            .scale
+    };
+    let button = |e: &mut Editor, name: &str| {
+        e.harness.get_by_role_and_label(Role::Button, name).click();
+        e.steps(2);
+    };
+    // 시계를 켜면 재생 헤드(0)에 첫 키프레임이 생기고 ◀ ◆ ▶가 나타난다.
+    assert!(e.harness.query_by_label("비율 키프레임 추가/제거").is_none());
+    button(&mut e, "비율 애니메이션 전환");
+    assert_eq!(e.labels().last(), Some(&"애니메이션 전환"));
+    assert_eq!(keys(&e), [0]);
+    common::check_names(&e.harness);
+    e.wait_for_frame(0);
+    let big = e.picture();
+
+    // 90으로 가서 비율을 줄이면 그 자리에 두 번째 키프레임.
+    e.seek(90);
+    e.drag_number("비율", -100.0);
+    assert_eq!(keys(&e), [0, 90]);
+    assert_eq!(e.labels().last(), Some(&"모션 변경"));
+    let small = scale_at(&e, 90);
+    assert!(small < 900, "{small}");
+    assert_eq!(scale_at(&e, 45), (1000 + small) / 2);
+    // 프로그램 모니터: 90의 화면은 0의 화면보다 작다(둘레가 검다).
+    e.wait_for_frame(90);
+    let changed = e
+        .picture()
+        .iter()
+        .zip(&big)
+        .filter(|(a, b)| a.abs_diff(**b) > 30)
+        .count();
+    assert!(
+        changed > big.len() / 20,
+        "the picture at 90 is the same as at 0 ({changed})"
+    );
+
+    // ◀ ▶: 이전·다음 키프레임으로.
+    e.seek(45);
+    button(&mut e, "비율 이전 키프레임");
+    assert_eq!(e.app().project().playhead(), SeqFrame(0));
+    button(&mut e, "비율 다음 키프레임");
+    assert_eq!(e.app().project().playhead(), SeqFrame(90));
+    // ◆: 45에 넣고 다시 누르면 뺀다.
+    e.seek(45);
+    button(&mut e, "비율 키프레임 추가/제거");
+    assert_eq!(keys(&e), [0, 45, 90]);
+    assert_eq!(e.labels().last(), Some(&"키프레임 추가/제거"));
+    button(&mut e, "비율 키프레임 추가/제거");
+    assert_eq!(keys(&e), [0, 90]);
+    // 작은 타임라인의 ◆를 누르면 그 자리로 간다.
+    button(&mut e, "비율 키프레임 2");
+    assert_eq!(e.app().project().playhead(), SeqFrame(90));
+
+    // 시계를 끄면 키프레임이 사라지고 재생 헤드 자리의 값이 남는다.
+    button(&mut e, "비율 애니메이션 전환");
+    assert!(keys(&e).is_empty());
+    assert_eq!(scale_at(&e, 0), small);
 }

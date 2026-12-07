@@ -152,6 +152,7 @@ impl Body<'_> {
             enabled: &|command| app.enabled(command),
             drag: None,
             captions,
+            motion: app.motion_target(),
         };
         let events = view.show(ui, &input);
         self.app.program_view = view;
@@ -185,6 +186,7 @@ impl Body<'_> {
                 .and_then(|s| app.project.asset(s.asset))
                 .map(|a| (a.info.video.is_some(), a.info.audio.is_some())),
             captions: Vec::new(),
+            motion: None,
         };
         let events = view.show(ui, &input);
         self.app.source_view = view;

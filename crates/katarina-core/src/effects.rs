@@ -4,12 +4,18 @@
 //! 값은 0.1 단위의 정수로 둔다. 정확히 같은지 비교할 수 있어 렌더 계획이 같은 효과의 구간을 합치고,
 //! 저장한 값이 그대로 돌아온다. 비율 100%는 지금처럼 화면에 맞춘 크기다(FilmCraft의 "프레임 크기로
 //! 비율 조정"을 켠 것과 같다).
+//!
+//! **키프레임**: 속성마다 시계(애니메이션)를 켜면 원본 시각에 값을 찍고, 그 사이는 선형으로 바뀐다
+//! (FilmCraft `crates/project/src/keyframe.rs`의 기본 보간). 첫 키프레임 앞은 첫 값, 마지막 뒤는 마지막
+//! 값이다. 시각은 원본 시각이라 클립을 자르거나 옮겨도 키프레임은 영상 내용에 붙어 따라간다. 시계가
+//! 켜진 속성의 값을 바꾸면 재생 헤드 자리(클립 안으로 맞춘다)의 키프레임을 만들거나 고친다.
 
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
 use crate::model::ClipId;
-use crate::timeline::Sequence;
+use crate::time::{FrameRate, SeqFrame, Tick};
+use crate::timeline::{Clip, Sequence};
 
 /// 클립 하나의 고정 효과. 영상 클립은 모션과 불투명도를, 소리 클립은 볼륨을 쓴다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,20 +106,261 @@ impl EffectEdit {
     }
 }
 
+/// 키프레임을 가질 수 있는 속성.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Property {
+    Position,
+    Scale,
+    Rotation,
+    Opacity,
+    Volume,
+}
+
+impl Property {
+    pub const ALL: [Property; 5] = [
+        Property::Position,
+        Property::Scale,
+        Property::Rotation,
+        Property::Opacity,
+        Property::Volume,
+    ];
+
+    /// 효과 컨트롤의 이름.
+    pub fn name(self) -> &'static str {
+        match self {
+            Property::Position => "위치",
+            Property::Scale => "비율",
+            Property::Rotation => "회전",
+            Property::Opacity => "불투명도",
+            Property::Volume => "레벨",
+        }
+    }
+
+    /// 영상의 모양(모션)을 바꾸는 속성인지.
+    pub fn moves(self) -> bool {
+        matches!(self, Property::Position | Property::Scale | Property::Rotation)
+    }
+
+    /// 효과의 이 속성 값. 위치는 (x, y)이고 `None`(화면 가운데)이면 `center`, 나머지는 (값, 0)이다.
+    pub fn read(self, e: &Effects, center: (i32, i32)) -> (i32, i32) {
+        match self {
+            Property::Position => e.position.unwrap_or(center),
+            Property::Scale => (e.scale, 0),
+            Property::Rotation => (e.rotation, 0),
+            Property::Opacity => (e.opacity, 0),
+            Property::Volume => (e.volume, 0),
+        }
+    }
+
+    pub fn write(self, e: &mut Effects, v: (i32, i32)) {
+        match self {
+            Property::Position => e.position = Some(v),
+            Property::Scale => e.scale = v.0,
+            Property::Rotation => e.rotation = v.0,
+            Property::Opacity => e.opacity = v.0,
+            Property::Volume => e.volume = v.0,
+        }
+    }
+
+    /// 두 효과에서 이 속성이 같은지(위치의 `None`은 그대로 비교한다).
+    fn same(self, a: &Effects, b: &Effects) -> bool {
+        match self {
+            Property::Position => a.position == b.position,
+            _ => self.read(a, (0, 0)) == self.read(b, (0, 0)),
+        }
+    }
+}
+
+/// 키프레임 하나: 원본 시각과 그때의 값(0.1 단위, 위치는 (x, y), 나머지는 (값, 0)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Keyframe {
+    pub at: Tick,
+    pub value: (i32, i32),
+}
+
+/// 클립의 키프레임: 속성마다 원본 시각 순서. 비어 있으면 그 속성은 시간에 따라 바뀌지 않는다(시계가
+/// 꺼져 있다).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keyframes {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub position: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scale: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rotation: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub opacity: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<Keyframe>,
+}
+
+impl Keyframes {
+    pub fn is_empty(&self) -> bool {
+        Property::ALL.iter().all(|p| self.of(*p).is_empty())
+    }
+
+    pub fn of(&self, p: Property) -> &[Keyframe] {
+        match p {
+            Property::Position => &self.position,
+            Property::Scale => &self.scale,
+            Property::Rotation => &self.rotation,
+            Property::Opacity => &self.opacity,
+            Property::Volume => &self.volume,
+        }
+    }
+
+    pub fn of_mut(&mut self, p: Property) -> &mut Vec<Keyframe> {
+        match p {
+            Property::Position => &mut self.position,
+            Property::Scale => &mut self.scale,
+            Property::Rotation => &mut self.rotation,
+            Property::Opacity => &mut self.opacity,
+            Property::Volume => &mut self.volume,
+        }
+    }
+
+    /// 영상의 모양이나 불투명도가 시간에 따라 바뀌는지.
+    pub fn changes_picture(&self) -> bool {
+        Property::ALL
+            .iter()
+            .any(|p| *p != Property::Volume && !self.of(*p).is_empty())
+    }
+
+    /// 원본 시각 `at`의 값: 앞뒤 키프레임 사이를 선형으로. 키프레임이 없으면 `None`.
+    pub fn value_at(&self, p: Property, at: Tick) -> Option<(f64, f64)> {
+        let keys = self.of(p);
+        let (first, last) = (keys.first()?, keys.last()?);
+        let f = |k: &Keyframe| (f64::from(k.value.0), f64::from(k.value.1));
+        if at <= first.at {
+            return Some(f(first));
+        }
+        if at >= last.at {
+            return Some(f(last));
+        }
+        let next = keys.iter().position(|k| k.at > at)?;
+        let (a, b) = (&keys[next - 1], &keys[next]);
+        let p = (at.0 - a.at.0) as f64 / (b.at.0 - a.at.0) as f64;
+        let ((ax, ay), (bx, by)) = (f(a), f(b));
+        Some((ax + (bx - ax) * p, ay + (by - ay) * p))
+    }
+
+    /// `at`의 키프레임을 `value`로 만들거나 고친다(시각 순서를 지킨다).
+    fn put(&mut self, p: Property, at: Tick, value: (i32, i32)) {
+        let keys = self.of_mut(p);
+        match keys.binary_search_by_key(&at, |k| k.at) {
+            Ok(i) => keys[i].value = value,
+            Err(i) => keys.insert(i, Keyframe { at, value }),
+        }
+    }
+}
+
+impl Clip {
+    /// 재생 헤드 `at`(클립 안으로 맞춘다)의 원본 시각: 키프레임을 찍는 자리. `rate`는 시퀀스 프레임 레이트.
+    pub fn key_time(&self, at: SeqFrame, rate: FrameRate) -> Tick {
+        let last = SeqFrame((self.end().0 - 1).max(self.start.0));
+        self.source_at(SeqFrame(at.0.clamp(self.start.0, last.0)), rate)
+    }
+
+    /// 원본 시각 `at`(키프레임의 자리)이 시퀀스에서 놓이는 프레임. `rate`는 시퀀스 프레임 레이트.
+    pub fn key_frame(&self, at: Tick, rate: FrameRate) -> SeqFrame {
+        SeqFrame(self.start.0 + rate.tick_to_frame(Tick(at.0 - self.source_in.0)))
+    }
+
+    /// 재생 헤드 `at`에서의 고정 효과(키프레임을 반영해 0.1 단위로 반올림한 값).
+    pub fn effects_at(&self, at: SeqFrame, rate: FrameRate) -> Effects {
+        let mut e = self.effects;
+        if self.keyframes.is_empty() {
+            return e;
+        }
+        let t = self.key_time(at, rate);
+        for p in Property::ALL {
+            if let Some((x, y)) = self.keyframes.value_at(p, t) {
+                p.write(&mut e, (x.round() as i32, y.round() as i32));
+            }
+        }
+        e
+    }
+}
+
 impl Sequence {
-    /// 클립의 고정 효과를 바꾼다. 범위 밖의 값은 범위 안으로 맞춘다. 잠긴 트랙은 바꾸지 않는다.
-    pub fn set_effects(&mut self, clip: ClipId, effects: Effects) -> Result<(), EditError> {
+    /// 시퀀스 크기의 가운데(0.1 단위): 위치가 `None`인 효과의 위치.
+    fn center_tenths(&self) -> (i32, i32) {
+        let output = self.output();
+        ((output.width * 5) as i32, (output.height * 5) as i32)
+    }
+
+    fn effects_target(&mut self, clip: ClipId) -> Result<&mut Clip, EditError> {
         let track = self.clip(clip).ok_or(EditError::ClipNotFound(clip))?.0.id;
         self.unlocked(track)?;
-        let effects = effects.clamped();
-        let target = self
-            .track_mut(track)
+        self.track_mut(track)
             .and_then(|t| t.clip_mut(clip))
-            .ok_or(EditError::ClipNotFound(clip))?;
-        if target.effects == effects {
-            return Err(EditError::Unchanged);
+            .ok_or(EditError::ClipNotFound(clip))
+    }
+
+    /// 클립의 고정 효과를 재생 헤드 `at`의 값으로 바꾼다. 범위 밖의 값은 범위 안으로 맞춘다. 시계가 켜진
+    /// 속성은 `at`의 키프레임을 만들거나 고치고, 나머지는 그 값으로 둔다. 잠긴 트랙은 바꾸지 않는다.
+    pub fn set_effects(&mut self, clip: ClipId, effects: Effects, at: SeqFrame) -> Result<(), EditError> {
+        let (rate, center) = (self.frame_rate(), self.center_tenths());
+        let effects = effects.clamped();
+        let target = self.effects_target(clip)?;
+        let now = target.effects_at(at, rate);
+        let tick = target.key_time(at, rate);
+        let mut changed = false;
+        for p in Property::ALL {
+            if !target.keyframes.of(p).is_empty() {
+                if p.read(&effects, center) != p.read(&now, center) {
+                    target.keyframes.put(p, tick, p.read(&effects, center));
+                    changed = true;
+                }
+            } else if !p.same(&effects, &target.effects) {
+                if p == Property::Position {
+                    target.effects.position = effects.position;
+                } else {
+                    p.write(&mut target.effects, p.read(&effects, center));
+                }
+                changed = true;
+            }
         }
-        target.effects = effects;
+        if changed { Ok(()) } else { Err(EditError::Unchanged) }
+    }
+
+    /// 속성의 시계를 켜거나 끈다. 켜면 재생 헤드 자리에 지금 값으로 첫 키프레임을 찍고, 끄면 재생 헤드
+    /// 자리의 값을 남기고 키프레임을 모두 지운다(FilmCraft와 같다).
+    pub fn toggle_animation(&mut self, clip: ClipId, p: Property, at: SeqFrame) -> Result<(), EditError> {
+        let (rate, center) = (self.frame_rate(), self.center_tenths());
+        let target = self.effects_target(clip)?;
+        let now = p.read(&target.effects_at(at, rate), center);
+        let tick = target.key_time(at, rate);
+        if target.keyframes.of(p).is_empty() {
+            target.keyframes.put(p, tick, now);
+        } else {
+            p.write(&mut target.effects, now);
+            target.keyframes.of_mut(p).clear();
+        }
+        Ok(())
+    }
+
+    /// 재생 헤드 자리에 키프레임이 있으면 지우고, 없으면 지금 값으로 찍는다. 시계가 켜진 속성만 된다.
+    /// 마지막 키프레임을 지우면 그 값이 남고 시계가 꺼진다.
+    pub fn toggle_keyframe(&mut self, clip: ClipId, p: Property, at: SeqFrame) -> Result<(), EditError> {
+        let (rate, center) = (self.frame_rate(), self.center_tenths());
+        let target = self.effects_target(clip)?;
+        if target.keyframes.of(p).is_empty() {
+            return Err(EditError::NotAnimated);
+        }
+        let now = p.read(&target.effects_at(at, rate), center);
+        let tick = target.key_time(at, rate);
+        let keys = target.keyframes.of_mut(p);
+        match keys.iter().position(|k| k.at == tick) {
+            Some(i) => {
+                keys.remove(i);
+                if keys.is_empty() {
+                    p.write(&mut target.effects, now);
+                }
+            }
+            None => target.keyframes.put(p, tick, now),
+        }
         Ok(())
     }
 }

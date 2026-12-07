@@ -341,6 +341,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 mix: None,
                 effects: Effects::default(),
                 stack: None,
+                animation: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -1371,6 +1372,7 @@ fn upper_tracks_are_placed_scaled_rotated_and_blended_over_lower_tracks() {
                 clip,
                 effects,
                 edit: katarina_core::EffectEdit::Motion,
+                at: SeqFrame(0),
             })
             .unwrap();
         project.render_plan().unwrap()
@@ -1422,6 +1424,7 @@ fn upper_tracks_are_placed_scaled_rotated_and_blended_over_lower_tracks() {
                 ..Default::default()
             },
             edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(0),
         })
         .unwrap();
     let plan_alone = alone.render_plan().unwrap();
@@ -1565,6 +1568,7 @@ fn small_upper_clips_cross_dissolve_in_their_own_places_and_volume_changes_the_s
                     ..Default::default()
                 },
                 edit: katarina_core::EffectEdit::Motion,
+                at: SeqFrame(0),
             })
             .unwrap();
     }
@@ -1594,9 +1598,153 @@ fn small_upper_clips_cross_dissolve_in_their_own_places_and_volume_changes_the_s
                 ..Default::default()
             },
             edit: katarina_core::EffectEdit::Volume,
+            at: SeqFrame(0),
         })
         .unwrap();
     let sound = fx.audio(&project.render_plan().unwrap(), SeqFrame(0), 48_000);
     let level = sound[48_000];
     assert!((level - 0.2506).abs() < 0.003, "{level}");
+}
+
+/// `clip`의 `property` 시계를 켜고(0에서 지금 값) `at`에서 `effects`의 값으로 키프레임을 찍는다.
+fn keyframe(
+    project: &mut Project,
+    clip: katarina_core::ClipId,
+    property: katarina_core::Property,
+    at: i64,
+    effects: katarina_core::Effects,
+) {
+    project
+        .apply(EditCommand::ToggleAnimation {
+            clip,
+            property,
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects,
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(at),
+        })
+        .unwrap();
+}
+
+#[test]
+fn keyframes_grow_turn_fade_and_quieten_clips_over_time() {
+    let fx = Fixture::new();
+    let (mut project, clip) = two_layers(&fx);
+    // V2(30–90): 원본 0프레임에서 반 크기, 60프레임(시퀀스 90)에서 화면 가득.
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: katarina_core::Effects {
+                scale: 500,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::ToggleAnimation {
+            clip,
+            property: katarina_core::Property::Scale,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: katarina_core::Effects::default(),
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(89),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    // 가운데 줄에서 어두운 너비: 30에서 160, 60에서 (반쯤 지나) 약 240, 89에서 320.
+    let width = |g: &[u8]| (0..320).filter(|x| g[90 * 320 + x] < 70).count();
+    let (w30, w60, w89) = (
+        width(&green_at(&fx, &plan, 30)),
+        width(&green_at(&fx, &plan, 60)),
+        width(&green_at(&fx, &plan, 89)),
+    );
+    assert!((156..=164).contains(&w30), "start {w30}");
+    let mid = 160.0 + 160.0 * 30.0 / 59.0;
+    assert!((f64::from(w60 as u32) - mid).abs() < 5.0, "middle {w60} vs {mid}");
+    assert!(w89 >= 316, "end {w89}");
+    // 재생처럼 이어서 디코딩해도 같다(프레임마다 커진다).
+    let mut widths = Vec::new();
+    for group in katarina_media::graph::group_segments(&plan.segments, 30, usize::MAX) {
+        let raw = kit::run(&mut video_command(&fx.tools, &plan, &group, (320, 180)).unwrap());
+        let frame = (320 * 180 * 4) as usize;
+        widths.extend(
+            raw.chunks_exact(frame)
+                .map(|f| (0..320).filter(|x| f[(90 * 320 + x) * 4 + 1] < 70).count()),
+        );
+    }
+    assert_eq!(widths.len(), 120);
+    assert_eq!((widths[29], widths[90]), (0, 0), "V2 only shows from 30 to 90");
+    assert!(
+        widths[30..90].windows(2).all(|w| w[1] + 1 >= w[0]),
+        "{:?}",
+        &widths[30..90]
+    );
+    assert!((f64::from(widths[60] as u32) - mid).abs() < 5.0, "{}", widths[60]);
+
+    // 불투명도: 화면 가득 크기로 두고 100%에서 0%로(원본 0→60).
+    let (mut project, clip) = two_layers(&fx);
+    keyframe(
+        &mut project,
+        clip,
+        katarina_core::Property::Opacity,
+        89,
+        katarina_core::Effects {
+            opacity: 0,
+            ..Default::default()
+        },
+    );
+    let plan = project.render_plan().unwrap();
+    let centre = |at| green_at(&fx, &plan, at)[90 * 320 + 160];
+    let (first, half, gone) = (centre(30), centre(60), centre(89));
+    assert!(first < 70, "opaque at first: {first}");
+    let want = 50.0 + 150.0 * 30.0 / 59.0;
+    assert!((f64::from(half) - want).abs() < 8.0, "halfway {half} vs {want}");
+    assert!(gone > 190, "transparent at last: {gone}");
+
+    // 회전: 0°에서 90°로. 끝에서는 세로로 선다(가운데 아래는 어둡고 왼쪽 끝은 밝다).
+    let (mut project, clip) = two_layers(&fx);
+    keyframe(
+        &mut project,
+        clip,
+        katarina_core::Property::Rotation,
+        89,
+        katarina_core::Effects {
+            rotation: 900,
+            ..Default::default()
+        },
+    );
+    let g = green_at(&fx, &project.render_plan().unwrap(), 89);
+    assert!(g[170 * 320 + 160] < 70 && g[90 * 320 + 20] > 180, "turned upright");
+
+    // 볼륨: A1을 0dB에서 -6dB로(0→60). 가운데에서 약 -3dB.
+    let mut project = Project::new();
+    project.load_media(flat_clip(&fx, "light.mov", 200, 0.5));
+    let a1 = project.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    keyframe(
+        &mut project,
+        a1,
+        katarina_core::Property::Volume,
+        60,
+        katarina_core::Effects {
+            volume: -60,
+            ..Default::default()
+        },
+    );
+    let sound = fx.audio(&project.render_plan().unwrap(), SeqFrame(0), 48_000);
+    let level = |frame: usize| sound[frame * 1600 * 2];
+    assert!((level(0) - 0.5).abs() < 0.01, "{}", level(0));
+    assert!((level(30) - 0.354).abs() < 0.01, "{}", level(30));
+    assert!((level(90) - 0.2506).abs() < 0.01, "{}", level(90));
 }

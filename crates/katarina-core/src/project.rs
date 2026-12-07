@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
-use crate::effects::{EffectEdit, Effects};
+use crate::effects::{EffectEdit, Effects, Property};
 use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -177,11 +177,25 @@ pub enum EditCommand {
     ImportCaptions {
         cues: Vec<Cue>,
     },
-    /// 클립의 모션·불투명도·볼륨을 바꾼다(효과 컨트롤). `edit`은 무엇을 바꿨는지다.
+    /// 클립의 모션·불투명도·볼륨을 재생 헤드 `at`의 값으로 바꾼다(효과 컨트롤). 시계가 켜진 속성은 `at`의
+    /// 키프레임이 된다. `edit`은 무엇을 바꿨는지다.
     SetEffects {
         clip: ClipId,
         effects: Effects,
         edit: EffectEdit,
+        at: SeqFrame,
+    },
+    /// 속성의 시계(애니메이션)를 켜거나 끈다(`at`에 첫 키프레임, 끄면 `at`의 값이 남는다).
+    ToggleAnimation {
+        clip: ClipId,
+        property: Property,
+        at: SeqFrame,
+    },
+    /// `at`의 키프레임을 넣거나 뺀다.
+    ToggleKeyframe {
+        clip: ClipId,
+        property: Property,
+        at: SeqFrame,
     },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
@@ -313,6 +327,8 @@ impl EditCommand {
             EditCommand::DeleteCaptions { .. } => "자막 삭제",
             EditCommand::ImportCaptions { .. } => "자막 가져오기",
             EditCommand::SetEffects { edit, .. } => edit.label(),
+            EditCommand::ToggleAnimation { .. } => "애니메이션 전환",
+            EditCommand::ToggleKeyframe { .. } => "키프레임 추가/제거",
             EditCommand::SetTransitionKind { kind, .. } => match kind {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
@@ -1065,7 +1081,9 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         EditCommand::ImportCaptions { cues } => {
             seq.import_captions(&cues, ids)?;
         }
-        EditCommand::SetEffects { clip, effects, .. } => seq.set_effects(clip, effects)?,
+        EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
+        EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
+        EditCommand::ToggleKeyframe { clip, property, at } => seq.toggle_keyframe(clip, property, at)?,
         EditCommand::SetTransitionKind { transitions, kind } => seq.set_transition_kind(&transitions, kind)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();

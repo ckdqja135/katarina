@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use crate::effects::Effects;
+use crate::effects::{Effects, Keyframes};
 use crate::model::{AssetId, ClipId, LinkId, MediaInfo, TrackId};
 use crate::project::TrackChange;
 use crate::time::{SeqFrame, Tick};
@@ -77,6 +77,8 @@ pub enum EditError {
     NoCaptions,
     /// 바꿀 것이 없다(이미 그 값이다).
     Unchanged,
+    /// 시계(애니메이션)가 꺼진 속성이라 키프레임을 넣을 수 없다.
+    NotAnimated,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -448,6 +450,7 @@ impl Sequence {
                     link,
                     disabled: false,
                     effects: Effects::default(),
+                    keyframes: Keyframes::default(),
                 },
             )
         };
