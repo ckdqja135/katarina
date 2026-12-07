@@ -173,6 +173,16 @@ enum Action {
     SelectTransition(TransitionId, bool),
     /// 효과 패널에서 전환을 끌기 시작했다(타임라인에 놓을 수 있다).
     DragTransition(TransitionKind),
+    /// 효과 패널에서 효과를 끌기 시작했다(타임라인의 클립에 놓을 수 있다).
+    DragFx(katarina_core::FxKind),
+    /// 효과 컨트롤에서 효과의 매개변수를 바꾼다. `dragging`이면 끄는 중이라 같은 끌기의 앞 변경에 합친다.
+    SetFx {
+        clip: ClipId,
+        index: usize,
+        values: Vec<i32>,
+        reset: bool,
+        dragging: bool,
+    },
     /// 전환 지속 시간 설정을 연다.
     TransitionDuration(TransitionId),
     /// 효과 컨트롤의 값을 바꾼다. `dragging`이면 끄는 중이라 같은 끌기의 앞 변경에 합친다.
@@ -326,6 +336,8 @@ pub struct KatarinaApp {
     duration_dialog: Option<transition_dialog::DurationDialog>,
     /// 효과 패널에서 끄는 전환.
     transition_drag: Option<TransitionKind>,
+    /// 효과 패널에서 끄는 효과.
+    fx_drag: Option<katarina_core::FxKind>,
     /// 효과 패널의 검색어.
     effects_search: String,
     /// 효과 컨트롤에서 끌기를 막 시작했다(다음 변경은 새 작업 내역 단계).
@@ -409,6 +421,7 @@ impl KatarinaApp {
             timeline_views: HashMap::new(),
             duration_dialog: None,
             transition_drag: None,
+            fx_drag: None,
             effects_search: String::new(),
             effects_drag_started: false,
             motion_box: None,
@@ -1416,6 +1429,26 @@ impl KatarinaApp {
             }
             Action::SelectTransition(id, add) => self.project.select_transition(id, add),
             Action::DragTransition(kind) => self.transition_drag = Some(kind),
+            Action::DragFx(kind) => self.fx_drag = Some(kind),
+            Action::SetFx {
+                clip,
+                index,
+                values,
+                reset,
+                dragging,
+            } => {
+                // 끄는 동안의 변경은 끌기를 시작한 뒤 첫 변경의 단계에 합친다.
+                let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
+                self.edit_with(
+                    EditCommand::SetFx {
+                        clip,
+                        index,
+                        values,
+                        reset,
+                    },
+                    continuing,
+                );
+            }
             Action::TransitionDuration(id) => self.open_transition_duration(id),
             Action::EffectsDragStarted => self.effects_drag_started = true,
             Action::SelectMotion(clip) => self.motion_box = clip,

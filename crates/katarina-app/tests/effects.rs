@@ -404,3 +404,166 @@ fn sequence_settings_change_the_frame_size_name_and_sample_rate() {
     e.steps(2);
     assert_eq!(e.app().project().sequence().unwrap().output().width, 320);
 }
+
+impl Editor {
+    /// 패널 탭을 누른다(앞에 나온 탭은 이름 뒤에 패널 메뉴 표시 ≡가 붙는다).
+    fn tab(&mut self, name: &str) {
+        let open = format!("{name}≡");
+        self.harness
+            .get_all_by_role(Role::Tab)
+            .find(|n| n.accesskit_node().label().is_some_and(|l| l == name || l == open))
+            .unwrap_or_else(|| panic!("no tab {name:?}"))
+            .click();
+        self.steps(2);
+    }
+
+    /// 효과 패널의 검색 칸에 이름을 넣어 그 효과만 보이게 한다.
+    fn find_effect(&mut self, name: &str) {
+        self.tab("효과");
+        self.harness.get_by_role_and_label(Role::TextInput, "효과 검색").click();
+        self.steps(2);
+        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        self.steps(1);
+        self.harness
+            .get_by_role_and_label(Role::TextInput, "효과 검색")
+            .type_text(name);
+        self.steps(3);
+    }
+
+    /// (V1 클립, A1 클립)에 적용한 효과(종류, 켜짐, 값).
+    fn fx(&self) -> (Vec<katarina_core::Fx>, Vec<katarina_core::Fx>) {
+        let seq = self.app().project().sequence().unwrap();
+        (
+            seq.video_tracks()[0].clips()[0].fx.clone(),
+            seq.audio_tracks()[0].clips()[0].fx.clone(),
+        )
+    }
+
+    fn right_click(&mut self, p: Pos2) {
+        use eframe::egui::{Event, PointerButton};
+        let button = |pressed| Event::PointerButton {
+            pos: p,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.harness.hover_at(p);
+        self.steps(1);
+        self.harness.event(button(true));
+        self.steps(1);
+        self.harness.event(button(false));
+        self.steps(3);
+    }
+}
+
+#[test]
+fn effects_from_the_effects_panel_are_applied_changed_and_removed() {
+    use katarina_core::FxKind;
+    let mut e = editor();
+    // 30번 장의 표시는 좌우가 다르다(뒤집으면 바뀐다).
+    e.seek(30);
+    e.wait_for_frame(30);
+    let plain = e.picture();
+
+    // 검색은 영어 이름도 찾는다. 가로 뒤집기를 두 번 누르면 고른 영상 클립에만 적용되고 화면이 바뀐다.
+    e.find_effect("Horizontal");
+    common::check_names(&e.harness);
+    common::double_click_item(&mut e.harness, "가로 뒤집기");
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 적용"));
+    let (video, audio) = e.fx();
+    assert_eq!(
+        video.iter().map(|f| f.kind).collect::<Vec<_>>(),
+        [FxKind::HorizontalFlip]
+    );
+    assert!(audio.is_empty());
+    // 다른 자리를 갔다 와서 새로 그린 장을 본다.
+    e.seek(60);
+    e.wait_for_frame(60);
+    e.seek(30);
+    e.wait_for_frame(30);
+    assert_ne!(e.picture(), plain);
+
+    // 효과 컨트롤의 fx 단추로 끄면 원래 화면이다.
+    e.tab("효과 컨트롤");
+    common::check_names(&e.harness);
+    e.harness
+        .get_by_role_and_label(Role::Button, "가로 뒤집기 켜기/끄기")
+        .click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 켜기/끄기"));
+    assert!(!e.fx().0[0].enabled);
+    // 다른 자리를 갔다 와서 새로 그린 장을 본다.
+    e.seek(60);
+    e.wait_for_frame(60);
+    e.seek(30);
+    e.wait_for_frame(30);
+    assert_eq!(e.picture(), plain);
+
+    // 가우시안 흐림을 타임라인의 V1 클립으로 끌어 놓는다.
+    e.find_effect("가우시안");
+    let item = e
+        .harness
+        .get_by_role_and_label(Role::ListItem, "가우시안 흐림")
+        .rect()
+        .center();
+    let clip = e
+        .app()
+        .timeline()
+        .lane_point(e.app().project().sequence().unwrap(), "V1", 100)
+        .unwrap();
+    e.drag(item, clip);
+    assert_eq!(e.labels().last(), Some(&"효과 적용"));
+    let kinds: Vec<FxKind> = e.fx().0.iter().map(|f| f.kind).collect();
+    assert_eq!(kinds, [FxKind::HorizontalFlip, FxKind::GaussianBlur]);
+
+    // 흐림 정도를 입력하고, ↺로 되돌리고, 오른쪽 클릭 메뉴로 지운다.
+    e.tab("효과 컨트롤");
+    e.type_number("가우시안 흐림 흐림 정도", "20");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 매개변수 변경"));
+    assert_eq!(e.fx().0[1].value(0), 200);
+    e.harness
+        .get_by_role_and_label(Role::Button, "가우시안 흐림 재설정")
+        .click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 재설정"));
+    assert!(e.fx().0[1].is_default());
+    // 효과 컨트롤의 이름 줄(효과 패널의 같은 이름 항목이 아니라).
+    let heading = e
+        .harness
+        .get_all_by_label("가우시안 흐림")
+        .find(|n| n.accesskit_node().role() == Role::Label)
+        .unwrap()
+        .rect()
+        .center();
+    e.right_click(heading);
+    e.harness.get_by_role_and_label(Role::Button, "지우기").click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 제거"));
+    assert_eq!(e.fx().0.len(), 1);
+
+    // 하이패스를 효과 컨트롤 패널에 끌어 놓으면 연결된 소리 클립에 적용되고 볼륨 아래에 보인다.
+    e.find_effect("하이패스");
+    let item = e
+        .harness
+        .get_by_role_and_label(Role::ListItem, "하이패스")
+        .rect()
+        .center();
+    let panel = e
+        .app()
+        .panel_rect(katarina_app::dock::Panel::EffectControls)
+        .unwrap()
+        .center();
+    e.drag(item, panel);
+    assert_eq!(e.fx().1.iter().map(|f| f.kind).collect::<Vec<_>>(), [FxKind::Highpass]);
+    e.tab("효과 컨트롤");
+    e.harness.get_by_role_and_label(Role::SpinButton, "하이패스 차단");
+
+    // 되돌리면 하나씩 사라진다.
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    e.steps(2);
+    assert!(e.fx().1.is_empty());
+    common::check_names(&e.harness);
+}

@@ -151,6 +151,23 @@ pub(super) fn clips(
                     },
                 );
             }
+            // fx 표시(FilmCraft와 같다): 적용한 효과가 있으면 노랑(꺼 둔 것도), 고정 효과만 바꿨으면 회청색.
+            let fx_color = if !clip.fx.is_empty() {
+                Some(Color32::from_rgb(0xE8, 0xC5, 0x4A))
+            } else if !clip.effects.is_default() || !clip.keyframes.is_empty() {
+                Some(Color32::from_rgb(0x91, 0xA2, 0xAC))
+            } else {
+                None
+            };
+            if let Some(color) = fx_color.filter(|_| body.width() > 40.0) {
+                p.with_clip_rect(body.intersect(lane)).text(
+                    pos2(body.right() - 5.0, body.top() + 8.5),
+                    Align2::RIGHT_CENTER,
+                    "fx",
+                    theme::semibold(11.0),
+                    color,
+                );
+            }
             // 원본의 처음·끝에 닿은 쪽에 작은 삼각형(더 늘릴 수 없다는 표시).
             if let Some(asset) = project.asset(clip.asset)
                 && asset.info.kind != MediaKind::Still
@@ -635,6 +652,9 @@ pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
         let tag = Rect::from_center_size(at, vec2(galley.size().x + 8.0, 15.0));
         p.rect_filled(tag, 2.0, theme::PANEL_BG);
         p.galley(tag.center() - galley.size() / 2.0, galley, accent);
+    }
+    if let Some(rect) = outcome.fx_drop {
+        p.rect_stroke(rect, 2.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
     }
     // FilmCraft와 같이 반투명한 흰 칸에 흰 테두리, 삽입이면 첫 칸 위에 "삽입".
     for (k, band) in outcome.drop.iter().enumerate() {

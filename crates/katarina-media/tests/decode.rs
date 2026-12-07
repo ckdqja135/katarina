@@ -343,6 +343,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 stack: None,
                 animation: None,
                 timing: None,
+                fx: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -2075,4 +2076,264 @@ fn empty_parts_of_a_nested_sequence_show_the_track_below() {
         })
         .sum();
     assert_eq!(frames, 120);
+}
+
+/// 왼쪽 반은 밝고(200) 오른쪽 반은 어두운(50) 4초 영상. 소리는 `level`의 직류.
+fn split_clip(fx: &Fixture, name: &str) -> MediaInfo {
+    let path = fx.derive(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xC8C8C8:s=320x180:r=30:d=4,drawbox=x=160:y=0:w=160:h=180:color=0x323232:t=fill",
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=0.5|0.5:s=48000:d=4",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-pix_fmt",
+            "yuv444p",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    probe(&fx.tools, &path).unwrap()
+}
+
+/// V1·A1의 첫 클립에 효과를 하나 적용하고 값을 정한 계획.
+fn with_fx(project: &mut Project, kind: katarina_core::FxKind, values: &[i32]) -> RenderPlan {
+    let seq = project.sequence().unwrap();
+    let track = match kind.track() {
+        katarina_core::TrackKind::Video => &seq.video_tracks()[0],
+        katarina_core::TrackKind::Audio => &seq.audio_tracks()[0],
+    };
+    let clip = track.clips()[0].clone();
+    project
+        .apply(EditCommand::ApplyFx {
+            clips: vec![clip.id],
+            kind,
+        })
+        .unwrap();
+    if !values.is_empty() {
+        project
+            .apply(EditCommand::SetFx {
+                clip: clip.id,
+                index: clip.fx.len(),
+                values: values.to_vec(),
+                reset: false,
+            })
+            .unwrap();
+    }
+    project.render_plan().unwrap()
+}
+
+#[test]
+fn video_effects_change_the_picture() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let fresh = || {
+        let mut project = Project::new();
+        project.load_media(split_clip(&fx, "split.mov"));
+        project
+    };
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+    let (light, dark) = (|v: u8| v > 180, |v: u8| v < 70);
+
+    // 효과가 없으면 왼쪽이 밝고 오른쪽이 어둡다.
+    let g = green_at(&fx, &fresh().render_plan().unwrap(), 10);
+    assert!(light(px(&g, 40, 90)) && dark(px(&g, 280, 90)));
+
+    // 가로로 뒤집기: 왼쪽이 어둡다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::HorizontalFlip, &[]), 10);
+    assert!(dark(px(&g, 40, 90)) && light(px(&g, 280, 90)), "flipped");
+    // 같은 효과를 다시 적용하면 하나 더 쌓여 원래대로 돌아온다.
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::HorizontalFlip, &[]), 10);
+    assert!(light(px(&g, 40, 90)) && dark(px(&g, 280, 90)), "flipped twice");
+    // fx 단추로 하나를 끄면 다시 뒤집힌다.
+    let clip = p.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    p.apply(EditCommand::ToggleFx { clip, index: 0 }).unwrap();
+    let g = green_at(&fx, &p.render_plan().unwrap(), 10);
+    assert!(dark(px(&g, 40, 90)), "one of the two is off");
+
+    // 반전: 밝은 곳(200)이 어두워진다(55).
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Invert, &[]), 10);
+    assert!((45..65).contains(&px(&g, 40, 90)), "inverted {}", px(&g, 40, 90));
+
+    // 명도 +50: 200 → 약 250.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::BrightnessContrast, &[500, 0]), 10);
+    assert!(px(&g, 40, 90) > 240, "brighter {}", px(&g, 40, 90));
+
+    // 자르기 왼쪽 50%: 왼쪽 반이 투명해져 검은 바탕이 보인다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Crop, &[500, 0, 0, 0]), 10);
+    assert!(
+        px(&g, 40, 90) < 10 && dark(px(&g, 280, 90)),
+        "cropped {}",
+        px(&g, 40, 90)
+    );
+
+    // 가우시안 흐림: 경계(x 160) 근처가 중간 밝기가 된다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::GaussianBlur, &[200, 0, 0]), 10);
+    let edge = px(&g, 158, 90);
+    assert!((80..170).contains(&edge), "blurred edge {edge}");
+    assert!(light(px(&g, 40, 90)) && dark(px(&g, 280, 90)), "far from the edge");
+
+    // 흑백 위에 색조(검정 → 파랑, 흰색 → 노랑): 밝은 곳의 초록이 남고, 어두운 곳은 거의 파랗다.
+    let mut p = fresh();
+    with_fx(&mut p, FxKind::BlackAndWhite, &[]);
+    let plan = with_fx(&mut p, FxKind::Tint, &[0x0000FF, 0xFFFF00, 1000]);
+    let g = green_at(&fx, &plan, 10);
+    assert!(px(&g, 40, 90) > 150 && px(&g, 280, 90) < 80);
+
+    // 비네트(기본값: 양 −50): 모서리가 어두워지고 가운데는 그대로다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Vignette, &[]), 10);
+    assert!(
+        px(&g, 1, 1) < 150 && light(px(&g, 120, 90)),
+        "vignette {} {}",
+        px(&g, 1, 1),
+        px(&g, 120, 90)
+    );
+
+    // 모자이크 가로 1블록: 한 줄이 모두 같은 색이다(가운데 하나를 고른다).
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Mosaic, &[1, 10, 0, 0]), 10);
+    assert_eq!(px(&g, 10, 90), px(&g, 310, 90), "one block across");
+
+    // 레벨: 입력 흰색 200이면 밝은 곳(200)이 255가 된다. 감마 2.0: 200 → 약 157.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Levels, &[0, 200, 0, 255, 100]), 10);
+    assert!(px(&g, 40, 90) > 248, "levels {}", px(&g, 40, 90));
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::GammaCorrection, &[20]), 10);
+    assert!((150..165).contains(&px(&g, 40, 90)), "gamma {}", px(&g, 40, 90));
+
+    // 포스터화 레벨 2: 밝은 곳은 255, 어두운 곳은 0.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Posterize, &[2]), 10);
+    assert!(px(&g, 40, 90) > 248 && px(&g, 280, 90) < 8, "posterized");
+
+    // 루마 키(임계값 50%, 차단 40%): 어두운 곳(20%)이 투명해져 검은 바탕이 보이고 밝은 곳은 남는다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::LumaKey, &[500, 400, 0]), 10);
+    assert!(
+        light(px(&g, 40, 90)) && px(&g, 280, 90) < 10,
+        "luma key {}",
+        px(&g, 280, 90)
+    );
+
+    // 반전을 원본과 50% 섞으면 가운데 회색이 된다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Invert, &[0, 500]), 10);
+    assert!((115..140).contains(&px(&g, 40, 90)), "half inverted {}", px(&g, 40, 90));
+
+    // 노이즈 100%: 고르던 밝은 곳이 들쭉날쭉해진다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Noise, &[1000, 1, 1, 1]), 10);
+    let row: Vec<u8> = (20..140).map(|x| px(&g, x, 90)).collect();
+    let (lo, hi) = (row.iter().min().unwrap(), row.iter().max().unwrap());
+    assert!(hi - lo > 100, "noise spread {lo}–{hi}");
+
+    // 선명하게: 경계 바로 옆의 밝은 쪽이 더 밝아진다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Sharpen, &[200]), 10);
+    assert!(px(&g, 158, 90) > 215, "sharpened edge {}", px(&g, 158, 90));
+
+    // 자르기 왼쪽 25%에 가장자리 페더 20픽셀: 잘린 곳 바로 안쪽이 반쯤 투명하다. 확대/축소면 남은 부분이 화면을 채운다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Crop, &[250, 0, 0, 0, 0, 20]), 10);
+    assert!(px(&g, 70, 90) < 10, "cut off");
+    assert!((60..150).contains(&px(&g, 90, 90)), "feathered {}", px(&g, 90, 90));
+    assert!(light(px(&g, 140, 90)), "inside");
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::Crop, &[500, 0, 0, 0, 1, 0]), 10);
+    assert!(
+        dark(px(&g, 40, 90)) && dark(px(&g, 280, 90)),
+        "zoomed into the dark half"
+    );
+
+    // 효과는 겹쳐 그리는 층(반 크기)에도 듣는다: 반으로 줄인 그림의 왼쪽(x 80–160)이 어둡다.
+    let mut p = fresh();
+    with_fx(&mut p, FxKind::HorizontalFlip, &[]);
+    p.apply(EditCommand::SetEffects {
+        clip: p.sequence().unwrap().video_tracks()[0].clips()[0].id,
+        effects: katarina_core::Effects {
+            scale: 500,
+            ..Default::default()
+        },
+        edit: katarina_core::EffectEdit::Motion,
+        at: SeqFrame(0),
+    })
+    .unwrap();
+    let g = green_at(&fx, &p.render_plan().unwrap(), 10);
+    assert!(dark(px(&g, 100, 90)) && light(px(&g, 220, 90)), "flipped and scaled");
+}
+
+#[test]
+fn audio_effects_change_the_sound() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let level = |plan: &RenderPlan| {
+        let sound = fx.audio(plan, SeqFrame(0), 48_000);
+        // 1–3초의 평균(필터가 자리 잡은 뒤).
+        let middle = &sound[48_000 * 2..48_000 * 6];
+        middle.iter().map(|v| v.abs()).sum::<f32>() / middle.len() as f32
+    };
+    let fresh = || {
+        let mut project = Project::new();
+        project.load_media(split_clip(&fx, "split.mov"));
+        project
+    };
+    assert!((level(&fresh().render_plan().unwrap()) - 0.5).abs() < 0.01);
+    // 하이패스는 직류를 없앤다.
+    let mut p = fresh();
+    let quiet = level(&with_fx(&mut p, FxKind::Highpass, &[]));
+    assert!(quiet < 0.01, "high-passed {quiet}");
+    // 로우패스는 직류를 그대로 둔다.
+    let mut p = fresh();
+    let kept = level(&with_fx(&mut p, FxKind::Lowpass, &[]));
+    assert!((kept - 0.5).abs() < 0.02, "low-passed {kept}");
+    // 증폭 −6dB: 반.
+    let mut p = fresh();
+    let half = level(&with_fx(&mut p, FxKind::Amplify, &[-60]));
+    assert!((half - 0.25).abs() < 0.01, "amplified {half}");
+    // 음소거.
+    let mut p = fresh();
+    assert!(level(&with_fx(&mut p, FxKind::Mute, &[])) < 0.001);
+    // 다른 효과들도 소리를 낸다(필터가 받아들여지는지).
+    for kind in [
+        FxKind::DynamicsProcessing,
+        FxKind::HardLimiter,
+        FxKind::Delay,
+        FxKind::Bandpass,
+        FxKind::Bass,
+        FxKind::Treble,
+        FxKind::SimpleNotch,
+        FxKind::SimpleEq,
+        FxKind::FillLeft,
+        FxKind::FillRight,
+        FxKind::SwapChannels,
+        FxKind::InvertAudio,
+        FxKind::StereoWidth,
+    ] {
+        let mut p = fresh();
+        let plan = with_fx(&mut p, kind, &[]);
+        let sound = fx.audio(&plan, SeqFrame(0), 48_000);
+        assert_eq!(sound.len(), 4 * 48_000 * 2, "{kind:?}");
+    }
+
+    // 효과를 지우면 원래대로.
+    let mut p = fresh();
+    with_fx(&mut p, FxKind::Highpass, &[]);
+    let clip = p.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    p.apply(EditCommand::RemoveFx { clip, index: 0 }).unwrap();
+    assert!((level(&p.render_plan().unwrap()) - 0.5).abs() < 0.01);
 }

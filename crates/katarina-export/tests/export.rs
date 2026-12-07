@@ -1425,3 +1425,64 @@ fn a_nested_sequence_is_exported_as_its_own_edit() {
     assert_eq!(heard, (4..7).chain(11..21).collect::<Vec<i64>>());
     assert!((bursts[0].onset as i64 - 40 * 1600).abs() <= 64, "{:?}", bursts[0]);
 }
+
+#[test]
+fn clip_effects_are_exported_on_reversed_and_dissolved_clips() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip.mp4", &ClipSpec::standard()));
+    project.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let seq = project.sequence().unwrap();
+    let video: Vec<_> = seq.video_tracks()[0].clips().iter().map(|c| c.id).collect();
+    let audio: Vec<_> = seq.audio_tracks()[0].clips().iter().map(|c| c.id).collect();
+    let apply = |project: &mut Project, clip, kind, values: &[i32]| {
+        project
+            .apply(EditCommand::ApplyFx {
+                clips: vec![clip],
+                kind,
+            })
+            .unwrap();
+        if !values.is_empty() {
+            let index = project.sequence().unwrap().clip(clip).unwrap().1.fx.len() - 1;
+            project
+                .apply(EditCommand::SetFx {
+                    clip,
+                    index,
+                    values: values.to_vec(),
+                    reset: false,
+                })
+                .unwrap();
+        }
+    };
+    // 뒤 조각(240장)은 역방향으로 나눠 읽는다: 반만 입힌 색조(라벨을 쓰는 필터)가 조각마다 따로 붙어야 한다.
+    apply(&mut project, video[1], FxKind::Tint, &[0x0000FF, 0xFFFF00, 500]);
+    apply(&mut project, video[0], FxKind::GaussianBlur, &[40, 0, 1]);
+    apply(&mut project, audio[0], FxKind::Delay, &[200, 300, 500]);
+    project
+        .apply(EditCommand::SetSpeed {
+            clips: vec![video[1]],
+            speed: 10_000,
+            reverse: true,
+            maintain_pitch: false,
+            ripple: false,
+            duration: None,
+        })
+        .unwrap();
+    // 컷에 교차 디졸브도 놓는다(두 쪽 모두 효과를 건 채로 섞는다).
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: katarina_core::TransitionKind::CrossDissolve,
+            at: SeqFrame(120),
+            clips: Vec::new(),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 360);
+    let out = fx.path("effects.mp4");
+    let status = fx.start(plan, &out, &fast()).expect("export starts").wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    fx.assert_video_on_grid(&out, ClipSpec::standard().frame_rate(), 360);
+    let audio = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
+    assert_eq!(audio.len(), 12 * 48_000, "the sound keeps its length");
+}

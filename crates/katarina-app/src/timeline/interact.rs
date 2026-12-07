@@ -139,6 +139,8 @@ pub(super) struct Outcome {
     pub drop_insert: bool,
     /// 끌어 온 전환이 놓일 자리: (칸, 컷의 x, 정렬 이름, 이름을 쓸 자리).
     pub transition_drop: Option<(Rect, f32, &'static str, Pos2)>,
+    /// 끌어 온 효과가 놓일 클립.
+    pub fx_drop: Option<Rect>,
 }
 
 /// 누르기·끌기·놓기를 해석해 사건을 만들고, 그릴 것을 돌려준다.
@@ -359,6 +361,52 @@ pub(super) fn transition_drop(
     if ui.input(|i| i.pointer.any_released()) {
         events.push(TimelineEvent::Edit(Box::new(command)));
         events.push(TimelineEvent::Select(vec![clip.id]));
+    }
+}
+
+/// 끌어 온 효과: 포인터 아래가 그 효과를 받는 클립(비디오 효과는 영상 클립, 오디오 효과는 소리 클립, 잠기지
+/// 않은 트랙)이면 그 클립에 파란 테두리를 그리고, 버튼을 놓으면 그 클립에만 적용하고 그 클립을 고른다(효과
+/// 컨트롤에 보인다, FilmCraft와 같다).
+pub(super) fn fx_drop(
+    ui: &Ui,
+    layout: &Layout,
+    project: &Project,
+    sequence: &Sequence,
+    kind: katarina_core::FxKind,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let Some(row) = layout.row_at(p) else {
+        return;
+    };
+    let Some(track) = sequence.track(row.track).filter(|t| t.kind == kind.track()) else {
+        return;
+    };
+    let at = layout.frame_f(p.x);
+    let Some(clip) = track
+        .clips()
+        .iter()
+        .find(|c| (c.start.0 as f64) <= at && at < c.end().0 as f64)
+    else {
+        return;
+    };
+    if track.locked {
+        ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        return;
+    }
+    out.fx_drop = Some(Rect::from_min_max(
+        pos2(layout.x_of(clip.start.0 as f64), row.rect.top() + 1.0),
+        pos2(layout.x_of(clip.end().0 as f64), row.rect.bottom() - 1.0),
+    ));
+    if ui.input(|i| i.pointer.any_released()) {
+        let clips = vec![clip.id];
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::ApplyFx { clips, kind })));
+        if !project.selection().contains(&clip.id) {
+            events.push(TimelineEvent::Select(sequence.linked(clip.id)));
+        }
     }
 }
 

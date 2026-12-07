@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::effects::{Effects, Keyframes};
+use crate::fx::Fx;
 use crate::model::{AssetId, CaptionId, ClipId, LinkId, TrackId, TransitionId};
 use crate::speed::Pace;
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -51,6 +52,9 @@ pub struct Clip {
     /// 속도·역방향·프레임 고정(속도/지속 시간).
     #[serde(default, skip_serializing_if = "Pace::is_default")]
     pub pace: Pace,
+    /// 적용한 효과들(효과 패널에서 놓은 것, 적용 순서).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx: Vec<Fx>,
 }
 
 impl Clip {
@@ -258,6 +262,7 @@ impl Track {
             effects: left.effects,
             keyframes: left.keyframes.clone(),
             pace: left.pace,
+            fx: left.fx.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;

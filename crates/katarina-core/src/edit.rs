@@ -90,6 +90,10 @@ pub enum EditError {
     BadSampleRate,
     /// 시퀀스를 자기 자신 안에(다른 시퀀스를 거쳐서라도) 넣을 수 없다.
     NestsItself,
+    /// 효과를 놓을 클립이 없다(비디오 효과는 영상 클립에, 오디오 효과는 소리 클립에 놓는다).
+    NoClipForEffect,
+    /// 그런 효과가 없다.
+    NoEffect,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -466,6 +470,7 @@ impl Sequence {
                     effects: Effects::default(),
                     keyframes: Keyframes::default(),
                     pace: Pace::default(),
+                    fx: Vec::new(),
                 },
             )
         };

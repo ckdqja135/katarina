@@ -48,7 +48,7 @@ use std::path::Path;
 
 use crate::animate;
 use katarina_core::{
-    AssetId, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Layer, MediaAsset, MediaKind, Mix, RenderPlan,
+    AssetId, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset, MediaKind, Mix, RenderPlan,
     Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, VideoStreamInfo,
 };
 
@@ -201,11 +201,14 @@ fn audio_fade(fade: Option<Fade>, rate: FrameRate, source_rate: u32) -> String {
 ///
 /// HDR 원본은 줄인 뒤 RGB로 바꿔 SDR 변환 LUT([`crate::hdr`])를 적용하고 BT.709 SDR로 되돌린다.
 /// 이 필터를 쓰는 FFmpeg는 [`crate::hdr::prepare`]가 돌려준 폴더에서 실행해야 한다.
-pub fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str) -> String {
+///
+/// `fx`는 클립에 켜져 있는 효과들이다(없으면 비어 있다).
+pub fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str, fx: &[Fx]) -> String {
     let (w, h) = size;
     convert(
         video,
         true,
+        fx,
         "",
         &format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}"),
         flags,
@@ -216,7 +219,19 @@ pub fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str) -> String {
 /// 원본을 보이는 크기로 바꾸고(`flatten`이면 투명한 부분을 검정 위에 얹고, 디인터레이스, 정사각형이
 /// 아닌 픽셀 늘리기), `crop`(끝에 쉼표)을 거쳐 `scale` 필터로 크기를 바꾸며 색을 BT.709 SDR로 맞춘 뒤
 /// `end`를 붙인다.
-fn convert(video: &VideoStreamInfo, flatten: bool, crop: &str, scale: &str, flags: &str, end: &str) -> String {
+///
+/// 효과(`fx`, 쉼표로 이은 필터들)가 있으면 자르고 줄이기 전에 원본 전체에 원본 크기로 적용한다(뒤집기나
+/// 흐림이 화면 밖의 부분까지 다뤄야 한다). 그 전에 그림을 BT.709 SDR의 투명도 있는 4:4:4로 맞춰, 원본의 색
+/// 행렬·HDR·픽셀 형식과 상관없이 효과가 같은 결과를 내게 한다.
+fn convert(
+    video: &VideoStreamInfo,
+    flatten: bool,
+    fx: &[Fx],
+    crop: &str,
+    scale: &str,
+    flags: &str,
+    end: &str,
+) -> String {
     let mut before = String::new();
     if flatten && video.has_alpha() {
         before.push_str("premultiply=inplace=1,");
@@ -230,6 +245,47 @@ fn convert(video: &VideoStreamInfo, flatten: bool, crop: &str, scale: &str, flag
             video.width, video.height
         ));
     }
+    let matrix = match video.color_space {
+        Some(_) => "",
+        None if video.height.min(video.width) >= 720 => ":in_color_matrix=bt709",
+        None => ":in_color_matrix=bt601",
+    };
+    let chain = crate::fx::video_chain(fx, (video.width, video.height), flags);
+    if !chain.is_empty() {
+        // 효과는 RGB로 계산하고, 끝나면 효과가 없을 때와 같은 색 행렬·표시로 되돌린다(구간마다 색이 같다).
+        let working = crate::fx::WORKING;
+        let (rgb, back) = match (video.hdr, video.color_space.as_deref()) {
+            (Some(hdr), _) => (
+                format!(
+                    "scale=iw:ih:in_color_matrix=bt2020:out_range=pc:flags={flags},format=gbrp16le,\
+                     lut3d=file={}:interp=tetrahedral,{working}",
+                    crate::hdr::lut_name(hdr)
+                ),
+                "out_color_matrix=bt709:out_range=tv,\
+                 setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709"
+                    .to_string(),
+            ),
+            (None, None) => (
+                format!("scale=iw:ih{matrix}:flags={flags},{working}"),
+                "out_color_matrix=bt601,setparams=range=unknown:colorspace=unknown".to_string(),
+            ),
+            (None, Some(space)) => {
+                let out = match space {
+                    "smpte170m" => "smpte170m",
+                    "bt470bg" => "bt470",
+                    "smpte240m" => "smpte240m",
+                    "fcc" => "fcc",
+                    "bt2020nc" | "bt2020c" => "bt2020",
+                    _ => "bt709",
+                };
+                (
+                    format!("scale=iw:ih:flags={flags},{working}"),
+                    format!("out_color_matrix={out}:out_range=tv,setparams=range=tv:colorspace={space}"),
+                )
+            }
+        };
+        return format!("{before}{rgb},{chain},{crop}{scale}:{back},{end}");
+    }
     if let Some(hdr) = video.hdr {
         return format!(
             "{before}{crop}{scale}:in_color_matrix=bt2020:out_range=pc,format=gbrp16le,\
@@ -239,11 +295,6 @@ fn convert(video: &VideoStreamInfo, flatten: bool, crop: &str, scale: &str, flag
             crate::hdr::lut_name(hdr)
         );
     }
-    let matrix = match video.color_space {
-        Some(_) => "",
-        None if video.height.min(video.width) >= 720 => ":in_color_matrix=bt709",
-        None => ":in_color_matrix=bt601",
-    };
     format!("{before}{crop}{scale}{matrix},{end}")
 }
 
@@ -261,6 +312,7 @@ pub struct Placement {
 pub fn placement(
     video: &VideoStreamInfo,
     effects: Effects,
+    fx: &[Fx],
     output: (u32, u32),
     size: (u32, u32),
     flags: &str,
@@ -321,6 +373,7 @@ pub fn placement(
         prepare: convert(
             video,
             false,
+            fx,
             &crop,
             &format!("scale={tw}:{th}:flags={flags}"),
             flags,
@@ -510,6 +563,23 @@ impl Graph {
         self.count - 1
     }
 
+    /// 계획의 `fx`번 효과 목록을 그림에 적용하는 필터들(없으면 비어 있다).
+    fn look(plan: &RenderPlan, fx: Option<usize>) -> &[Fx] {
+        fx.and_then(|i| plan.looks.get(i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// 계획의 `fx`번 효과 목록을 소리에 적용하는 필터들(앞에 쉼표, 없으면 비어 있다). 효과가 소리를 늘려도(지연의
+    /// 메아리) 조각은 그 길이(`samples`개)를 지킨다.
+    fn sound(plan: &RenderPlan, fx: Option<usize>, samples: i64) -> String {
+        let chain = fx
+            .and_then(|i| plan.looks.get(i))
+            .map_or_else(String::new, |fx| crate::fx::audio_chain(fx));
+        if chain.is_empty() {
+            return chain;
+        }
+        format!("{chain},atrim=end_sample={samples}")
+    }
+
     /// 원본의 스트림 `index`를 `seek`부터 읽는 입력을 열고 그 라벨(대괄호 없이)을 돌려준다. `until`은 읽을
     /// 마지막 자리(원본 쪽 프레임, 이 시퀀스의 프레임 격자)의 다음이다.
     ///
@@ -618,9 +688,10 @@ impl Graph {
         if let Some(mix) = group[0].mix {
             return vec![self.video_mix(plan, &group[0], mix, size, flags, prefix)];
         }
+        let fx = Self::look(plan, group[0].fx);
         if let (Some(timing), Some(source)) = (group[0].timing, video_source(plan, &group[0])) {
             let segment = &group[0];
-            let prepare = fit(source.1, size, flags);
+            let prepare = fit(source.1, size, flags, fx);
             return vec![self.paced_video(
                 plan,
                 source,
@@ -641,7 +712,7 @@ impl Graph {
         let seek = video_seek(asset, group[0].src_in.0, rate);
         let until = group[group.len() - 1].src_out.0;
         let input = self.open(plan, asset, video.index, seek, until, false);
-        let part = video_part(&input, prefix, group, seek, rate, &fit(video, size, flags));
+        let part = video_part(&input, prefix, group, seek, rate, &fit(video, size, flags, fx));
         self.statements.extend(part.statements);
         part.outputs
     }
@@ -683,7 +754,7 @@ impl Graph {
                         s.src_in.0,
                         s.frames(),
                         out_len,
-                        (s.fade, &s.effects, s.animation),
+                        (s.fade, &s.effects, s.animation, s.fx),
                         &prefix,
                     ));
                     continue;
@@ -713,7 +784,11 @@ impl Graph {
                     .iter()
                     .map(|s| {
                         let animation = s.animation.and_then(|i| plan.animations.get(i));
-                        audio_fade(s.fade, rate, stream.sample_rate) + &animate::volume(&s.effects, animation, rate, 0)
+                        // 효과 뒤에 페이드와 볼륨이 듣는다.
+                        let samples = s.audio_span(rate, stream.sample_rate, output_rate).src_len;
+                        Self::sound(plan, s.fx, samples)
+                            + &audio_fade(s.fade, rate, stream.sample_rate)
+                            + &animate::volume(&s.effects, animation, rate, 0)
                     })
                     .collect();
                 let part = audio_part(&input, &prefix, &spans, &fades, stream.sample_rate, output_rate);
@@ -764,6 +839,9 @@ impl Graph {
             let mut at = t0;
             while at < t0 + n {
                 let len = REVERSE_CHUNK.min(t0 + n - at);
+                // 효과의 라벨은 조각마다 달라야 한다.
+                let prepare = look.0.replace("[fx", &format!("[fx{at}c"));
+                let look = (prepare.as_str(), look.1, look.2);
                 labels.push(self.paced_video(plan, source, timing, at, len, fade, look, &format!("{prefix}r{at}")));
                 at += len;
             }
@@ -800,7 +878,7 @@ impl Graph {
         t0: i64,
         n: i64,
         out_len: i64,
-        sound: (Option<Fade>, &Effects, Option<usize>),
+        sound: (Option<Fade>, &Effects, Option<usize>, Option<usize>),
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
@@ -825,11 +903,11 @@ impl Graph {
         let seek = InputSeek::with_audio_preroll(rate.tick_to_frame(low).max(0), rate);
         let until = rate.tick_to_frame(high).max(0) + 2;
         let input = self.open(plan, asset, stream.index, seek, until, true);
-        let (fade, effects, animation) = sound;
+        let (fade, effects, animation, fx) = sound;
         let animation = animation.and_then(|i| plan.animations.get(i));
         self.statements.push(format!(
             "[{input}]aresample=async=1:first_pts={first},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
-             apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
+             apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
             last - first,
             if timing.pace.reverse { ",areverse" } else { "" },
             tempo(
@@ -839,6 +917,7 @@ impl Graph {
                 output_rate
             ),
             rate.sample_at_frame(t0, output_rate),
+            Self::sound(plan, fx, out_len),
             audio_fade(fade, rate, output_rate),
             animate::volume(effects, animation, rate, 0),
         ));
@@ -870,6 +949,7 @@ impl Graph {
             stack: None,
             animation: None,
             timing: layer.timing,
+            fx: layer.fx,
         };
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
@@ -899,7 +979,7 @@ impl Graph {
                     layer.asset,
                     mix.from.0,
                     mix.frames,
-                    (layer.effects, layer.animation, layer.timing),
+                    (layer.effects, layer.animation, layer.timing, layer.fx),
                     size,
                     flags,
                     &format!("{name}a"),
@@ -909,7 +989,12 @@ impl Graph {
                     mix.asset,
                     mix.to.0,
                     mix.frames,
-                    (mix.incoming, mix.incoming_animation, mix.incoming_timing),
+                    (
+                        mix.incoming,
+                        mix.incoming_animation,
+                        mix.incoming_timing,
+                        mix.incoming_fx,
+                    ),
                     size,
                     flags,
                     &format!("{name}b"),
@@ -928,7 +1013,12 @@ impl Graph {
             let Some((source, video)) = plan.asset(layer.asset).and_then(|a| Some((a, a.info.video.as_ref()?))) else {
                 continue;
             };
-            let read = piece(layer, layer.fade);
+            // 효과는 층의 그림을 만들 때 적용한다(읽는 조각에는 싣지 않는다).
+            let read = Segment {
+                fx: None,
+                ..piece(layer, layer.fade)
+            };
+            let fx = Self::look(plan, layer.fx);
             let seek = video_seek(source, read.src_in.0, rate);
             // 키프레임으로 모양이나 불투명도가 바뀌는 층은 출력 크기의 투명한 화면으로 그려 (0, 0)에 얹는다.
             if let Some(animation) = layer
@@ -943,7 +1033,7 @@ impl Graph {
                     read.src_in.0,
                     output,
                     size,
-                    |scale, end| convert(video, false, "", &format!("{scale}:flags={flags}"), flags, end),
+                    |scale, end| convert(video, false, fx, "", &format!("{scale}:flags={flags}"), flags, end),
                 );
                 let mut picture = match layer.timing {
                     Some(timing) => self.paced_video(
@@ -988,7 +1078,7 @@ impl Graph {
                 below = out;
                 continue;
             }
-            let Some(place) = placement(video, layer.effects, output, size, flags) else {
+            let Some(place) = placement(video, layer.effects, fx, output, size, flags) else {
                 continue;
             };
             let picture = match layer.timing {
@@ -1028,21 +1118,22 @@ impl Graph {
         asset: AssetId,
         start: i64,
         frames: i64,
-        look: (Effects, Option<usize>, Option<Timing>),
+        look: (Effects, Option<usize>, Option<Timing>, Option<usize>),
         size: (u32, u32),
         flags: &str,
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
         let output = (plan.output.width, plan.output.height);
-        let (effects, animation, timing) = look;
+        let (effects, animation, timing, fx) = look;
+        let fx = Self::look(plan, fx);
         let animation = animation
             .and_then(|i| plan.animations.get(i))
             .filter(|a| a.changes_picture());
         let canvas = format!("{prefix}c");
         let out = format!("{prefix}m");
         let video = plan.asset(asset).and_then(|a| Some((a, a.info.video.as_ref()?)));
-        let place = video.and_then(|(_, v)| placement(v, effects, output, size, flags));
+        let place = video.and_then(|(_, v)| placement(v, effects, fx, output, size, flags));
         let Some((source, video)) = video.filter(|_| animation.is_some() || place.is_some()) else {
             self.statements.push(transparent(&canvas, frames, size, rate));
             self.statements.push(format!("[{canvas}]null[{out}]"));
@@ -1061,10 +1152,11 @@ impl Graph {
             stack: None,
             animation: None,
             timing: None,
+            fx: None,
         };
         let animated = animation.map(|a| {
             animate::animated_layer(video, &effects, a, first, output, size, |scale, end| {
-                convert(video, false, "", &format!("{scale}:flags={flags}"), flags, end)
+                convert(video, false, fx, "", &format!("{scale}:flags={flags}"), flags, end)
             })
         });
         let (prepare, tail) = match (&animated, &place) {
@@ -1144,7 +1236,7 @@ impl Graph {
         let rate = plan.output.frame_rate;
         let a = self.clip_frames(
             plan,
-            (segment.asset, segment.timing),
+            (segment.asset, segment.timing, segment.fx),
             mix.from.0,
             mix.frames,
             size,
@@ -1153,7 +1245,7 @@ impl Graph {
         );
         let b = self.clip_frames(
             plan,
-            (Some(mix.asset), mix.incoming_timing),
+            (Some(mix.asset), mix.incoming_timing, mix.incoming_fx),
             mix.to.0,
             mix.frames,
             size,
@@ -1177,7 +1269,7 @@ impl Graph {
     fn clip_frames(
         &mut self,
         plan: &RenderPlan,
-        clip: (Option<AssetId>, Option<Timing>),
+        clip: (Option<AssetId>, Option<Timing>, Option<usize>),
         start: i64,
         frames: i64,
         size: (u32, u32),
@@ -1185,14 +1277,15 @@ impl Graph {
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
-        let (asset, timing) = clip;
+        let (asset, timing, fx) = clip;
+        let fx = Self::look(plan, fx);
         // 속도가 바뀐 클립은 클립 시간을 그대로 읽는다(앞뒤 여분도 같은 식으로 잇는다).
         if let Some(timing) = timing
             && let Some(source) = asset
                 .and_then(|id| plan.asset(id))
                 .and_then(|a| Some((a, a.info.video.as_ref()?)))
         {
-            let prepare = fit(source.1, size, flags);
+            let prepare = fit(source.1, size, flags, fx);
             return self.paced_video(
                 plan,
                 source,
@@ -1217,6 +1310,7 @@ impl Graph {
             stack: None,
             animation: None,
             timing: None,
+            fx: None,
         };
         let Some((source, video)) = video_source(plan, &piece) else {
             let label = format!("{prefix}k");
@@ -1225,7 +1319,7 @@ impl Graph {
         };
         let seek = video_seek(source, first, rate);
         let input = self.open(plan, source, video.index, seek, piece.src_out.0, false);
-        let part = video_part(&input, prefix, &[piece], seek, rate, &fit(video, size, flags));
+        let part = video_part(&input, prefix, &[piece], seek, rate, &fit(video, size, flags, fx));
         self.statements.extend(part.statements);
         let label = part.outputs.last().expect("one piece").clone();
         let before = frames - (last - first);
@@ -1249,7 +1343,7 @@ impl Graph {
         let shift = sample(segment.seq_start.0) - sample(begin);
         let total = sample(begin + mix.frames) - sample(begin);
         let mut sides = Vec::new();
-        for (asset, start, kind, name, effects, animation) in [
+        for (asset, start, kind, name, effects, animation, fx) in [
             (
                 segment.asset,
                 mix.from.0,
@@ -1257,6 +1351,7 @@ impl Graph {
                 "a",
                 segment.effects,
                 segment.animation,
+                segment.fx,
             ),
             (
                 Some(mix.asset),
@@ -1265,6 +1360,7 @@ impl Graph {
                 "b",
                 mix.incoming,
                 mix.incoming_animation,
+                mix.incoming_fx,
             ),
         ] {
             let label = format!("{prefix}{name}");
@@ -1276,8 +1372,9 @@ impl Graph {
             let read = self.audio_frames(plan, (asset, timing), start + skip, segment, &label);
             let faded = format!("{label}f");
             self.statements.push(format!(
-                "[{read}]asetpts=(N+{shift})/SR/TB,afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
+                "[{read}]asetpts=(N+{shift})/SR/TB{},afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
                  asetpts=PTS-STARTPTS[{faded}]",
+                Self::sound(plan, fx, segment.audio_span(rate, output_rate, output_rate).out_len),
                 // 전환 시작부터의 시각(초)에 원본 프레임을 맞춘다.
                 animate::volume(&effects, animation.and_then(|i| plan.animations.get(i)), rate, start)
             ));
@@ -1319,7 +1416,7 @@ impl Graph {
                 start,
                 len,
                 out_len,
-                (None, &Effects::default(), None),
+                (None, &Effects::default(), None, None),
                 prefix,
             );
         }
@@ -1347,6 +1444,7 @@ impl Graph {
             stack: None,
             animation: None,
             timing: None,
+            fx: None,
         };
         let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
         let input = self.open(plan, source, stream.index, seek, piece.src_out.0, true);
@@ -1471,7 +1569,10 @@ pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> 
             && prev.stack.is_none()
             && next.stack.is_none()
             && prev.timing.is_none()
-            && next.timing.is_none())
+            && next.timing.is_none()
+            // 효과가 있는 구간은 디코딩한 그림 전체에 그 효과를 걸므로 혼자 읽는다.
+            && prev.fx.is_none()
+            && next.fx.is_none())
         .then(|| next.src_in.0 - prev.src_out.0)
     };
     let mut breaks: Vec<usize> = (1..segments.len())
@@ -1529,6 +1630,7 @@ mod tests {
                     stack: None,
                     animation: None,
                     timing: None,
+                    fx: None,
                 };
                 at += b - a;
                 s

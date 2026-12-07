@@ -1,24 +1,91 @@
-//! 효과 패널: 검색 칸과 전환 폴더(오디오 전환 ▸ 크로스페이드, 비디오 전환 ▸ 디졸브).
+//! 효과 패널: 검색 칸과 효과·전환 폴더(오디오 효과, 오디오 전환, 비디오 효과, 비디오 전환, 레거시).
 //!
 //! 구성과 이름은 FilmCraft(`crates/ui-egui/src/panels/effects.rs`)·프리미어와 같고, Katarina에 있는
-//! 전환만 넣는다. 항목을 타임라인의 클립 끝이나 컷으로 끌어 놓거나, 두 번 눌러 고른 클립(없으면 재생
-//! 헤드의 편집점)에 적용한다. 폴더는 처음에 닫혀 있고, 검색하면 맞는 항목이 든 폴더가 열린다.
+//! 효과와 전환만 넣는다. 비디오 효과의 아래 폴더와 효과는 영어 이름 순서이고, 오디오 효과의 아래 폴더는
+//! FilmCraft의 정의 순서다. 폴더는 처음에 닫혀 있고, 검색하면(한국어나 영어 이름) 맞는 항목이 든 폴더가
+//! 모두 열리고 나머지는 숨는다.
+//!
+//! - **효과**: 두 번 누르면 고른 클립에 적용한다(비디오 효과는 영상 클립, 오디오 효과는 소리 클립). 타임라인의
+//!   클립으로 끌어 놓아도 된다.
+//! - **전환**: 타임라인의 클립 끝이나 컷으로 끌어 놓거나, 두 번 눌러 고른 클립(없으면 재생 헤드의 편집점)에
+//!   적용한다.
 
 use eframe::egui::{self, Color32, Id, Rect, Sense, Ui, pos2, vec2};
-use katarina_core::{EditCommand, TransitionKind};
+use katarina_core::{EditCommand, FxKind, TransitionKind};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
 
-/// (위 폴더, 아래 폴더, 항목). 프리미어의 순서(오디오 전환이 비디오 전환보다 앞).
-const TREE: &[(&str, &str, &[TransitionKind])] = &[
-    ("오디오 전환", "크로스페이드", &[TransitionKind::ConstantPower]),
-    (
-        "비디오 전환",
-        "디졸브",
-        &[TransitionKind::CrossDissolve, TransitionKind::DipToBlack],
-    ),
-];
+/// 패널의 한 항목.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Entry {
+    Effect(FxKind),
+    Transition(TransitionKind),
+}
+
+impl Entry {
+    fn name(self) -> &'static str {
+        match self {
+            Entry::Effect(kind) => kind.name(),
+            Entry::Transition(kind) => kind.name(),
+        }
+    }
+
+    /// 검색어(소문자)에 맞는지: 한국어 이름이나 영어 이름에 들어 있다.
+    fn matches(self, query: &str) -> bool {
+        let english = match self {
+            Entry::Effect(kind) => kind.english(),
+            Entry::Transition(_) => "",
+        };
+        query.is_empty() || self.name().to_lowercase().contains(query) || english.to_lowercase().contains(query)
+    }
+}
+
+/// 위 폴더 하나와 그 아래 폴더들(이름, 항목). 이름이 빈 아래 폴더는 위 폴더에 바로 놓인다.
+type Folder = (&'static str, Vec<(&'static str, Vec<Entry>)>);
+
+/// 폴더 나무(프리미어의 순서: 오디오 효과, 오디오 전환, 비디오 효과, 비디오 전환). 효과의 아래 폴더는
+/// [`FxKind::folder`]가 정하고, 이름 순서로 놓는다.
+fn tree() -> Vec<Folder> {
+    let effects = |top: &str| {
+        // (한국어 이름, 정렬 열쇠, 효과들).
+        let mut folders: Vec<(&'static str, &'static str, Vec<FxKind>)> = Vec::new();
+        for kind in FxKind::ALL.into_iter().filter(|k| k.folder().0 == top) {
+            let (_, sub, key) = kind.folder();
+            match folders.iter_mut().find(|(name, _, _)| *name == sub) {
+                Some((_, _, kinds)) => kinds.push(kind),
+                None => folders.push((sub, key, vec![kind])),
+            }
+        }
+        folders.sort_by(|a, b| a.1.cmp(b.1));
+        folders
+            .into_iter()
+            .map(|(name, _, mut kinds)| {
+                kinds.sort_by_key(|k| k.english());
+                (name, kinds.into_iter().map(Entry::Effect).collect())
+            })
+            .collect::<Vec<_>>()
+    };
+    vec![
+        ("오디오 효과", effects("오디오 효과")),
+        (
+            "오디오 전환",
+            vec![("크로스페이드", vec![Entry::Transition(TransitionKind::ConstantPower)])],
+        ),
+        ("비디오 효과", effects("비디오 효과")),
+        (
+            "비디오 전환",
+            vec![(
+                "디졸브",
+                vec![
+                    Entry::Transition(TransitionKind::CrossDissolve),
+                    Entry::Transition(TransitionKind::DipToBlack),
+                ],
+            )],
+        ),
+        ("레거시", effects("레거시")),
+    ]
+}
 
 pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let rect = ui.max_rect().shrink2(vec2(8.0, 6.0));
@@ -27,85 +94,116 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
             .max_rect(rect)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    inner.add(
+    let search = inner.add(
         egui::TextEdit::singleline(&mut app.effects_search)
             .hint_text("효과 검색")
             .desired_width(rect.width()),
     );
+    search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "효과 검색"));
     inner.add_space(6.0);
     let query = app.effects_search.trim().to_lowercase();
-    let matches = |kind: TransitionKind| query.is_empty() || kind.name().to_lowercase().contains(&query);
+    let matches = |entry: &Entry| entry.matches(&query);
+    let open = (!query.is_empty()).then_some(true);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(&mut inner, |ui| {
-            for &(top, folder, kinds) in TREE {
-                if !kinds.iter().any(|k| matches(*k)) {
+            for (top, folders) in tree() {
+                if !folders.iter().any(|(_, entries)| entries.iter().any(matches)) {
                     continue;
                 }
-                let open = (!query.is_empty()).then_some(true);
                 egui::CollapsingHeader::new(top)
                     .id_salt(("effects", top))
                     .open(open)
                     .show(ui, |ui| {
-                        egui::CollapsingHeader::new(folder)
-                            .id_salt(("effects", top, folder))
-                            .open(open)
-                            .show(ui, |ui| {
-                                for &kind in kinds.iter().filter(|k| matches(**k)) {
-                                    item(app, ui, kind, actions);
+                        for (folder, entries) in &folders {
+                            let shown: Vec<Entry> = entries.iter().copied().filter(matches).collect();
+                            if shown.is_empty() {
+                                continue;
+                            }
+                            if folder.is_empty() {
+                                for entry in shown {
+                                    item(app, ui, entry, actions);
                                 }
-                            });
+                                continue;
+                            }
+                            egui::CollapsingHeader::new(*folder)
+                                .id_salt(("effects", top, *folder))
+                                .open(open)
+                                .show(ui, |ui| {
+                                    for entry in shown {
+                                        item(app, ui, entry, actions);
+                                    }
+                                });
+                        }
                     });
             }
         });
 }
 
-/// 전환 한 줄. 끌면 타임라인으로 가져가고, 두 번 누르면 고른 클립(없으면 재생 헤드의 편집점)에 놓는다.
-fn item(app: &KatarinaApp, ui: &mut Ui, kind: TransitionKind, actions: &mut Vec<Action>) {
+/// 항목 한 줄. 끌면 타임라인으로 가져가고, 두 번 누르면 고른 클립에 적용한다.
+fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, kind.name()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, entry.name()));
     if response.hovered() {
         ui.painter().rect_filled(rect, 2.0, theme::HOVER);
     }
-    // 전환 아이콘: 두 칸이 비스듬히 겹친 모양.
     let icon = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(12.0, 10.0));
-    ui.painter().rect_stroke(
-        icon,
-        1.0,
-        egui::Stroke::new(1.0, theme::TEXT_DIM),
-        egui::StrokeKind::Inside,
-    );
-    ui.painter().line_segment(
-        [icon.left_bottom(), icon.right_top()],
-        egui::Stroke::new(1.0, theme::TEXT_DIM),
-    );
+    let stroke = egui::Stroke::new(1.0, theme::TEXT_DIM);
+    ui.painter().rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
+    match entry {
+        // 전환 아이콘: 두 칸이 비스듬히 겹친 모양.
+        Entry::Transition(_) => {
+            ui.painter()
+                .line_segment([icon.left_bottom(), icon.right_top()], stroke);
+        }
+        // 효과 아이콘: 칸 안의 "fx".
+        Entry::Effect(_) => {
+            ui.painter().text(
+                icon.center(),
+                egui::Align2::CENTER_CENTER,
+                "fx",
+                theme::ui(8.0),
+                theme::TEXT_DIM,
+            );
+        }
+    }
     ui.painter().text(
         pos2(rect.left() + 22.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        kind.name(),
+        entry.name(),
         theme::ui(12.0),
         theme::TEXT,
     );
     if response.drag_started_by(egui::PointerButton::Primary) {
-        actions.push(Action::DragTransition(kind));
+        actions.push(match entry {
+            Entry::Effect(kind) => Action::DragFx(kind),
+            Entry::Transition(kind) => Action::DragTransition(kind),
+        });
     }
     if response.double_clicked() {
-        actions.push(Action::Edit(Box::new(EditCommand::ApplyTransition {
-            kind,
-            at: app.project.playhead(),
-            clips: app.project.selection().to_vec(),
+        let clips = app.project.selection().to_vec();
+        actions.push(Action::Edit(Box::new(match entry {
+            Entry::Effect(kind) => EditCommand::ApplyFx { clips, kind },
+            Entry::Transition(kind) => EditCommand::ApplyTransition {
+                kind,
+                at: app.project.playhead(),
+                clips,
+            },
         })));
     }
 }
 
-/// 끄는 전환의 이름을 포인터 옆에 띄운다. 버튼을 놓거나 Esc를 누르면 끝난다(놓을 자리는 타임라인이
+/// 끄는 효과나 전환의 이름을 포인터 옆에 띄운다. 버튼을 놓거나 Esc를 누르면 끝난다(놓을 자리는 타임라인이
 /// 받는다).
 pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
-    let Some(kind) = app.transition_drag else {
-        return;
+    let name = match (app.fx_drag, app.transition_drag) {
+        (Some(kind), _) => kind.name(),
+        (None, Some(kind)) => kind.name(),
+        (None, None) => return,
     };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.pointer.any_down()) {
         app.transition_drag = None;
+        app.fx_drag = None;
         return;
     }
     let Some(p) = ctx.pointer_hover_pos() else {
@@ -113,9 +211,9 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
     };
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
-        Id::unique("transition-drag-ghost"),
+        Id::unique("effect-drag-ghost"),
     ));
-    let galley = painter.layout_no_wrap(kind.name().to_string(), theme::ui(11.5), Color32::WHITE);
+    let galley = painter.layout_no_wrap(name.to_string(), theme::ui(11.5), Color32::WHITE);
     let rect = Rect::from_min_size(p + vec2(12.0, 8.0), vec2(galley.size().x + 16.0, 20.0));
     painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);

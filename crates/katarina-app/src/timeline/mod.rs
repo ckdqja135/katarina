@@ -163,6 +163,8 @@ pub struct TimelineInput<'a> {
     pub dropping: Option<Dropping>,
     /// 효과 패널에서 끌어 오는 전환.
     pub transition: Option<katarina_core::TransitionKind>,
+    /// 효과 패널에서 끌어 오는 효과.
+    pub effect: Option<katarina_core::FxKind>,
 }
 
 /// 끌어 오는 원본: 놓을 원본 구간과 놓을 것(비디오, 오디오).
@@ -525,6 +527,9 @@ impl TimelineView {
             Sense::click_and_drag(),
         );
         let mut outcome = interact::handle(self, ui, &response, &layout, &input, &mut events);
+        if let Some(kind) = input.effect {
+            interact::fx_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);
+        }
         if let Some(kind) = input.transition {
             interact::transition_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);
         }

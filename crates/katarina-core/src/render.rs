@@ -24,6 +24,9 @@
 //!   읽는다. 그 시퀀스의 크기·프레임 레이트·길이를 가진 영상과 스테레오 소리가 든 파일처럼 다룬다. 안에
 //!   놓인 시퀀스는 클립이 없는 곳과 화면을 다 가리지 않는 곳이 검정이 아니라 투명해서
 //!   ([`RenderPlan::transparent`]) 바깥 시퀀스의 아래 트랙이 비친다.
+//! - **효과**: 클립에 켜져 있는 효과들은 [`RenderPlan::looks`]에 한 번씩 담기고 구간과 층이 그 번호를
+//!   가리킨다. 효과가 있는 클립은 화면을 다 가릴 때만 혼자 그리고, 아니면 겹쳐 그린다(효과가 투명한 곳을
+//!   만들 수 있다).
 //! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
 //!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
 //!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
@@ -33,6 +36,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::effects::{Effects, Property};
+use crate::fx::Fx;
 use crate::model::{AssetId, ClipId, MediaAsset};
 use crate::speed::{FULL_SPEED, Pace};
 use crate::time::{FrameRate, SeqFrame, SrcFrame, Tick};
@@ -62,6 +66,8 @@ pub struct Segment {
     pub animation: Option<usize>,
     /// 원본을 1:1이 아니게 읽으면 그 시간. 이때 `src_in`·`src_out`은 클립 시간이다.
     pub timing: Option<Timing>,
+    /// 클립에 켜져 있는 효과들([`RenderPlan::looks`]의 번호). 영상 구간은 비디오 효과, 소리 구간은 오디오 효과다.
+    pub fx: Option<usize>,
 }
 
 /// 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 시간: 클립 시간 `t`(클립 시작부터의 프레임)에
@@ -151,14 +157,28 @@ impl Animation {
     }
 }
 
-/// 계획을 만드는 동안 클립마다 한 번씩 만든 [`Animation`].
+/// 계획을 만드는 동안 클립마다 한 번씩 만든 [`Animation`]과 효과 목록.
 struct Animations {
     list: Vec<Animation>,
     by_clip: HashMap<(ClipId, bool), usize>,
     rate: FrameRate,
+    /// 클립들에 켜져 있는 효과 목록(같은 목록은 한 번만 담는다).
+    looks: Vec<Vec<Fx>>,
 }
 
 impl Animations {
+    /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`.
+    fn fx(&mut self, clip: &Clip) -> Option<usize> {
+        let active = clip.active_fx();
+        if active.is_empty() {
+            return None;
+        }
+        Some(self.looks.iter().position(|l| *l == active).unwrap_or_else(|| {
+            self.looks.push(active);
+            self.looks.len() - 1
+        }))
+    }
+
     /// 클립의 키프레임 번호. `picture`면 영상(모양·불투명도), 아니면 소리(볼륨)의 키프레임만 센다.
     fn index(&mut self, clip: &Clip, picture: bool) -> Option<usize> {
         // 프레임 고정 클립은 한 시각만 보이므로 키프레임도 그 시각의 값에 멈춘다(구간의 고정 효과).
@@ -209,6 +229,7 @@ pub struct Layer {
     pub effects: Effects,
     pub animation: Option<usize>,
     pub timing: Option<Timing>,
+    pub fx: Option<usize>,
 }
 
 impl Layer {
@@ -237,6 +258,8 @@ pub struct Mix {
     pub incoming_animation: Option<usize>,
     /// 들어오는 클립이 원본을 1:1이 아니게 읽으면 그 시간(`to`는 그 클립 시간).
     pub incoming_timing: Option<Timing>,
+    /// 들어오는 클립에 켜져 있는 효과들([`RenderPlan::looks`]의 번호).
+    pub incoming_fx: Option<usize>,
 }
 
 impl Mix {
@@ -285,6 +308,7 @@ impl Segment {
             stack: None,
             animation: None,
             timing: None,
+            fx: None,
         }
     }
 
@@ -344,6 +368,8 @@ pub struct RenderPlan {
     pub stacks: Vec<Stack>,
     /// 클립들의 키프레임([`Segment::animation`]·[`Layer::animation`]이 가리킨다).
     pub animations: Vec<Animation>,
+    /// 클립들에 켜져 있는 효과 목록([`Segment::fx`]·[`Layer::fx`]·[`Mix::incoming_fx`]가 가리킨다).
+    pub looks: Vec<Vec<Fx>>,
     /// 원본들. 중첩된 시퀀스는 [`MediaKind::Sequence`](crate::MediaKind::Sequence)인 원본으로 들어 있다.
     pub assets: Vec<MediaAsset>,
     /// 이 시퀀스에 클립으로 놓인 다른 시퀀스들의 계획(그 시퀀스를 가리키는 원본 번호와 함께).
@@ -415,12 +441,14 @@ fn clip_piece(
             mix: Some(Mix {
                 incoming_animation: animations.index(b, picture),
                 incoming_timing: Timing::of(b),
+                incoming_fx: animations.fx(b),
                 ..mix
             }),
             effects: still_effects(a, rate),
             stack: None,
             animation: animations.index(a, picture),
             timing: Timing::of(a),
+            fx: animations.fx(a),
         },
         _ => {
             let src_in = SrcFrame(clip_time(clip, from, rate));
@@ -435,6 +463,7 @@ fn clip_piece(
                 stack: None,
                 animation: animations.index(clip, picture),
                 timing: Timing::of(clip),
+                fx: animations.fx(clip),
             }
         }
     }
@@ -462,7 +491,8 @@ fn push_piece(segments: &mut Vec<Segment>, piece: Segment) {
                 && last.effects == piece.effects
                 && last.stack == piece.stack
                 && last.animation == piece.animation
-                && last.timing == piece.timing =>
+                && last.timing == piece.timing
+                && last.fx == piece.fx =>
         {
             last.src_out = piece.src_out
         }
@@ -532,7 +562,7 @@ fn flatten_video(
             if let Some(mix) = piece.mix {
                 find(mix.asset)?;
             }
-            covered = covers(&piece, assets, output, &animations.list);
+            covered = covers(&piece, assets, output, animations);
             pieces.push(piece);
             if covered {
                 break;
@@ -541,9 +571,11 @@ fn flatten_video(
         let piece = match pieces.as_slice() {
             [] => Segment::gap(from, to.0 - from.0),
             // 하나만 보이고 모션·불투명도가 기본이며 바뀌지 않으면 지금처럼 그 클립만 그린다(남는 곳·
-            // 페이드·투명한 부분은 검정). 투명하게 그리는 계획에서는 화면을 다 가릴 때만 그렇게 한다.
+            // 페이드·투명한 부분은 검정). 투명하게 그리는 계획이거나 효과가 있으면(효과가 투명한 곳을 만들 수
+            // 있다) 화면을 다 가릴 때만 그렇게 한다.
             [only]
-                if (covered || !transparent)
+                if (covered
+                    || (!transparent && only.fx.is_none() && only.mix.is_none_or(|m| m.incoming_fx.is_none())))
                     && only.effects.is_plain_picture()
                     && only.animation.is_none()
                     && only
@@ -567,6 +599,7 @@ fn flatten_video(
                         effects: p.effects,
                         animation: p.animation,
                         timing: p.timing,
+                        fx: p.fx,
                     })
                     .collect();
                 let stack = Stack { layers, covered };
@@ -589,6 +622,7 @@ fn flatten_video(
                     stack: Some(index),
                     animation: None,
                     timing: None,
+                    fx: None,
                 }
             }
         };
@@ -598,9 +632,12 @@ fn flatten_video(
 }
 
 /// 클립 조각이 화면을 다 가리는지: 모션·불투명도가 기본이고, 원본이 투명한 부분 없이 시퀀스와 같은
-/// 화면 비율이고, 투명해지는 페이드 중이 아니다. 섞는 조각은 두 클립이 모두 가려야 한다.
-fn covers(piece: &Segment, assets: &[MediaAsset], output: OutputSettings, animations: &[Animation]) -> bool {
+/// 화면 비율이고, 투명해지는 페이드 중이 아니고, 투명한 곳을 만드는 효과가 없다. 섞는 조각은 두 클립이
+/// 모두 가려야 한다.
+fn covers(piece: &Segment, assets: &[MediaAsset], output: OutputSettings, tables: &Animations) -> bool {
+    let animations = &tables.list;
     let still = |animation: Option<usize>| animation.is_none_or(|i| !animations[i].changes_picture());
+    let solid = |fx: Option<usize>| fx.is_none_or(|i| tables.looks[i].iter().all(Fx::keeps_cover));
     let fills = |id: Option<AssetId>, effects: Effects| {
         let video = id
             .and_then(|id| assets.iter().find(|a| a.id == id))
@@ -613,10 +650,11 @@ fn covers(piece: &Segment, assets: &[MediaAsset], output: OutputSettings, animat
     };
     fills(piece.asset, piece.effects)
         && still(piece.animation)
+        && solid(piece.fx)
         && piece.fade.is_none_or(|f| f.black)
         && piece
             .mix
-            .is_none_or(|m| fills(Some(m.asset), m.incoming) && still(m.incoming_animation))
+            .is_none_or(|m| fills(Some(m.asset), m.incoming) && still(m.incoming_animation) && solid(m.incoming_fx))
 }
 
 /// 클립의 `at` 자리에 걸친, 두 클립을 섞는 전환: (나가는 클립, 들어오는 클립, 섞기, 전환 시작). 들어오는
@@ -646,6 +684,7 @@ fn mix_at<'a>(
             incoming: still_effects(b, rate),
             incoming_animation: None,
             incoming_timing: None,
+            incoming_fx: None,
         };
         Some((a, b, mix, start))
     })
@@ -709,6 +748,7 @@ impl RenderPlan {
             list: Vec::new(),
             by_clip: HashMap::new(),
             rate,
+            looks: Vec::new(),
         };
         let segments = flatten_video(
             &visible,
@@ -743,6 +783,7 @@ impl RenderPlan {
             audio,
             stacks,
             animations: animations.list,
+            looks: animations.looks,
             assets: assets.to_vec(),
             nests: Vec::new(),
             transparent,
@@ -759,6 +800,7 @@ impl RenderPlan {
             audio: Vec::new(),
             stacks: Vec::new(),
             animations: Vec::new(),
+            looks: Vec::new(),
             assets: Vec::new(),
             nests: Vec::new(),
             transparent: true,
@@ -784,6 +826,7 @@ impl RenderPlan {
             stack: None,
             animation: None,
             timing: None,
+            fx: None,
         };
         RenderPlan {
             output: OutputSettings {
@@ -805,6 +848,7 @@ impl RenderPlan {
             },
             stacks: Vec::new(),
             animations: Vec::new(),
+            looks: Vec::new(),
             assets: vec![asset.clone()],
             nests: Vec::new(),
             transparent: false,
@@ -900,6 +944,7 @@ impl RenderPlan {
                 .collect(),
             stacks: self.stacks.clone(),
             animations: self.animations.clone(),
+            looks: self.looks.clone(),
             assets: self.assets.clone(),
             nests: self.nests.clone(),
             transparent: self.transparent,
@@ -937,6 +982,7 @@ mod tests {
                     stack: None,
                     animation: None,
                     timing: None,
+                    fx: None,
                 };
                 seq_start += b - a;
                 s
@@ -969,6 +1015,7 @@ mod tests {
             stack: None,
             animation: None,
             timing: None,
+            fx: None,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -997,6 +1044,7 @@ mod tests {
                 stack: None,
                 animation: None,
                 timing: None,
+                fx: None,
             },
         ];
         assert_eq!(
@@ -1013,6 +1061,7 @@ mod tests {
                     stack: None,
                     animation: None,
                     timing: None,
+                    fx: None,
                 },
                 segments[1],
             ]

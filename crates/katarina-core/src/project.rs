@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::effects::{EffectEdit, Effects, Property, fill_scale};
+use crate::fx::FxKind;
 use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -353,6 +354,29 @@ pub enum EditCommand {
         asset: AssetId,
         marks: Marks<Tick>,
     },
+    /// 효과 패널의 효과를 고른 클립들에 적용한다: 비디오 효과는 영상 클립, 오디오 효과는 소리 클립의 효과
+    /// 목록 끝에 더한다.
+    ApplyFx {
+        clips: Vec<ClipId>,
+        kind: FxKind,
+    },
+    /// 클립의 `index`번째 효과의 매개변수 값을 바꾼다(효과 컨트롤). `reset`이면 기본값으로 되돌린 것이다.
+    SetFx {
+        clip: ClipId,
+        index: usize,
+        values: Vec<i32>,
+        reset: bool,
+    },
+    /// 효과를 켜거나 끈다(fx 단추).
+    ToggleFx {
+        clip: ClipId,
+        index: usize,
+    },
+    /// 효과를 지운다.
+    RemoveFx {
+        clip: ClipId,
+        index: usize,
+    },
     /// 빈 시퀀스를 만들어 타임라인에 연다. 이름을 비우면 "시퀀스 02"처럼 다음 번호를 붙인다.
     NewSequence {
         name: String,
@@ -428,6 +452,11 @@ impl EditCommand {
             EditCommand::Slip { .. } => "밀어넣기",
             EditCommand::Slide { .. } => "슬라이드",
             EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
+            EditCommand::ApplyFx { .. } => "효과 적용",
+            EditCommand::SetFx { reset: false, .. } => "효과 매개변수 변경",
+            EditCommand::SetFx { reset: true, .. } => "효과 재설정",
+            EditCommand::ToggleFx { .. } => "효과 켜기/끄기",
+            EditCommand::RemoveFx { .. } => "효과 제거",
             EditCommand::NewSequence { .. } => "새 시퀀스",
             EditCommand::Nest { .. } => "중첩",
             EditCommand::AddTracks { .. } => "트랙 추가",
@@ -1431,6 +1460,12 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         }
         EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
         EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
+        EditCommand::ApplyFx { clips, kind } => seq.apply_fx(&clips, kind)?,
+        EditCommand::SetFx {
+            clip, index, values, ..
+        } => seq.set_fx(clip, index, &values)?,
+        EditCommand::ToggleFx { clip, index } => seq.toggle_fx(clip, index)?,
+        EditCommand::RemoveFx { clip, index } => seq.remove_fx(clip, index)?,
         EditCommand::ToggleKeyframe { clip, property, at } => seq.toggle_keyframe(clip, property, at)?,
         EditCommand::SetSpeed {
             clips,

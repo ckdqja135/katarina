@@ -298,6 +298,7 @@ impl Body<'_> {
                 tool: self.app.tool,
                 dropping,
                 transition: self.app.transition_drag,
+                effect: self.app.fx_drag,
             },
         );
         self.actions.extend(events.into_iter().map(|event| match event {
@@ -504,6 +505,34 @@ impl Body<'_> {
             source_rate.tick_to_frame(clip.source_in),
             source_rate.tick_to_frame(clip.source_out(rate)),
         );
+        // 효과 패널에서 끌어 온 효과를 놓으면 보이는 클립(비디오 효과는 영상 클립, 오디오 효과는 그 소리 클립)에
+        // 적용한다. 놓을 수 있으면 패널에 파란 테두리를 그린다(FilmCraft와 같다).
+        if let Some(kind) = self.app.fx_drag {
+            let area = ui.max_rect();
+            let hovering = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.contains(p));
+            let target = self
+                .app
+                .project
+                .selection()
+                .iter()
+                .copied()
+                .find(|id| sequence.clip(*id).is_some_and(|(t, _)| t.kind == kind.track()));
+            if let (true, Some(target)) = (hovering, target) {
+                ui.painter().rect_stroke(
+                    area.shrink(1.0),
+                    2.0,
+                    Stroke::new(2.0, theme::ACCENT),
+                    egui::StrokeKind::Inside,
+                );
+                if ui.input(|i| i.pointer.any_released()) {
+                    self.actions
+                        .push(Action::Edit(Box::new(katarina_core::EditCommand::ApplyFx {
+                            clips: vec![target],
+                            kind,
+                        })));
+                }
+            }
+        }
         let (app, actions) = (&*self.app, &mut *self.actions);
         padded(ui, |ui| {
             ui.horizontal(|ui| {

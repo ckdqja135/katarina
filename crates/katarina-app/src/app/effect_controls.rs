@@ -5,6 +5,9 @@
 //! 효과를 기본값으로 되돌린다. 영상 클립에는 모션과 불투명도가, 소리 클립에는 볼륨이 있고, 연결된
 //! 영상과 소리를 고르면 모두 보인다. 잠긴 트랙의 클립은 바꿀 수 없다.
 //!
+//! 고정 효과 아래에는 효과 패널에서 적용한 효과가 적용 순서대로 보인다(영상은 불투명도 아래, 소리는 볼륨
+//! 아래). 효과마다 fx 단추(켜기·끄기), 이름, ↺(기본값으로)가 있고, 이름 줄의 오른쪽 클릭 메뉴로 지운다. 매개변수는 숫자를 끌거나 입력하고, 색은 색 견본을 눌러 고르고, 켜고 끄기와 고르기가 있다.
+//!
 //! 줄마다 왼쪽의 시계를 누르면 그 값이 시간에 따라 바뀐다(키프레임). 보이는 값은 재생 헤드 자리의
 //! 값이고, 시계가 켜진 값을 바꾸면 재생 헤드 자리의 키프레임이 된다. 시계가 켜지면 ◀ ◆ ▶(이전
 //! 키프레임으로, 넣기·빼기, 다음 키프레임으로)와, 오른쪽 작은 타임라인에 클립 구간의 키프레임(◆)과
@@ -12,8 +15,8 @@
 
 use eframe::egui::{self, Color32, DragValue, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use katarina_core::{
-    Clip, ClipId, EditCommand, EffectEdit, Effects, FrameRate, OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE,
-    SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
+    Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx, OPACITY_RANGE, POSITION_RANGE, Property,
+    ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
 };
 
 use super::{Action, KatarinaApp};
@@ -21,6 +24,8 @@ use crate::theme;
 
 /// 이름 칸 너비(시계 포함).
 const NAME_W: f32 = 96.0;
+/// 적용한 효과의 매개변수 이름 칸 너비("(RGB) 입력 검정 레벨"처럼 긴 이름이 많다).
+const FX_NAME_W: f32 = 150.0;
 /// 시계·◀ ◆ ▶ 단추 하나의 크기.
 const ICON: f32 = 16.0;
 /// 값 칸의 너비: 줄마다 ◀ ◆ ▶와 키프레임 타임라인이 같은 자리에서 시작한다.
@@ -130,6 +135,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, faded, EffectEdit::Opacity, &r, actions);
         });
+        applied(ui, clip, *locked, actions);
     }
     if let Some((clip, locked)) = &audio {
         let line = Line {
@@ -150,8 +156,155 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, louder, EffectEdit::Volume, &r, actions);
         });
+        applied(ui, clip, *locked, actions);
     }
     true
+}
+
+/// 클립에 적용한 효과들: 효과마다 이름 줄과 매개변수 줄.
+fn applied(ui: &mut Ui, clip: &Clip, locked: bool, actions: &mut Vec<Action>) {
+    for (index, fx) in clip.fx.iter().enumerate() {
+        let name = fx.kind.name();
+        let edit = |command| Action::Edit(Box::new(command));
+        ui.add_space(6.0);
+        ui.add_enabled_ui(!locked, |ui| {
+            ui.horizontal(|ui| {
+                // fx 단추: 켜져 있으면 밝고, 끄면 흐리고 빗금이 그어진다(FilmCraft와 같다).
+                let label = RichText::new("fx").font(theme::semibold(11.0)).color(if fx.enabled {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_FAINT
+                });
+                let toggle = ui
+                    .add(egui::Button::new(label).frame(false).min_size(vec2(ICON + 4.0, ICON)))
+                    .on_hover_text("효과 켜기/끄기");
+                let enabled = ui.is_enabled();
+                toggle.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, enabled, fx.enabled, format!("{name} 켜기/끄기"))
+                });
+                if !fx.enabled {
+                    let r = toggle.rect.shrink2(vec2(3.0, 3.0));
+                    ui.painter()
+                        .line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, theme::TEXT_FAINT));
+                }
+                if toggle.clicked() {
+                    actions.push(edit(EditCommand::ToggleFx { clip: clip.id, index }));
+                }
+                let color = if fx.enabled { theme::TEXT } else { theme::TEXT_FAINT };
+                // 이름의 오른쪽 클릭 메뉴: 지우기(FilmCraft와 같다).
+                let title = ui.add(
+                    egui::Label::new(RichText::new(name).font(theme::semibold(12.0)).color(color))
+                        .sense(Sense::click()),
+                );
+                title.context_menu(|ui| {
+                    theme::menu_style(ui.style_mut());
+                    if ui.button("지우기").clicked() {
+                        actions.push(edit(EditCommand::RemoveFx { clip: clip.id, index }));
+                        ui.close();
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(SCROLL_BAR_SPACE);
+                    let can_reset = ui.is_enabled() && !fx.is_default();
+                    let reset = ui
+                        .add_enabled(can_reset, egui::Button::new("↺").frame(false))
+                        .on_hover_text("효과 재설정");
+                    reset.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::Button, can_reset, format!("{name} 재설정"))
+                    });
+                    if reset.clicked() {
+                        let defaults = Fx::new(fx.kind).values;
+                        actions.push(Action::SetFx {
+                            clip: clip.id,
+                            index,
+                            values: defaults,
+                            reset: true,
+                            dragging: false,
+                        });
+                    }
+                });
+            });
+            for (p, param) in fx.kind.params().iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add_space(ICON + ui.spacing().item_spacing.x);
+                    super::panels::cell(ui, FX_NAME_W, RichText::new(param.name).color(theme::TEXT_DIM));
+                    let label = format!("{name} {}", param.name);
+                    let mut value = fx.value(p);
+                    let (response, done) = parameter(ui, param.form, &mut value, &label);
+                    if response.drag_started() {
+                        actions.push(Action::EffectsDragStarted);
+                    }
+                    if done && value != fx.value(p) {
+                        let mut values: Vec<i32> = (0..fx.kind.params().len()).map(|i| fx.value(i)).collect();
+                        values[p] = value;
+                        actions.push(Action::SetFx {
+                            clip: clip.id,
+                            index,
+                            values,
+                            reset: false,
+                            dragging: response.dragged(),
+                        });
+                    }
+                });
+            }
+        });
+    }
+}
+
+/// 매개변수 하나의 입력 칸. 바뀌었으면 `true`를 함께 돌려준다.
+fn parameter(ui: &mut Ui, form: Form, value: &mut i32, label: &str) -> (egui::Response, bool) {
+    let enabled = ui.is_enabled();
+    match form {
+        Form::Number {
+            min,
+            max,
+            soft,
+            decimals,
+            unit,
+        } => {
+            let scale = 10f64.powi(i32::from(decimals));
+            let mut real = f64::from(*value) / scale;
+            // 끌기 한 점에 끌기 범위의 1/400(FilmCraft와 같다).
+            let span = f64::from(soft.1 - soft.0) / scale;
+            let response = ui.add(
+                DragValue::new(&mut real)
+                    .range(f64::from(min) / scale..=f64::from(max) / scale)
+                    .speed((span / 400.0).max(1.0 / scale))
+                    .fixed_decimals(usize::from(decimals))
+                    .suffix(unit),
+            );
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, label));
+            *value = (real * scale).round() as i32;
+            let changed = response.changed();
+            (response, changed)
+        }
+        Form::Check => {
+            let mut on = *value != 0;
+            let response = ui.checkbox(&mut on, "");
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
+            *value = i32::from(on);
+            let changed = response.changed();
+            (response, changed)
+        }
+        Form::Color => {
+            let mut rgb = [16, 8, 0].map(|shift| ((*value >> shift) & 0xFF) as u8);
+            let response = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, enabled, label));
+            *value = (i32::from(rgb[0]) << 16) | (i32::from(rgb[1]) << 8) | i32::from(rgb[2]);
+            let changed = response.changed();
+            (response, changed)
+        }
+        Form::Choice(names) => {
+            let mut chosen = *value as usize;
+            let response = egui::ComboBox::from_id_salt(("fx-choice", label))
+                .selected_text(names.get(chosen).copied().unwrap_or_default())
+                .show_index(ui, &mut chosen, names.len(), |i| names[i]);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, label));
+            *value = chosen as i32;
+            let changed = response.changed();
+            (response, changed)
+        }
+    }
 }
 
 /// 속성 한 줄: 시계, 이름, 값(`values`), 시계가 켜졌으면 ◀ ◆ ▶, 오른쪽에 키프레임 타임라인.

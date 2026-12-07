@@ -56,11 +56,11 @@ pub fn video_command(
     size: (u32, u32),
 ) -> Result<Command, String> {
     // 섞는 구간(교차 디졸브)과 겹쳐 그리는 구간은 원본 여럿을 함께 읽고, 속도가 바뀐 구간은 클립 시간으로 읽는다.
-    // 원본이 중첩된 시퀀스면 그 시퀀스를 그려 읽는다.
+    // 원본이 중첩된 시퀀스면 그 시퀀스를 그려 읽고, 효과가 있으면 그 필터를 건다.
     let nested = |s: &Segment| s.asset.is_some_and(|id| plan.nest(id).is_some());
     if group
         .first()
-        .is_some_and(|s| s.mix.is_some() || s.stack.is_some() || s.timing.is_some() || nested(s))
+        .is_some_and(|s| s.mix.is_some() || s.stack.is_some() || s.timing.is_some() || s.fx.is_some() || nested(s))
     {
         let mut g = graph::Graph::default();
         g.video(plan, group, size, "bilinear", 0, usize::MAX, "null", "out");
@@ -121,6 +121,7 @@ pub fn source_frame_command(
         stack: None,
         animation: None,
         timing: None,
+        fx: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }
@@ -140,7 +141,7 @@ fn frames_command(
         group,
         seek,
         rate,
-        &graph::fit(video, size, "bilinear"),
+        &graph::fit(video, size, "bilinear", &[]),
     );
     let mut statements = part.statements;
     statements.push(graph::join(&part.outputs, false, "null", "out"));

@@ -7,6 +7,7 @@
 mod animate;
 mod audio_out;
 pub mod decode;
+mod fx;
 pub mod graph;
 pub mod hdr;
 pub mod loudness;
