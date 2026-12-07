@@ -14,6 +14,7 @@
 
 mod color_panel;
 mod effect_controls;
+mod effect_controls_keys;
 mod effects_panel;
 mod export_page;
 mod fonts_dialog;
@@ -21,6 +22,7 @@ mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
 mod modes;
+mod motion_path;
 mod nest_dialog;
 mod panels;
 mod project_panel;
@@ -48,7 +50,8 @@ use katarina_core::{
 };
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
-    AudioBackend, AudioStatus, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame, probe_cancellable,
+    AudioBackend, AudioStatus, Encoders, FfmpegTools, Player, ProbeError, Snapshot, ToolError, VideoFrame,
+    probe_cancellable,
 };
 
 use crate::dock::{self, Panel};
@@ -261,6 +264,8 @@ enum Action {
     Monitor(MonitorKind, MonitorEvent),
     /// 타임라인에서 끌거나 누른 편집.
     Edit(Box<EditCommand>),
+    /// 끄는 동안의 편집(참이면 첫 변경, 아니면 앞 변경에 합친다).
+    EditDrag(Box<EditCommand>, bool),
     /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
     ChooseAsset(AssetId),
     /// 프로젝트 패널에서 원본을 끌기 시작했다(타임라인에 놓을 수 있다).
@@ -334,9 +339,9 @@ pub struct KatarinaApp {
     ctx: egui::Context,
     project: Project,
     tools: Result<FfmpegTools, ToolError>,
-    /// 인코더 확인 결과. 아직 확인 중이면 `None`.
-    encoders: Option<Result<(), ToolError>>,
-    encoder_check: Option<Receiver<Result<(), ToolError>>>,
+    /// 인코더 확인 결과(있는 인코더 목록). 아직 확인 중이면 `None`.
+    encoders: Option<Result<Encoders, ToolError>>,
+    encoder_check: Option<Receiver<Result<Encoders, ToolError>>>,
     player: Option<Player>,
     snapshot: Option<Snapshot>,
     texture: Option<TextureHandle>,
@@ -704,10 +709,7 @@ impl KatarinaApp {
     }
 
     fn can_export(&self) -> bool {
-        self.project.can_export()
-            && self.export.is_none()
-            && self.tools.is_ok()
-            && matches!(self.encoders, Some(Ok(())))
+        self.project.can_export() && self.export.is_none() && self.tools.is_ok() && matches!(self.encoders, Some(Ok(_)))
     }
 
     fn can_import(&self) -> bool {
@@ -1498,6 +1500,20 @@ impl KatarinaApp {
             Command::SelectLayer(next) => graphics::select_layer(self, next),
             Command::ResetGraphic => self.apply_opt(graphics::reset_all(self)),
             Command::UpgradeCaptions => self.upgrade_captions(),
+            Command::ClipVolume(up, many) => {
+                // 크게는 6 dB(FilmCraft 설정 ▸ 오디오 ▸ 큰 볼륨 조정의 기본값).
+                let db = if many { 60 } else { 10 };
+                let mut clips = Vec::new();
+                if let Some(seq) = self.project.sequence() {
+                    for id in self.project.selection() {
+                        clips.extend(seq.linked(*id));
+                    }
+                }
+                self.edit(EditCommand::AdjustClipVolume {
+                    clips,
+                    delta: if up { db } else { -db },
+                });
+            }
             Command::UpgradeToSourceGraphic => {
                 if let Some(clip) = graphics::target_graphic(self) {
                     let steps = self.project.history().len();
@@ -1942,6 +1958,7 @@ impl KatarinaApp {
                 }
             },
             Action::Edit(command) => self.edit(*command),
+            Action::EditDrag(command, first) => self.edit_with(*command, !first),
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
             Action::DragAsset(asset) => {
                 self.chosen_asset = Some(asset);

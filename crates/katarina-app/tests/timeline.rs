@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, Pos2, Role};
+use eframe::egui::{Event, Key, Modifiers, Pos2, Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::timeline::Tool;
@@ -652,10 +652,11 @@ fn link_enable_and_match_frame() {
     assert_eq!(e.labels().last(), Some(&"연결 해제"));
     // 선택이 풀려, 소리를 누르면 소리만 골라지고 끌면 소리만 움직인다.
     assert!(e.app().project().selection().is_empty());
-    let a1 = e.at("A1", 100);
+    // 볼륨 선(가운데 근처)을 피해 클립 아래쪽을 잡는다.
+    let a1 = e.at("A1", 100) + vec2(0.0, 14.0);
     e.click(a1);
     assert_eq!(e.app().project().selection().len(), 1);
-    let to = e.at("A1", 160);
+    let to = e.at("A1", 160) + vec2(0.0, 14.0);
     e.drag(a1, to, Modifiers::NONE, Modifiers::NONE);
     assert_eq!(e.lane("V1"), [(0, 360, 0)]);
     assert_eq!(e.lane("A1"), [(60, 420, 0)]);

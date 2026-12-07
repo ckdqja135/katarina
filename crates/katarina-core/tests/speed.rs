@@ -271,3 +271,32 @@ fn fit_and_fill_frame_scale_video_clips() {
     assert_eq!(p.history().last().unwrap().label, "프레임에 맞춤");
     assert_eq!(p.sequence().unwrap().clip(clip).unwrap().1.effects.scale, 1000);
 }
+
+#[test]
+fn keyframe_places_follow_speed_and_reverse() {
+    for (percent, reverse) in [
+        (100, false),
+        (200, false),
+        (50, false),
+        (37, false),
+        (100, true),
+        (250, true),
+    ] {
+        let mut p = loaded();
+        let clip = v1(&p);
+        if (percent, reverse) != (100, false) {
+            speed(&mut p, clip, percent, reverse, true).unwrap();
+        }
+        let seq = p.sequence().unwrap();
+        let c = seq.clip(clip).unwrap().1;
+        // 재생 헤드에 찍은 키프레임은 그 프레임에 놓인다(◀ ▶와 키프레임 줄).
+        for f in c.start.0..c.end().0 {
+            let at = c.key_time(SeqFrame(f), fps30());
+            assert_eq!(
+                c.key_frame(at, fps30()),
+                SeqFrame(f),
+                "{percent}% reverse {reverse} at {f}"
+            );
+        }
+    }
+}

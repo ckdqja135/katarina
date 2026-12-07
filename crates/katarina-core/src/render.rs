@@ -160,6 +160,9 @@ impl Animation {
     }
 }
 
+/// 곧지 않은 키프레임 구간 하나에 넣는 점의 최대 수.
+const MAX_EASED_POINTS: i64 = 240;
+
 /// 계획을 만드는 동안 클립마다 한 번씩 만든 [`Animation`]과 효과 목록.
 struct Animations {
     list: Vec<Animation>,
@@ -191,14 +194,41 @@ impl Animations {
         let rate = self.rate;
         let timing = Timing::of(clip);
         let frame = |at: Tick| timing.map_or_else(|| rate.tick_to_frame(at), |t| t.time_of(at, rate));
+        let source = |f: i64| timing.map_or_else(|| rate.frame_to_tick(f), |t| t.source_at(f, rate));
         let keys: Vec<(Property, Vec<FrameKey>)> = Property::ALL
             .into_iter()
             .filter(|p| (*p != Property::Volume) == picture)
             .filter(|p| !clip.keyframes.of(*p).is_empty())
             .map(|p| {
-                let mut keys: Vec<FrameKey> = clip.keyframes.of(p).iter().map(|k| (frame(k.at), k.value)).collect();
+                let all = clip.keyframes.of(p);
+                let mut keys: Vec<FrameKey> = all.iter().map(|k| (frame(k.at), k.value)).collect();
+                // 곧지 않은 구간(홀드, 시간 곡선)은 프레임마다의 값을 점으로 더해 선형 식이 따라가게 한다. 긴
+                // 구간은 점을 솎는다(식이 너무 깊어지지 않게).
+                for pair in all.windows(2) {
+                    let (a, b) = (&pair[0], &pair[1]);
+                    if crate::keyframe::is_linear(a.interp, b.interp) {
+                        continue;
+                    }
+                    let (fa, fb) = (frame(a.at), frame(b.at));
+                    let (lo, hi) = (fa.min(fb), fa.max(fb));
+                    let step = ((hi - lo) / MAX_EASED_POINTS).max(1);
+                    let mut f = lo + 1;
+                    while f < hi {
+                        // 홀드는 다음 키프레임 바로 앞 프레임까지 앞 값이어야 한다.
+                        let at = if a.interp == crate::keyframe::Interp::Hold {
+                            f.min(hi - 1)
+                        } else {
+                            f
+                        };
+                        if let Some((x, y)) = clip.keyframes.value_at(p, source(at)) {
+                            keys.push((at, (x.round() as i32, y.round() as i32)));
+                        }
+                        f = if f + step >= hi && f < hi - 1 { hi - 1 } else { f + step };
+                    }
+                }
                 // 역방향이면 클립 시간의 순서가 원본과 거꾸로다.
                 keys.sort_by_key(|k| k.0);
+                keys.dedup_by_key(|k| k.0);
                 (p, keys)
             })
             .collect();

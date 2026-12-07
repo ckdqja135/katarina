@@ -80,6 +80,10 @@ pub enum EditError {
     Unchanged,
     /// 시계(애니메이션)가 꺼진 속성이라 키프레임을 넣을 수 없다.
     NotAnimated,
+    /// 그 자리에 키프레임이 없다.
+    NoKeyframe,
+    /// 키프레임이 클립에 보이는 구간 밖으로 나간다.
+    KeyframeOutsideClip,
     /// 속도는 0.01%–10000%, 길이는 한 프레임 이상이어야 한다.
     BadSpeed,
     /// 재생 헤드가 영상 클립 위에 있지 않다.

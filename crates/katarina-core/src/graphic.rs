@@ -880,6 +880,13 @@ impl crate::timeline::Sequence {
     }
 
     /// 그래픽 클립의 내용(잠긴 트랙은 거부).
+    pub(crate) fn graphic_target(
+        &mut self,
+        clip: crate::model::ClipId,
+    ) -> Result<&mut Graphic, crate::edit::EditError> {
+        self.graphic_mut(clip)
+    }
+
     fn graphic_mut(&mut self, clip: crate::model::ClipId) -> Result<&mut Graphic, crate::edit::EditError> {
         let target = self.fx_target(clip)?;
         target

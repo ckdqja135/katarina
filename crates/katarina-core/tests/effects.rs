@@ -468,3 +468,116 @@ fn the_frame_size_changes_and_positions_keep_their_place_in_the_picture() {
     assert_eq!((seq.name.as_str(), seq.sample_rate()), ("세로 쇼츠", 44_100));
     assert_eq!(p.render_plan().unwrap().sample_rate, 44_100);
 }
+
+#[test]
+fn keyframes_hold_ease_move_and_delete() {
+    use katarina_core::keyframe::Interp;
+    use katarina_core::keyframe_edit::{KeyChange, KeyRef, KeyTarget};
+    let mut p = loaded();
+    let v1 = clip_on(&p, "V1");
+    toggle(&mut p, v1, Property::Opacity, 0).unwrap();
+    let half = Effects {
+        opacity: 500,
+        ..value(&p, v1, 30)
+    };
+    set_at(&mut p, v1, half, 30).unwrap();
+    let key = |at: i64| KeyRef {
+        clip: v1,
+        target: KeyTarget::Intrinsic(Property::Opacity),
+        at: fps30().frame_to_tick(at),
+    };
+    let opacity = |p: &Project, f: i64| value(p, v1, f).opacity;
+
+    // 홀드: 다음 키프레임 바로 앞까지 앞 값. 그림 계획에도 계단으로.
+    p.apply(EditCommand::SetInterpolation {
+        keys: vec![key(0)],
+        interp: Interp::Hold,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "키프레임 보간");
+    assert_eq!((opacity(&p, 15), opacity(&p, 29), opacity(&p, 30)), (1000, 1000, 500));
+    let plan = p.render_plan().unwrap();
+    let points = plan.animations[0].of(Property::Opacity).to_vec();
+    assert!(
+        points.contains(&(29, (1000, 0))) && points.contains(&(30, (500, 0))),
+        "{points:?}"
+    );
+
+    // 베지어 둘: 가운데는 반, 처음은 느리다. 그림 계획은 프레임마다의 점.
+    p.apply(EditCommand::SetInterpolation {
+        keys: vec![key(0), key(30)],
+        interp: Interp::Bezier,
+    })
+    .unwrap();
+    assert_eq!(opacity(&p, 15), 750);
+    // 선형이면 950.
+    assert!(opacity(&p, 3) > 970, "{}", opacity(&p, 3));
+    let plan = p.render_plan().unwrap();
+    assert!(plan.animations[0].of(Property::Opacity).len() >= 29);
+
+    // 영향은 0.01–1로 맞춘다.
+    p.apply(EditCommand::SetKeyframe {
+        key: key(0),
+        change: KeyChange {
+            out_influence: Some(5000),
+            ..KeyChange::default()
+        },
+    })
+    .unwrap();
+    let k = p.sequence().unwrap().clip(v1).unwrap().1.keyframes.opacity[0];
+    assert_eq!(k.out_influence, 1000);
+
+    // 옮기기: 10프레임 뒤로. 클립 밖으로는 안 된다.
+    p.apply(EditCommand::MoveKeyframes {
+        keys: vec![key(30)],
+        delta: 10,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "키프레임 이동");
+    assert_eq!(opacity(&p, 40), 500);
+    assert_eq!(
+        p.apply(EditCommand::MoveKeyframes {
+            keys: vec![key(40)],
+            delta: 1000,
+        }),
+        Err(EditError::KeyframeOutsideClip)
+    );
+
+    // 지우기: 마지막 키프레임의 값이 고정 값으로 남는다.
+    p.apply(EditCommand::DeleteKeyframe { key: key(40) }).unwrap();
+    p.apply(EditCommand::DeleteKeyframe { key: key(0) }).unwrap();
+    let c = p.sequence().unwrap().clip(v1).unwrap().1.clone();
+    assert!(c.keyframes.opacity.is_empty());
+    assert_eq!(c.effects.opacity, 1000);
+}
+
+#[test]
+fn clip_volume_moves_the_level_and_every_volume_key() {
+    let mut p = loaded();
+    let a1 = clip_on(&p, "A1");
+    let v1 = clip_on(&p, "V1");
+    toggle(&mut p, a1, Property::Volume, 0).unwrap();
+    p.apply(EditCommand::AdjustClipVolume {
+        clips: vec![v1, a1],
+        delta: 10,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "클립 볼륨 높이기");
+    let c = p.sequence().unwrap().clip(a1).unwrap().1.clone();
+    assert_eq!((c.effects.volume, c.keyframes.volume[0].value.0), (10, 10));
+    // 범위 끝에서 멈춘다.
+    p.apply(EditCommand::AdjustClipVolume {
+        clips: vec![a1],
+        delta: 1000,
+    })
+    .unwrap();
+    assert_eq!(p.sequence().unwrap().clip(a1).unwrap().1.effects.volume, 150);
+    // 영상 클립만 고르면 거부한다.
+    assert!(
+        p.apply(EditCommand::AdjustClipVolume {
+            clips: vec![v1],
+            delta: -10,
+        })
+        .is_err()
+    );
+}

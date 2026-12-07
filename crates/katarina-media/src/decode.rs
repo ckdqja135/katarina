@@ -168,6 +168,14 @@ pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, from: SeqFrame, sam
         .args(["-ar", &sample_rate.to_string(), "-ac", "2", "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // 리버브의 임펄스 응답 파일은 파일 이름으로 가리킨다(그 폴더에서 실행한다).
+    match hdr::prepare_plan(plan) {
+        Ok(Some(dir)) => {
+            cmd.current_dir(dir);
+        }
+        Ok(None) => {}
+        Err(e) => log::warn!("could not prepare the effect files: {e}"),
+    }
     Some(cmd)
 }
 

@@ -24,7 +24,9 @@ fn num(v: f64) -> String {
     format!("{v:.6}")
 }
 
-/// 키프레임 사이를 선형으로 잇는 식. `at`은 원본 프레임을 계산하는 식이다.
+/// 키프레임 사이를 선형으로 잇는 식. `at`은 원본 프레임을 계산하는 식이다. FFmpeg 식은 90단계쯤 겹치면 읽지
+/// 못하므로 구간을 반씩 나누는 나무 모양으로 쓴다(키프레임이 4000개여도 12단계쯤). 첫 구간은 앞으로, 마지막
+/// 구간은 뒤로 값이 그대로 이어진다.
 pub(crate) fn piecewise(keys: &[(i64, f64)], at: &str) -> String {
     // 같은 프레임의 키프레임은 뒤의 것만 남긴다(나누기 0을 피한다).
     let mut keys: Vec<(i64, f64)> = keys.to_vec();
@@ -38,20 +40,22 @@ pub(crate) fn piecewise(keys: &[(i64, f64)], at: &str) -> String {
     match keys.as_slice() {
         [] => "0".to_string(),
         [(_, v)] => num(*v),
-        _ => {
-            let mut expr = num(keys.last().expect("two or more").1);
-            for pair in keys.windows(2).rev() {
-                let ((f0, v0), (f1, v1)) = (pair[0], pair[1]);
-                expr = format!(
-                    "if(lt({at},{f1}),{}+({})*clip(({at}-({f0}))/{},0,1),{expr})",
-                    num(v0),
-                    num(v1 - v0),
-                    f1 - f0
-                );
-            }
-            expr
-        }
+        _ => tree(&keys, at),
     }
+}
+
+/// 키프레임 둘 이상을 잇는 식: 하나의 구간이면 그 직선, 아니면 가운데 키프레임에서 나눈다.
+fn tree(keys: &[(i64, f64)], at: &str) -> String {
+    if let [(f0, v0), (f1, v1)] = keys {
+        return format!("{}+({})*clip(({at}-({f0}))/{},0,1)", num(*v0), num(v1 - v0), f1 - f0);
+    }
+    let mid = keys.len() / 2;
+    format!(
+        "if(lt({at},{}),{},{})",
+        keys[mid].0,
+        tree(&keys[..=mid], at),
+        tree(&keys[mid..], at)
+    )
 }
 
 /// 속성의 (원본 프레임, 값) 목록. 키프레임이 없으면 고정값 하나.
@@ -228,9 +232,28 @@ mod tests {
         let e = piecewise(&[(0, 1.0), (10, 3.0), (20, 3.0)], "F");
         assert_eq!(
             e,
-            "if(lt(F,10),1.000000+(2.000000)*clip((F-(0))/10,0,1),if(lt(F,20),3.000000+(0.000000)*clip((F-(10))/10,0,1),3.000000))"
+            "if(lt(F,10),1.000000+(2.000000)*clip((F-(0))/10,0,1),3.000000+(0.000000)*clip((F-(10))/10,0,1))"
         );
         // 같은 프레임의 키프레임은 뒤의 것만 남는다.
         assert_eq!(piecewise(&[(5, 1.0), (5, 4.0)], "F"), "4.000000");
+    }
+
+    #[test]
+    fn many_keyframes_stay_shallow_enough_for_ffmpeg() {
+        let keys: Vec<(i64, f64)> = (0..5000).map(|f| (f, f as f64)).collect();
+        let e = piecewise(&keys, "F");
+        let (mut depth, mut deepest) = (0i32, 0i32);
+        for c in e.chars() {
+            match c {
+                '(' => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                }
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+        // FFmpeg는 90단계쯤에서 읽지 못한다.
+        assert!(deepest < 40, "{deepest}");
     }
 }

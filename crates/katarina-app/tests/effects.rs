@@ -9,6 +9,7 @@ use eframe::egui::{Key, Modifiers, Pos2, Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::{KatarinaApp, Services};
+use katarina_core::keyframe::Interp;
 use katarina_core::{Effects, SeqFrame};
 use katarina_testkit::{self as kit, ClipSpec};
 
@@ -359,10 +360,49 @@ fn keyframes_are_set_navigated_and_removed_from_effect_controls() {
     button(&mut e, "비율 키프레임 2");
     assert_eq!(e.app().project().playhead(), SeqFrame(90));
 
+    // 키프레임 영역: 오른쪽 클릭 ▸ 베지어(누른 키프레임만).
+    let key_at = |e: &Editor, n: usize| {
+        e.harness
+            .get_by_role_and_label(Role::Button, &format!("비율 키프레임 {n}"))
+            .rect()
+            .center()
+    };
+    let interps = |e: &Editor| -> Vec<Interp> {
+        let seq = e.app().project().sequence().unwrap();
+        seq.clip(clip)
+            .unwrap()
+            .1
+            .keyframes
+            .scale
+            .iter()
+            .map(|k| k.interp)
+            .collect()
+    };
+    let p = key_at(&e, 1);
+    e.right_click(p);
+    e.harness.get_by_label("베지어").click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"키프레임 보간"));
+    assert_eq!(interps(&e), [Interp::Bezier, Interp::Linear]);
+    // 두 번째 키프레임을 왼쪽으로 끌면 함께 고른 것이 프레임 단위로 옮겨진다(놓을 때 한 번).
+    let (from, first) = (key_at(&e, 2), key_at(&e, 1));
+    let to = from - vec2((from.x - first.x) / 3.0, 0.0);
+    e.drag(from, to);
+    assert_eq!(e.labels().last(), Some(&"키프레임 이동"));
+    let moved = keys(&e);
+    assert!(moved[1] < 90 && moved[1] > 30, "{moved:?}");
+    // 오른쪽 클릭 ▸ 지우기.
+    let p = key_at(&e, 2);
+    e.right_click(p);
+    e.harness.get_by_label("지우기").click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"키프레임 지우기"));
+    assert_eq!(keys(&e), [0]);
+    common::check_names(&e.harness);
+
     // 시계를 끄면 키프레임이 사라지고 재생 헤드 자리의 값이 남는다.
     button(&mut e, "비율 애니메이션 전환");
     assert!(keys(&e).is_empty());
-    assert_eq!(scale_at(&e, 0), small);
 }
 
 #[test]
@@ -566,4 +606,88 @@ fn effects_from_the_effects_panel_are_applied_changed_and_removed() {
     e.steps(2);
     assert!(e.fx().1.is_empty());
     common::check_names(&e.harness);
+}
+
+#[test]
+fn the_volume_line_on_audio_clips_sets_levels_and_keyframes() {
+    let mut e = editor();
+    let seq = e.app().project().sequence().unwrap();
+    let a1 = seq.tracks().find(|t| t.name == "A1").unwrap().clips()[0].id;
+    let point = |e: &Editor, frame: i64| {
+        let seq = e.app().project().sequence().unwrap();
+        e.app()
+            .timeline()
+            .volume_point(seq, "A1", frame)
+            .expect("the volume line")
+    };
+    let clip = |e: &Editor| e.app().project().sequence().unwrap().clip(a1).unwrap().1.clone();
+    // 선을 위로 끌면 볼륨이 커진다(한 단계).
+    let before = e.labels().len();
+    let p = point(&e, 100);
+    e.drag(p, p - vec2(0.0, 12.0));
+    assert!(clip(&e).effects.volume > 0, "{}", clip(&e).effects.volume);
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"볼륨 변경"));
+
+    // ⌘를 누르고 선을 누르면 키프레임(처음이면 시계를 켠다).
+    let command_click = |e: &mut Editor, p: Pos2| {
+        use eframe::egui::{Event, PointerButton};
+        e.harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
+        e.harness.hover_at(p);
+        e.steps(1);
+        for pressed in [true, false] {
+            e.harness.event(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::COMMAND,
+            });
+            e.steps(1);
+        }
+        e.harness.event(Event::ModifiersChanged(Modifiers::NONE));
+        e.steps(2);
+    };
+    let p = point(&e, 60);
+    command_click(&mut e, p);
+    let p = point(&e, 180);
+    command_click(&mut e, p);
+    assert_eq!(clip(&e).keyframes.volume.len(), 2);
+
+    // 두 키프레임 사이의 선을 아래로 끌면 둘 다 내려간다(한 단계).
+    let level = clip(&e).keyframes.volume[0].value.0;
+    let before = e.labels().len();
+    let p = point(&e, 120);
+    e.drag(p, p + vec2(0.0, 14.0));
+    let keys = clip(&e).keyframes.volume;
+    assert!(keys[0].value.0 < level && keys[1].value.0 < level, "{keys:?}");
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"키프레임 편집"));
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn the_motion_path_shows_position_keyframes_on_the_program_monitor() {
+    let mut e = editor();
+    let accent_pixels = |e: &mut Editor| {
+        let image = e.harness.render().expect("render");
+        let r = e.app().program_picture().unwrap();
+        let ppp = image.width() as f32 / 1280.0;
+        (r.top() as u32..r.bottom() as u32)
+            .flat_map(|y| (r.left() as u32..r.right() as u32).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let p = image.get_pixel((x as f32 * ppp) as u32, (y as f32 * ppp) as u32);
+                // 강조색 #2f6bdf 근처.
+                p[0] < 90 && (80..140).contains(&p[1]) && p[2] > 190
+            })
+            .count()
+    };
+    let v1 = e.harness.get_by_role_and_label(Role::Button, "위치 애니메이션 전환");
+    v1.click();
+    e.steps(2);
+    let before = accent_pixels(&mut e);
+    e.seek(90);
+    e.drag_number("위치 X", 120.0);
+    e.steps(3);
+    let after = accent_pixels(&mut e);
+    assert!(after > before + 20, "path drawn: {before} → {after}");
 }

@@ -274,4 +274,25 @@ fn burn_in_spans_and_range_srt_follow_the_export_range() {
     );
     let srt = katarina_core::write_srt_range(&seq.caption_tracks()[0], fps30(), SeqFrame(60), SeqFrame(300));
     assert_eq!(srt, "1\n00:00:00,000 --> 00:00:02,000\n새 자막\n\n");
+    // WebVTT: 머리글, 소수점은 마침표, 표시 글자는 바꿔 쓴다. 자막이 없는 범위는 빈 글이다.
+    let vtt = katarina_core::write_vtt_range(&seq.caption_tracks()[1], fps30(), SeqFrame(60), SeqFrame(300));
+    assert_eq!(vtt, "WEBVTT\n\n1\n00:00:01.000 --> 00:00:03.000\n위\n\n");
+    let mut p = loaded();
+    p.apply(EditCommand::ImportCaptions {
+        cues: vec![katarina_core::Cue {
+            start: 0,
+            end: 15,
+            text: "<A & B>".into(),
+        }],
+    })
+    .unwrap();
+    let track = &p.sequence().unwrap().caption_tracks()[0];
+    assert_eq!(
+        katarina_core::write_vtt_range(track, fps30(), SeqFrame(0), SeqFrame(30)),
+        "WEBVTT\n\n1\n00:00:00.000 --> 00:00:00.500\n&lt;A &amp; B&gt;\n\n"
+    );
+    assert_eq!(
+        katarina_core::write_vtt_range(track, fps30(), SeqFrame(20), SeqFrame(30)),
+        ""
+    );
 }

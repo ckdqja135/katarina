@@ -13,7 +13,7 @@
 //! 키프레임으로, 넣기·빼기, 다음 키프레임으로)와, 오른쪽 작은 타임라인에 클립 구간의 키프레임(◆)과
 //! 재생 헤드가 보인다. ◆를 누르면 그 자리로 간다.
 
-use eframe::egui::{self, Color32, DragValue, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, DragValue, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
 use katarina_core::{
     Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx, OPACITY_RANGE, POSITION_RANGE, Property,
     ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
@@ -72,6 +72,18 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
     };
     let size = (sequence.output().width, sequence.output().height);
     let (rate, playhead) = (sequence.frame_rate(), app.project.playhead());
+    // 오른쪽 키프레임 영역은 보이는 첫 클립의 구간이다.
+    let first = video.as_ref().or(audio.as_ref()).map(|(c, _)| c).expect("a clip");
+    let lane = super::effect_controls_keys::begin(ui, first, rate, playhead);
+    // 줄은 왼쪽 칸에만 그린다(오른쪽은 키프레임 영역).
+    let list_rect = Rect::from_min_max(ui.cursor().min, egui::pos2(lane.left - 4.0, ui.max_rect().bottom()));
+    let outer = ui;
+    let mut list = outer.new_child(
+        egui::UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let ui = &mut list;
     if let Some((clip, locked)) = &video {
         let line = Line {
             clip,
@@ -160,6 +172,10 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         });
         applied(ui, clip, *locked, actions);
     }
+    let shown: Vec<&Clip> = video.iter().chain(audio.iter()).map(|(c, _)| c).collect();
+    let used = list.min_rect();
+    outer.advance_cursor_after_rect(used);
+    super::effect_controls_keys::finish(outer, &app.project, &shown, used.bottom(), actions);
     true
 }
 
@@ -355,7 +371,7 @@ fn property_line(
         .collect();
     let animated = !keys.is_empty();
     let edit = |command| Action::Edit(Box::new(command));
-    ui.add_enabled_ui(!line.locked, |ui| {
+    let row = ui.add_enabled_ui(!line.locked, |ui| {
         ui.horizontal(|ui| {
             // 시계: 키프레임 켜기·끄기.
             let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
@@ -401,9 +417,18 @@ fn property_line(
                 })),
                 None => {}
             }
-            lane(ui, line, name, &keys, actions);
         });
     });
+    // 키프레임은 오른쪽 영역에 그린다.
+    super::effect_controls_keys::register_keys(
+        ui,
+        name,
+        clip,
+        rate,
+        katarina_core::keyframe_edit::KeyTarget::Intrinsic(property),
+        clip.keyframes.of(property).iter().map(|k| (k.at, k.interp)),
+        row.response.rect.center().y,
+    );
 }
 
 /// ◀ ◆ ▶: 이전 키프레임(시퀀스 프레임), 재생 헤드에 키프레임이 있는지, 다음 키프레임. 누른 것을 돌려준다:
@@ -431,53 +456,6 @@ pub(super) fn navigator(
         }
     }
     clicked
-}
-
-/// 다른 칸(그래픽 레이어)의 키프레임 줄: `keys`는 시퀀스 프레임.
-pub(super) fn key_lane(
-    ui: &mut Ui,
-    clip: &Clip,
-    rate: FrameRate,
-    playhead: SeqFrame,
-    name: &str,
-    keys: &[i64],
-    actions: &mut Vec<Action>,
-) {
-    let line = Line {
-        clip,
-        locked: false,
-        rate,
-        playhead,
-    };
-    lane(ui, &line, name, keys, actions);
-}
-
-/// 오른쪽 작은 타임라인: 클립 구간에 키프레임(◆)과 재생 헤드. ◆를 누르면 그 자리로 간다.
-fn lane(ui: &mut Ui, line: &Line<'_>, name: &str, keys: &[i64], actions: &mut Vec<Action>) {
-    let width = ui.available_width() - SCROLL_BAR_SPACE;
-    if width < 24.0 {
-        return;
-    }
-    let (rect, _) = ui.allocate_exact_size(vec2(width, ICON), Sense::hover());
-    let painter = ui.painter().with_clip_rect(rect.expand(4.0));
-    painter.rect_filled(rect, 2.0, theme::APP_BG);
-    let (start, end) = (line.clip.start.0, line.clip.end().0.max(line.clip.start.0 + 1));
-    let x_of = |frame: i64| rect.left() + 4.0 + (rect.width() - 8.0) * (frame - start) as f32 / (end - start) as f32;
-    if (start..end).contains(&line.playhead.0) {
-        let x = x_of(line.playhead.0);
-        painter.vline(x, rect.y_range(), Stroke::new(1.0, theme::PLAYHEAD));
-    }
-    for (n, &frame) in keys.iter().enumerate().filter(|(_, f)| (start..end).contains(*f)) {
-        let at = pos2(x_of(frame), rect.center().y);
-        let hit = Rect::from_center_size(at, vec2(10.0, ICON));
-        let response = ui.interact(hit, egui::Id::unique(("effect-key", name, n)), Sense::click());
-        response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} 키프레임 {}", n + 1)));
-        diamond(&painter, at, 4.5, frame == line.playhead.0, response.hovered());
-        if response.clicked() {
-            actions.push(Action::Seek(SeqFrame(frame)));
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -508,21 +486,6 @@ pub(super) fn stopwatch(ui: &Ui, rect: Rect, on: bool, hovered: bool) {
     painter.circle_stroke(c, 5.0, Stroke::new(1.2, color));
     painter.line_segment([c, c + vec2(0.0, -3.5)], Stroke::new(1.2, color));
     painter.line_segment([c + vec2(-1.5, -7.5), c + vec2(1.5, -7.5)], Stroke::new(1.2, color));
-}
-
-fn diamond(painter: &egui::Painter, at: Pos2, r: f32, filled: bool, hovered: bool) {
-    let points = vec![
-        at + vec2(0.0, -r),
-        at + vec2(r, 0.0),
-        at + vec2(0.0, r),
-        at + vec2(-r, 0.0),
-    ];
-    let color = if hovered { theme::TEXT } else { theme::ACCENT };
-    if filled {
-        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
-    } else {
-        painter.add(Shape::closed_line(points, Stroke::new(1.2, color)));
-    }
 }
 
 fn glyph(ui: &Ui, rect: Rect, shape: Glyph, enabled: bool, hovered: bool) {

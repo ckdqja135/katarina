@@ -317,7 +317,7 @@ fn captions_are_burned_into_the_export_or_written_beside_it() {
     std::fs::remove_file(&output).unwrap();
     e.harness.get_by_role_and_label(Role::ComboBox, "내보내기 옵션").click();
     e.steps(2);
-    e.harness.get_by_label("영상 + 자막 파일(.srt) 따로").click();
+    e.harness.get_by_label("영상 + 자막 파일 따로").click();
     e.steps(2);
     // 내보내기 화면의 미리보기도 번인할 때만 자막을 보인다.
     let plain_preview = e.harness.render().expect("render");

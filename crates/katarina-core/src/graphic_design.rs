@@ -104,18 +104,7 @@ pub enum Value {
     Text(String),
 }
 
-/// 키프레임에서 다음 키프레임까지 가는 방법.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum Interp {
-    #[default]
-    Linear,
-    Hold,
-    Bezier,
-    AutoBezier,
-    ContinuousBezier,
-    EaseIn,
-    EaseOut,
-}
+pub use crate::keyframe::Interp;
 
 /// 키프레임 하나.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -127,14 +116,10 @@ pub struct Key {
     #[serde(default)]
     pub interp: Interp,
     /// 베지어의 영향(1/1000, 기본 1/3).
-    #[serde(default = "third")]
+    #[serde(default = "crate::keyframe::third")]
     pub out_influence: i32,
-    #[serde(default = "third")]
+    #[serde(default = "crate::keyframe::third")]
     pub in_influence: i32,
-}
-
-fn third() -> i32 {
-    333
 }
 
 impl Key {
@@ -149,69 +134,9 @@ impl Key {
     }
 }
 
-/// 3차 베지어 시간 곡선(CSS의 cubic-bezier와 같다): `u`(0–1)에서의 진행.
-fn cubic(x1: f64, y1: f64, x2: f64, y2: f64, u: f64) -> f64 {
-    let b = |s: f64, p1: f64, p2: f64| {
-        let r = 1.0 - s;
-        3.0 * r * r * s * p1 + 3.0 * r * s * s * p2 + s * s * s
-    };
-    let db = |s: f64, p1: f64, p2: f64| {
-        let r = 1.0 - s;
-        3.0 * r * r * p1 + 6.0 * r * s * (p2 - p1) + 3.0 * s * s * (1.0 - p2)
-    };
-    let mut s = u;
-    let mut ok = false;
-    for _ in 0..8 {
-        let x = b(s, x1, x2) - u;
-        if x.abs() <= 1e-7 {
-            ok = true;
-            break;
-        }
-        let d = db(s, x1, x2);
-        if d.abs() < 1e-9 {
-            break;
-        }
-        let next = s - x / d;
-        if !(0.0..=1.0).contains(&next) {
-            break;
-        }
-        s = next;
-    }
-    if !ok && (b(s, x1, x2) - u).abs() > 1e-7 {
-        let (mut lo, mut hi) = (0.0, 1.0);
-        for _ in 0..60 {
-            s = (lo + hi) / 2.0;
-            if b(s, x1, x2) < u {
-                lo = s;
-            } else {
-                hi = s;
-            }
-        }
-    }
-    b(s, y1, y2)
-}
-
 /// 두 키프레임 사이 `u`(0–1)의 진행.
 fn ease(a: &Key, b: &Key, u: f64) -> f64 {
-    use Interp::*;
-    let out_ease = matches!(a.interp, Bezier | AutoBezier | ContinuousBezier | EaseOut);
-    let in_ease = matches!(b.interp, Bezier | AutoBezier | ContinuousBezier | EaseIn)
-        || matches!(a.interp, Bezier | ContinuousBezier);
-    if !out_ease && !in_ease {
-        return u;
-    }
-    let influence = |v: i32| (f64::from(v) / 1000.0).clamp(0.01, 1.0);
-    let (x1, y1) = if out_ease {
-        (influence(a.out_influence), 0.0)
-    } else {
-        (1.0 / 3.0, 1.0 / 3.0)
-    };
-    let (x2, y2) = if in_ease {
-        (1.0 - influence(b.in_influence), 1.0)
-    } else {
-        (2.0 / 3.0, 2.0 / 3.0)
-    };
-    cubic(x1, y1, x2, y2, u)
+    crate::keyframe::ease((a.interp, a.out_influence), (b.interp, b.in_influence), u)
 }
 
 fn mix(a: i32, b: i32, e: f64) -> i32 {

@@ -225,6 +225,7 @@ impl Body<'_> {
         self.app.program_view = view;
         // 그래픽 레이어 편집(모니터 화면 위). 글자 레이어를 두 번 눌렀으면 모션 상자 대신 글자를 고친다.
         if let Some(picture) = picture {
+            super::motion_path::draw(self.app, &ui.painter().with_clip_rect(picture), picture);
             let area = ui.max_rect().intersect(picture.expand(40.0));
             if super::graphics_overlay::show(self.app, ui, picture, area, self.actions) {
                 events.retain(|e| !matches!(e, crate::monitor::MonitorEvent::PictureDoubleClicked(_)));
@@ -323,6 +324,7 @@ impl Body<'_> {
             TimelineEvent::SelectCaption(id, add) => Action::SelectCaption(id, add),
             TimelineEvent::EditCaption(id) => Action::EditCaption(id),
             TimelineEvent::Edit(command) => Action::Edit(command),
+            TimelineEvent::EditDrag(command, first) => Action::EditDrag(command, first),
             TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
             TimelineEvent::DropTemplate(at, track) => Action::DropTemplate(at, track),
         }));

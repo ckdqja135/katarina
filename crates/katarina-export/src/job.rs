@@ -10,6 +10,9 @@
 //! - 목적지 이름을 붙일 때 이름 바꾸기(rename)를 쓰지 않는다. rename은 그
 //!   순간 목적지에 있는 파일을 덮어쓰기 때문이다. 대신 "없을 때만 만들기"가
 //!   한 동작으로 보장되는 방법만 쓴다([`place`]).
+//! - 그림 시퀀스는 파일이 여럿이다. 첫 그림이나 마지막 그림의 이름이 이미 있으면 시작하지 않고, 같은 폴더의
+//!   숨김 임시 폴더에 그린 뒤 그림마다 같은 방법으로 이름을 붙인다. 하나라도 붙이지 못하면 이 작업이 붙인
+//!   이름을 모두 거둔다.
 //! - 종료시키는 프로세스는 이 작업이 시작한 FFmpeg 하나뿐이다.
 
 use std::fmt;
@@ -27,6 +30,7 @@ use katarina_media::process::{ProcessSlot, command, drain_stderr};
 use katarina_media::{FfmpegTools, hdr};
 
 use crate::args::{ExportSettings, Pass, build_pass_args};
+use crate::format::Format;
 
 const TEMP_PREFIX: &str = ".katarina-export-";
 const TEMP_SUFFIX: &str = ".partial";
@@ -105,6 +109,9 @@ impl ExportJob {
     /// 내보내기를 시작한다. 목적지와 원본을 검사하고 FFmpeg를 띄운 뒤 바로 돌아온다.
     /// `plan`은 이 시점의 스냅샷이라 이후의 편집과 무관하다. `wake`는 진행률이
     /// 바뀌거나 작업이 끝났을 때 작업 스레드에서 불린다.
+    ///
+    /// 그림 시퀀스의 `destination`은 이름의 본보기다(`그림.png` → `그림000.png`, `그림001.png`…).
+    /// 끝나면 첫 그림의 경로를 알린다.
     pub fn start(
         tools: &FfmpegTools,
         plan: RenderPlan,
@@ -121,33 +128,54 @@ impl ExportJob {
             .filter(|p| p.is_dir())
             .map(Path::to_path_buf)
             .ok_or_else(|| ExportError::FolderMissing(destination.clone()))?;
+        let mut settings = settings.clone();
+        // AAC 오디오는 이름이 .aac로 끝나면 ADTS로 쓴다(FilmCraft와 같다).
+        settings.adts =
+            settings.format == Format::Aac && destination.extension().is_some_and(|e| e.eq_ignore_ascii_case("aac"));
+        let frames_per_pass = settings.output_frames(&plan);
+        let stills = settings
+            .format
+            .is_image_sequence()
+            .then(|| Stills::new(&destination, frames_per_pass));
+        // 이 작업이 만들 이름들(그림 시퀀스는 처음과 끝).
+        let names = match &stills {
+            Some(stills) => vec![stills.path(0), stills.path(frames_per_pass - 1)],
+            None => vec![destination.clone()],
+        };
         // 중첩된 시퀀스 안에서 읽는 파일까지 본다.
         for asset in plan.media() {
             if !asset.info.path.is_file() {
                 return Err(ExportError::SourceMissing(asset.info.path.clone()));
             }
-            if same_file(&asset.info.path, &destination) {
-                return Err(ExportError::DestinationIsSource(destination));
+            if let Some(name) = names.iter().find(|name| same_file(&asset.info.path, name)) {
+                return Err(ExportError::DestinationIsSource(name.clone()));
             }
         }
-        if exists(&destination) {
-            return Err(ExportError::DestinationExists(destination));
+        if let Some(name) = names.iter().find(|name| exists(name)) {
+            return Err(ExportError::DestinationExists(name.clone()));
         }
         // HDR 원본의 SDR 변환 LUT과 색 보정 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
         let lut_dir = hdr::prepare_plan(&plan)
             .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
 
         remove_stale_temps(&folder);
-        // 임시 파일을 직접 새로 만들어 폴더에 쓸 수 있는지 확인한다. `create_new`라 기존 파일을 건드릴 수 없다.
+        // 임시 파일(그림 시퀀스는 폴더)을 직접 새로 만들어 폴더에 쓸 수 있는지 확인한다. 없을 때만 만들므로
+        // 기존 파일을 건드릴 수 없다.
         let temp = temp_path(&folder);
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-            .map_err(|e| ExportError::FolderNotWritable {
-                folder: folder.clone(),
-                detail: e.to_string(),
-            })?;
+        let created = if stills.is_some() {
+            fs::create_dir(&temp)
+        } else {
+            OpenOptions::new().write(true).create_new(true).open(&temp).map(drop)
+        };
+        created.map_err(|e| ExportError::FolderNotWritable {
+            folder: folder.clone(),
+            detail: e.to_string(),
+        })?;
+        // FFmpeg가 쓰는 곳: 임시 파일, 그림 시퀀스는 임시 폴더 안의 번호 이름들.
+        let target = match &stills {
+            Some(stills) => temp.join(stills.pattern()),
+            None => temp.clone(),
+        };
 
         // 두 번 인코딩하면 첫 번째는 분석만 하고 기록 파일(임시 파일 이름 뒤에 "-pass")을 남긴다.
         let passes: &[Pass] = if settings.two_pass() {
@@ -158,18 +186,23 @@ impl ExportJob {
         let pass_log = settings
             .two_pass()
             .then(|| PathBuf::from(format!("{}{PASS_LOG}", temp.display())));
-        let frames_per_pass = settings.output_frames(&plan);
+        // 소리만 내보내면 FFmpeg가 알리는 프레임이 없다. 알리는 시각(out_time)도 `-copyts`에서는 첫 알림
+        // 때까지 쓴 만큼 어긋나므로, 쓴 크기를 예상 크기와 견준다(PCM·AAC는 크기가 시간에 비례한다).
+        let expected_bytes = settings
+            .format
+            .is_audio_only()
+            .then(|| settings.estimated_bytes(&plan).unwrap_or(0).max(1));
         let run = {
-            let (ffmpeg, plan, settings, temp, pass_log) = (
+            let (ffmpeg, plan, settings, target, pass_log) = (
                 tools.ffmpeg.clone(),
                 plan.clone(),
                 settings.clone(),
-                temp.clone(),
+                target.clone(),
                 pass_log.clone(),
             );
             move |pass: Pass| {
                 let mut cmd = command(&ffmpeg);
-                cmd.args(build_pass_args(&plan, &settings, &temp, pass, pass_log.as_deref()))
+                cmd.args(build_pass_args(&plan, &settings, &target, pass, pass_log.as_deref()))
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
                 if let Some(dir) = &lut_dir {
@@ -181,7 +214,7 @@ impl ExportJob {
         let mut child = match run(passes[0]) {
             Ok(child) => child,
             Err(e) => {
-                let _ = fs::remove_file(&temp);
+                remove_temp(&temp);
                 return Err(ExportError::FfmpegUnavailable(e.to_string()));
             }
         };
@@ -225,10 +258,21 @@ impl ExportJob {
                         }
                     }
                 };
-                // FFmpeg는 `-progress`로 "frame=123" 같은 줄을 주기적으로 쓴다. 출력이 닫히면 끝난 것이다.
+                // FFmpeg는 `-progress`로 "frame=123", "total_size=4096" 같은 줄을 주기적으로 쓴다. 출력이
+                // 닫히면 끝난 것이다.
                 let before = frames_per_pass * index as u64;
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                    if let Some(frames) = line.strip_prefix("frame=").and_then(|v| v.trim().parse::<u64>().ok()) {
+                    let done = match expected_bytes {
+                        Some(expected) => line
+                            .strip_prefix("total_size=")
+                            .and_then(|v| v.trim().parse::<u64>().ok())
+                            .map(|bytes| {
+                                (u128::from(bytes) * u128::from(frames_per_pass) / u128::from(expected))
+                                    .min(u128::from(frames_per_pass)) as u64
+                            }),
+                        None => line.strip_prefix("frame=").and_then(|v| v.trim().parse::<u64>().ok()),
+                    };
+                    if let Some(frames) = done {
                         worker_shared.frames_done.store(before + frames, Ordering::Release);
                         wake();
                     }
@@ -247,23 +291,30 @@ impl ExportJob {
             if let Some(prefix) = &pass_log {
                 remove_pass_logs(prefix);
             }
-            let outcome = if worker_shared.cancelled.load(Ordering::Acquire) {
-                let _ = fs::remove_file(&temp);
+            let cancelled = &worker_shared.cancelled;
+            let outcome = if cancelled.load(Ordering::Acquire) {
                 ExportStatus::Cancelled
-            } else if result.is_ok() && fs::metadata(&temp).is_ok_and(|m| m.len() > 0) {
-                let placed = place(&temp, &destination, &worker_shared.cancelled, hard_link);
-                let _ = fs::remove_file(&temp);
-                match placed {
-                    Ok(Placed::Done) => ExportStatus::Succeeded(destination),
-                    Ok(Placed::Cancelled) => ExportStatus::Cancelled,
-                    Err(error) => ExportStatus::Failed(error),
-                }
             } else {
-                let _ = fs::remove_file(&temp);
-                let log = result.err().unwrap_or_else(|| "ffmpeg wrote an empty file".into());
-                log::warn!("export failed: {log}");
-                ExportStatus::Failed(ExportError::EncodingFailed(log))
+                let placed = match (result, &stills) {
+                    (Err(log), _) => Err(ExportError::EncodingFailed(log)),
+                    (Ok(()), Some(stills)) => place_stills(&temp, stills, cancelled, hard_link),
+                    (Ok(()), None) if fs::metadata(&temp).is_ok_and(|m| m.len() > 0) => {
+                        place(&temp, &destination, cancelled, hard_link).map(|placed| (placed, destination))
+                    }
+                    (Ok(()), None) => Err(ExportError::EncodingFailed("ffmpeg wrote an empty file".into())),
+                };
+                match placed {
+                    Ok((Placed::Done, path)) => ExportStatus::Succeeded(path),
+                    Ok((Placed::Cancelled, _)) => ExportStatus::Cancelled,
+                    Err(error) => {
+                        if let ExportError::EncodingFailed(log) = &error {
+                            log::warn!("export failed: {log}");
+                        }
+                        ExportStatus::Failed(error)
+                    }
+                }
             };
+            remove_temp(&temp);
             *worker_shared.outcome.lock().unwrap() = Some(outcome);
             wake();
         });
@@ -338,13 +389,97 @@ fn remove_pass_logs(prefix: &Path) {
     }
 }
 
+/// 임시 파일이나 임시 폴더(그림 시퀀스)를 지운다.
+fn remove_temp(temp: &Path) {
+    if temp.is_dir() {
+        let _ = fs::remove_dir_all(temp);
+    } else {
+        let _ = fs::remove_file(temp);
+    }
+}
+
+/// 그림 시퀀스의 이름들: 고른 이름의 줄기 뒤에 0부터 센 번호(구분자 없이, 그림 수에 맞춰 최소 세 자리)와
+/// 확장자. FilmCraft `pcm.rs`와 같다(`그림.png` → `그림000.png`, `그림001.png`…).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stills {
+    folder: PathBuf,
+    stem: std::ffi::OsString,
+    extension: std::ffi::OsString,
+    digits: usize,
+}
+
+impl Stills {
+    /// `count`장을 `destination`을 본보기로 이름 짓는다.
+    fn new(destination: &Path, count: u64) -> Self {
+        Self {
+            folder: destination.parent().map(Path::to_path_buf).unwrap_or_default(),
+            stem: destination.file_stem().unwrap_or_default().to_os_string(),
+            extension: destination.extension().unwrap_or_default().to_os_string(),
+            digits: count.saturating_sub(1).to_string().len().max(3),
+        }
+    }
+
+    /// `n`번째 그림의 경로.
+    fn path(&self, n: u64) -> PathBuf {
+        let mut name = self.stem.clone();
+        name.push(format!("{n:0width$}.", width = self.digits));
+        name.push(&self.extension);
+        self.folder.join(name)
+    }
+
+    /// 임시 폴더 안에서 FFmpeg가 쓸 번호 이름(번호만, 고른 이름의 `%` 같은 글자가 끼지 않게).
+    fn pattern(&self) -> std::ffi::OsString {
+        let mut name = std::ffi::OsString::from(format!("%0{}d.", self.digits));
+        name.push(&self.extension);
+        name
+    }
+}
+
+/// 임시 폴더에 그린 그림들을 번호 순으로 [`place`]해 이름을 붙이고 첫 그림의 경로를 돌려준다. 하나라도 붙이지
+/// 못하면(이미 있는 이름 포함) 이 작업이 붙인 이름을 모두 거둔다. 임시 폴더는 지우지 않는다.
+fn place_stills(
+    temp: &Path,
+    stills: &Stills,
+    cancelled: &AtomicBool,
+    link: fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(Placed, PathBuf), ExportError> {
+    let mut drawn: Vec<(u64, PathBuf)> = fs::read_dir(temp)
+        .map_err(|e| ExportError::FinalizeFailed(e.to_string()))?
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let n = path.file_stem()?.to_str()?.parse::<u64>().ok()?;
+            Some((n, path))
+        })
+        .collect();
+    drawn.sort();
+    let Some((first, _)) = drawn.first() else {
+        return Err(ExportError::EncodingFailed("ffmpeg wrote no pictures".into()));
+    };
+    let first = stills.path(*first);
+    let mut placed: Vec<PathBuf> = Vec::new();
+    for (n, file) in &drawn {
+        let name = stills.path(*n);
+        match place(file, &name, cancelled, link) {
+            Ok(Placed::Done) => placed.push(name),
+            other => {
+                for name in &placed {
+                    let _ = fs::remove_file(name);
+                }
+                return other.map(|placed| (placed, first));
+            }
+        }
+    }
+    Ok((Placed::Done, first))
+}
+
 fn temp_path(folder: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     folder.join(format!("{TEMP_PREFIX}{}-{n}{TEMP_SUFFIX}", std::process::id()))
 }
 
-/// 앱이 강제 종료되어 남은 임시 파일을 지운다.
+/// 앱이 강제 종료되어 남은 임시 파일(그림 시퀀스는 임시 폴더)을 지운다.
 ///
 /// 이름이 이 앱의 임시 파일 형식이고 한 시간 넘게 바뀌지 않은 것만 지운다.
 /// 쓰는 중인 파일은 계속 갱신되므로 걸리지 않고, 이 프로세스가 만든 것은 건너뛴다.
@@ -358,14 +493,21 @@ fn remove_stale_temps(folder: &Path) {
         if !name.starts_with(TEMP_PREFIX) || !ours || name.starts_with(&own) {
             continue;
         }
-        let idle = entry
-            .metadata()
+        // 링크는 따라가지 않는다(`DirEntry::metadata`는 링크 자체를 본다).
+        let Ok(meta) = entry.metadata() else { continue };
+        let idle = meta
+            .modified()
             .ok()
-            .filter(|meta| meta.is_file())
-            .and_then(|meta| meta.modified().ok())
             .and_then(|modified| SystemTime::now().duration_since(modified).ok());
         if idle.is_some_and(|idle| idle >= STALE_AFTER) {
-            match fs::remove_file(entry.path()) {
+            let removed = if meta.is_dir() {
+                fs::remove_dir_all(entry.path())
+            } else if meta.is_file() {
+                fs::remove_file(entry.path())
+            } else {
+                continue;
+            };
+            match removed {
                 Ok(()) => log::info!("removed a stale export file left by an earlier run"),
                 Err(e) => log::warn!("could not remove a stale export file: {e}"),
             }
@@ -558,6 +700,73 @@ mod tests {
             user_file.exists() && lookalike.exists(),
             "other files are never touched"
         );
+    }
+
+    #[test]
+    fn still_names_follow_filmcraft() {
+        let stills = Stills::new(Path::new("/폴더/Sequence 01.png"), 30);
+        assert_eq!(stills.path(0), Path::new("/폴더/Sequence 01000.png"));
+        assert_eq!(stills.path(29), Path::new("/폴더/Sequence 01029.png"));
+        assert_eq!(stills.pattern(), "%03d.png");
+        // 2000장이면 네 자리, 이름의 %는 FFmpeg에 넘기지 않는다.
+        let stills = Stills::new(Path::new("/f/100%.tif"), 2000);
+        assert_eq!(stills.path(1234), Path::new("/f/100%1234.tif"));
+        assert_eq!(stills.pattern(), "%04d.tif");
+        assert_eq!(Stills::new(Path::new("/f/x.tif"), 1000).digits, 3);
+    }
+
+    #[test]
+    fn stills_are_placed_in_order_and_withdrawn_if_one_name_is_taken() {
+        let dir = tempfile::tempdir().unwrap();
+        let temp = dir.path().join(".katarina-export-1-0.partial");
+        fs::create_dir(&temp).unwrap();
+        for n in 0..3 {
+            fs::write(temp.join(format!("{n:03}.png")), [n as u8]).unwrap();
+        }
+        let stills = Stills::new(&dir.path().join("그림.png"), 3);
+        // 가운데 이름이 이미 있다: 아무것도 남기지 않고 그 파일도 건드리지 않는다.
+        fs::write(stills.path(1), b"user").unwrap();
+        for link in [hard_link, no_links] {
+            assert_eq!(
+                place_stills(&temp, &stills, &idle(), link),
+                Err(ExportError::DestinationExists(stills.path(1)))
+            );
+            assert!(!stills.path(0).exists() && !stills.path(2).exists());
+            assert_eq!(fs::read(stills.path(1)).unwrap(), b"user");
+        }
+        fs::remove_file(stills.path(1)).unwrap();
+        assert_eq!(
+            place_stills(&temp, &stills, &idle(), hard_link),
+            Ok((Placed::Done, stills.path(0)))
+        );
+        for n in 0..3 {
+            assert_eq!(fs::read(stills.path(n)).unwrap(), [n as u8]);
+        }
+        // 그림이 하나도 없으면 실패다.
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        assert!(matches!(
+            place_stills(&empty, &stills, &idle(), hard_link),
+            Err(ExportError::EncodingFailed(_))
+        ));
+    }
+
+    // Windows에서는 폴더를 파일처럼 열어 시각을 바꿀 수 없다.
+    #[cfg(unix)]
+    #[test]
+    fn stale_temp_folders_are_cleaned_up_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        let stale = dir.path().join(".katarina-export-1-0.partial");
+        fs::create_dir(&stale).unwrap();
+        File::create(stale.join("000.png")).unwrap().set_modified(old).unwrap();
+        File::open(&stale).unwrap().set_modified(old).unwrap();
+        let user = dir.path().join("내 그림");
+        fs::create_dir(&user).unwrap();
+        File::open(&user).unwrap().set_modified(old).unwrap();
+        remove_stale_temps(dir.path());
+        assert!(!stale.exists());
+        assert!(user.exists());
     }
 
     #[test]

@@ -129,6 +129,17 @@ const fn soft(param: Param, lo: i32, hi: i32) -> Param {
     }
 }
 
+/// 점의 한 좌표: 원본 그림의 %(소수 두 자리), −200–300 %, 끌기는 0–100 %. FilmCraft의 점(원본 픽셀)은 효과가
+/// 원본 크기에서 계산되므로 `% × 폭 / 100`으로 같은 자리다.
+const fn point(name: &'static str, default: i32) -> Param {
+    soft(number(name, default, -20_000, 30_000, 2, PERCENT), 0, 10_000)
+}
+
+/// 각도(°, 소수 한 자리): ±36000°, 끌기는 ±360°.
+const fn angle(name: &'static str) -> Param {
+    soft(number(name, 0, -360_000, 360_000, 1, "°"), -3600, 3600)
+}
+
 const fn check(name: &'static str, default: bool) -> Param {
     Param {
         name,
@@ -253,6 +264,27 @@ pub mod grading {
     pub const MASK_VIEWS: &[&str] = &["끔", "색상/회색", "색상/검정", "흰색/검정"];
 }
 
+/// 울트라 키([`FxKind::UltraKey`])의 설정 메뉴와 그 값들(FilmCraft `ultra_key_setting`).
+pub mod ultra_key {
+    /// 설정 매개변수의 자리.
+    pub const SETTING: usize = 2;
+    /// 설정 메뉴. 마지막(사용자 정의)만 아래 매개변수 값을 그대로 쓴다.
+    pub const SETTINGS: &[&str] = &["기본값", "느슨함", "강하게", "사용자 정의"];
+    /// 설정이 정하는 매개변수들의 첫 자리(투명도부터 루마까지 13개, 매개변수 순서).
+    pub const PRESET_FIRST: usize = 3;
+
+    /// 설정 `setting`이 정하는 값들(투명도, 밝은 영역, 그림자, 허용치, 페데스탈, 초크, 부드럽게, 대비, 중간점,
+    /// 번짐, 채도 감소, 범위, 루마; 소수 한 자리 정수). 사용자 정의면 `None`.
+    pub fn preset(setting: i32) -> Option<[i32; 13]> {
+        match setting {
+            0 => Some([450, 100, 500, 500, 100, 0, 0, 0, 500, 500, 250, 500, 500]),
+            1 => Some([300, 150, 350, 700, 50, 0, 80, 0, 500, 400, 150, 500, 500]),
+            2 => Some([400, 100, 550, 900, 500, 100, 100, 100, 500, 500, 500, 500, 500]),
+            _ => None,
+        }
+    }
+}
+
 const PERCENT: &str = " %";
 const DB: &str = " dB";
 const HZ: &str = " Hz";
@@ -284,6 +316,14 @@ pub enum FxKind {
     EdgeFeather,
     LinearWipe,
     ColorGrading,
+    UltraKey,
+    ColorKey,
+    Transform,
+    Mirror,
+    DirectionalBlur,
+    UnsharpMask,
+    ProcAmp,
+    RoundedCrop,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -312,11 +352,16 @@ pub enum FxKind {
     InvertAudio,
     StereoWidth,
     Mute,
+    ParametricEq,
+    SingleBandCompressor,
+    DeEsser,
+    StudioReverb,
+    ConvolutionReverb,
 }
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 49] = [
+    pub const ALL: [FxKind; 62] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -339,6 +384,14 @@ impl FxKind {
         FxKind::EdgeFeather,
         FxKind::LinearWipe,
         FxKind::ColorGrading,
+        FxKind::UltraKey,
+        FxKind::ColorKey,
+        FxKind::Transform,
+        FxKind::Mirror,
+        FxKind::DirectionalBlur,
+        FxKind::UnsharpMask,
+        FxKind::ProcAmp,
+        FxKind::RoundedCrop,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -366,6 +419,11 @@ impl FxKind {
         FxKind::InvertAudio,
         FxKind::StereoWidth,
         FxKind::Mute,
+        FxKind::ParametricEq,
+        FxKind::SingleBandCompressor,
+        FxKind::DeEsser,
+        FxKind::StudioReverb,
+        FxKind::ConvolutionReverb,
     ];
 
     /// 소리 클립에 놓는 효과인지(아니면 영상 클립에 놓는다).
@@ -407,6 +465,19 @@ impl FxKind {
             FxKind::EdgeFeather => "가장자리 페더",
             FxKind::LinearWipe => "선형 닦아내기(레거시)",
             FxKind::ColorGrading => "색 보정",
+            FxKind::UltraKey => "울트라 키",
+            FxKind::ColorKey => "색상 키",
+            FxKind::Transform => "변형",
+            FxKind::Mirror => "미러",
+            FxKind::DirectionalBlur => "방향 흐림",
+            FxKind::UnsharpMask => "언샤프 마스크",
+            FxKind::ProcAmp => "ProcAmp",
+            FxKind::RoundedCrop => "둥근 자르기",
+            FxKind::ParametricEq => "파라메트릭 이퀄라이저",
+            FxKind::SingleBandCompressor => "단일 대역 컴프레서",
+            FxKind::DeEsser => "디에서",
+            FxKind::StudioReverb => "스튜디오 리버브",
+            FxKind::ConvolutionReverb => "컨볼루션 리버브",
             FxKind::Amplify => "증폭",
             FxKind::ChannelMixer => "채널 믹서",
             FxKind::ChannelVolume => "채널 볼륨",
@@ -461,6 +532,19 @@ impl FxKind {
             FxKind::EdgeFeather => "Edge Feather",
             FxKind::LinearWipe => "Linear Wipe (Legacy)",
             FxKind::ColorGrading => "Color Grading",
+            FxKind::UltraKey => "Ultra Key",
+            FxKind::ColorKey => "Color Key",
+            FxKind::Transform => "Transform",
+            FxKind::Mirror => "Mirror",
+            FxKind::DirectionalBlur => "Directional Blur",
+            FxKind::UnsharpMask => "Unsharp Mask",
+            FxKind::ProcAmp => "ProcAmp",
+            FxKind::RoundedCrop => "Rounded Crop",
+            FxKind::ParametricEq => "Parametric Equalizer",
+            FxKind::SingleBandCompressor => "Single-band Compressor",
+            FxKind::DeEsser => "DeEsser",
+            FxKind::StudioReverb => "Studio Reverb",
+            FxKind::ConvolutionReverb => "Convolution Reverb",
             FxKind::Amplify => "Amplify",
             FxKind::ChannelMixer => "Channel Mixer",
             FxKind::ChannelVolume => "Channel Volume",
@@ -495,22 +579,26 @@ impl FxKind {
     pub fn folder(self) -> (&'static str, &'static str, &'static str) {
         use FxKind::*;
         let (ko, en) = match self {
-            Levels => ("조정", "Adjust"),
-            GaussianBlur | Sharpen => ("흐림 및 선명", "Blur & Sharpen"),
+            Levels | ProcAmp => ("조정", "Adjust"),
+            GaussianBlur | Sharpen | DirectionalBlur | UnsharpMask => ("흐림 및 선명", "Blur & Sharpen"),
             BrightnessContrast | Tint | Vignette | ColorGrading => ("색상 보정", "Color Correction"),
-            BlackAndWhite | GammaCorrection | Invert => ("이미지 컨트롤", "Image Control"),
-            LumaKey => ("키잉", "Keying"),
+            BlackAndWhite | GammaCorrection | Invert | RoundedCrop => ("이미지 컨트롤", "Image Control"),
+            LumaKey | UltraKey | ColorKey => ("키잉", "Keying"),
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
             Mosaic | Posterize => ("스타일화", "Stylize"),
-            HorizontalFlip | VerticalFlip => ("변형", "Transform"),
-            LensDistortion => ("왜곡", "Distort"),
+            HorizontalFlip | VerticalFlip | Transform => ("변형", "Transform"),
+            LensDistortion | Mirror => ("왜곡", "Distort"),
             DropShadow => ("원근", "Perspective"),
             Crop | CameraBlur | EdgeFeather | LinearWipe => return ("레거시", "비디오 효과", "Video Effects"),
-            Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume => ("진폭 및 압축", "1"),
+            Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
+            | DeEsser => ("진폭 및 압축", "1"),
             Delay | MultitapDelay => ("지연 및 에코", "2"),
-            Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble | GraphicEq10 => ("필터 및 EQ", "3"),
+            Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble | GraphicEq10 | ParametricEq => {
+                ("필터 및 EQ", "3")
+            }
             Flanger => ("변조", "4"),
             DeHummer | DeNoise => ("노이즈 감소/복원", "5"),
+            StudioReverb | ConvolutionReverb => ("잔향", "6"),
             FillLeft | FillRight | SwapChannels | InvertAudio => ("특수", "7"),
             StereoExpander | StereoWidth => ("스테레오 이미지", "8"),
             PitchShifter => ("시간 및 피치", "9"),
@@ -879,6 +967,196 @@ impl FxKind {
                     ]
                 }
             }
+            UltraKey => {
+                const {
+                    &[
+                        color("키 색상", 0x00_CC33),
+                        choice("출력", 0, &["합성", "알파 채널", "색상 채널"]),
+                        choice("설정", 0, ultra_key::SETTINGS),
+                        number("투명도", 450, 0, 1000, 1, ""),
+                        number("밝은 영역", 100, 0, 1000, 1, ""),
+                        number("그림자", 500, 0, 1000, 1, ""),
+                        number("허용치", 500, 0, 1000, 1, ""),
+                        number("페데스탈", 100, 0, 1000, 1, ""),
+                        number("초크", 0, 0, 1000, 1, ""),
+                        number("부드럽게", 0, 0, 1000, 1, ""),
+                        number("대비", 0, 0, 1000, 1, ""),
+                        number("중간점", 500, 0, 1000, 1, ""),
+                        number("번짐", 500, 0, 1000, 1, ""),
+                        number("채도 감소", 250, 0, 1000, 1, ""),
+                        number("범위", 500, 0, 1000, 1, ""),
+                        number("루마", 500, 0, 1000, 1, ""),
+                        number("채도", 1000, 0, 2000, 1, ""),
+                        angle("색조"),
+                        number("휘도", 1000, 0, 2000, 1, ""),
+                    ]
+                }
+            }
+            ColorKey => {
+                const {
+                    &[
+                        color("키 색상", 0x00_00FF),
+                        number("색상 허용치", 0, 0, 255, 0, ""),
+                        // FilmCraft도 읽지 않는 값이다(맞춰 둘 뿐이다).
+                        number("가장자리 얇게", 0, -5, 5, 0, ""),
+                        number("가장자리 페더", 0, 0, 500, 1, ""),
+                    ]
+                }
+            }
+            Transform => {
+                const {
+                    &[
+                        point("기준점 X", 5000),
+                        point("기준점 Y", 5000),
+                        point("위치 X", 5000),
+                        point("위치 Y", 5000),
+                        check("균일 비율", true),
+                        soft(number("비율 높이", 1000, 0, 100_000, 1, ""), 0, 6000),
+                        soft(number("비율 너비", 1000, 0, 100_000, 1, ""), 0, 6000),
+                        number("기울이기", 0, -700, 700, 1, ""),
+                        angle("기울이기 축"),
+                        angle("회전"),
+                        number("불투명도", 1000, 0, 1000, 1, ""),
+                        // 셔터 각도는 키프레임이 있어야 듣는다(FilmCraft도 값이 그대로면 흐림이 없다).
+                        check("효과 셔터 각도 사용", false),
+                        number("셔터 각도", 1800, 0, 3600, 1, ""),
+                    ]
+                }
+            }
+            Mirror => {
+                const {
+                    &[
+                        point("반사 중심 X", 5000),
+                        point("반사 중심 Y", 5000),
+                        angle("반사 각도"),
+                    ]
+                }
+            }
+            DirectionalBlur => const { &[angle("방향"), soft(number("흐림 길이", 0, 0, 10_000, 1, ""), 0, 200)] },
+            UnsharpMask => {
+                const {
+                    &[
+                        number("수량", 50, 0, 500, 0, ""),
+                        number("반경", 10, 1, 2500, 1, ""),
+                        number("임계값", 0, 0, 255, 0, ""),
+                    ]
+                }
+            }
+            ProcAmp => {
+                const {
+                    &[
+                        number("밝기", 0, -1000, 1000, 1, ""),
+                        number("대비", 1000, 0, 2000, 1, ""),
+                        angle("색조"),
+                        number("채도", 1000, 0, 2000, 1, ""),
+                    ]
+                }
+            }
+            RoundedCrop => {
+                const {
+                    &[
+                        number("왼쪽", 0, 0, 1000, 1, PERCENT),
+                        number("위쪽", 0, 0, 1000, 1, PERCENT),
+                        number("오른쪽", 0, 0, 1000, 1, PERCENT),
+                        number("아래쪽", 0, 0, 1000, 1, PERCENT),
+                        soft(number("둥글기", 400, 0, 20_000, 1, ""), 0, 4000),
+                        soft(number("페더", 0, 0, 5000, 1, ""), 0, 1000),
+                        soft(number("테두리 너비", 0, 0, 5000, 1, ""), 0, 1000),
+                        color("테두리 색상", 0xFF_FFFF),
+                    ]
+                }
+            }
+            ParametricEq => {
+                const SLOPES: &[&str] = &["12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"];
+                // 밴드마다 켬, 주파수, 게인, Q(이름, 주파수, Q × 100).
+                macro_rules! bands {
+                    ($(($name:literal, $freq:expr, $q:expr)),*) => {
+                        const {
+                            &[
+                                number("마스터 게인", 0, -300, 300, 1, DB),
+                                check("하이 패스 켬", false),
+                                number("하이 패스 주파수", 30, 10, 20_000, 0, HZ),
+                                choice("하이 패스 기울기", 0, SLOPES),
+                                $(
+                                    check(concat!($name, " 켬"), true),
+                                    number(concat!($name, " 주파수"), $freq, 20, 20_000, 0, HZ),
+                                    number(concat!($name, " 게인"), 0, -300, 300, 1, DB),
+                                    number(concat!($name, " Q"), $q, 10, 3000, 2, ""),
+                                )*
+                                check("로우 패스 켬", false),
+                                number("로우 패스 주파수", 18_000, 20, 22_000, 0, HZ),
+                                choice("로우 패스 기울기", 0, SLOPES),
+                            ]
+                        }
+                    };
+                }
+                bands!(
+                    ("로우 셸프", 100, 71),
+                    ("밴드 1", 200, 100),
+                    ("밴드 2", 500, 100),
+                    ("밴드 3", 1000, 100),
+                    ("밴드 4", 2000, 100),
+                    ("밴드 5", 5000, 100),
+                    ("하이 셸프", 8000, 71)
+                )
+            }
+            SingleBandCompressor => {
+                const {
+                    &[
+                        number("임계값", -200, -600, 0, 1, DB),
+                        number("비율", 40, 10, 300, 1, ":1"),
+                        number("어택", 100, 1, 3000, 1, MS),
+                        number("릴리스", 1000, 10, 30_000, 1, MS),
+                        number("출력 게인", 0, -300, 300, 1, DB),
+                    ]
+                }
+            }
+            DeEsser => {
+                const {
+                    &[
+                        number("주파수", 6000, 2000, 12_000, 0, HZ),
+                        number("임계값", -120, -400, 0, 1, DB),
+                        number("최대 감소량", 80, 0, 240, 1, DB),
+                    ]
+                }
+            }
+            StudioReverb => {
+                const {
+                    &[
+                        number("공간 크기", 500, 0, 1000, 1, PERCENT),
+                        number("감쇠", 500, 0, 1000, 1, PERCENT),
+                        number("고주파 감쇠", 500, 0, 1000, 1, PERCENT),
+                        number("드라이", 900, 0, 1000, 1, PERCENT),
+                        number("웻", 350, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            ConvolutionReverb => {
+                const {
+                    &[
+                        choice(
+                            "임펄스",
+                            1,
+                            &[
+                                "작은 방",
+                                "중형 룸",
+                                "대형 홀",
+                                "대성당",
+                                "플레이트",
+                                "앰비언스",
+                                "보컬 부스",
+                            ],
+                        ),
+                        number("믹스", 30, 0, 100, 0, PERCENT),
+                        number("공간 크기", 100, 10, 100, 0, PERCENT),
+                        number("저역 감쇠", 10, 10, 1000, 0, HZ),
+                        number("고역 감쇠", 20_000, 1000, 20_000, 0, HZ),
+                        number("프리딜레이", 0, 0, 5000, 1, MS),
+                        number("너비", 100, 0, 100, 0, PERCENT),
+                        number("게인", 0, -240, 120, 1, DB),
+                    ]
+                }
+            }
             BlackAndWhite | HorizontalFlip | VerticalFlip | FillLeft | FillRight | SwapChannels | InvertAudio => &[],
         }
     }
@@ -967,6 +1245,32 @@ impl Fx {
             FxKind::Invert => self.value(0) != 4,
             // 가장자리 픽셀을 반복하지 않으면 가장자리가 투명하게 번진다.
             FxKind::GaussianBlur => self.value(0) == 0 || self.value(2) == 1,
+            // 합성일 때만 키 색이 투명해진다.
+            FxKind::UltraKey => self.value(1) != 0,
+            FxKind::ColorKey => false,
+            // 둥글기 0, 페더 0, 테두리 0으로 하나도 자르지 않을 때만.
+            FxKind::RoundedCrop => (0..7).all(|i| self.value(i) == 0),
+            // 기울이지 않고 돌리지 않아, 옮기고 늘린 그림이 화면을 다 덮을 때만(돌리면 화면 비율에 달렸다).
+            FxKind::Transform => {
+                let sh = self.real(5) / 100.0;
+                let sw = if self.value(4) == 1 { sh } else { self.real(6) / 100.0 };
+                let covers = |position: f64, anchor: f64, s: f64| {
+                    position - anchor * s <= 0.0 && position + (100.0 - anchor) * s >= 100.0
+                };
+                self.value(10) == 1000
+                    && self.value(7) == 0
+                    && self.value(9) % 3600 == 0
+                    && covers(self.real(2), self.real(0), sw)
+                    && covers(self.real(3), self.real(1), sh)
+            }
+            // 반사가 그림 안에서 읽을 때만(축에 나란한 각도).
+            FxKind::Mirror => match self.value(2).rem_euclid(3600) {
+                0 => self.value(0) >= 5000,
+                1800 => self.value(0) <= 5000,
+                900 => self.value(1) >= 5000,
+                2700 => self.value(1) <= 5000,
+                _ => false,
+            },
             _ => true,
         }
     }
@@ -1018,14 +1322,21 @@ impl Sequence {
         self.fx_target(clip)?.fx.get_mut(index).ok_or(EditError::NoEffect)
     }
 
-    /// 효과의 매개변수 값을 바꾼다(범위 안으로 맞춘다).
+    /// 효과의 매개변수 값을 바꾼다(범위 안으로 맞춘다). 울트라 키의 설정을 바꾸면 그 설정의 값들을 쓴다(FilmCraft와
+    /// 같다).
     pub fn set_fx(&mut self, clip: ClipId, index: usize, values: &[i32]) -> Result<(), EditError> {
         let fx = self.fx_mut(clip, index)?;
         let params = fx.kind.params();
-        let fitted: Vec<i32> = (0..params.len())
+        let mut fitted: Vec<i32> = (0..params.len())
             .map(|i| params[i].clamp(values.get(i).copied().unwrap_or(params[i].default)))
             .collect();
         let now: Vec<i32> = (0..params.len()).map(|i| fx.value(i)).collect();
+        if fx.kind == FxKind::UltraKey
+            && fitted[ultra_key::SETTING] != now[ultra_key::SETTING]
+            && let Some(row) = ultra_key::preset(fitted[ultra_key::SETTING])
+        {
+            fitted[ultra_key::PRESET_FIRST..ultra_key::PRESET_FIRST + row.len()].copy_from_slice(&row);
+        }
         if fitted == now {
             return Err(EditError::Unchanged);
         }

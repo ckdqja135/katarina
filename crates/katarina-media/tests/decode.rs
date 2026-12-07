@@ -2591,6 +2591,482 @@ fn color_grading_is_baked_into_lookup_tables_and_filters() {
     assert!(px(&g5, 158, 90) > 205, "sharpened edge {}", px(&g5, 158, 90));
 }
 
+/// 왼쪽 반은 `left`, 오른쪽 반은 `right`(0xRRGGBB)인 4초 영상(320×180). 소리는 0.5의 직류.
+fn two_colour_clip(fx: &Fixture, name: &str, left: u32, right: u32) -> MediaInfo {
+    let path = fx.derive(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!(
+                "color=c=0x{left:06X}:s=320x180:r=30:d=4,drawbox=x=160:y=0:w=160:h=180:color=0x{right:06X}:t=fill"
+            ),
+            "-f",
+            "lavfi",
+            "-i",
+            "aevalsrc=0.5|0.5:s=48000:d=4",
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-pix_fmt",
+            "yuv444p",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    probe(&fx.tools, &path).unwrap()
+}
+
+/// 계획의 `at` 한 장(320×180, 검은 바탕에 얹은 것)의 RGBA.
+fn rgba_at(fx: &Fixture, plan: &RenderPlan, at: i64) -> Vec<[u8; 4]> {
+    let segment = plan.frame_at(SeqFrame(at)).unwrap();
+    let raw = kit::run(&mut video_command(&fx.tools, plan, &[segment], (320, 180)).unwrap());
+    raw.as_chunks::<4>().0.to_vec()
+}
+
+/// 효과 하나를 기본값으로 적용한 뒤 `values`를 정한다(비어 있으면 기본값 그대로).
+fn fresh_with(info: &MediaInfo, kind: katarina_core::FxKind, values: &[i32]) -> RenderPlan {
+    let mut project = Project::new();
+    project.load_media(info.clone());
+    with_fx(&mut project, kind, values)
+}
+
+#[test]
+fn ultra_key_keys_out_the_screen_colour() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    // 왼쪽은 키 색(기본 0x00CC33), 오른쪽은 회색.
+    let info = two_colour_clip(&fx, "green.mov", 0x00CC33, 0x808080);
+    let at = |g: &[[u8; 4]], x: usize| g[90 * 320 + x];
+    let defaults = katarina_core::Fx::new(FxKind::UltraKey).values;
+    let with = |changes: &[(usize, i32)]| {
+        let mut values = defaults.clone();
+        for (i, v) in changes {
+            values[*i] = *v;
+        }
+        values
+    };
+
+    // 합성: 키 색은 투명해져 검은 바탕이 보이고, 회색은 그대로다.
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::UltraKey, &[]), 10);
+    assert!(at(&g, 40).iter().take(3).all(|v| *v < 8), "keyed {:?}", at(&g, 40));
+    let grey = at(&g, 280);
+    assert!(
+        grey.iter().take(3).all(|v| (*v as i32 - 128).abs() <= 3),
+        "kept {grey:?}"
+    );
+
+    // 알파 채널: 매트를 회색으로 보인다(키 색은 검정, 회색은 흰색).
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::UltraKey, &with(&[(1, 1)])), 10);
+    assert!(
+        at(&g, 40)[1] < 8 && at(&g, 280)[1] > 247,
+        "matte {:?} {:?}",
+        at(&g, 40),
+        at(&g, 280)
+    );
+
+    // 색상 채널: 키 색의 초록 번짐을 던다(투명하지 않다). FilmCraft의 식으로 푼 값은 (52, 143, 90).
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::UltraKey, &with(&[(1, 2)])), 10);
+    let left = at(&g, 40);
+    let close = |got: [u8; 4], want: [i32; 3], tol: i32| (0..3).all(|i| (got[i] as i32 - want[i]).abs() <= tol);
+    assert!(close(left, [52, 143, 90], 3), "spill suppressed {left:?}");
+
+    // 키 색에 가까운 초록(0x40A060)은 기본값에서 대부분 빠진다(FilmCraft: 매트 0.160, 초록 133 × 0.160 = 21).
+    // 설정이 기본값이면 투명도·허용치를 바꿔도 기본값의 매트다(FilmCraft와 같다). 사용자 정의면 바뀐 값이 들어 덜
+    // 빠진다(매트 0.735, 초록 98).
+    let near = two_colour_clip(&fx, "near.mov", 0x40A060, 0x808080);
+    let g = rgba_at(&fx, &fresh_with(&near, FxKind::UltraKey, &[]), 10);
+    let keyed = at(&g, 40)[1];
+    assert!((keyed as i32 - 21).abs() <= 4, "mostly keyed {:?}", at(&g, 40));
+    let soft = with(&[(3, 0), (6, 0), (7, 0)]);
+    let g = rgba_at(&fx, &fresh_with(&near, FxKind::UltraKey, &soft), 10);
+    assert_eq!(at(&g, 40)[1], keyed, "the preset still wins");
+    let mut custom = soft.clone();
+    custom[katarina_core::ultra_key::SETTING] = 3;
+    let g = rgba_at(&fx, &fresh_with(&near, FxKind::UltraKey, &custom), 10);
+    assert!(
+        (at(&g, 40)[1] as i32 - 98).abs() <= 5,
+        "custom values apply {:?}",
+        at(&g, 40)
+    );
+
+    // 강하게(초크·부드럽게·대비가 있다): 필터가 받아들여지고, 키 색은 빠지고 회색은 남는다.
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::UltraKey, &with(&[(2, 2)])), 10);
+    assert!(
+        at(&g, 40)[1] < 8 && (at(&g, 280)[1] as i32 - 128).abs() <= 3,
+        "aggressive"
+    );
+}
+
+#[test]
+fn color_key_cuts_out_colours_near_the_key() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let at = |g: &[[u8; 4]], x: usize| g[90 * 320 + x];
+    // 기본값(파랑, 허용치 0): 파랑만 투명해지고 회색은 그대로다.
+    let info = two_colour_clip(&fx, "blue.mov", 0x0000FF, 0x808080);
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::ColorKey, &[]), 10);
+    assert!(at(&g, 40)[2] < 8, "keyed {:?}", at(&g, 40));
+    assert!((at(&g, 280)[1] as i32 - 128).abs() <= 3, "kept {:?}", at(&g, 280));
+    // 파랑에 가까운 색(0x1010E0, 읽으면 16·16·223), 허용치 30, 페더 10: FilmCraft의 거리 0.1019, 허용치 0.0806,
+    // 부드러움 0.05로 투명도 0.426(파랑 223 × 0.426 = 95).
+    let info = two_colour_clip(&fx, "bluish.mov", 0x1010E0, 0x808080);
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::ColorKey, &[0x0000FF, 30, 0, 100]), 10);
+    assert!((at(&g, 40)[2] as i32 - 95).abs() <= 3, "partly keyed {:?}", at(&g, 40));
+}
+
+#[test]
+fn transform_and_mirror_move_the_picture() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    // 왼쪽 반은 밝고(200) 오른쪽 반은 어둡다(50).
+    let info = split_clip(&fx, "split.mov");
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+    let near = |v: u8, want: i32| (v as i32 - want).abs() <= 4;
+    let transform = |changes: &[(usize, i32)]| {
+        let mut values = katarina_core::Fx::new(FxKind::Transform).values;
+        for (i, v) in changes {
+            values[*i] = *v;
+        }
+        green_at(&fx, &fresh_with(&info, FxKind::Transform, &values), 10)
+    };
+
+    // 가운데를 기준으로 50 %: 그림이 x 80–240, y 45–135에 놓이고 밖은 투명하다(검은 바탕).
+    let g = transform(&[(5, 500)]);
+    // FilmCraft처럼 픽셀 79·240은 그림 밖(투명), 80·239는 안이다.
+    assert!(px(&g, 79, 90) < 8 && near(px(&g, 80, 90), 200) && near(px(&g, 239, 90), 50) && px(&g, 240, 90) < 8);
+    assert!(
+        px(&g, 40, 90) < 8 && px(&g, 300, 90) < 8 && px(&g, 160, 20) < 8,
+        "outside"
+    );
+    assert!(near(px(&g, 100, 90), 200) && near(px(&g, 200, 90), 50), "half size");
+    // 회전 180°: 좌우가 바뀐다.
+    let g = transform(&[(9, 1800)]);
+    assert!(near(px(&g, 40, 90), 50) && near(px(&g, 280, 90), 200), "turned");
+    // 위치 X 75 %: 80픽셀 오른쪽으로(왼쪽은 비고, x 230은 원본 150).
+    let g = transform(&[(2, 7500)]);
+    assert!(
+        px(&g, 40, 90) < 8 && near(px(&g, 230, 90), 200) && near(px(&g, 250, 90), 50),
+        "moved"
+    );
+    // 25 %(반씩 두 번 줄인 뒤 옮긴다): x 120–200.
+    let g = transform(&[(5, 250)]);
+    assert!(near(px(&g, 130, 90), 200) && near(px(&g, 190, 90), 50), "quarter size");
+    assert!(px(&g, 110, 90) < 8 && px(&g, 210, 90) < 8, "around the quarter");
+    // 균일 비율을 끄면 비율 너비가 가로를 정한다(세로는 그대로).
+    let g = transform(&[(4, 0), (6, 500)]);
+    assert!(px(&g, 40, 90) < 8 && near(px(&g, 100, 5), 200), "width only");
+    // 불투명도 50 %.
+    let g = transform(&[(10, 500)]);
+    assert!(near(px(&g, 40, 90), 100), "half opacity {}", px(&g, 40, 90));
+
+    // 미러(기본값: 가운데, 0°): 오른쪽 반이 왼쪽 반의 거울상이다.
+    let mirror = |values: &[i32]| green_at(&fx, &fresh_with(&info, FxKind::Mirror, values), 10);
+    let g = mirror(&[]);
+    assert!(
+        near(px(&g, 40, 90), 200) && near(px(&g, 280, 90), 200),
+        "mirrored right"
+    );
+    // 180°: 왼쪽 반이 오른쪽의 거울상이다.
+    let g = mirror(&[5000, 5000, 1800]);
+    assert!(near(px(&g, 40, 90), 50) && near(px(&g, 280, 90), 50), "mirrored left");
+    // 중심 X 25 %: x 80 오른쪽은 거울상이고, 그림 밖을 읽는 x 160 넘어는 투명하다.
+    let g = mirror(&[2500, 5000, 0]);
+    assert!(near(px(&g, 100, 90), 200) && px(&g, 200, 90) < 8, "beyond the picture");
+    // 90°: 아래 반이 위 반의 거울상이다(위아래가 같은 그림이라 그대로).
+    let g = mirror(&[5000, 5000, 900]);
+    assert!(
+        near(px(&g, 40, 170), 200) && near(px(&g, 280, 170), 50),
+        "mirrored bottom"
+    );
+}
+
+#[test]
+fn directional_blur_smears_along_its_direction() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let info = split_clip(&fx, "split.mov");
+    let px = |g: &[u8], x: usize| g[90 * 320 + x] as i32;
+    // 90°(가로), 길이 20: FilmCraft의 40개 표본 평균은 x 150, 160, 170에서 160, 123, 87.
+    let g = green_at(&fx, &fresh_with(&info, FxKind::DirectionalBlur, &[900, 200]), 10);
+    for (x, want) in [(150, 160), (160, 123), (170, 87), (130, 200), (190, 50)] {
+        assert!((px(&g, x) - want).abs() <= 4, "x {x}: {} (want {want})", px(&g, x));
+    }
+    // 가장자리 픽셀을 반복한다(투명해지지 않는다).
+    assert!((px(&g, 0) - 200).abs() <= 3 && (px(&g, 319) - 50).abs() <= 3);
+    // 0°(세로): 세로로 같은 그림이라 경계도 그대로다.
+    let g = green_at(&fx, &fresh_with(&info, FxKind::DirectionalBlur, &[0, 200]), 10);
+    assert!(
+        (px(&g, 158) - 200).abs() <= 3 && (px(&g, 161) - 50).abs() <= 3,
+        "vertical"
+    );
+}
+
+#[test]
+fn unsharp_mask_sharpens_edges_above_its_threshold() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let info = split_clip(&fx, "split.mov");
+    let px = |g: &[u8], x: usize| g[90 * 320 + x] as i32;
+    // 수량 100, 반경 2: 경계 양옆이 더 벌어지고, 먼 곳은 그대로다.
+    let g = green_at(&fx, &fresh_with(&info, FxKind::UnsharpMask, &[100, 20, 0]), 10);
+    assert!(px(&g, 158) > 222 && px(&g, 161) < 30, "{} {}", px(&g, 158), px(&g, 161));
+    assert!(
+        (px(&g, 100) - 200).abs() <= 2 && (px(&g, 250) - 50).abs() <= 2,
+        "far from the edge"
+    );
+    // 임계값 255: 차가 그보다 작아 그대로다.
+    let g = green_at(&fx, &fresh_with(&info, FxKind::UnsharpMask, &[100, 20, 255]), 10);
+    assert!(
+        (px(&g, 158) - 200).abs() <= 2 && (px(&g, 161) - 50).abs() <= 2,
+        "below the threshold"
+    );
+}
+
+#[test]
+fn proc_amp_turns_hue_and_scales_saturation() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    // 왼쪽은 주황(200, 100, 50), 오른쪽은 회색(128).
+    let info = two_colour_clip(&fx, "orange.mov", 0xC86432, 0x808080);
+    let at = |g: &[[u8; 4]], x: usize| g[90 * 320 + x];
+    let close = |got: [u8; 4], want: [i32; 3]| (0..3).all(|i| (got[i] as i32 - want[i]).abs() <= 3);
+    // 채도 0: HSL의 밝기(125)만 남는다.
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::ProcAmp, &[0, 1000, 0, 0]), 10);
+    assert!(close(at(&g, 40), [125, 125, 125]), "grey {:?}", at(&g, 40));
+    // 색조 +120°: 20°의 주황이 140°의 초록(50, 200, 100)이 된다. 회색은 그대로다.
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::ProcAmp, &[0, 1000, 1200, 1000]), 10);
+    assert!(close(at(&g, 40), [50, 200, 100]), "turned {:?}", at(&g, 40));
+    assert!(close(at(&g, 280), [128, 128, 128]), "grey stays {:?}", at(&g, 280));
+    // 밝기 +50(+0.2), 대비 200 %: 회색 128 → 129 + 51 = 180, 주황은 (255, 123, 23).
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::ProcAmp, &[500, 2000, 0, 1000]), 10);
+    assert!(close(at(&g, 280), [180, 180, 180]), "brighter {:?}", at(&g, 280));
+    assert!(close(at(&g, 40), [255, 123, 23]), "contrast {:?}", at(&g, 40));
+}
+
+#[test]
+fn rounded_crop_rounds_the_corners_and_draws_a_border() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let info = split_clip(&fx, "split.mov");
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x] as i32;
+    // 기본값(둥글기 40): 자르지 않아도 모서리가 둥글게 투명해진다. 변의 가운데는 그대로다.
+    let g = green_at(&fx, &fresh_with(&info, FxKind::RoundedCrop, &[]), 10);
+    assert!(
+        px(&g, 0, 0) < 8 && px(&g, 5, 5) < 8 && px(&g, 314, 174) < 8,
+        "round corners"
+    );
+    assert!(
+        (px(&g, 12, 12) - 200).abs() <= 3 && (px(&g, 0, 90) - 200).abs() <= 3,
+        "inside"
+    );
+    // 왼쪽 25 %, 둥글기 0, 흰 테두리 10: x 80–90은 흰색, 그 왼쪽은 투명하다.
+    let g = green_at(
+        &fx,
+        &fresh_with(&info, FxKind::RoundedCrop, &[250, 0, 0, 0, 0, 0, 100, 0xFFFFFF]),
+        10,
+    );
+    assert!(
+        px(&g, 70, 90) < 8 && px(&g, 85, 90) > 250 && (px(&g, 95, 90) - 200).abs() <= 3,
+        "border"
+    );
+    // 왼쪽 25 %, 둥글기 0, 페더 20: 잘린 곳에서 10.5픽셀 안(x 90)은 투명도 0.525(200 × 0.525 = 105).
+    let g = green_at(
+        &fx,
+        &fresh_with(&info, FxKind::RoundedCrop, &[250, 0, 0, 0, 0, 200, 0, 0]),
+        10,
+    );
+    assert!(
+        (px(&g, 90, 90) - 105).abs() <= 3 && px(&g, 79, 90) < 8,
+        "feather {}",
+        px(&g, 90, 90)
+    );
+}
+
+/// 소리가 `expr`(`aevalsrc` 식, 두 채널 같은 것)이고 `sample_rate`인 4초 클립(영상은 회색).
+fn sound_clip(fx: &Fixture, name: &str, expr: &str, sample_rate: u32) -> MediaInfo {
+    let path = fx.derive(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=gray:s=64x36:r=30:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("aevalsrc='{expr}|{expr}':s={sample_rate}:d=4"),
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "pcm_f32le",
+        ],
+    );
+    probe(&fx.tools, &path).unwrap()
+}
+
+/// 효과 하나(`changes`만 기본값에서 바꾼 것)를 건 소리(48kHz 스테레오 인터리브).
+fn sound_with(fx: &Fixture, info: &MediaInfo, kind: katarina_core::FxKind, changes: &[(usize, i32)]) -> Vec<f32> {
+    let mut values = katarina_core::Fx::new(kind).values;
+    for (i, v) in changes {
+        values[*i] = *v;
+    }
+    let values = if changes.is_empty() { Vec::new() } else { values };
+    let plan = fresh_with(info, kind, &values);
+    fx.audio(&plan, SeqFrame(0), 48_000)
+}
+
+/// 1–3초(효과가 자리 잡은 뒤)의 실효값(dB).
+fn middle_db(sound: &[f32]) -> f32 {
+    let middle = &sound[48_000 * 2..48_000 * 6];
+    10.0 * (middle.iter().map(|v| v * v).sum::<f32>() / middle.len() as f32).log10()
+}
+
+#[test]
+fn equalizer_compressor_and_de_esser_change_the_level() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let tone = sound_clip(&fx, "tone.mov", "0.5*sin(2*PI*1000*t)", 48_000);
+    let dry = middle_db(&sound_with(&fx, &tone, FxKind::Amplify, &[]));
+    assert!((dry - -9.03).abs() < 0.05, "{dry}");
+    let change = |kind, changes: &[(usize, i32)]| middle_db(&sound_with(&fx, &tone, kind, changes)) - dry;
+
+    // 파라메트릭 이퀄라이저: 밴드 3(1 kHz, Q 1) −12 dB는 1 kHz를 정확히 12 dB 줄인다. 마스터 +6 dB.
+    let eq = change(FxKind::ParametricEq, &[(18, -120)]);
+    assert!((eq + 12.0).abs() < 0.2, "band 3 {eq}");
+    let master = change(FxKind::ParametricEq, &[(0, 60)]);
+    assert!((master - 6.0).abs() < 0.1, "master {master}");
+    // 하이 패스 2 kHz, 48 dB/oct(8차 버터워스): 한 옥타브 아래는 48 dB 줄어든다.
+    let cut = change(FxKind::ParametricEq, &[(1, 1), (2, 2000), (3, 3)]);
+    assert!((cut + 48.2).abs() < 1.0, "high pass {cut}");
+    // 하이 셸프를 꺼 두면 게인을 줘도 그대로다.
+    let off = change(FxKind::ParametricEq, &[(4 + 4 * 6, 0), (6 + 4 * 6, 120)]);
+    assert!(off.abs() < 0.05, "band off {off}");
+
+    // 단일 대역 컴프레서(−20 dB, 4:1, 10·100 ms): 피크 −6 dB의 사인파를 FilmCraft의 식으로 돌리면 9.35 dB 준다.
+    // 출력 게인 +6 dB.
+    let squeezed = change(FxKind::SingleBandCompressor, &[]);
+    assert!((squeezed + 9.35).abs() < 0.5, "compressed {squeezed}");
+    let louder = change(FxKind::SingleBandCompressor, &[(4, 60)]);
+    assert!((louder - squeezed - 6.0).abs() < 0.1, "output gain {louder}");
+
+    // 디에서(6 kHz, 최대 8 dB): 9 kHz의 치찰음은 −8 dB 하이 셸프로 6.9 dB 줄고, 500 Hz는 그대로다.
+    let hiss = sound_clip(&fx, "hiss.mov", "0.3*sin(2*PI*9000*t)", 48_000);
+    let low = sound_clip(&fx, "low.mov", "0.3*sin(2*PI*500*t)", 48_000);
+    let level = |info: &MediaInfo, kind| middle_db(&sound_with(&fx, info, kind, &[]));
+    let de_essed = level(&hiss, FxKind::DeEsser) - level(&hiss, FxKind::Amplify);
+    assert!((de_essed + 6.88).abs() < 0.5, "de-essed {de_essed}");
+    let kept = level(&low, FxKind::DeEsser) - level(&low, FxKind::Amplify);
+    assert!(kept.abs() < 0.1, "low tone {kept}");
+}
+
+/// 스테레오 인터리브 소리의 `[from, to)`초 실효값(dB, 왼쪽 채널).
+fn window_db(sound: &[f32], from: f64, to: f64) -> f32 {
+    let (a, b) = ((from * 48_000.0) as usize, (to * 48_000.0) as usize);
+    let left: Vec<f32> = sound[2 * a..2 * b].iter().step_by(2).copied().collect();
+    10.0 * (left.iter().map(|v| v * v).sum::<f32>() / left.len() as f32).log10()
+}
+
+/// 왼쪽 채널에서 가장 큰 표본의 자리.
+fn peak_at(sound: &[f32]) -> usize {
+    (0..sound.len() / 2)
+        .max_by(|a, b| sound[2 * a].abs().total_cmp(&sound[2 * b].abs()))
+        .unwrap()
+}
+
+#[test]
+fn reverbs_add_a_tail_that_survives_a_late_start() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    // 1초에 0.8 크기의 딸깍 소리.
+    let click = sound_clip(&fx, "click.mov", "if(eq(n,48000),0.8,0)", 48_000);
+    assert!(window_db(&sound_with(&fx, &click, FxKind::Amplify, &[]), 1.1, 1.6) < -120.0);
+    for (kind, changes, dry) in [
+        // 스튜디오 리버브 기본값: 드라이 90, 웻 35 → 원래 소리 × 0.72.
+        (FxKind::StudioReverb, vec![], 0.72),
+        // 컨볼루션 리버브(대성당, 믹스 50 %).
+        (FxKind::ConvolutionReverb, vec![(0, 3), (1, 50)], 0.5),
+    ] {
+        let sound = sound_with(&fx, &click, kind, &changes);
+        assert_eq!(sound.len(), 4 * 48_000 * 2, "{kind:?}");
+        // 딸깍 소리는 제자리에 드라이만큼 남고(젖은 소리는 프리딜레이·지연선 뒤에 온다), 앞은 조용하다.
+        assert!(
+            (sound[2 * 48_000] - 0.8 * dry).abs() < 0.01,
+            "{kind:?}: {}",
+            sound[2 * 48_000]
+        );
+        assert!(window_db(&sound, 0.0, 0.99) < -90.0, "{kind:?} before the click");
+        // 뒤 0.1–0.6초에 잔향이 남는다(효과가 없으면 조용하다).
+        let tail = window_db(&sound, 1.1, 1.6);
+        assert!(tail > -80.0 && tail < -15.0, "{kind:?} tail {tail}");
+        // 딸깍 소리 뒤(1.5초)부터 재생해도 앞 소리의 잔향이 같다(앞당겨 듣는다).
+        let plan = {
+            let mut project = Project::new();
+            project.load_media(click.clone());
+            let mut values = katarina_core::Fx::new(kind).values;
+            for (i, v) in &changes {
+                values[*i] = *v;
+            }
+            let values = if changes.is_empty() { Vec::new() } else { values };
+            with_fx(&mut project, kind, &values)
+        };
+        let late = fx.audio(&plan, SeqFrame(45), 48_000);
+        let from = 45 * 1600 * 2;
+        let worst = late
+            .iter()
+            .zip(&sound[from..])
+            .take(48_000)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(worst < 1e-4, "{kind:?}: a late start differs by {worst}");
+    }
+}
+
+#[test]
+fn fixed_effects_match_filmcraft_timing_and_levels() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    // 하드 리미터는 예측 시간(5 ms)만큼 늦지 않는다. 노이즈 제거도 창의 반(25 ms)만큼 늦지 않는다.
+    let click = sound_clip(&fx, "click.mov", "if(eq(n,48000),0.8,0)", 48_000);
+    assert_eq!(peak_at(&sound_with(&fx, &click, FxKind::HardLimiter, &[])), 48_000);
+    let denoised = peak_at(&sound_with(&fx, &click, FxKind::DeNoise, &[]));
+    assert!((denoised as i64 - 48_000).abs() <= 2, "denoise peak at {denoised}");
+
+    // 다이내믹 처리(−20 dB, 4:1, 어택 10 ms): FilmCraft는 소리가 시작하고 2–6 ms에 2.2 dB, 나중에 9.3 dB 줄인다
+    // (이득을 어택 시간 상수로 다듬는다). 전에는 레벨을 4배 빠르게 다듬어 처음부터 6.2 dB 줄였다. 이제 시간 상수는
+    // 같고, 레벨을 다듬는 FFmpeg는 처음에 조금 덜 줄인다(0.9 dB).
+    let onset = sound_clip(&fx, "onset.mov", "if(gte(t,1),0.5*sin(2*PI*1000*(t-1)),0)", 48_000);
+    let dry = sound_with(&fx, &onset, FxKind::Amplify, &[]);
+    let wet = sound_with(&fx, &onset, FxKind::DynamicsProcessing, &[]);
+    let early = window_db(&wet, 1.002, 1.006) - window_db(&dry, 1.002, 1.006);
+    let steady = window_db(&wet, 1.5, 1.9) - window_db(&dry, 1.5, 1.9);
+    assert!((-3.7..-0.5).contains(&early), "attack {early}");
+    assert!((steady + 9.3).abs() < 1.0, "steady {steady}");
+
+    // 그래픽 이퀄라이저(10밴드)의 16 kHz 밴드는 32 kHz에서도 0.49 × 32 kHz = 15.68 kHz로 듣는다.
+    let high = sound_clip(&fx, "high.mov", "0.1*sin(2*PI*15680*t)", 32_000);
+    let boost = middle_db(&sound_with(&fx, &high, FxKind::GraphicEq10, &[(9, 120)]))
+        - middle_db(&sound_with(&fx, &high, FxKind::Amplify, &[]));
+    assert!((boost - 12.0).abs() < 0.5, "16 kHz band {boost}");
+
+    // 노이즈(색상 노이즈 끔): 세 채널에 같은 노이즈가 더해진다.
+    let info = split_clip(&fx, "split.mov");
+    let g = rgba_at(&fx, &fresh_with(&info, FxKind::Noise, &[1000, 0, 1, 1]), 10);
+    let row: Vec<[u8; 4]> = (20..140).map(|x| g[90 * 320 + x]).collect();
+    assert!(
+        row.iter().all(|p| p[0] == p[1] && p[1] == p[2]),
+        "grey noise {:?}",
+        &row[..4]
+    );
+    let (lo, hi) = (
+        row.iter().map(|p| p[1]).min().unwrap(),
+        row.iter().map(|p| p[1]).max().unwrap(),
+    );
+    assert!(hi - lo > 100, "noise spread {lo}–{hi}");
+}
+
 #[test]
 fn graphic_clips_are_drawn_over_the_picture() {
     use katarina_core::GraphicLayer;
@@ -2730,4 +3206,98 @@ fn animated_graphics_are_drawn_frame_by_frame() {
         "the band passes the middle"
     );
     let _ = clip;
+}
+
+#[test]
+fn eased_and_many_keyframes_are_drawn_by_ffmpeg() {
+    use katarina_core::keyframe::Interp;
+    use katarina_core::keyframe_edit::{KeyRef, KeyTarget};
+    let fx = Fixture::new();
+    let (mut project, clip) = two_layers(&fx);
+    // V2(30–90): 반 크기에서 화면 가득으로, 베지어(처음과 끝이 느리다).
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: katarina_core::Effects {
+                scale: 500,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::ToggleAnimation {
+            clip,
+            property: katarina_core::Property::Scale,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: katarina_core::Effects::default(),
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(89),
+        })
+        .unwrap();
+    let keys: Vec<KeyRef> = project
+        .sequence()
+        .unwrap()
+        .clip(clip)
+        .unwrap()
+        .1
+        .keyframes
+        .scale
+        .iter()
+        .map(|k| KeyRef {
+            clip,
+            target: KeyTarget::Intrinsic(katarina_core::Property::Scale),
+            at: k.at,
+        })
+        .collect();
+    project
+        .apply(EditCommand::SetInterpolation {
+            keys,
+            interp: Interp::Bezier,
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    let width = |g: &[u8]| (0..320).filter(|x| g[90 * 320 + x] < 70).count();
+    let (w30, w45, w60) = (
+        width(&green_at(&fx, &plan, 30)),
+        width(&green_at(&fx, &plan, 45)),
+        width(&green_at(&fx, &plan, 60)),
+    );
+    // 선형이면 45에서 약 200. 베지어는 처음이 느려 더 작고, 가운데는 거의 반.
+    assert!((156..=164).contains(&w30), "start {w30}");
+    assert!(w45 < 195, "slow start {w45}");
+    assert!((f64::from(w60 as u32) - 241.0).abs() < 8.0, "middle {w60}");
+
+    // 키프레임 60개(선형)도 FFmpeg가 읽는다(식이 너무 깊지 않다).
+    let (mut project, clip) = two_layers(&fx);
+    project
+        .apply(EditCommand::ToggleAnimation {
+            clip,
+            property: katarina_core::Property::Rotation,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    for (k, f) in (31..90).enumerate() {
+        project
+            .apply(EditCommand::SetEffects {
+                clip,
+                effects: katarina_core::Effects {
+                    rotation: if k % 2 == 0 { 10 } else { -10 },
+                    ..Default::default()
+                },
+                edit: katarina_core::EffectEdit::Motion,
+                at: SeqFrame(f),
+            })
+            .unwrap();
+    }
+    let plan = project.render_plan().unwrap();
+    assert!(plan.animations[0].of(katarina_core::Property::Rotation).len() >= 59);
+    let g = green_at(&fx, &plan, 60);
+    assert!(g.iter().any(|v| *v < 70), "drawn");
 }

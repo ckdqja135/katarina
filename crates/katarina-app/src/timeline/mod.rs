@@ -9,6 +9,7 @@ mod headers;
 mod interact;
 mod layout;
 mod scrollbars;
+mod volume;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
 use katarina_core::{
@@ -189,6 +190,8 @@ pub enum TimelineEvent {
     Edit(Box<EditCommand>),
     /// 클립을 소스 모니터에 연다(선택 도구로 두 번 누름).
     Open(ClipId),
+    /// 끄는 동안의 편집(참이면 첫 변경, 아니면 앞 변경에 합친다).
+    EditDrag(Box<EditCommand>, bool),
     /// 끌어 온 그래픽 템플릿을 놓는다(트랙이 없으면 자동으로 고른다).
     DropTemplate(SeqFrame, Option<TrackId>),
 }
@@ -248,6 +251,8 @@ pub struct TimelineView {
     menu: Option<interact::MenuTarget>,
     /// 끄는 자막.
     caption_drag: Option<captions::CaptionDrag>,
+    /// 오디오 클립의 볼륨 선을 끄는 중.
+    volume_drag: Option<volume::VolumeDrag>,
     /// 이번에 그리는 재생 헤드(스냅 자리).
     last_playhead: SeqFrame,
     /// 마지막으로 그린 시퀀스의 길이(초).
@@ -284,6 +289,7 @@ impl Default for TimelineView {
             cancelled: false,
             menu: None,
             caption_drag: None,
+            volume_drag: None,
             last_playhead: SeqFrame(0),
             duration_seconds: 0.0,
             layout: None,
@@ -374,6 +380,12 @@ impl TimelineView {
     pub fn lane_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
         let id = sequence.tracks().find(|t| t.name == track)?.id;
         self.layout.as_ref()?.point(id, frame)
+    }
+
+    /// 트랙(이름)의 `frame`에 있는 오디오 클립의 볼륨 선 위 점(그 프레임의 한가운데).
+    pub fn volume_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        volume::point(self.layout.as_ref()?, sequence, id, frame)
     }
 
     /// `index`번째 자막 트랙(C1이 0) 줄의 가운데 높이에서 프레임 경계 `frame`의 화면 좌표.
@@ -570,7 +582,21 @@ impl TimelineView {
             eframe::egui::Id::unique("timeline-content"),
             Sense::click_and_drag(),
         );
-        let mut outcome = interact::handle(self, ui, &response, &layout, &input, &mut events);
+        // 오디오 클립의 볼륨 선이 받은 조작은 다른 조작을 하지 않는다.
+        let volume = volume::handle(
+            self,
+            ui,
+            &response,
+            &layout,
+            sequence,
+            input.project.playhead(),
+            &mut events,
+        );
+        let mut outcome = if volume {
+            interact::Outcome::default()
+        } else {
+            interact::handle(self, ui, &response, &layout, &input, &mut events)
+        };
         if let Some(kind) = input.effect {
             interact::fx_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);
         }
@@ -587,6 +613,7 @@ impl TimelineView {
 
         draw::lanes(&painter, &layout, shown);
         draw::clips(&painter, &layout, shown, input.project, input.overview);
+        volume::draw(&painter, &layout, shown, self);
         headers::show(ui, &layout, shown, &mut events);
         captions::show(ui, self, &layout, shown, input.project, &mut events);
         draw::divider(ui, self, &layout);

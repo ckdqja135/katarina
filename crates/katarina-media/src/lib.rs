@@ -16,6 +16,7 @@ pub mod overview;
 mod player;
 pub mod probe;
 pub mod process;
+mod reverb;
 pub mod tools;
 
 pub use audio_out::SimulatedAudio;
@@ -23,4 +24,4 @@ pub use decode::VideoFrame;
 pub use overview::Thumbnail;
 pub use player::{AudioBackend, AudioStatus, MAX_PREVIEW_SIZE, Player, Snapshot};
 pub use probe::{ProbeError, Unsupported, probe, probe_cancellable};
-pub use tools::{FfmpegTools, ToolError};
+pub use tools::{Encoders, FfmpegTools, ToolError};

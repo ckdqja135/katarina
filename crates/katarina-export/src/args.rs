@@ -1,11 +1,18 @@
 //! [`RenderPlan`]을 FFmpeg 인자로 바꾼다. 프로세스를 실행하지 않는 순수 함수다.
+//!
+//! 어떤 프레임과 샘플이 들어가는지(필터 그래프)는 형식과 상관없이 같다. 끝에 형식마다 다른 마무리 필터,
+//! 인코더 인자([`video_codec`], [`audio_codec`]), 담는 형식 인자([`container`])가 붙는다.
 
 use std::ffi::OsString;
 use std::path::Path;
 
-use katarina_core::{FrameRate, RenderPlan};
-use katarina_media::graph::{GLOBAL_ARGS, Graph};
+use katarina_core::{FrameRate, RenderError, RenderPlan, Sequence};
+use katarina_media::graph::{GLOBAL_ARGS, Graph, silence};
 
+use crate::format::{
+    AudioCodec, BitrateMode, DnxhrProfile, ExrCompression, Format, Metadata, Mux, PixelAspect, ProResProfile, Profile,
+    SampleSize, Scaling,
+};
 use crate::overlay::Overlay;
 
 /// 컷 사이 간격이 이보다 짧으면 같은 입력에서 디코딩으로 건너뛴다(밀리초).
@@ -14,48 +21,23 @@ const MAX_GAP_MS: i64 = 10_000;
 /// 한 번에 여는 입력 수 상한. 입력마다 디코더가 뜨므로 제한한다.
 const MAX_INPUTS: usize = 8;
 
-/// H.264 프로파일.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Profile {
-    Baseline,
-    Main,
-    High,
-}
-
-/// 비트 전송률 방식.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BitrateMode {
-    /// 고정 비트 전송률.
-    Cbr,
-    /// 가변 비트 전송률, 한 번 인코딩.
-    Vbr1,
-    /// 가변 비트 전송률, 두 번 인코딩(첫 번째는 분석).
-    Vbr2,
-    /// 일정한 품질(CRF).
-    Crf,
-}
-
-/// 프레임 크기가 시퀀스와 비율이 다를 때 맞추는 방법.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scaling {
-    /// 전체가 보이게 줄이고 남는 곳은 검게.
-    Fit,
-    /// 빈 곳 없이 채우고 넘치는 곳은 자른다.
-    Fill,
-    /// 비율을 무시하고 늘린다.
-    Stretch,
-}
-
 /// 인코딩 설정. 기본값은 FilmCraft의 기본 사전 설정 "소스와 일치 – 적응형 높은 비트 전송률"과
 /// 같다: H.264 High, VBR 1패스, 픽셀당 0.2비트, AAC 320kbps 48kHz 스테레오.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExportSettings {
-    /// 출력 크기. `None`이면 시퀀스(소스)와 같다. 짝수여야 한다.
+    /// 형식. 바꿀 때는 [`ExportSettings::switch_format`]으로 그 형식의 기본값에서 시작한다.
+    pub format: Format,
+    /// 출력 크기. `None`이면 시퀀스(소스)와 같다. 영상 코덱은 짝수로 내린다.
     pub frame_size: Option<(u32, u32)>,
     /// 출력 프레임 레이트. `None`이면 시퀀스와 같다.
     pub frame_rate: Option<FrameRate>,
     pub scaling: Scaling,
+    pub pixel_aspect: PixelAspect,
+    /// 알파 채널을 담는다(담을 수 있는 형식에서만, [`ExportSettings::keeps_alpha`]). 아니면 검은 바탕에 얹는다.
+    pub alpha: bool,
     pub profile: Profile,
+    /// 모든 프레임을 키프레임으로(H.264). 켜면 키프레임 간격은 쓰지 않는다.
+    pub all_intra: bool,
     /// H.264 레벨(예: "4.1"). `None`이면 자동.
     pub level: Option<String>,
     pub bitrate: BitrateMode,
@@ -65,16 +47,34 @@ pub struct ExportSettings {
     pub max_mbps: Option<f64>,
     /// CRF 방식의 품질(0~51, 낮을수록 고화질).
     pub crf: u8,
-    /// 키프레임 간격(프레임). `None`이면 인코더가 정한다.
+    /// 키프레임 간격(프레임). `None`이면 2초.
     pub keyframe_distance: Option<u32>,
     /// libx264 속도 사전 설정.
     pub preset: String,
+    /// H.264를 담는 파일 형식.
+    pub mux: Mux,
+    pub prores: ProResProfile,
+    pub dnxhr: DnxhrProfile,
+    /// JPEG 품질(1~100, Motion JPEG과 JPEG 시퀀스).
+    pub quality: u8,
+    pub exr_compression: ExrCompression,
+    /// 영상 형식에 소리를 담는다(소리만 내보내는 형식은 늘 담는다).
     pub export_audio: bool,
+    /// 영상에 담는 소리의 코덱. 담는 형식이 받지 않으면 형식의 기본으로 바뀐다([`ExportSettings::audio_codec`]).
+    pub audio_codec: AudioCodec,
     /// 출력 샘플 레이트. `None`이면 시퀀스와 같다.
     pub sample_rate: Option<u32>,
-    /// 1(모노) 또는 2(스테레오).
+    /// 1(모노), 2(스테레오), 6(5.1).
     pub channels: u32,
     pub audio_bitrate_kbps: u32,
+    /// PCM·FLAC 샘플 크기.
+    pub sample_size: SampleSize,
+    /// FLAC 압축 수준(0 가장 빠름 ~ 8 가장 작음). 모두 무손실이다.
+    pub flac_level: u8,
+    /// AAC 오디오를 MPEG-4(.m4a) 대신 ADTS(.aac)로 쓴다. 목적지 이름이 .aac로 끝나면 내보내기 작업이 켠다
+    /// (FilmCraft와 같다).
+    pub adts: bool,
+    pub metadata: Metadata,
     /// 영상 위에 얹을 그림 흐름(번인할 자막). 시퀀스 크기에서 얹고, 출력 크기가 다르면 함께 바뀐다.
     pub overlay: Option<Overlay>,
 }
@@ -82,10 +82,14 @@ pub struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
+            format: Format::H264,
             frame_size: None,
             frame_rate: None,
             scaling: Scaling::Fit,
+            pixel_aspect: PixelAspect::Square,
+            alpha: false,
             profile: Profile::High,
+            all_intra: false,
             level: None,
             bitrate: BitrateMode::Vbr1,
             target_mbps: None,
@@ -93,10 +97,20 @@ impl Default for ExportSettings {
             crf: 23,
             keyframe_distance: None,
             preset: "medium".to_string(),
+            mux: Mux::Mp4,
+            prores: ProResProfile::Hq,
+            dnxhr: DnxhrProfile::Hq,
+            quality: 90,
+            exr_compression: ExrCompression::None,
             export_audio: true,
+            audio_codec: AudioCodec::Aac,
             sample_rate: Some(48_000),
             channels: 2,
             audio_bitrate_kbps: 320,
+            sample_size: SampleSize::Int16,
+            flac_level: 5,
+            adts: false,
+            metadata: Metadata::default(),
             overlay: None,
         }
     }
@@ -104,26 +118,135 @@ impl Default for ExportSettings {
 
 /// 적응형 비트 전송률의 픽셀당 비트.
 const ADAPTIVE_BITS_PER_PIXEL: f64 = 0.2;
+/// H.264 목표 비트 전송률의 하한(bps, FilmCraft와 같다).
+const MIN_VIDEO_BPS: f64 = 100_000.0;
 
 impl ExportSettings {
-    /// 출력 크기와 프레임 레이트.
-    pub fn output(&self, plan: &RenderPlan) -> ((u32, u32), FrameRate) {
-        (
-            self.frame_size.unwrap_or((plan.output.width, plan.output.height)),
-            self.frame_rate.unwrap_or(plan.output.frame_rate),
-        )
+    /// `format`의 기본 설정(FilmCraft처럼 형식마다 같은 기본값에서, 소리 코덱만 형식에 맞춘다).
+    pub fn for_format(format: Format) -> Self {
+        Self {
+            format,
+            audio_codec: default_audio_codec(format),
+            ..Self::default()
+        }
     }
 
-    /// 영상 목표 비트 전송률(bps). CRF이면 `None`.
+    /// 형식을 바꾼다. 그 형식의 기본값에서 시작하고 프레임 크기·프레임 레이트, 숨은 x264 속도, 메타데이터만
+    /// 그대로 둔다(FilmCraft와 같다).
+    pub fn switch_format(&mut self, format: Format) {
+        *self = Self {
+            frame_size: self.frame_size,
+            frame_rate: self.frame_rate,
+            preset: std::mem::take(&mut self.preset),
+            metadata: std::mem::take(&mut self.metadata),
+            ..Self::for_format(format)
+        };
+    }
+
+    /// 파일 확장자.
+    pub fn extension(&self) -> &'static str {
+        match self.format {
+            Format::H264 if self.mux == Mux::QuickTime => "mov",
+            Format::Aac if self.adts => "aac",
+            format => format.extension(),
+        }
+    }
+
+    /// QuickTime(MOV) 파일에 담는다.
+    pub fn quicktime(&self) -> bool {
+        match self.format {
+            Format::H264 => self.mux == Mux::QuickTime,
+            format => matches!(format, Format::ProRes | Format::DnxHr | Format::Mjpeg),
+        }
+    }
+
+    /// 영상 형식이 이 소리 코덱을 담지 못하면 그 이유. MP4는 AAC·FLAC, QuickTime은 AAC·PCM을 담는다
+    /// (FilmCraft는 QuickTime에도 FLAC을 담지만 FFmpeg의 QuickTime 멀티플렉서는 FLAC을 받지 않는다).
+    pub fn audio_codec_unavailable(&self, codec: AudioCodec) -> Option<&'static str> {
+        match (self.quicktime(), codec) {
+            (false, AudioCodec::Pcm) => Some("MP4에는 비압축(PCM) 소리를 담을 수 없습니다"),
+            (true, AudioCodec::Flac) => Some("QuickTime에는 FLAC 소리를 담을 수 없습니다"),
+            _ => None,
+        }
+    }
+
+    /// 실제로 쓰는 소리 코덱.
+    pub fn audio_codec(&self) -> AudioCodec {
+        match self.format {
+            Format::Wav | Format::Aiff => AudioCodec::Pcm,
+            Format::Flac => AudioCodec::Flac,
+            Format::Aac => AudioCodec::Aac,
+            _ if self.audio_codec_unavailable(self.audio_codec).is_none() => self.audio_codec,
+            format => default_audio_codec(format),
+        }
+    }
+
+    /// 소리 코덱이 이 샘플 크기를 담지 못하면 그 이유.
+    pub fn sample_size_unavailable(&self, size: SampleSize) -> Option<&'static str> {
+        match (self.audio_codec(), size) {
+            (AudioCodec::Flac, SampleSize::Float32) => Some("FLAC은 정수 샘플만 저장합니다"),
+            (AudioCodec::Flac, SampleSize::Int32) => Some("FFmpeg에서 32비트 FLAC은 아직 실험 기능입니다"),
+            _ => None,
+        }
+    }
+
+    /// 실제로 쓰는 샘플 크기: 고른 것을 담지 못하면 담을 수 있는 가장 큰 것.
+    pub fn sample_size(&self) -> SampleSize {
+        if self.sample_size_unavailable(self.sample_size).is_none() {
+            return self.sample_size;
+        }
+        SampleSize::ALL
+            .into_iter()
+            .rev()
+            .find(|s| self.sample_size_unavailable(*s).is_none())
+            .unwrap_or(SampleSize::Int16)
+    }
+
+    /// 이 형식이 알파 채널을 담을 수 있다: PNG·TIFF·Targa·OpenEXR, GIF(투명/불투명 두 가지), ProRes 4444·4444 XQ.
+    pub fn supports_alpha(&self) -> bool {
+        match self.format {
+            Format::Png | Format::Tiff | Format::Targa | Format::OpenExr | Format::Gif => true,
+            Format::ProRes => self.prores.is_4444(),
+            _ => false,
+        }
+    }
+
+    /// 알파 채널을 담아 내보낸다.
+    pub fn keeps_alpha(&self) -> bool {
+        self.alpha && self.supports_alpha()
+    }
+
+    /// 출력 채널 수(1, 2, 6).
+    pub fn channel_count(&self) -> u32 {
+        match self.channels {
+            0 | 1 => 1,
+            6.. => 6,
+            _ => 2,
+        }
+    }
+
+    /// 출력 크기와 프레임 레이트.
+    pub fn output(&self, plan: &RenderPlan) -> ((u32, u32), FrameRate) {
+        let (mut w, mut h) = self
+            .frame_size
+            .map_or((plan.output.width, plan.output.height), |(w, h)| (w.max(2), h.max(2)));
+        if self.format.even_size() {
+            (w, h) = (w & !1, h & !1);
+        }
+        ((w, h), self.frame_rate.unwrap_or(plan.output.frame_rate))
+    }
+
+    /// H.264 목표 비트 전송률(bps, 100kbps 이상). CRF이면 `None`.
     pub fn video_bps(&self, plan: &RenderPlan) -> Option<f64> {
         if self.bitrate == BitrateMode::Crf {
             return None;
         }
         let ((w, h), rate) = self.output(plan);
-        Some(self.target_mbps.map_or(
+        let bps = self.target_mbps.map_or(
             ADAPTIVE_BITS_PER_PIXEL * f64::from(w) * f64::from(h) * rate.as_f64(),
             |m| m * 1e6,
-        ))
+        );
+        Some(bps.max(MIN_VIDEO_BPS))
     }
 
     /// 출력 샘플 레이트.
@@ -131,11 +254,47 @@ impl ExportSettings {
         self.sample_rate.unwrap_or(plan.sample_rate)
     }
 
-    /// 예상 파일 크기(바이트). CRF이면 알 수 없다.
+    /// 소리를 내보낸다(영상 형식은 담기로 했고 시퀀스에 소리가 있을 때, 소리만 내보내는 형식은 늘).
+    pub fn has_audio(&self, plan: &RenderPlan) -> bool {
+        self.format.is_audio_only() || (self.format.carries_audio() && self.export_audio && plan.has_audio())
+    }
+
+    /// 예상 파일 크기(바이트, FilmCraft의 어림). H.264 CRF는 알 수 없다.
     pub fn estimated_bytes(&self, plan: &RenderPlan) -> Option<u64> {
-        let video = self.video_bps(plan)?;
-        let audio = if self.export_audio && plan.has_audio() {
-            f64::from(self.audio_bitrate_kbps) * 1000.0
+        let ((w, h), rate) = self.output(plan);
+        let (px, fps) = (f64::from(w) * f64::from(h), rate.as_f64());
+        let bytes_per_pixel = |opaque: f64, alpha: f64| if self.keeps_alpha() { alpha } else { opaque };
+        let nominal = |mbps: f64| mbps * 1e6 * px / (1920.0 * 1080.0) * fps / 29.97;
+        let video = match self.format {
+            Format::H264 => self.video_bps(plan)?,
+            Format::ProRes => nominal(self.prores.nominal_mbps()),
+            Format::DnxHr => nominal(self.dnxhr.nominal_mbps()),
+            Format::Mjpeg | Format::Jpeg => px * 8.0 * (0.4 + f64::from(self.quality) / 100.0 * 2.0) * fps / 8.0,
+            Format::Png => px * bytes_per_pixel(3.0, 4.0) * 0.45 * 8.0 * fps,
+            Format::Bmp => px * 3.0 * 8.0 * fps,
+            Format::Tiff | Format::Targa => px * bytes_per_pixel(3.0, 4.0) * 8.0 * fps,
+            Format::Dpx => px * 4.0 * 8.0 * fps,
+            Format::OpenExr => {
+                let packed = if self.exr_compression == ExrCompression::None {
+                    1.0
+                } else {
+                    0.5
+                };
+                px * bytes_per_pixel(6.0, 8.0) * 8.0 * fps * packed
+            }
+            Format::Gif => px * 0.6 * 8.0 * fps,
+            Format::Wav | Format::Aiff | Format::Aac | Format::Flac => 0.0,
+        };
+        let audio = if self.has_audio(plan) {
+            let pcm = f64::from(self.audio_rate(plan))
+                * f64::from(self.channel_count())
+                * f64::from(self.sample_size().bits());
+            match self.audio_codec() {
+                AudioCodec::Aac => f64::from(self.audio_bitrate_kbps) * 1000.0,
+                AudioCodec::Pcm => pcm,
+                // 음악과 말소리에서 흔한 정도(잡음은 덜, 무음은 훨씬 더 줄어든다).
+                AudioCodec::Flac => pcm * 0.6,
+            }
         } else {
             0.0
         };
@@ -145,7 +304,7 @@ impl ExportSettings {
 
     /// 두 번 인코딩하는지.
     pub fn two_pass(&self) -> bool {
-        self.bitrate == BitrateMode::Vbr2
+        self.format == Format::H264 && self.bitrate == BitrateMode::Vbr2
     }
 
     /// 출력 프레임 수(진행률 계산용).
@@ -154,6 +313,24 @@ impl ExportSettings {
         let seconds = plan.total_frames as f64 / plan.output.frame_rate.as_f64();
         (seconds * rate.as_f64()).round().max(1.0) as u64
     }
+}
+
+/// 형식을 처음 고를 때의 소리 코덱: QuickTime 전문가용 형식은 비압축, FLAC은 FLAC, 나머지는 AAC.
+fn default_audio_codec(format: Format) -> AudioCodec {
+    match format {
+        Format::ProRes | Format::DnxHr | Format::Mjpeg | Format::Wav | Format::Aiff => AudioCodec::Pcm,
+        Format::Flac => AudioCodec::Flac,
+        _ => AudioCodec::Aac,
+    }
+}
+
+/// 알파 채널을 담아 내보낼 계획: `sequence`를 다른 시퀀스 안에 놓인 것처럼 그려 클립이 없는 곳을 투명하게
+/// 한다. `plan`은 그 시퀀스의 보통 계획이다(안에 놓인 시퀀스와 그래픽의 원본·계획을 여기서 가져온다).
+pub fn transparent_plan(sequence: &Sequence, plan: &RenderPlan) -> Result<RenderPlan, RenderError> {
+    let mut clear = RenderPlan::build(sequence, &plan.assets, true)?;
+    clear.nests = plan.nests.clone();
+    clear.graphics = plan.graphics.clone();
+    Ok(clear)
 }
 
 /// 두 번 인코딩할 때의 몇 번째 인코딩인지.
@@ -166,7 +343,8 @@ pub enum Pass {
     Second,
 }
 
-/// `plan`을 `output`에 H.264/AAC MP4로 쓰는 FFmpeg 인자.
+/// `plan`을 `output`에 `settings`의 형식으로 쓰는 FFmpeg 인자. 그림 시퀀스는 `output`이 번호 자리
+/// (`%03d`)가 있는 이름이다.
 ///
 /// 컷은 프레임·샘플 단위로 정확히 자르고 전체를 다시 인코딩한다. 키프레임에
 /// 맞춰 컷 위치를 옮기지 않는다. 크기·프레임 레이트·샘플 레이트가 다른 원본은
@@ -187,16 +365,141 @@ pub fn build_pass_args(
     let rate = plan.output.frame_rate;
     let max_gap = rate.units_to_frame(MAX_GAP_MS, 1000);
     let size = (plan.output.width, plan.output.height);
-    let ((out_w, out_h), out_rate) = settings.output(plan);
-    // 시퀀스 크기·프레임으로 만들고(번인할 자막은 여기서 얹는다), 다르면 출력 크기와 프레임 레이트로
-    // 바꾼다.
+    let video = !settings.format.is_audio_only();
+    // 시퀀스 크기·프레임으로 만들고(번인할 자막은 여기서 얹는다), 출력 크기·프레임 레이트와 형식에 맞춘다.
     let base = format!("settb=expr={}/{},setpts=N", rate.den(), rate.num());
+    let finish = finish(plan, settings);
+
+    // 이어 붙인 뒤 타임스탬프를 프레임 번호·샘플 번호로 다시 매긴다.
+    // 영상은 n번째 프레임이 정확히 n/fps초, 오디오는 n번째 샘플이 정확히 n/샘플레이트초가 된다.
+    let mut graph = Graph::default();
+    let overlay = settings.overlay.as_ref().filter(|_| video);
+    // GIF는 다 만든 영상에서 프레임마다 팔레트를 만들어 [v]로 낸다.
+    let gif = settings.format == Format::Gif;
+    let made = if gif { "vg" } else { "v" };
+    if video {
+        let (out, tail) = match overlay {
+            None => (made, format!("{base}{finish}")),
+            Some(_) => ("vb", base.clone()),
+        };
+        graph.video(plan, &plan.segments, size, "bicubic", max_gap, MAX_INPUTS, &tail, out);
+    }
+    let audio = pass != Pass::First && settings.has_audio(plan) && {
+        let mut tail = format!("asettb=expr=1/{},asetpts=N", plan.sample_rate);
+        if settings.channel_count() == 6 {
+            // 소리는 스테레오로 섞으므로 5.1은 왼쪽·오른쪽 앞에 두고 나머지 채널은 비운다.
+            tail.push_str(",pan=5.1|FL=c0|FR=c1");
+        }
+        graph.audio(plan, &plan.audio, max_gap, MAX_INPUTS, &tail, "a") || {
+            // 소리만 내보내는데 들리는 트랙이 없으면 길이만큼 무음을 쓴다.
+            let samples = rate.sample_at_frame(plan.total_frames, plan.sample_rate);
+            graph.statements.push(silence("as", samples, plan.sample_rate));
+            graph.statements.push(format!("[as]{tail}[a]"));
+            true
+        }
+    };
+    if let Some(o) = overlay {
+        // 그림 흐름은 영상·소리 입력이 모두 붙은 뒤의 입력이다. 끝나면 마지막(투명한) 그림이 남는다.
+        // overlay는 영상이 끝난 뒤의 그림에도 프레임을 하나 더 내므로 영상 길이로 자르고, 두 입력의
+        // 공통 시간 단위로 내보내므로 프레임 번호로 다시 매긴다.
+        graph.statements.push(format!(
+            "[vb][{}:v]overlay=x={}:y={}:eof_action=repeat,trim=end_frame={},{base}{finish}[{made}]",
+            graph.input_count(),
+            o.x,
+            o.y,
+            plan.total_frames,
+        ));
+    }
+    if gif {
+        // 프레임마다 팔레트를 새로 만든다(FilmCraft처럼). 알파는 128 미만이 투명, 이상이 불투명이다.
+        let (reserve, threshold) = if settings.keeps_alpha() {
+            (1, ":alpha_threshold=128")
+        } else {
+            (0, "")
+        };
+        graph.statements.extend([
+            "[vg]split[vg0][vg1]".to_string(),
+            format!("[vg0]palettegen=stats_mode=single:reserve_transparent={reserve}[vgp]"),
+            format!("[vg1][vgp]paletteuse=new=1:dither=sierra2_4a{threshold}[v]"),
+        ]);
+    }
+
+    let mut args: Vec<OsString> = GLOBAL_ARGS.iter().map(OsString::from).collect();
+    // 출력 경로는 방금 이 작업이 새로 만든 임시 파일(폴더)이므로 덮어써도 된다.
+    args.push("-y".into());
+    args.extend(graph.inputs);
+    if let Some(o) = overlay {
+        args.extend(["-f", "concat", "-safe", "0", "-i"].map(OsString::from));
+        args.push(o.list.clone().into());
+    }
+    let text = |s: String| OsString::from(s);
+    args.extend(["-filter_complex".into(), text(graph.statements.join(";"))]);
+    if video {
+        args.extend(["-map", "[v]"].map(OsString::from));
+    }
+    if audio {
+        args.extend(["-map", "[a]"].map(OsString::from));
+    }
+    if video {
+        args.extend(video_codec(plan, settings, pass, pass_log));
+        let (_, out_rate) = settings.output(plan);
+        args.extend([
+            "-r".into(),
+            text(format!("{}/{}", out_rate.num(), out_rate.den())),
+            "-fps_mode".into(),
+            "cfr".into(),
+        ]);
+    }
+    if pass == Pass::First {
+        // 첫 번째 인코딩은 분석만 한다: 소리 없이, 파일 없이.
+        args.extend(["-an", "-f", "null", "-progress", "pipe:1", "-nostats"].map(OsString::from));
+        args.push(if cfg!(windows) { "NUL" } else { "/dev/null" }.into());
+        return args;
+    }
+    if audio {
+        args.extend(audio_codec(plan, settings));
+    }
+    if settings.format.has_metadata() {
+        args.extend(metadata(&settings.metadata));
+    }
+    let (options, muxer) = container(settings);
+    args.extend(options.into_iter().map(OsString::from));
+    args.extend(["-progress", "pipe:1", "-nostats", "-f", muxer].map(OsString::from));
+    args.push(output.into());
+    args
+}
+
+/// 시퀀스 크기·프레임으로 만든 영상을 출력 크기·픽셀 종횡비·프레임 레이트로 바꾸고 형식에 맞추는 필터들
+/// (앞에 쉼표, 바꿀 것이 없으면 비어 있다).
+fn finish(plan: &RenderPlan, settings: &ExportSettings) -> String {
+    let size = (plan.output.width, plan.output.height);
+    let ((out_w, out_h), out_rate) = settings.output(plan);
+    // 알파를 담으면 남는 곳은 투명하다.
+    let pad = if settings.keeps_alpha() { "black@0" } else { "black" };
     let mut finish = String::new();
-    if (out_w, out_h) != size {
+    let (n, d) = settings.pixel_aspect.ratio();
+    if n != d {
+        // FilmCraft처럼 보이는 크기(가로 × 픽셀 종횡비)에 맞춘 뒤 가로를 종횡비만큼 줄여 담는다.
+        let (cw, ch) = content_size(
+            size,
+            (out_w, out_h),
+            f64::from(n) / f64::from(d),
+            settings.scaling == Scaling::Fill,
+            settings.format.even_size(),
+        );
+        finish.push_str(&match settings.scaling {
+            Scaling::Fit => {
+                format!(",scale={cw}:{ch}:flags=bicubic,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:{pad}")
+            }
+            Scaling::Fill => format!(",scale={cw}:{ch}:flags=bicubic,crop={out_w}:{out_h}"),
+            Scaling::Stretch => format!(",scale={out_w}:{out_h}:flags=bicubic"),
+        });
+        finish.push_str(&format!(",setsar={n}/{d}"));
+    } else if (out_w, out_h) != size {
         finish.push(',');
         finish.push_str(&match settings.scaling {
             Scaling::Fit => format!(
-                "scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:black"
+                "scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic,pad={out_w}:{out_h}:(ow-iw)/2:(oh-ih)/2:{pad}"
             ),
             Scaling::Fill => format!(
                 "scale={out_w}:{out_h}:force_original_aspect_ratio=increase:flags=bicubic,crop={out_w}:{out_h}"
@@ -205,90 +508,154 @@ pub fn build_pass_args(
         });
         finish.push_str(",setsar=1");
     }
-    if out_rate != rate {
+    if out_rate != plan.output.frame_rate {
         finish.push_str(&format!(",fps=fps={}/{}", out_rate.num(), out_rate.den()));
     }
+    if matches!(settings.format, Format::H264 | Format::ProRes | Format::DnxHr) {
+        // SDR 영상은 BT.709로 표시한다(FilmCraft와 같다. Apple 앱은 ProRes의 색을 이 표시에서만 읽는다).
+        // FFmpeg 9는 인코더 옵션보다 프레임의 표시를 따르므로 프레임에 단다.
+        finish.push_str(",setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv");
+    }
+    if settings.format == Format::OpenExr {
+        // OpenEXR은 장면 선형 값이다(FilmCraft와 같다): sRGB 곡선을 펴서 half float로 쓴다. 알파는 곱해 둔다.
+        let linear = "'65535*if(lte(val/65535\\,0.04045)\\,val/65535/12.92\\,pow((val/65535+0.055)/1.055\\,2.4))'";
+        let lut = format!("lutrgb=r={linear}:g={linear}:b={linear}");
+        finish.push_str(&if settings.keeps_alpha() {
+            format!(",format=rgba64le,{lut},format=gbrapf32le,premultiply=inplace=1")
+        } else {
+            format!(",format=rgb48le,{lut},format=gbrpf32le")
+        });
+    }
+    finish
+}
 
-    // 이어 붙인 뒤 타임스탬프를 프레임 번호·샘플 번호로 다시 매긴다.
-    // 영상은 n번째 프레임이 정확히 n/fps초, 오디오는 n번째 샘플이 정확히 n/샘플레이트초가 된다.
-    let mut graph = Graph::default();
-    let overlay = settings.overlay.as_ref();
-    let video_out = if overlay.is_none() { "v" } else { "vb" };
-    let video_finish = if overlay.is_none() {
-        format!("{base}{finish}")
-    } else {
-        base.clone()
+/// 픽셀 종횡비가 `par`인 `out` 크기 화면에 `seq` 크기의 시퀀스를 담을 크기(FilmCraft `pipeline.rs`의
+/// `Geometry`). `fill`이면 빈 곳 없이 채우고(넘치는 곳은 자른다), 아니면 전체가 보이게 한다.
+fn content_size(seq: (u32, u32), out: (u32, u32), par: f64, fill: bool, even: bool) -> (u32, u32) {
+    let (sw, sh) = (f64::from(seq.0.max(1)), f64::from(seq.1.max(1)));
+    let (fx, fy) = (f64::from(out.0) * par / sw, f64::from(out.1) / sh);
+    let s = if fill { fx.max(fy) } else { fx.min(fy) };
+    let round = |v: f64| {
+        let v = (v.round() as u32).max(2);
+        if even { v & !1 } else { v }
     };
-    graph.video(
-        plan,
-        &plan.segments,
-        size,
-        "bicubic",
-        max_gap,
-        MAX_INPUTS,
-        &video_finish,
-        video_out,
-    );
-    let audio = settings.export_audio
-        && pass != Pass::First
-        && graph.audio(
-            plan,
-            &plan.audio,
-            max_gap,
-            MAX_INPUTS,
-            &format!("asettb=expr=1/{},asetpts=N", plan.sample_rate),
-            "a",
-        );
-    if let Some(o) = overlay {
-        // 그림 흐름은 영상·소리 입력이 모두 붙은 뒤의 입력이다. 끝나면 마지막(투명한) 그림이 남는다.
-        // overlay는 영상이 끝난 뒤의 그림에도 프레임을 하나 더 내므로 영상 길이로 자르고, 두 입력의
-        // 공통 시간 단위로 내보내므로 프레임 번호로 다시 매긴다.
-        graph.statements.push(format!(
-            "[vb][{}:v]overlay=x={}:y={}:eof_action=repeat,trim=end_frame={},{base}{finish}[v]",
-            graph.input_count(),
-            o.x,
-            o.y,
-            plan.total_frames,
-        ));
-    }
+    (round(sw * s / par), round(sh * s))
+}
 
-    let mut args: Vec<OsString> = GLOBAL_ARGS.iter().map(OsString::from).collect();
-    // 출력 경로는 방금 이 작업이 새로 만든 임시 파일이므로 덮어써도 된다.
-    args.push("-y".into());
-    args.extend(graph.inputs);
-    if let Some(o) = overlay {
-        args.extend(["-f", "concat", "-safe", "0", "-i"].map(OsString::from));
-        args.push(o.list.clone().into());
-    }
-    let text = |s: String| OsString::from(s);
-    args.extend([
-        "-filter_complex".into(),
-        text(graph.statements.join(";")),
-        "-map".into(),
-        "[v]".into(),
-    ]);
-    if audio {
-        args.extend(["-map", "[a]"].map(OsString::from));
-    }
-    args.extend(["-c:v", "libx264", "-preset"].map(OsString::from));
-    args.push(text(settings.preset.clone()));
-    args.extend([
-        "-profile:v".into(),
-        match settings.profile {
-            Profile::Baseline => "baseline",
-            Profile::Main => "main",
-            Profile::High => "high",
+/// 영상 인코더 인자.
+fn video_codec(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Option<&Path>) -> Vec<OsString> {
+    let alpha = settings.keeps_alpha();
+    let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
+    match settings.format {
+        Format::H264 => h264(plan, settings, pass, pass_log),
+        Format::ProRes => {
+            let pix_fmt = match (settings.prores.is_4444(), alpha) {
+                (false, _) => "yuv422p10le",
+                (true, false) => "yuv444p10le",
+                (true, true) => "yuva444p10le",
+            };
+            let mut list = vec!["-c:v", "prores_ks", "-profile:v", settings.prores.name()];
+            list.extend(["-vendor", "apl0", "-pix_fmt", pix_fmt]);
+            if alpha {
+                list.extend(["-alpha_bits", "16"]);
+            }
+            args(&list)
         }
-        .into(),
-        "-pix_fmt".into(),
-        "yuv420p".into(),
-    ]);
+        Format::DnxHr => {
+            let pix_fmt = if settings.dnxhr == DnxhrProfile::Hqx {
+                "yuv422p10le"
+            } else {
+                "yuv422p"
+            };
+            args(&[
+                "-c:v",
+                "dnxhd",
+                "-profile:v",
+                settings.dnxhr.name(),
+                "-pix_fmt",
+                pix_fmt,
+            ])
+        }
+        Format::Mjpeg => args(&[
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            &jpeg_q(settings.quality),
+            "-pix_fmt",
+            "yuvj422p",
+        ]),
+        Format::Jpeg => args(&[
+            "-c:v",
+            "mjpeg",
+            "-q:v",
+            &jpeg_q(settings.quality),
+            "-pix_fmt",
+            "yuvj444p",
+        ]),
+        Format::Png => args(&["-c:v", "png", "-pix_fmt", if alpha { "rgba" } else { "rgb24" }]),
+        Format::Tiff => args(&[
+            "-c:v",
+            "tiff",
+            "-pix_fmt",
+            if alpha { "rgba" } else { "rgb24" },
+            "-compression_algo",
+            "raw",
+        ]),
+        Format::Bmp => args(&["-c:v", "bmp", "-pix_fmt", "bgr24"]),
+        Format::Targa => args(&[
+            "-c:v",
+            "targa",
+            "-pix_fmt",
+            if alpha { "bgra" } else { "bgr24" },
+            "-rle",
+            "0",
+        ]),
+        Format::Dpx => args(&["-c:v", "dpx", "-pix_fmt", "gbrp10le"]),
+        Format::OpenExr => args(&[
+            "-c:v",
+            "exr",
+            "-format",
+            "half",
+            "-compression",
+            settings.exr_compression.name(),
+        ]),
+        Format::Gif => args(&["-c:v", "gif"]),
+        Format::Wav | Format::Aiff | Format::Aac | Format::Flac => Vec::new(),
+    }
+}
+
+/// FFmpeg의 JPEG 양자화 값(2 고화질 ~ 31 저화질). 품질 100 → 2, 90 → 5, 1 → 31.
+fn jpeg_q(quality: u8) -> String {
+    let quality = i32::from(quality.clamp(1, 100));
+    (2 + ((100 - quality) * 29 + 49) / 99).to_string()
+}
+
+/// H.264(libx264) 인자.
+fn h264(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Option<&Path>) -> Vec<OsString> {
+    let text = |s: String| OsString::from(s);
+    let mut args: Vec<OsString> = ["-c:v", "libx264", "-preset"].map(OsString::from).to_vec();
+    args.push(text(settings.preset.clone()));
+    let (profile, pix_fmt) = match settings.profile {
+        Profile::Baseline => ("baseline", "yuv420p"),
+        Profile::Main => ("main", "yuv420p"),
+        Profile::High => ("high", "yuv420p"),
+        Profile::High10 => ("high10", "yuv420p10le"),
+    };
+    args.extend(["-profile:v", profile, "-pix_fmt", pix_fmt].map(OsString::from));
     if let Some(level) = &settings.level {
         args.extend(["-level:v".into(), text(level.clone())]);
     }
-    if let Some(distance) = settings.keyframe_distance {
-        args.extend(["-g".into(), text(distance.max(1).to_string())]);
-    }
+    // 키프레임 간격을 정하지 않으면 2초마다(FilmCraft와 같다. x264의 기본은 250프레임).
+    let (_, out_rate) = settings.output(plan);
+    let distance = if settings.all_intra {
+        1
+    } else {
+        settings
+            .keyframe_distance
+            .unwrap_or_else(|| (2.0 * out_rate.as_f64()).round() as u32)
+            .max(1)
+    };
+    args.extend(["-g".into(), text(distance.to_string())]);
     match (settings.bitrate, settings.video_bps(plan)) {
         (BitrateMode::Crf, _) | (_, None) => args.extend(["-crf".into(), text(settings.crf.to_string())]),
         (BitrateMode::Cbr, Some(bps)) => {
@@ -307,17 +674,16 @@ pub fn build_pass_args(
             ]);
         }
         (BitrateMode::Vbr1 | BitrateMode::Vbr2, Some(bps)) => {
-            args.extend(["-b:v".into(), text(format!("{}", bps.round() as u64))]);
-            // 목표를 정했을 때만 최대를 둔다(적응형이면 인코더에 맡긴다).
-            if settings.target_mbps.is_some() {
-                let max = settings.max_mbps.map_or(bps * 1.5, |m| m * 1e6).max(bps);
-                args.extend([
-                    "-maxrate".into(),
-                    text(format!("{}", max.round() as u64)),
-                    "-bufsize".into(),
-                    text(format!("{}", (2.0 * max).round() as u64)),
-                ]);
-            }
+            // 최대는 정하지 않으면 목표의 1.5배다(적응형도, FilmCraft와 같다).
+            let max = settings.max_mbps.map_or(bps * 1.5, |m| m * 1e6).max(bps);
+            args.extend([
+                "-b:v".into(),
+                text(format!("{}", bps.round() as u64)),
+                "-maxrate".into(),
+                text(format!("{}", max.round() as u64)),
+                "-bufsize".into(),
+                text(format!("{}", (2.0 * max).round() as u64)),
+            ]);
         }
     }
     if let (BitrateMode::Vbr2, Some(log)) = (settings.bitrate, pass_log) {
@@ -329,44 +695,86 @@ pub fn build_pass_args(
             log.as_os_str().to_owned(),
         ]);
     }
-    args.extend([
-        "-r".into(),
-        text(format!("{}/{}", out_rate.num(), out_rate.den())),
-        "-fps_mode".into(),
-        "cfr".into(),
-    ]);
-    if pass == Pass::First {
-        // 첫 번째 인코딩은 분석만 한다: 소리 없이, 파일 없이.
-        args.extend(["-an", "-f", "null", "-progress", "pipe:1", "-nostats"].map(OsString::from));
-        args.push(if cfg!(windows) { "NUL" } else { "/dev/null" }.into());
-        return args;
-    }
-    if audio {
-        args.extend([
+    args
+}
+
+/// 소리 인코더 인자.
+fn audio_codec(plan: &RenderPlan, settings: &ExportSettings) -> Vec<OsString> {
+    let mut args: Vec<OsString> = Vec::new();
+    let size = settings.sample_size();
+    match settings.audio_codec() {
+        AudioCodec::Aac => args.extend([
             "-c:a".into(),
             "aac".into(),
             "-b:a".into(),
-            text(format!("{}k", settings.audio_bitrate_kbps)),
-            "-ar".into(),
-            text(settings.audio_rate(plan).to_string()),
-            "-ac".into(),
-            text(settings.channels.clamp(1, 2).to_string()),
-        ]);
+            format!("{}k", settings.audio_bitrate_kbps).into(),
+        ]),
+        AudioCodec::Pcm => {
+            let kind = match size {
+                SampleSize::Int16 => "s16",
+                SampleSize::Int24 => "s24",
+                SampleSize::Int32 => "s32",
+                SampleSize::Float32 => "f32",
+            };
+            // AIFF는 빅 엔디언, WAV·QuickTime은 리틀 엔디언이다.
+            let endian = if settings.format == Format::Aiff { "be" } else { "le" };
+            args.extend(["-c:a".into(), format!("pcm_{kind}{endian}").into()]);
+        }
+        AudioCodec::Flac => {
+            args.extend(["-c:a", "flac"].map(OsString::from));
+            let samples: &[&str] = match size {
+                SampleSize::Int16 => &["-sample_fmt", "s16"],
+                _ => &["-sample_fmt", "s32", "-bits_per_raw_sample", "24"],
+            };
+            args.extend(samples.iter().map(OsString::from));
+            args.extend([
+                "-compression_level".into(),
+                settings.flac_level.min(8).to_string().into(),
+            ]);
+        }
     }
-    args.extend(
-        [
-            "-movflags",
-            "+faststart",
-            "-progress",
-            "pipe:1",
-            "-nostats",
-            "-f",
-            "mp4",
-        ]
-        .map(OsString::from),
-    );
-    args.push(output.into());
+    args.extend([
+        "-ar".into(),
+        settings.audio_rate(plan).to_string().into(),
+        "-ac".into(),
+        settings.channel_count().to_string().into(),
+    ]);
     args
+}
+
+/// 메타데이터 인자(빈 칸은 쓰지 않는다).
+fn metadata(m: &Metadata) -> Vec<OsString> {
+    [
+        ("title", &m.title),
+        ("artist", &m.creator),
+        ("copyright", &m.copyright),
+        ("description", &m.description),
+        ("comment", &m.comment),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !value.trim().is_empty())
+    .flat_map(|(key, value)| ["-metadata".into(), OsString::from(format!("{key}={}", value.trim()))])
+    .collect()
+}
+
+/// 담는 형식의 옵션과 FFmpeg 멀티플렉서 이름.
+fn container(settings: &ExportSettings) -> (Vec<&'static str>, &'static str) {
+    match settings.format {
+        format if format.is_image_sequence() => (vec!["-start_number", "0"], "image2"),
+        Format::Gif => (vec!["-loop", "0"], "gif"),
+        // 4GiB를 넘으면 RF64로 쓴다(FilmCraft와 같다).
+        Format::Wav => (vec!["-rf64", "auto"], "wav"),
+        Format::Aiff => (Vec::new(), "aiff"),
+        Format::Aac if settings.adts => (Vec::new(), "adts"),
+        Format::Aac => (Vec::new(), "ipod"),
+        Format::Flac => (Vec::new(), "flac"),
+        // QuickTime은 이 옵션 없이는 설명(description)을 버린다.
+        _ if settings.quicktime() && !settings.metadata.description.trim().is_empty() => {
+            (vec!["-movflags", "+faststart+use_metadata_tags"], "mov")
+        }
+        _ if settings.quicktime() => (vec!["-movflags", "+faststart"], "mov"),
+        _ => (vec!["-movflags", "+faststart"], "mp4"),
+    }
 }
 
 #[cfg(test)]
@@ -483,7 +891,8 @@ mod tests {
                  fps=fps=30/1:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,split=2[v0v0][v0v1]",
                 "[v0v0]trim=start_pts=0:end_pts=120,setpts=PTS-STARTPTS[v0vt0]",
                 "[v0v1]trim=start_pts=240:end_pts=360,setpts=PTS-STARTPTS[v0vt1]",
-                "[v0vt0][v0vt1]concat=n=2:v=1:a=0,settb=expr=1/30,setpts=N[v]",
+                "[v0vt0][v0vt1]concat=n=2:v=1:a=0,settb=expr=1/30,setpts=N,\
+                 setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]",
                 "[1:1]aresample=async=1:first_pts=0,apad,asplit=2[a0x0a0][a0x0a1]",
                 "[a0x0a0]atrim=start_pts=0:end_pts=192000,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a0x0at0]",
                 "[a0x0a1]atrim=start_pts=384000:end_pts=576000,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a0x0at1]",
@@ -492,6 +901,7 @@ mod tests {
             ]
         );
         let tail = &args[args.iter().position(|a| a == "-map").unwrap()..];
+        // 키프레임은 2초(60프레임)마다, 적응형도 최대 비트 전송률을 목표의 1.5배로 둔다(FilmCraft와 같다).
         assert_eq!(
             tail,
             [
@@ -507,8 +917,14 @@ mod tests {
                 "high",
                 "-pix_fmt",
                 "yuv420p",
+                "-g",
+                "60",
                 "-b:v",
                 "12441600",
+                "-maxrate",
+                "18662400",
+                "-bufsize",
+                "37324800",
                 "-r",
                 "30/1",
                 "-fps_mode",
@@ -541,7 +957,8 @@ mod tests {
             value_after(&args, "-filter_complex"),
             "[0:0]scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=bicubic:in_color_matrix=bt709,pad=1920:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=1,\
              fps=fps=30/1:start_time=0.000000000:round=near,tpad=stop=-1:stop_mode=clone,\
-             trim=start_pts=0:end_pts=90,setpts=PTS-STARTPTS[v0vt0];[v0vt0]settb=expr=1/30,setpts=N[v]"
+             trim=start_pts=0:end_pts=90,setpts=PTS-STARTPTS[v0vt0];[v0vt0]settb=expr=1/30,setpts=N,\
+             setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]"
         );
         assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1);
         assert!(!args.iter().any(|a| a == "[a]" || a == "-c:a" || a == "-b:a"));
@@ -603,7 +1020,8 @@ mod tests {
         let args = strings(&build_args(&plan, &ExportSettings::default(), Path::new("/out.mp4")));
         assert_eq!(value_after(&args, "-profile:v"), "high");
         assert_eq!(value_after(&args, "-b:v"), "12441600");
-        assert!(!args.iter().any(|a| a == "-maxrate" || a == "-crf"));
+        assert_eq!(value_after(&args, "-maxrate"), "18662400");
+        assert!(!args.iter().any(|a| a == "-crf"));
         assert_eq!(
             (
                 value_after(&args, "-b:a"),
@@ -704,5 +1122,399 @@ mod tests {
         assert_eq!(value_after(&second, "-pass"), "2");
         assert_eq!(value_after(&second, "-passlogfile"), "/tmp/x.partial-pass");
         assert_eq!(value_after(&second, "-c:a"), "aac");
+
+        // 목표는 100kbps 아래로 내려가지 않는다.
+        let tiny = ExportSettings {
+            target_mbps: Some(0.01),
+            ..ExportSettings::default()
+        };
+        assert_eq!(
+            value_after(&strings(&build_args(&plan, &tiny, Path::new("/o"))), "-b:v"),
+            "100000"
+        );
+    }
+
+    /// `settings`로 만든 인자(1초 30fps 1920×1080, 소리 있음).
+    fn args_for(settings: &ExportSettings) -> Vec<String> {
+        strings(&build_args(
+            &plan(info(30, true), &[], &[]),
+            settings,
+            Path::new("/out/x"),
+        ))
+    }
+
+    /// `flag` 바로 뒤 값들(나온 순서).
+    fn values_after(args: &[String], flag: &str) -> Vec<String> {
+        args.iter()
+            .enumerate()
+            .filter(|(_, a)| *a == flag)
+            .map(|(i, _)| args[i + 1].clone())
+            .collect()
+    }
+
+    #[test]
+    fn h264_high_10_all_intra_and_quicktime() {
+        let settings = ExportSettings {
+            profile: Profile::High10,
+            all_intra: true,
+            keyframe_distance: Some(48),
+            mux: Mux::QuickTime,
+            audio_codec: AudioCodec::Pcm,
+            sample_size: SampleSize::Int24,
+            ..ExportSettings::default()
+        };
+        let args = args_for(&settings);
+        // 올 인트라는 키프레임 간격 대신 모든 프레임을 키프레임으로 한다.
+        assert_eq!(
+            (
+                value_after(&args, "-profile:v"),
+                value_after(&args, "-pix_fmt"),
+                value_after(&args, "-g"),
+                value_after(&args, "-c:a"),
+                value_after(&args, "-f"),
+            ),
+            ("high10", "yuv420p10le", "1", "pcm_s24le", "mov")
+        );
+        assert_eq!(settings.extension(), "mov");
+        // MP4는 PCM을 담지 못하므로 AAC로 쓰고, FLAC은 24비트로 담는다.
+        let mp4 = ExportSettings {
+            audio_codec: AudioCodec::Pcm,
+            ..ExportSettings::default()
+        };
+        assert_eq!(value_after(&args_for(&mp4), "-c:a"), "aac");
+        assert!(mp4.audio_codec_unavailable(AudioCodec::Pcm).is_some());
+        let flac = ExportSettings {
+            audio_codec: AudioCodec::Flac,
+            sample_size: SampleSize::Float32,
+            flac_level: 8,
+            ..ExportSettings::default()
+        };
+        let args = args_for(&flac);
+        assert_eq!(
+            (
+                value_after(&args, "-c:a"),
+                value_after(&args, "-sample_fmt"),
+                value_after(&args, "-bits_per_raw_sample"),
+                value_after(&args, "-compression_level"),
+                value_after(&args, "-f"),
+            ),
+            ("flac", "s32", "24", "8", "mp4")
+        );
+        // QuickTime에는 FLAC을 담지 못한다(FFmpeg): 형식의 기본(AAC)으로 쓴다.
+        let mov_flac = ExportSettings {
+            mux: Mux::QuickTime,
+            ..flac
+        };
+        assert_eq!(mov_flac.audio_codec(), AudioCodec::Aac);
+    }
+
+    #[test]
+    fn pixel_aspect_squeezes_the_picture_and_marks_the_pixels() {
+        // 1920×1080 시퀀스를 1440×1080 HD 아나모픽(4:3)으로: 보이는 폭 1920에 맞춰 가로를 1440으로 줄인다.
+        let anamorphic = ExportSettings {
+            frame_size: Some((1440, 1080)),
+            pixel_aspect: PixelAspect::HdAnamorphic,
+            ..ExportSettings::default()
+        };
+        let graph = value_after(&args_for(&anamorphic), "-filter_complex").to_string();
+        assert!(
+            graph.contains(",scale=1440:1080:flags=bicubic,pad=1440:1080:(ow-iw)/2:(oh-ih)/2:black,setsar=4/3,"),
+            "{graph}"
+        );
+        // 소스 크기 그대로 D1 NTSC(10:11)면 보이는 폭이 좁아져 위아래가 남는다.
+        assert_eq!(
+            content_size((1920, 1080), (1920, 1080), 10.0 / 11.0, false, true),
+            (1920, 982)
+        );
+        assert_eq!(
+            content_size((1920, 1080), (1920, 1080), 10.0 / 11.0, true, true),
+            (2112, 1080)
+        );
+    }
+
+    #[test]
+    fn prores_and_dnxhr_go_into_quicktime_with_pcm() {
+        let mut settings = ExportSettings::default();
+        settings.switch_format(Format::ProRes);
+        let args = args_for(&settings);
+        assert_eq!(
+            args[args.iter().position(|a| a == "-c:v").unwrap()..][..10],
+            [
+                "-c:v",
+                "prores_ks",
+                "-profile:v",
+                "hq",
+                "-vendor",
+                "apl0",
+                "-pix_fmt",
+                "yuv422p10le",
+                "-r",
+                "30/1"
+            ]
+        );
+        assert_eq!(
+            (value_after(&args, "-c:a"), value_after(&args, "-f")),
+            ("pcm_s16le", "mov")
+        );
+        assert!(
+            value_after(&args, "-filter_complex")
+                .contains("setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]")
+        );
+        // 알파는 4444에서만 담는다.
+        settings.alpha = true;
+        assert!(!settings.keeps_alpha());
+        settings.prores = ProResProfile::P4444;
+        let args = args_for(&settings);
+        assert_eq!(
+            (value_after(&args, "-pix_fmt"), value_after(&args, "-alpha_bits")),
+            ("yuva444p10le", "16")
+        );
+        settings.prores = ProResProfile::P4444Xq;
+        settings.alpha = false;
+        let args = args_for(&settings);
+        assert_eq!(
+            (value_after(&args, "-profile:v"), value_after(&args, "-pix_fmt")),
+            ("4444xq", "yuv444p10le")
+        );
+
+        settings.switch_format(Format::DnxHr);
+        let args = args_for(&settings);
+        assert_eq!(
+            (
+                value_after(&args, "-c:v"),
+                value_after(&args, "-profile:v"),
+                value_after(&args, "-pix_fmt")
+            ),
+            ("dnxhd", "dnxhr_hq", "yuv422p")
+        );
+        settings.dnxhr = DnxhrProfile::Hqx;
+        assert_eq!(value_after(&args_for(&settings), "-pix_fmt"), "yuv422p10le");
+        // 5.1: 스테레오로 섞은 소리를 앞 왼쪽·오른쪽에 둔다.
+        settings.channels = 6;
+        let args = args_for(&settings);
+        assert!(value_after(&args, "-filter_complex").contains("asetpts=N,pan=5.1|FL=c0|FR=c1[a]"));
+        assert_eq!(value_after(&args, "-ac"), "6");
+    }
+
+    #[test]
+    fn motion_jpeg_and_stills() {
+        assert_eq!([100, 90, 50, 1].map(jpeg_q), ["2", "5", "17", "31"].map(String::from));
+        let mut settings = ExportSettings::for_format(Format::Mjpeg);
+        let args = args_for(&settings);
+        assert_eq!(
+            (
+                value_after(&args, "-c:v"),
+                value_after(&args, "-q:v"),
+                value_after(&args, "-pix_fmt"),
+                value_after(&args, "-c:a"),
+                value_after(&args, "-f"),
+            ),
+            ("mjpeg", "5", "yuvj422p", "pcm_s16le", "mov")
+        );
+        // 그림 시퀀스: 소리 없이 번호 붙인 그림, 0번부터.
+        for (format, codec, pix_fmt) in [
+            (Format::Png, "png", "rgb24"),
+            (Format::Tiff, "tiff", "rgb24"),
+            (Format::Bmp, "bmp", "bgr24"),
+            (Format::Jpeg, "mjpeg", "yuvj444p"),
+            (Format::Targa, "targa", "bgr24"),
+            (Format::Dpx, "dpx", "gbrp10le"),
+        ] {
+            settings.switch_format(format);
+            let args = args_for(&settings);
+            assert_eq!(
+                (
+                    value_after(&args, "-c:v"),
+                    value_after(&args, "-pix_fmt"),
+                    value_after(&args, "-start_number"),
+                    value_after(&args, "-f"),
+                ),
+                (codec, pix_fmt, "0", "image2"),
+                "{format:?}"
+            );
+            assert!(!args.iter().any(|a| a == "-c:a" || a == "[a]"), "{format:?}");
+            assert_eq!(args.iter().filter(|a| *a == "-i").count(), 1, "{format:?}");
+        }
+        assert_eq!(value_after(&args_for(&settings), "-pix_fmt"), "gbrp10le");
+        // 알파를 담을 수 있는 그림은 투명도까지 쓴다.
+        for (format, pix_fmt) in [(Format::Png, "rgba"), (Format::Tiff, "rgba"), (Format::Targa, "bgra")] {
+            settings.switch_format(format);
+            settings.alpha = true;
+            assert_eq!(value_after(&args_for(&settings), "-pix_fmt"), pix_fmt);
+        }
+        // 크기를 바꾸면 남는 곳도 투명하다.
+        settings.frame_size = Some((641, 361));
+        let graph = value_after(&args_for(&settings), "-filter_complex").to_string();
+        assert!(graph.contains("pad=641:361:(ow-iw)/2:(oh-ih)/2:black@0"), "{graph}");
+        // OpenEXR은 선형 half float.
+        settings.switch_format(Format::OpenExr);
+        settings.exr_compression = ExrCompression::Zip16;
+        let args = args_for(&settings);
+        assert_eq!(
+            (value_after(&args, "-format"), value_after(&args, "-compression")),
+            ("half", "zip16")
+        );
+        let graph = value_after(&args, "-filter_complex");
+        assert!(
+            graph.contains(",format=rgb48le,lutrgb=r='65535*if(lte(val/65535\\,0.04045)")
+                && graph.ends_with(",format=gbrpf32le[v]"),
+            "{graph}"
+        );
+        settings.alpha = true;
+        let graph = value_after(&args_for(&settings), "-filter_complex").to_string();
+        assert!(
+            graph.ends_with(",format=gbrapf32le,premultiply=inplace=1[v]"),
+            "{graph}"
+        );
+    }
+
+    #[test]
+    fn gif_makes_a_palette_per_frame() {
+        let mut settings = ExportSettings::for_format(Format::Gif);
+        settings.frame_size = Some((641, 361));
+        let args = args_for(&settings);
+        assert_eq!(
+            settings.output(&plan(info(30, true), &[], &[])).0,
+            (641, 361),
+            "GIF keeps odd sizes"
+        );
+        let graph = value_after(&args, "-filter_complex");
+        assert!(
+            graph.ends_with(
+                ";[vg]split[vg0][vg1];[vg0]palettegen=stats_mode=single:reserve_transparent=0[vgp];\
+                 [vg1][vgp]paletteuse=new=1:dither=sierra2_4a[v]"
+            ),
+            "{graph}"
+        );
+        assert_eq!((value_after(&args, "-loop"), value_after(&args, "-f")), ("0", "gif"));
+        assert!(!args.iter().any(|a| a == "[a]"));
+        settings.alpha = true;
+        let graph = value_after(&args_for(&settings), "-filter_complex").to_string();
+        assert!(
+            graph.contains("reserve_transparent=1") && graph.ends_with("alpha_threshold=128[v]"),
+            "{graph}"
+        );
+    }
+
+    #[test]
+    fn audio_only_formats_have_no_video() {
+        let mut settings = ExportSettings::default();
+        for (format, codec, muxer) in [
+            (Format::Wav, "pcm_s16le", "wav"),
+            (Format::Aiff, "pcm_s16be", "aiff"),
+            (Format::Aac, "aac", "ipod"),
+            (Format::Flac, "flac", "flac"),
+        ] {
+            settings.switch_format(format);
+            // 소리만 내보내는 형식은 "오디오 내보내기"를 꺼도 소리를 쓴다.
+            settings.export_audio = false;
+            let args = args_for(&settings);
+            assert_eq!(
+                (value_after(&args, "-c:a"), value_after(&args, "-f")),
+                (codec, muxer),
+                "{format:?}"
+            );
+            assert_eq!(values_after(&args, "-map"), ["[a]"], "{format:?}");
+            assert!(!args.iter().any(|a| a == "-c:v" || a == "-r"), "{format:?}");
+            assert!(!value_after(&args, "-filter_complex").contains("[v]"), "{format:?}");
+        }
+        assert_eq!(value_after(&args_for(&settings), "-sample_fmt"), "s16");
+        settings.switch_format(Format::Wav);
+        settings.sample_size = SampleSize::Float32;
+        let args = args_for(&settings);
+        assert_eq!(
+            (value_after(&args, "-c:a"), value_after(&args, "-rf64")),
+            ("pcm_f32le", "auto")
+        );
+        settings.switch_format(Format::Aac);
+        settings.adts = true;
+        assert_eq!(value_after(&args_for(&settings), "-f"), "adts");
+        assert_eq!(settings.extension(), "aac");
+
+        // 들리는 트랙이 없으면 길이만큼 무음을 쓴다.
+        let silent = plan(info(30, false), &[], &[]);
+        settings.switch_format(Format::Wav);
+        let args = strings(&build_args(&silent, &settings, Path::new("/out/x.wav")));
+        assert_eq!(
+            value_after(&args, "-filter_complex"),
+            "anullsrc=r=48000:cl=stereo,atrim=end_sample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[as];\
+             [as]asettb=expr=1/48000,asetpts=N[a]"
+        );
+        assert_eq!(args.iter().filter(|a| *a == "-i").count(), 0);
+    }
+
+    #[test]
+    fn metadata_is_written_when_filled_in() {
+        let settings = ExportSettings {
+            metadata: Metadata {
+                title: " 여행 ".into(),
+                comment: "메모".into(),
+                ..Metadata::default()
+            },
+            ..ExportSettings::default()
+        };
+        let args = args_for(&settings);
+        assert_eq!(values_after(&args, "-metadata"), ["title=여행", "comment=메모"]);
+        assert_eq!(value_after(&args, "-movflags"), "+faststart");
+        // QuickTime은 설명이 있으면 메타데이터 태그로 쓴다(아니면 설명이 사라진다).
+        let mut mov = settings.clone();
+        mov.switch_format(Format::ProRes);
+        mov.metadata.description = "설명".into();
+        let args = args_for(&mov);
+        assert_eq!(values_after(&args, "-metadata").len(), 3);
+        assert_eq!(value_after(&args, "-movflags"), "+faststart+use_metadata_tags");
+        // 그림 시퀀스에는 쓰지 않는다.
+        mov.switch_format(Format::Png);
+        assert!(!args_for(&mov).iter().any(|a| a == "-metadata"));
+    }
+
+    #[test]
+    fn switching_format_starts_from_its_defaults() {
+        let mut settings = ExportSettings {
+            frame_size: Some((640, 360)),
+            frame_rate: FrameRate::new(25, 1),
+            preset: "veryfast".into(),
+            bitrate: BitrateMode::Crf,
+            channels: 1,
+            ..ExportSettings::default()
+        };
+        settings.switch_format(Format::ProRes);
+        assert_eq!(
+            settings,
+            ExportSettings {
+                format: Format::ProRes,
+                frame_size: Some((640, 360)),
+                frame_rate: FrameRate::new(25, 1),
+                preset: "veryfast".into(),
+                audio_codec: AudioCodec::Pcm,
+                ..ExportSettings::default()
+            }
+        );
+        // FLAC은 32비트 정수·부동 소수점을 담지 못해 24비트로 쓴다.
+        settings.switch_format(Format::Flac);
+        settings.sample_size = SampleSize::Float32;
+        assert_eq!(settings.sample_size(), SampleSize::Int24);
+        assert!(settings.sample_size_unavailable(SampleSize::Int32).is_some());
+    }
+
+    #[test]
+    fn estimates_follow_filmcraft() {
+        let plan = plan(info(30, true), &[], &[]);
+        let estimate = |format: Format, f: &dyn Fn(&mut ExportSettings)| {
+            let mut s = ExportSettings::for_format(format);
+            f(&mut s);
+            s.estimated_bytes(&plan).unwrap()
+        };
+        // ProRes 422 HQ 1080p30 1초: 220Mb/s × 30/29.97 + 16비트 48kHz 스테레오 PCM.
+        let pcm = 48_000.0 * 2.0 * 16.0;
+        let want = ((220e6 * 30.0 / 29.97 + pcm) / 8.0) as u64;
+        assert_eq!(estimate(Format::ProRes, &|_| {}), want);
+        // BMP 1초 30장: 1920×1080×3바이트 × 30.
+        assert_eq!(estimate(Format::Bmp, &|_| {}), 1920 * 1080 * 3 * 30);
+        assert_eq!(
+            estimate(Format::Wav, &|s| s.sample_size = SampleSize::Int24),
+            48_000 * 2 * 3
+        );
+        assert_eq!(estimate(Format::Aac, &|_| {}), 40_000);
     }
 }

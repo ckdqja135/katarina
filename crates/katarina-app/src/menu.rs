@@ -30,6 +30,8 @@ pub enum Command {
     SelectLayer(bool),
     ResetGraphic,
     ResetGraphicDuration,
+    /// 고른 오디오 클립의 볼륨: 참이면 높이기, 둘째가 참이면 크게(6 dB, 아니면 1 dB).
+    ClipVolume(bool, bool),
     /// 그래픽 ▸ 자막을 그래픽으로 변환.
     UpgradeCaptions,
     /// 그래픽 ▸ 소스 그래픽으로 변환.
@@ -267,6 +269,13 @@ impl Command {
             Command::ResetGraphic => "모든 매개변수 재설정".into(),
             Command::ResetGraphicDuration => "지속 시간 재설정".into(),
             Command::UpgradeCaptions => "자막을 그래픽으로 변환".into(),
+            Command::ClipVolume(up, many) => match (up, many) {
+                (true, false) => "클립 볼륨 높이기",
+                (false, false) => "클립 볼륨 낮추기",
+                (true, true) => "클립 볼륨 크게 높이기",
+                (false, true) => "클립 볼륨 크게 낮추기",
+            }
+            .into(),
             Command::UpgradeToSourceGraphic => "소스 그래픽으로 변환".into(),
             Command::ReplaceFonts => "프로젝트 글꼴 바꾸기…".into(),
             Command::ExportTemplate(false) => "모션 그래픽 템플릿으로 내보내기…".into(),
@@ -371,6 +380,10 @@ impl Command {
             Command::Arrange(Arrange::Back) => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::OpenBracket),
             Command::SelectLayer(true) => key(Modifiers::COMMAND | Modifiers::ALT, Key::CloseBracket),
             Command::SelectLayer(false) => key(Modifiers::COMMAND | Modifiers::ALT, Key::OpenBracket),
+            Command::ClipVolume(true, false) => key(Modifiers::NONE, Key::CloseBracket),
+            Command::ClipVolume(false, false) => key(Modifiers::NONE, Key::OpenBracket),
+            Command::ClipVolume(true, true) => key(Modifiers::SHIFT, Key::CloseBracket),
+            Command::ClipVolume(false, true) => key(Modifiers::SHIFT, Key::OpenBracket),
             Command::NewLayer(_)
             | Command::AlignFrame(_)
             | Command::AlignSelection(_)
@@ -837,6 +850,10 @@ pub fn shortcut_commands() -> Vec<Command> {
         Command::GoToStart,
         Command::GoToEnd,
         Command::Deselect,
+        Command::ClipVolume(true, false),
+        Command::ClipVolume(false, false),
+        Command::ClipVolume(true, true),
+        Command::ClipVolume(false, true),
     ]);
     commands.extend(Tool::GROUPS.iter().flat_map(|g| g.iter()).map(|t| Command::Tool(*t)));
     // Shift+←처럼 수식 키가 더 많은 단축키를 먼저 확인해야 ←가 가로채지 않는다.

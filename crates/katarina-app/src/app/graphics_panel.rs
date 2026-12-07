@@ -689,7 +689,6 @@ fn layers(
 struct Nav {
     clip: Clip,
     rate: FrameRate,
-    playhead: SeqFrame,
 }
 
 /// 고른 레이어 하나의 속성 편집.
@@ -754,7 +753,6 @@ impl<'a> Editor<'a> {
             nav: nav.then(|| Nav {
                 clip: clip.clone(),
                 rate,
-                playhead: app.project.playhead(),
             }),
             chars,
             char_edit: CharStyle::default(),
@@ -816,7 +814,6 @@ impl<'a> Editor<'a> {
         {
             let frame_of = |t: i64| nav.clip.key_frame(Tick(t), nav.rate).0;
             let stored_keys = self.stored.keys.get(&p).cloned().unwrap_or_default();
-            let keys: Vec<i64> = stored_keys.iter().map(|k| frame_of(k.at)).collect();
             let on_key = stored_keys.iter().any(|k| k.at == self.time);
             let previous = self.stored.neighbour_key(p, self.time, false).map(frame_of);
             let next = self.stored.neighbour_key(p, self.time, true).map(frame_of);
@@ -830,8 +827,19 @@ impl<'a> Editor<'a> {
                 }
                 None => {}
             }
-            child.add_space(4.0);
-            super::effect_controls::key_lane(&mut child, &nav.clip, nav.rate, nav.playhead, name, &keys, self.actions);
+            // 키프레임은 효과 컨트롤 오른쪽 영역에 그린다.
+            super::effect_controls_keys::register_keys(
+                ui,
+                name,
+                &nav.clip,
+                nav.rate,
+                katarina_core::keyframe_edit::KeyTarget::Graphic {
+                    layer: self.stored.uid,
+                    param: p,
+                },
+                stored_keys.iter().map(|k| (Tick(k.at), k.interp)),
+                r.center().y,
+            );
             self.nav = Some(nav);
         }
     }

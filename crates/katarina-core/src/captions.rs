@@ -352,15 +352,38 @@ pub fn write_srt(track: &CaptionTrack, rate: FrameRate) -> String {
 
 /// `[start, end)`에 걸친 자막만 그 구간에 맞게 잘라 `start`를 0으로 하여 SRT로 쓴다(범위 내보내기).
 pub fn write_srt_range(track: &CaptionTrack, rate: FrameRate, start: SeqFrame, end: SeqFrame) -> String {
+    write_cues(track, rate, start, end, false)
+}
+
+/// [`write_srt_range`]와 같은 자막을 WebVTT로 쓴다(`WEBVTT` 머리, `시:분:초.밀리초`). 자막이 없으면 빈 글이다.
+pub fn write_vtt_range(track: &CaptionTrack, rate: FrameRate, start: SeqFrame, end: SeqFrame) -> String {
+    let cues = write_cues(track, rate, start, end, true);
+    if cues.is_empty() {
+        cues
+    } else {
+        format!("WEBVTT\n\n{cues}")
+    }
+}
+
+/// 자막 덩어리들(번호, 시각, 글). WebVTT는 소수점이 마침표이고 글의 `&`, `<`, `>`를 바꿔 쓴다.
+fn write_cues(track: &CaptionTrack, rate: FrameRate, start: SeqFrame, end: SeqFrame, vtt: bool) -> String {
     let stamp = |frame: i64| {
         let ms = rate.frame_to_units(frame, 1000);
         format!(
-            "{:02}:{:02}:{:02},{:03}",
+            "{:02}:{:02}:{:02}{}{:03}",
             ms / 3_600_000,
             ms / 60_000 % 60,
             ms / 1000 % 60,
+            if vtt { '.' } else { ',' },
             ms % 1000
         )
+    };
+    let escape = |text: &str| {
+        if vtt {
+            text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+        } else {
+            text.to_string()
+        }
     };
     let mut out = String::new();
     let inside = track
@@ -375,7 +398,13 @@ pub fn write_srt_range(track: &CaptionTrack, rate: FrameRate, start: SeqFrame, e
             )
         });
     for (n, (a, b, text)) in inside.enumerate() {
-        out.push_str(&format!("{}\n{} --> {}\n{}\n\n", n + 1, stamp(a), stamp(b), text));
+        out.push_str(&format!(
+            "{}\n{} --> {}\n{}\n\n",
+            n + 1,
+            stamp(a),
+            stamp(b),
+            escape(text)
+        ));
     }
     out
 }

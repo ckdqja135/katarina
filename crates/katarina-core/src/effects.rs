@@ -12,6 +12,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::keyframe::Interp;
+
 use crate::edit::EditError;
 use crate::model::ClipId;
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -171,11 +173,39 @@ impl Property {
     }
 }
 
-/// 키프레임 하나: 원본 시각과 그때의 값(0.1 단위, 위치는 (x, y), 나머지는 (값, 0)).
+/// 키프레임 하나: 원본 시각과 그때의 값(0.1 단위, 위치는 (x, y), 나머지는 (값, 0)), 이 키프레임을 떠나는
+/// 구간의 보간과 베지어의 영향(1/1000, 기본 1/3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Keyframe {
     pub at: Tick,
     pub value: (i32, i32),
+    #[serde(default, skip_serializing_if = "is_linear")]
+    pub interp: Interp,
+    #[serde(default = "crate::keyframe::third", skip_serializing_if = "is_third")]
+    pub out_influence: i32,
+    #[serde(default = "crate::keyframe::third", skip_serializing_if = "is_third")]
+    pub in_influence: i32,
+}
+
+fn is_linear(i: &Interp) -> bool {
+    *i == Interp::Linear
+}
+
+fn is_third(v: &i32) -> bool {
+    *v == crate::keyframe::DEFAULT_INFLUENCE
+}
+
+impl Keyframe {
+    /// 선형 키프레임(영향은 기본값).
+    pub fn new(at: Tick, value: (i32, i32)) -> Keyframe {
+        Keyframe {
+            at,
+            value,
+            interp: Interp::Linear,
+            out_influence: crate::keyframe::DEFAULT_INFLUENCE,
+            in_influence: crate::keyframe::DEFAULT_INFLUENCE,
+        }
+    }
 }
 
 /// 클립의 키프레임: 속성마다 원본 시각 순서. 비어 있으면 그 속성은 시간에 따라 바뀌지 않는다(시계가
@@ -227,7 +257,8 @@ impl Keyframes {
             .any(|p| *p != Property::Volume && !self.of(*p).is_empty())
     }
 
-    /// 원본 시각 `at`의 값: 앞뒤 키프레임 사이를 선형으로. 키프레임이 없으면 `None`.
+    /// 원본 시각 `at`의 값: 앞뒤 키프레임 사이를 그 구간의 보간으로(홀드는 앞 값, 베지어 종류는 시간 곡선).
+    /// 키프레임이 없으면 `None`.
     pub fn value_at(&self, p: Property, at: Tick) -> Option<(f64, f64)> {
         let keys = self.of(p);
         let (first, last) = (keys.first()?, keys.last()?);
@@ -240,17 +271,31 @@ impl Keyframes {
         }
         let next = keys.iter().position(|k| k.at > at)?;
         let (a, b) = (&keys[next - 1], &keys[next]);
-        let p = (at.0 - a.at.0) as f64 / (b.at.0 - a.at.0) as f64;
+        if a.at == at || a.interp == Interp::Hold {
+            return Some(f(a));
+        }
+        let u = (at.0 - a.at.0) as f64 / (b.at.0 - a.at.0) as f64;
+        let e = crate::keyframe::ease((a.interp, a.out_influence), (b.interp, b.in_influence), u);
         let ((ax, ay), (bx, by)) = (f(a), f(b));
-        Some((ax + (bx - ax) * p, ay + (by - ay) * p))
+        Some((ax + (bx - ax) * e, ay + (by - ay) * e))
     }
 
-    /// `at`의 키프레임을 `value`로 만들거나 고친다(시각 순서를 지킨다).
-    fn put(&mut self, p: Property, at: Tick, value: (i32, i32)) {
+    /// `at`의 키프레임을 `value`로 만들거나 고친다(시각 순서를 지킨다). 새 키프레임의 보간은 `interp`, 없으면
+    /// 앞 키프레임의 것(맨 앞이면 선형, FilmCraft와 같다).
+    fn put(&mut self, p: Property, at: Tick, value: (i32, i32), interp: Option<Interp>) {
         let keys = self.of_mut(p);
         match keys.binary_search_by_key(&at, |k| k.at) {
             Ok(i) => keys[i].value = value,
-            Err(i) => keys.insert(i, Keyframe { at, value }),
+            Err(i) => {
+                let inherited = i.checked_sub(1).map_or(Interp::Linear, |prev| keys[prev].interp);
+                keys.insert(
+                    i,
+                    Keyframe {
+                        interp: interp.unwrap_or(inherited),
+                        ..Keyframe::new(at, value)
+                    },
+                );
+            }
         }
     }
 }
@@ -262,9 +307,26 @@ impl Clip {
         self.source_at(SeqFrame(at.0.clamp(self.start.0, last.0)), rate)
     }
 
-    /// 원본 시각 `at`(키프레임의 자리)이 시퀀스에서 놓이는 프레임. `rate`는 시퀀스 프레임 레이트.
+    /// 원본 시각 `at`(키프레임의 자리)이 시퀀스에서 놓이는 프레임: [`Clip::source_at`]을 거꾸로(속도와 거꾸로
+    /// 재생을 따른다, 가장 가까운 프레임). 프레임 고정이면 속도 100 %처럼. `rate`는 시퀀스 프레임 레이트.
     pub fn key_frame(&self, at: Tick, rate: FrameRate) -> SeqFrame {
-        SeqFrame(self.start.0 + rate.tick_to_frame(Tick(at.0 - self.source_in.0)))
+        let speed = if self.pace.hold.is_some() {
+            i128::from(crate::speed::FULL_SPEED)
+        } else {
+            i128::from(self.pace.speed.max(1))
+        };
+        // 원본 틱 → 시퀀스 틱 → 가장 가까운 프레임.
+        let frames = |source: i64| {
+            let seq = i128::from(source) * i128::from(crate::speed::FULL_SPEED) / speed;
+            let half = i128::from(rate.frame_to_tick(1).0) / 2;
+            rate.tick_to_frame(Tick((seq + half) as i64))
+        };
+        if self.pace.reverse && self.pace.hold.is_none() {
+            let end = self.source_out(rate).0;
+            SeqFrame(self.start.0 + frames(end - at.0) - 1)
+        } else {
+            SeqFrame(self.start.0 + frames(at.0 - self.source_in.0))
+        }
     }
 
     /// 재생 헤드 `at`에서의 고정 효과(키프레임을 반영해 0.1 단위로 반올림한 값).
@@ -310,7 +372,7 @@ impl Sequence {
         for p in Property::ALL {
             if !target.keyframes.of(p).is_empty() {
                 if p.read(&effects, center) != p.read(&now, center) {
-                    target.keyframes.put(p, tick, p.read(&effects, center));
+                    target.keyframes.put(p, tick, p.read(&effects, center), None);
                     changed = true;
                 }
             } else if !p.same(&effects, &target.effects) {
@@ -333,7 +395,7 @@ impl Sequence {
         let now = p.read(&target.effects_at(at, rate), center);
         let tick = target.key_time(at, rate);
         if target.keyframes.of(p).is_empty() {
-            target.keyframes.put(p, tick, now);
+            target.keyframes.put(p, tick, now, Some(Interp::Linear));
         } else {
             p.write(&mut target.effects, now);
             target.keyframes.of_mut(p).clear();
@@ -359,7 +421,34 @@ impl Sequence {
                     p.write(&mut target.effects, now);
                 }
             }
-            None => target.keyframes.put(p, tick, now),
+            None => target.keyframes.put(p, tick, now, Some(Interp::Linear)),
+        }
+        Ok(())
+    }
+}
+
+impl Sequence {
+    /// 고른 오디오 클립들의 볼륨을 `delta`(0.1 dB)만큼: 고정 값과 키프레임 모두(범위 안으로). 오디오 클립이
+    /// 없으면 거부한다. 잠긴 트랙의 클립은 건너뛴다.
+    pub fn adjust_clip_volume(&mut self, clips: &[ClipId], delta: i32) -> Result<(), EditError> {
+        let audio: Vec<ClipId> = clips
+            .iter()
+            .copied()
+            .filter(|c| {
+                self.clip(*c)
+                    .is_some_and(|(t, _)| t.kind == crate::timeline::TrackKind::Audio && !t.locked)
+            })
+            .collect();
+        if audio.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        let shift = |v: i32| (v + delta).clamp(VOLUME_RANGE.0, VOLUME_RANGE.1);
+        for id in audio {
+            let c = self.effects_target(id)?;
+            c.effects.volume = shift(c.effects.volume);
+            for k in &mut c.keyframes.volume {
+                k.value.0 = shift(k.value.0);
+            }
         }
         Ok(())
     }
@@ -440,4 +529,38 @@ pub fn fill_scale(source: (u32, u32), frame: (u32, u32)) -> i32 {
     let ratio = (w / iw).max(h / ih) / (w / iw).min(h / ih);
     // 남는 줄이 생기지 않게 올린다.
     (ratio * 1000.0 - 1e-6).ceil() as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_keys_hold_ease_and_inherit_their_interpolation() {
+        let mut k = Keyframes::default();
+        k.put(Property::Opacity, Tick(0), (0, 0), Some(Interp::Hold));
+        k.put(Property::Opacity, Tick(100), (1000, 0), None);
+        // 홀드: 다음 키프레임 직전까지 앞 값.
+        assert_eq!(k.value_at(Property::Opacity, Tick(99)), Some((0.0, 0.0)));
+        assert_eq!(k.value_at(Property::Opacity, Tick(100)), Some((1000.0, 0.0)));
+        // 새 키프레임은 앞 키프레임의 보간을 받는다(맨 앞이면 선형).
+        assert_eq!(k.opacity[1].interp, Interp::Hold);
+        k.put(Property::Opacity, Tick(-10), (5, 0), None);
+        assert_eq!(k.opacity[0].interp, Interp::Linear);
+        // 베지어 둘: 가운데는 반, 앞쪽은 느리다.
+        let mut b = Keyframes::default();
+        b.put(Property::Scale, Tick(0), (0, 0), Some(Interp::Bezier));
+        b.put(Property::Scale, Tick(100), (1000, 0), Some(Interp::Bezier));
+        let (mid, _) = b.value_at(Property::Scale, Tick(50)).unwrap();
+        let (early, _) = b.value_at(Property::Scale, Tick(10)).unwrap();
+        assert!((mid - 500.0).abs() < 0.01 && early < 100.0, "{mid} {early}");
+    }
+
+    #[test]
+    fn old_keyframes_without_interpolation_still_load() {
+        let k: Keyframe = serde_json::from_str(r#"{"at":10,"value":[5,0]}"#).unwrap();
+        assert_eq!(k, Keyframe::new(Tick(10), (5, 0)));
+        // 기본값은 파일에 쓰지 않는다.
+        assert_eq!(serde_json::to_string(&k).unwrap(), r#"{"at":10,"value":[5,0]}"#);
+    }
 }

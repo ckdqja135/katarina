@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use katarina_core::{FxKind, Hdr, MediaAsset, RenderPlan};
+use katarina_core::{Hdr, MediaAsset, RenderPlan};
 
 /// BT.2408 HDR 기준 흰색(cd/m²).
 const REFERENCE_WHITE_NITS: f64 = 203.0;
@@ -186,15 +186,17 @@ pub fn cube(hdr: Hdr) -> String {
 }
 
 /// LUT 파일을 두는 폴더.
-fn lut_dir() -> PathBuf {
+pub(crate) fn lut_dir() -> PathBuf {
     std::env::temp_dir().join("katarina-luts")
 }
 
 /// 색 보정 LUT 파일 이름의 앞.
 pub(crate) const GRADE_PREFIX: &str = "grade-";
+/// 다른 효과가 구워 두는 파일(키·ProcAmp의 LUT, 리버브의 임펄스 응답) 이름의 앞.
+pub(crate) const FX_PREFIX: &str = "fx-";
 /// 그래픽 클립 그림 파일 이름의 앞([`katarina_core::Graphic::file_name`]).
 const GRAPHIC_PREFIX: &str = "graphic-";
-/// 이만큼 쓰이지 않은 색 보정 LUT은 지운다(값을 끌 때마다 새 파일이 생긴다).
+/// 이만큼 쓰이지 않은 색 보정 LUT·효과 파일은 지운다(값을 끌 때마다 새 파일이 생긴다).
 const GRADE_KEEP: Duration = Duration::from_secs(60);
 
 /// LUT 폴더에 `name` 파일이 없으면 `text`로 만든다(다른 스레드·프로세스와 겹쳐도 완성된 파일만 보이도록 임시
@@ -225,7 +227,7 @@ pub(crate) fn write_lut<T: AsRef<[u8]>>(name: &str, text: impl FnOnce() -> T) ->
     Ok(())
 }
 
-/// 한동안 쓰이지 않은 색 보정 LUT을 지운다(지운 것이 다시 필요하면 [`write_lut`]가 다시 만든다).
+/// 한동안 쓰이지 않은 색 보정 LUT·효과 파일·그래픽 그림을 지운다(지운 것이 다시 필요하면 [`write_lut`]가 다시 만든다).
 fn prune_grades(folder: &std::path::Path) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
@@ -237,13 +239,17 @@ fn prune_grades(folder: &std::path::Path) {
             .and_then(|m| m.modified())
             .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > GRADE_KEEP));
         let name = entry.file_name().to_string_lossy().into_owned();
-        if old && (name.starts_with(GRADE_PREFIX) || name.starts_with(GRAPHIC_PREFIX)) {
+        if old
+            && [GRADE_PREFIX, GRAPHIC_PREFIX, FX_PREFIX]
+                .iter()
+                .any(|p| name.starts_with(p))
+        {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
-/// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT, 색 보정 LUT([`crate::fx`]가 쓴다), 그래픽 클립의
+/// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT, 효과가 구운 파일([`crate::fx`]가 쓴다), 그래픽 클립의
 /// 그림이 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서 그린다(움직이는 그래픽은 읽을 때 필요한
 /// 프레임만 그린다).
 pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
@@ -265,7 +271,7 @@ pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
             .looks
             .iter()
             .flatten()
-            .any(|f| f.enabled && f.kind == FxKind::ColorGrading);
+            .any(|f| f.enabled && crate::fx::bakes_files(f.kind));
         here || plan.nests.iter().any(|(_, inner)| grades(inner))
     }
     let drawn = graphics(plan)?;

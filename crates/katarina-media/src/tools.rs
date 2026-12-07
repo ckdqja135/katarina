@@ -77,8 +77,9 @@ impl FfmpegTools {
         })
     }
 
-    /// H.264(libx264)와 AAC 인코더가 있는지 확인한다. ffmpeg를 한 번 실행한다.
-    pub fn check_encoders(&self) -> Result<(), ToolError> {
+    /// 이 FFmpeg의 인코더 목록을 읽고, 기본 내보내기에 필요한 H.264(libx264)와 AAC 인코더가 있는지
+    /// 확인한다. ffmpeg를 한 번 실행한다.
+    pub fn check_encoders(&self) -> Result<Encoders, ToolError> {
         let unusable = |detail: String| ToolError::Unusable { tool: "ffmpeg", detail };
         let output = command(&self.ffmpeg)
             .args(["-hide_banner", "-loglevel", "error", "-encoders"])
@@ -88,17 +89,34 @@ impl FfmpegTools {
         if !output.status.success() {
             return Err(unusable(format!("exit status {}", output.status)));
         }
-        let listing = String::from_utf8_lossy(&output.stdout);
+        let encoders = Encoders::parse(&String::from_utf8_lossy(&output.stdout));
         for encoder in ["libx264", "aac"] {
-            // 목록의 각 줄은 " V....D libx264   설명" 형태다.
-            let present = listing
-                .lines()
-                .any(|line| line.split_whitespace().nth(1) == Some(encoder));
-            if !present {
+            if !encoders.has(encoder) {
                 return Err(ToolError::MissingEncoder { encoder });
             }
         }
-        Ok(())
+        Ok(encoders)
+    }
+}
+
+/// FFmpeg 빌드에 있는 인코더 이름들(`ffmpeg -encoders`). 내보내기 형식을 고를 수 있는지 본다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Encoders(Vec<String>);
+
+impl Encoders {
+    /// `ffmpeg -encoders`의 목록에서 읽는다. 각 줄은 " V....D libx264   설명" 형태다.
+    pub fn parse(listing: &str) -> Self {
+        Self(
+            listing
+                .lines()
+                .filter_map(|line| line.split_whitespace().nth(1))
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|e| e == name)
     }
 }
 
@@ -123,6 +141,16 @@ mod tests {
         std::fs::write(dir.path().join(format!("ffmpeg{}", env::consts::EXE_SUFFIX)), b"").unwrap();
         let err = FfmpegTools::locate_in(&[dir.path().to_path_buf()]).unwrap_err();
         assert_eq!(err, ToolError::NotFound { tool: "ffprobe" });
+    }
+
+    #[test]
+    fn encoder_listing_is_read_by_name() {
+        let encoders = Encoders::parse(
+            "Encoders:\n V..... = Video\n ------\n V....D libx264              libx264 H.264\n \
+             VF...D prores_ks            Apple ProRes (iCodec Pro) (codec prores)\n A....D aac                  AAC\n",
+        );
+        assert!(encoders.has("prores_ks") && encoders.has("aac") && encoders.has("libx264"));
+        assert!(!encoders.has("dnxhd") && !encoders.has("Apple"));
     }
 
     #[test]

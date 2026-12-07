@@ -12,7 +12,9 @@ use eframe::egui::{
 };
 use katarina_core::{FrameRate, RenderPlan, SeqFrame};
 use katarina_export::{
-    BitrateMode, ExportJob, ExportSettings, ExportStatus, Overlay, Picture, Profile, Scaling, write_overlay,
+    AudioCodec, BitrateMode, DEFAULT_PRESET, DnxhrProfile, ExportJob, ExportSettings, ExportStatus, ExrCompression,
+    Format, Mux, Overlay, Picture, PixelAspect, ProResProfile, Profile, SampleSize, Scaling, presets, transparent_plan,
+    write_overlay,
 };
 
 use super::{Action, KatarinaApp};
@@ -21,7 +23,8 @@ use crate::menu::Command;
 use crate::text::{self, smpte};
 use crate::theme;
 
-const PRESET: &str = "소스와 일치 – 적응형 높은 비트 전송률";
+/// 이 FFmpeg로 만들 수 없는 형식의 까닭.
+const NO_ENCODER: &str = "이 FFmpeg에 인코더가 없습니다";
 const LABEL_W: f32 = 132.0;
 const FRAME_RATES: [(u32, u32); 15] = [
     (10, 1),
@@ -62,16 +65,48 @@ impl CaptionExport {
         match self {
             CaptionExport::None => "없음",
             CaptionExport::Burn => "영상에 자막 새기기",
-            CaptionExport::Sidecar => "영상 + 자막 파일(.srt) 따로",
+            CaptionExport::Sidecar => "영상 + 자막 파일 따로",
         }
     }
 }
 
-/// 내보내는 동안 기억할 자막 일: 번인 그림을 둔 임시 폴더, 사이드카로 쓸 범위.
+/// 따로 쓰는 자막 파일의 형식(FilmCraft와 같은 두 가지, 기본은 SRT).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidecarFormat {
+    #[default]
+    Srt,
+    Vtt,
+}
+
+impl SidecarFormat {
+    fn name(self) -> &'static str {
+        match self {
+            SidecarFormat::Srt => "SubRip 자막(.srt)",
+            SidecarFormat::Vtt => "WebVTT(.vtt)",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            SidecarFormat::Srt => "srt",
+            SidecarFormat::Vtt => "vtt",
+        }
+    }
+}
+
+/// 내보내는 동안 기억할 자막 일: 번인 그림을 둔 임시 폴더, 따로 쓸 자막 파일.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct CaptionJob {
     pub burned: Option<PathBuf>,
-    pub sidecar: Option<(SeqFrame, SeqFrame)>,
+    pub sidecar: Option<Sidecar>,
+}
+
+/// 내보내기가 끝나면 쓸 자막 파일: 범위, 목적지(확장자를 바꿔 자막 파일 이름으로 쓴다), 형식.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Sidecar {
+    pub span: (SeqFrame, SeqFrame),
+    pub destination: PathBuf,
+    pub format: SidecarFormat,
 }
 
 /// 내보낼 범위.
@@ -87,6 +122,8 @@ pub struct ExportForm {
     pub file_name: String,
     pub location: String,
     pub settings: ExportSettings,
+    /// 마지막으로 고른 사전 설정의 이름.
+    pub preset: &'static str,
     /// 사전 설정에서 바꾼 것이 있다(사전 설정이 "사용자 정의"로 보인다).
     pub custom: bool,
     pub range: ExportRange,
@@ -96,8 +133,11 @@ pub struct ExportForm {
     audio_open: bool,
     mux_open: bool,
     captions_open: bool,
+    metadata_open: bool,
     /// 자막 내보내기 옵션.
     pub captions: CaptionExport,
+    /// 따로 쓰는 자막 파일의 형식.
+    pub sidecar: SidecarFormat,
     /// 마지막으로 맞춘 시퀀스 표시(바뀌면 범위를 다시 고른다).
     range_for: Option<(Option<i64>, Option<i64>)>,
 }
@@ -109,6 +149,7 @@ impl ExportForm {
             file_name: String::new(),
             location: String::new(),
             settings,
+            preset: DEFAULT_PRESET,
             custom: false,
             range: ExportRange::Entire,
             custom_range: (0.0, 0.0),
@@ -116,7 +157,9 @@ impl ExportForm {
             audio_open: true,
             mux_open: false,
             captions_open: true,
+            metadata_open: false,
             captions: CaptionExport::default(),
+            sidecar: SidecarFormat::default(),
             range_for: None,
         }
     }
@@ -184,9 +227,12 @@ impl KatarinaApp {
         }
     }
 
-    /// 내보낼 계획: 범위로 자른 시퀀스.
+    /// 내보낼 계획: 범위로 자른 시퀀스. 알파를 담는 형식이면 클립이 없는 곳을 투명하게 그린다.
     pub(super) fn export_plan(&self) -> Option<RenderPlan> {
-        let plan = self.project.render_plan().ok()?;
+        let mut plan = self.project.render_plan().ok()?;
+        if self.export_form.settings.keeps_alpha() {
+            plan = transparent_plan(self.project.sequence()?, &plan).ok()?;
+        }
         if self.export_form.range == ExportRange::Entire {
             return Some(plan);
         }
@@ -266,27 +312,32 @@ impl KatarinaApp {
         }
     }
 
-    /// 내보내기가 끝났을 때: 번인 그림을 지우고, 성공했으면 사이드카 SRT를 쓴다. 알릴 말을 돌려준다.
+    /// 내보내기가 끝났을 때: 번인 그림을 지우고, 성공했으면(`video`가 있으면) 자막 파일을 쓴다. 알릴 말을
+    /// 돌려준다. 자막 파일 이름은 고른 목적지의 것이다(그림 시퀀스는 첫 그림이 아니라 고른 이름).
     pub(super) fn finish_captions(&mut self, video: Option<&Path>) -> Option<String> {
         let job = std::mem::take(&mut self.export_captions);
         if let Some(dir) = job.burned {
             let _ = std::fs::remove_dir_all(dir);
         }
-        let ((start, end), video, sequence) = (job.sidecar?, video?, self.project.sequence()?);
+        let (sidecar, _, sequence) = (job.sidecar?, video?, self.project.sequence()?);
+        let ((start, end), ext) = (sidecar.span, sidecar.format.extension());
         let rate = sequence.frame_rate();
         let mut written = Vec::new();
         for (k, track) in sequence.caption_tracks().iter().enumerate() {
-            let srt = katarina_core::write_srt_range(track, rate, start, end);
-            if srt.is_empty() {
+            let text = match sidecar.format {
+                SidecarFormat::Srt => katarina_core::write_srt_range(track, rate, start, end),
+                SidecarFormat::Vtt => katarina_core::write_vtt_range(track, rate, start, end),
+            };
+            if text.is_empty() {
                 continue;
             }
             // 첫 자막 트랙은 영상과 같은 이름, 나머지는 트랙 이름을 붙인다. 있는 파일은 덮어쓰지 않는다.
             let path = if k == 0 {
-                video.with_extension("srt")
+                sidecar.destination.with_extension(ext)
             } else {
-                video.with_extension(format!("{}.srt", track.name))
+                sidecar.destination.with_extension(format!("{}.{ext}", track.name))
             };
-            if path.exists() || std::fs::write(&path, srt).is_err() {
+            if path.exists() || std::fs::write(&path, text).is_err() {
                 return Some(format!(
                     "자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {}",
                     path.display()
@@ -297,17 +348,32 @@ impl KatarinaApp {
         (!written.is_empty()).then(|| format!("자막 파일 {}개를 만들었습니다.", written.len()))
     }
 
-    /// 내보낼 파일 경로.
+    /// 내보낼 파일 경로. 이름이 형식의 확장자로 끝나지 않으면 붙인다(AAC 오디오는 .aac로 끝나면 그대로 두어
+    /// ADTS로 쓴다). 그림 시퀀스는 이 이름 뒤에 번호를 붙인다.
     pub(super) fn export_destination(&self) -> PathBuf {
         let mut name = file_safe(&self.export_form.file_name);
-        if !name.to_lowercase().ends_with(".mp4") {
-            name.push_str(".mp4");
+        let lower = name.to_lowercase();
+        let settings = &self.export_form.settings;
+        let ext = settings.extension();
+        let adts = settings.format == Format::Aac && lower.ends_with(".aac");
+        if !lower.ends_with(&format!(".{ext}")) && !adts {
+            name.push('.');
+            name.push_str(ext);
         }
         PathBuf::from(&self.export_form.location).join(name)
     }
 
+    /// 이 FFmpeg에 지금 형식의 인코더가 없다(아직 확인 중이면 있다고 본다).
+    fn format_missing(&self, format: Format) -> bool {
+        matches!(&self.encoders, Some(Ok(encoders)) if !encoders.has(format.encoder()))
+    }
+
     pub(super) fn start_export(&mut self) {
         if !self.can_export() {
+            return;
+        }
+        if self.format_missing(self.export_form.settings.format) {
+            self.say(super::MessageKind::Error, format!("{NO_ENCODER}."));
             return;
         }
         let (Ok(tools), Some(plan)) = (self.tools.clone(), self.export_plan()) else {
@@ -318,7 +384,8 @@ impl KatarinaApp {
         let destination = self.export_destination();
         let mut settings = self.export_form.settings.clone();
         let mut captions = CaptionJob::default();
-        let span = self.export_span();
+        // 소리만 내보내면 자막도 없다.
+        let span = self.export_span().filter(|_| !settings.format.is_audio_only());
         match (self.export_form.captions, span) {
             (CaptionExport::Burn, Some((start, end))) => match self.burn_captions(start, end) {
                 Ok(Some((dir, overlay))) => {
@@ -331,7 +398,13 @@ impl KatarinaApp {
                     return;
                 }
             },
-            (CaptionExport::Sidecar, span) => captions.sidecar = span,
+            (CaptionExport::Sidecar, Some(span)) => {
+                captions.sidecar = Some(Sidecar {
+                    span,
+                    destination: destination.clone(),
+                    format: self.export_form.sidecar,
+                });
+            }
             _ => {}
         }
         let ctx = self.ctx.clone();
@@ -407,15 +480,18 @@ impl KatarinaApp {
         self.preview_column(ui, right, actions);
     }
 
-    /// 가운데: 미디어 파일 설정.
+    /// 가운데: 미디어 파일 설정. 보이는 묶음과 칸은 형식에 따른다(FilmCraft와 같다).
     fn settings_column(&mut self, ui: &mut Ui) {
         let plan = self.project.render_plan().ok();
         let has_captions = self
             .project
             .sequence()
             .is_some_and(|s| s.caption_tracks().iter().any(|t| !t.captions().is_empty()));
+        let missing: Vec<Format> = Format::ALL.into_iter().filter(|f| self.format_missing(*f)).collect();
+        let unavailable = |f: Format| missing.contains(&f).then_some(NO_ENCODER);
         let form = &mut self.export_form;
         let before = form.settings.clone();
+        let mut chosen = false;
         ui.label(
             RichText::new("미디어 파일")
                 .font(theme::semibold(14.0))
@@ -443,208 +519,71 @@ impl KatarinaApp {
         }
         let form = &mut self.export_form;
         field(ui, "사전 설정", |ui| {
-            let shown = if form.custom { "사용자 정의" } else { PRESET };
+            let shown = if form.custom { "사용자 정의" } else { form.preset };
             let width = ui.available_width();
             combo(ui, "사전 설정", shown, Some(width), |ui| {
-                if ui.selectable_label(!form.custom, PRESET).clicked() {
-                    form.settings = ExportSettings {
-                        preset: form.settings.preset.clone(),
-                        ..ExportSettings::default()
-                    };
-                    form.custom = false;
+                let mut category = "";
+                for preset in presets() {
+                    if preset.category != category {
+                        category = preset.category;
+                        ui.label(RichText::new(category).size(11.0).color(theme::TEXT_FAINT));
+                    }
+                    let selected = !form.custom && form.preset == preset.name;
+                    if option(ui, selected, preset.name, unavailable(preset.settings.format)) {
+                        // 사전 설정은 모든 설정을 바꾼다(숨은 x264 속도만 그대로 둔다).
+                        form.settings = ExportSettings {
+                            preset: form.settings.preset.clone(),
+                            ..preset.settings
+                        };
+                        form.preset = preset.name;
+                        form.custom = false;
+                        chosen = true;
+                    }
                 }
             });
         });
+        let s = &mut form.settings;
         field(ui, "형식", |ui| {
             let width = ui.available_width();
-            combo(ui, "형식", "H.264", Some(width), |ui| {
-                let _ = ui.selectable_label(true, "H.264");
+            combo(ui, "형식", s.format.label(), Some(width), |ui| {
+                for format in Format::ALL {
+                    if option(ui, s.format == format, format.label(), unavailable(format)) && s.format != format {
+                        s.switch_format(format);
+                    }
+                }
             });
         });
+        if let Some(why) = unavailable(s.format) {
+            field(ui, "", |ui| {
+                ui.label(RichText::new(why).size(11.5).color(theme::DANGER));
+            });
+        }
         ui.add_space(6.0);
 
         // 비디오.
-        let s = &mut form.settings;
-        if section(ui, "비디오", &mut form.video_open) {
-            let (w, h) = plan
-                .as_ref()
-                .map_or((1920, 1080), |p| (p.output.width, p.output.height));
-            let source_rate = plan
-                .as_ref()
-                .map_or(FrameRate::new(30, 1).expect("valid"), |p| p.output.frame_rate);
-            field(ui, "프레임 크기", |ui| {
-                let mut matched = s.frame_size.is_none();
-                if ui.checkbox(&mut matched, "소스와 일치").changed() {
-                    s.frame_size = if matched { None } else { Some((w, h)) };
-                }
-                if let Some((fw, fh)) = &mut s.frame_size {
-                    ui.add(DragValue::new(fw).range(16..=8192).speed(2));
-                    ui.label("×");
-                    ui.add(DragValue::new(fh).range(16..=8192).speed(2));
-                    // 4:2:0 영상은 짝수여야 한다.
-                    *fw &= !1;
-                    *fh &= !1;
-                }
-            });
-            field(ui, "프레임 속도", |ui| {
-                let mut matched = s.frame_rate.is_none();
-                if ui.checkbox(&mut matched, "소스와 일치").changed() {
-                    s.frame_rate = if matched { None } else { FrameRate::new(30_000, 1001) };
-                }
-                if let Some(rate) = &mut s.frame_rate {
-                    combo(ui, "프레임 속도", rate_text(*rate), None, |ui| {
-                        for (num, den) in FRAME_RATES {
-                            let option = FrameRate::new(num, den).expect("valid");
-                            if ui.selectable_label(*rate == option, rate_text(option)).clicked() {
-                                *rate = option;
-                            }
-                        }
-                    });
-                } else {
-                    ui.label(RichText::new(rate_text(source_rate)).color(theme::TEXT_DIM));
-                }
-            });
-            field(ui, "필드 순서", |ui| {
-                ui.label(RichText::new("프로그레시브").color(theme::TEXT_DIM));
-            });
-            field(ui, "종횡비", |ui| {
-                ui.label(RichText::new("정사각형 픽셀 (1.0)").color(theme::TEXT_DIM));
-            });
-            field(ui, "프로필", |ui| {
-                let label = |p: Profile| match p {
-                    Profile::Baseline => "Baseline",
-                    Profile::Main => "Main",
-                    Profile::High => "High",
-                };
-                combo(ui, "프로필", label(s.profile), None, |ui| {
-                    for p in [Profile::Baseline, Profile::Main, Profile::High] {
-                        ui.selectable_value(&mut s.profile, p, label(p));
-                    }
-                });
-            });
-            field(ui, "레벨", |ui| {
-                combo(
-                    ui,
-                    "레벨",
-                    s.level.clone().unwrap_or_else(|| "자동".into()),
-                    None,
-                    |ui| {
-                        ui.selectable_value(&mut s.level, None, "자동");
-                        for level in LEVELS {
-                            ui.selectable_value(&mut s.level, Some(level.to_string()), level);
-                        }
-                    },
-                );
-            });
-            field(ui, "비트 전송률 인코딩", |ui| {
-                let label = |b: BitrateMode| match b {
-                    BitrateMode::Cbr => "CBR",
-                    BitrateMode::Vbr1 => "VBR, 1패스",
-                    BitrateMode::Vbr2 => "VBR, 2패스",
-                    BitrateMode::Crf => "CRF (고정 품질)",
-                };
-                combo(ui, "비트 전송률 인코딩", label(s.bitrate), None, |ui| {
-                    for b in [BitrateMode::Cbr, BitrateMode::Vbr1, BitrateMode::Vbr2, BitrateMode::Crf] {
-                        ui.selectable_value(&mut s.bitrate, b, label(b));
-                    }
-                });
-            });
-            if s.bitrate == BitrateMode::Crf {
-                field(ui, "품질(CRF)", |ui| {
-                    ui.add(DragValue::new(&mut s.crf).range(0..=51));
-                });
-            } else {
-                field(ui, "목표 비트 전송률", |ui| match &mut s.target_mbps {
-                    None => {
-                        ui.label(RichText::new("적응형(픽셀당 0.2비트)").color(theme::TEXT_DIM));
-                        if ui.button("설정").clicked() {
-                            s.target_mbps = Some(10.0);
-                        }
-                    }
-                    Some(mbps) => {
-                        ui.add(DragValue::new(mbps).range(0.1..=800.0).speed(0.1).suffix(" Mbps"));
-                    }
-                });
-                if s.bitrate != BitrateMode::Cbr
-                    && let Some(target) = s.target_mbps
-                {
-                    field(ui, "최대 비트 전송률", |ui| {
-                        let max = s.max_mbps.get_or_insert(target * 1.5);
-                        ui.add(DragValue::new(max).range(target..=800.0).speed(0.1).suffix(" Mbps"));
-                    });
-                }
-            }
-            field(ui, "키프레임 간격", |ui| {
-                let mut on = s.keyframe_distance.is_some();
-                let response = ui.checkbox(&mut on, "");
-                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, "키프레임 간격"));
-                if response.changed() {
-                    s.keyframe_distance = on.then_some(48);
-                }
-                if let Some(distance) = &mut s.keyframe_distance {
-                    ui.add(DragValue::new(distance).range(1..=600).suffix(" 프레임"));
-                }
-            });
+        if !s.format.is_audio_only() && section(ui, "비디오", &mut form.video_open) {
+            video_fields(ui, s, plan.as_ref());
         }
 
-        // 오디오.
-        if section(ui, "오디오", &mut form.audio_open) {
-            let source_rate = plan.as_ref().map_or(48_000, |p| p.sample_rate);
-            field(ui, "", |ui| {
-                ui.checkbox(&mut s.export_audio, "오디오 내보내기");
-            });
-            ui.add_enabled_ui(s.export_audio, |ui| {
-                field(ui, "오디오 형식", |ui| {
-                    combo(ui, "오디오 형식", "AAC", None, |ui| {
-                        let _ = ui.selectable_label(true, "AAC");
-                    });
-                });
-                field(ui, "샘플 레이트", |ui| {
-                    let label = |r: Option<u32>| match r {
-                        None => format!("소스와 일치({source_rate} Hz)"),
-                        Some(r) => format!("{r} Hz"),
-                    };
-                    combo(ui, "샘플 레이트", label(s.sample_rate), None, |ui| {
-                        ui.selectable_value(&mut s.sample_rate, None, label(None));
-                        for r in SAMPLE_RATES {
-                            ui.selectable_value(&mut s.sample_rate, Some(r), label(Some(r)));
-                        }
-                    });
-                });
-                field(ui, "채널", |ui| {
-                    combo(
-                        ui,
-                        "채널",
-                        if s.channels == 1 { "모노" } else { "스테레오" },
-                        None,
-                        |ui| {
-                            ui.selectable_value(&mut s.channels, 1, "모노");
-                            ui.selectable_value(&mut s.channels, 2, "스테레오");
-                        },
-                    );
-                });
-                field(ui, "오디오 비트 전송률", |ui| {
-                    combo(
-                        ui,
-                        "오디오 비트 전송률",
-                        format!("{} kbps", s.audio_bitrate_kbps),
-                        None,
-                        |ui| {
-                            for b in AUDIO_BITRATES {
-                                ui.selectable_value(&mut s.audio_bitrate_kbps, b, format!("{b} kbps"));
-                            }
-                        },
-                    );
-                });
-            });
+        // 오디오(그림 시퀀스와 GIF는 소리가 없다).
+        if s.format.carries_audio() && section(ui, "오디오", &mut form.audio_open) {
+            audio_fields(ui, s, plan.as_ref().map_or(48_000, |p| p.sample_rate));
         }
 
-        if section(ui, "멀티플렉서", &mut form.mux_open) {
+        if s.format == Format::H264 && section(ui, "멀티플렉서", &mut form.mux_open) {
             field(ui, "멀티플렉서", |ui| {
-                ui.label(RichText::new("MP4").color(theme::TEXT_DIM));
+                let label = |m: Mux| match m {
+                    Mux::Mp4 => "MP4",
+                    Mux::QuickTime => "QuickTime",
+                };
+                combo(ui, "멀티플렉서", label(s.mux), None, |ui| {
+                    for m in [Mux::Mp4, Mux::QuickTime] {
+                        ui.selectable_value(&mut s.mux, m, label(m));
+                    }
+                });
             });
         }
-        if section(ui, "자막", &mut form.captions_open) {
+        if !s.format.is_audio_only() && section(ui, "자막", &mut form.captions_open) {
             if !has_captions {
                 ui.label(
                     RichText::new("시퀀스에 자막 트랙이 없습니다.")
@@ -662,11 +601,30 @@ impl KatarinaApp {
             });
             if form.captions == CaptionExport::Sidecar {
                 field(ui, "파일 형식", |ui| {
-                    ui.label(RichText::new("SubRip 자막 (.srt)").color(theme::TEXT_DIM));
+                    combo(ui, "파일 형식", form.sidecar.name(), None, |ui| {
+                        for format in [SidecarFormat::Srt, SidecarFormat::Vtt] {
+                            ui.selectable_value(&mut form.sidecar, format, format.name());
+                        }
+                    });
                 });
             }
         }
-        if form.settings != before {
+        if s.format.has_metadata() && section(ui, "메타데이터", &mut form.metadata_open) {
+            let m = &mut s.metadata;
+            for (name, value) in [
+                ("제목", &mut m.title),
+                ("작성자", &mut m.creator),
+                ("저작권", &mut m.copyright),
+                ("설명", &mut m.description),
+                ("주석", &mut m.comment),
+            ] {
+                field(ui, name, |ui| {
+                    let response = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+                });
+            }
+        }
+        if !chosen && form.settings != before {
             form.custom = true;
         }
     }
@@ -687,10 +645,21 @@ impl KatarinaApp {
         let preview_h = (column.height() * 0.42).max(160.0);
         let area = Rect::from_min_size(column.min + vec2(14.0, 14.0), vec2(column.width() - 28.0, preview_h));
         painter.rect_filled(area, 0.0, Color32::BLACK);
-        let picture = vec2(ow as f32, oh.max(1) as f32);
+        // 보이는 비율: 픽셀 종횡비만큼 가로가 넓다.
+        let (par_n, par_d) = settings.pixel_aspect.ratio();
+        let picture = vec2(ow as f32 * par_n as f32 / par_d as f32, oh.max(1) as f32);
         let scale = (area.width() / picture.x).min(area.height() / picture.y);
         let frame = Rect::from_center_size(area.center(), picture * scale);
-        if let Some(texture) = &self.texture {
+        let audio_only = settings.format.is_audio_only();
+        if audio_only {
+            painter.text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                "오디오만",
+                theme::ui(13.0),
+                theme::TEXT_FAINT,
+            );
+        } else if let Some(texture) = &self.texture {
             let image = texture.resolution_vec2();
             let fit = (frame.width() / image.x).min(frame.height() / image.y);
             let shown = Rect::from_center_size(frame.center(), image * fit);
@@ -824,47 +793,35 @@ impl KatarinaApp {
                     );
                 });
             }
-            field(ui, "비율 조정", |ui| {
-                let label = |s: Scaling| match s {
-                    Scaling::Fit => "맞춤 비율",
-                    Scaling::Fill => "채우기 비율",
-                    Scaling::Stretch => "늘려서 채우기",
-                };
-                let s = &mut form.settings.scaling;
-                combo(ui, "비율 조정", label(*s), None, |ui| {
-                    for option in [Scaling::Fit, Scaling::Fill, Scaling::Stretch] {
-                        ui.selectable_value(s, option, label(option));
-                    }
+            if !audio_only {
+                field(ui, "비율 조정", |ui| {
+                    let label = |s: Scaling| match s {
+                        Scaling::Fit => "맞춤 비율",
+                        Scaling::Fill => "채우기 비율",
+                        Scaling::Stretch => "늘려서 채우기",
+                    };
+                    let s = &mut form.settings.scaling;
+                    combo(ui, "비율 조정", label(*s), None, |ui| {
+                        for option in [Scaling::Fit, Scaling::Fill, Scaling::Stretch] {
+                            ui.selectable_value(s, option, label(option));
+                        }
+                    });
                 });
-            });
+            }
         });
         rows.add_space(6.0);
         // 요약.
         let destination = self.export_destination();
         let s = &self.export_form.settings;
-        let video_line = format!(
-            "{ow}×{oh} (1.0), {}, 프로그레시브, {}",
-            rate_text(out_rate),
-            match (s.bitrate, plan.as_ref().and_then(|p| s.video_bps(p))) {
-                (BitrateMode::Crf, _) | (_, None) => format!("CRF {}", s.crf),
-                (b, Some(bps)) => format!(
-                    "{}, 목표 {:.1} Mbps",
-                    match b {
-                        BitrateMode::Cbr => "CBR",
-                        BitrateMode::Vbr2 => "VBR, 2패스",
-                        _ => "VBR, 1패스",
-                    },
-                    bps / 1e6
-                ),
-            }
-        );
-        let audio_line = if s.export_audio && plan.as_ref().is_some_and(|p| p.has_audio()) {
-            format!(
-                "AAC, {} kbps, {} Hz, {}",
-                s.audio_bitrate_kbps,
-                plan.as_ref().map_or(48_000, |p| s.audio_rate(p)),
-                if s.channels == 1 { "모노" } else { "스테레오" }
-            )
+        let format_line = match s.format {
+            Format::H264 => format!("H.264, {}", if s.quicktime() { "QuickTime" } else { "MP4" }),
+            f if s.quicktime() => format!("{}, QuickTime", f.label()),
+            f if f.is_image_sequence() => format!("{}, 이미지 시퀀스", f.label()),
+            f => f.label().to_string(),
+        };
+        let video_line = (!audio_only).then(|| summary_video(s, plan.as_ref(), (ow, oh), out_rate));
+        let audio_line = if plan.as_ref().is_some_and(|p| s.has_audio(p)) {
+            summary_audio(s, plan.as_ref().map_or(48_000, |p| s.audio_rate(p)))
         } else {
             "오디오 없음".to_string()
         };
@@ -885,14 +842,15 @@ impl KatarinaApp {
             .inner_margin(10.0)
             .show(&mut rows, |ui| {
                 ui.set_width(ui.available_width());
-                for (name, value) in [
-                    ("출력", destination.display().to_string()),
-                    ("", "H.264, MP4".to_string()),
-                    ("", video_line),
-                    ("", audio_line),
-                    ("소스", source_line),
-                    ("", range_line),
-                ] {
+                let rows = [
+                    Some(("출력", destination.display().to_string())),
+                    Some(("", format_line)),
+                    video_line.map(|line| ("", line)),
+                    Some(("", audio_line)),
+                    Some(("소스", source_line)),
+                    Some(("", range_line)),
+                ];
+                for (name, value) in rows.into_iter().flatten() {
                     ui.horizontal(|ui| {
                         super::panels::cell(ui, 48.0, RichText::new(name).size(11.5).color(theme::TEXT_DIM));
                         ui.add(egui::Label::new(RichText::new(value).size(11.5).color(theme::TEXT)).truncate());
@@ -914,7 +872,7 @@ impl KatarinaApp {
             self.export.as_ref().map(ExportJob::status),
             Some(ExportStatus::Running { .. })
         );
-        let enabled = running || (self.can_export() && plan.is_some());
+        let enabled = running || (self.can_export() && plan.is_some() && !self.format_missing(settings.format));
         let label = if running { "취소" } else { "내보내기" };
         let response = ui.interact(button, egui::Id::unique("export-button"), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
@@ -950,7 +908,10 @@ fn combo(
     width: Option<f32>,
     add: impl FnOnce(&mut Ui),
 ) {
-    let mut combo = ComboBox::from_id_salt(("export", name)).selected_text(selected);
+    // 사전 설정 목록이 길어 기본(200)보다 높게 펼친다.
+    let mut combo = ComboBox::from_id_salt(("export", name))
+        .selected_text(selected)
+        .height(480.0);
     if let Some(width) = width {
         combo = combo.width(width);
     }
@@ -1000,4 +961,360 @@ fn section(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
         *open = !*open;
     }
     *open
+}
+
+/// 목록 항목. 고를 수 없으면(`unavailable`) 흐리게 하고 마우스를 올리면 까닭을 보인다. 눌렀으면 `true`.
+fn option(ui: &mut Ui, selected: bool, label: &str, unavailable: Option<&str>) -> bool {
+    let response = ui.add_enabled(unavailable.is_none(), egui::Button::selectable(selected, label));
+    match unavailable {
+        Some(why) => {
+            response.on_disabled_hover_text(why);
+            false
+        }
+        None => response.clicked(),
+    }
+}
+
+/// 이름 있는 숫자 칸.
+fn number(ui: &mut Ui, name: &str, drag: DragValue) {
+    let response = ui.add(drag);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, ui.is_enabled(), name));
+}
+
+/// 비디오 묶음의 칸들: 공통(크기, 프레임 속도, 종횡비, 알파)과 형식마다의 것.
+fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) {
+    let (w, h) = plan.map_or((1920, 1080), |p| (p.output.width, p.output.height));
+    let source_rate = plan.map_or(FrameRate::new(30, 1).expect("valid"), |p| p.output.frame_rate);
+    field(ui, "프레임 크기", |ui| {
+        let mut matched = s.frame_size.is_none();
+        if ui.checkbox(&mut matched, "소스와 일치").changed() {
+            s.frame_size = if matched { None } else { Some((w, h)) };
+        }
+        if let Some((fw, fh)) = &mut s.frame_size {
+            number(ui, "프레임 크기 가로", DragValue::new(fw).range(16..=8192).speed(2));
+            ui.label("×");
+            number(ui, "프레임 크기 세로", DragValue::new(fh).range(16..=8192).speed(2));
+            // 영상 코덱은 짝수여야 한다(그림 시퀀스와 GIF는 홀수도 된다).
+            if s.format.even_size() {
+                *fw &= !1;
+                *fh &= !1;
+            }
+        }
+    });
+    field(ui, "프레임 속도", |ui| {
+        let mut matched = s.frame_rate.is_none();
+        if ui.checkbox(&mut matched, "소스와 일치").changed() {
+            s.frame_rate = if matched { None } else { FrameRate::new(30_000, 1001) };
+        }
+        if let Some(rate) = &mut s.frame_rate {
+            combo(ui, "프레임 속도", rate_text(*rate), None, |ui| {
+                for (num, den) in FRAME_RATES {
+                    let option = FrameRate::new(num, den).expect("valid");
+                    if ui.selectable_label(*rate == option, rate_text(option)).clicked() {
+                        *rate = option;
+                    }
+                }
+            });
+        } else {
+            ui.label(RichText::new(rate_text(source_rate)).color(theme::TEXT_DIM));
+        }
+    });
+    field(ui, "필드 순서", |ui| {
+        ui.label(RichText::new("프로그레시브").color(theme::TEXT_DIM));
+    });
+    field(ui, "종횡비", |ui| {
+        combo(ui, "종횡비", s.pixel_aspect.label(), None, |ui| {
+            for aspect in PixelAspect::ALL {
+                ui.selectable_value(&mut s.pixel_aspect, aspect, aspect.label());
+            }
+        });
+    });
+    if s.supports_alpha() {
+        field(ui, "알파", |ui| {
+            ui.checkbox(&mut s.alpha, "알파 채널 포함");
+        });
+        if s.format == Format::Gif {
+            field(ui, "", |ui| {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "켜면 GIF 투명도는 켜짐/꺼짐 두 가지입니다. 알파 128 미만은 투명, 128 이상은 불투명.",
+                        )
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+    }
+    match s.format {
+        Format::H264 => h264_fields(ui, s),
+        Format::ProRes => field(ui, "프로필", |ui| {
+            combo(ui, "프로필", s.prores.label(), None, |ui| {
+                for profile in ProResProfile::ALL {
+                    ui.selectable_value(&mut s.prores, profile, profile.label());
+                }
+            });
+        }),
+        Format::DnxHr => field(ui, "프로필", |ui| {
+            combo(ui, "프로필", s.dnxhr.label(), None, |ui| {
+                for profile in DnxhrProfile::ALL {
+                    ui.selectable_value(&mut s.dnxhr, profile, profile.label());
+                }
+            });
+        }),
+        Format::OpenExr => field(ui, "압축", |ui| {
+            combo(ui, "압축", s.exr_compression.label(), None, |ui| {
+                for compression in ExrCompression::ALL {
+                    ui.selectable_value(&mut s.exr_compression, compression, compression.label());
+                }
+            });
+        }),
+        Format::Mjpeg | Format::Jpeg => field(ui, "품질", |ui| {
+            number(ui, "품질", DragValue::new(&mut s.quality).range(1..=100));
+        }),
+        _ => {}
+    }
+}
+
+/// H.264의 칸들: 프로필, 올 인트라, 레벨, 비트 전송률, 키프레임 간격.
+fn h264_fields(ui: &mut Ui, s: &mut ExportSettings) {
+    field(ui, "프로필", |ui| {
+        let label = |p: Profile| match p {
+            Profile::Baseline => "Baseline",
+            Profile::Main => "Main",
+            Profile::High => "High",
+            Profile::High10 => "High 10",
+        };
+        combo(ui, "프로필", label(s.profile), None, |ui| {
+            for p in [Profile::Baseline, Profile::Main, Profile::High, Profile::High10] {
+                let response = ui.selectable_value(&mut s.profile, p, label(p));
+                if p == Profile::High10 {
+                    response.on_hover_text("10비트 색상");
+                }
+            }
+        });
+    });
+    field(ui, "올 인트라", |ui| {
+        ui.checkbox(
+            &mut s.all_intra,
+            "모든 프레임을 키프레임으로(편집하기 쉬움, 파일 크기 증가)",
+        );
+    });
+    field(ui, "레벨", |ui| {
+        combo(
+            ui,
+            "레벨",
+            s.level.clone().unwrap_or_else(|| "자동".into()),
+            None,
+            |ui| {
+                ui.selectable_value(&mut s.level, None, "자동");
+                for level in LEVELS {
+                    ui.selectable_value(&mut s.level, Some(level.to_string()), level);
+                }
+            },
+        );
+    });
+    field(ui, "비트 전송률 인코딩", |ui| {
+        let label = |b: BitrateMode| match b {
+            BitrateMode::Cbr => "CBR",
+            BitrateMode::Vbr1 => "VBR, 1패스",
+            BitrateMode::Vbr2 => "VBR, 2패스",
+            BitrateMode::Crf => "CRF (고정 품질)",
+        };
+        combo(ui, "비트 전송률 인코딩", label(s.bitrate), None, |ui| {
+            for b in [BitrateMode::Cbr, BitrateMode::Vbr1, BitrateMode::Vbr2, BitrateMode::Crf] {
+                ui.selectable_value(&mut s.bitrate, b, label(b));
+            }
+        });
+    });
+    if s.bitrate == BitrateMode::Crf {
+        field(ui, "품질(CRF)", |ui| {
+            ui.add(DragValue::new(&mut s.crf).range(0..=51));
+        });
+    } else {
+        field(ui, "목표 비트 전송률", |ui| match &mut s.target_mbps {
+            None => {
+                ui.label(RichText::new("적응형(픽셀당 0.2비트)").color(theme::TEXT_DIM));
+                if ui.button("설정").clicked() {
+                    s.target_mbps = Some(10.0);
+                }
+            }
+            Some(mbps) => {
+                ui.add(DragValue::new(mbps).range(0.1..=800.0).speed(0.1).suffix(" Mbps"));
+            }
+        });
+        if s.bitrate != BitrateMode::Cbr
+            && let Some(target) = s.target_mbps
+        {
+            field(ui, "최대 비트 전송률", |ui| {
+                let max = s.max_mbps.get_or_insert(target * 1.5);
+                ui.add(DragValue::new(max).range(target..=1000.0).speed(0.1).suffix(" Mbps"));
+            });
+        }
+    }
+    field(ui, "키프레임 간격", |ui| {
+        // 올 인트라면 모든 프레임이 키프레임이다.
+        ui.add_enabled_ui(!s.all_intra, |ui| {
+            let mut on = s.keyframe_distance.is_some();
+            let response = ui.checkbox(&mut on, "");
+            let enabled = ui.is_enabled();
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, "키프레임 간격"));
+            if response.changed() {
+                s.keyframe_distance = on.then_some(48);
+            }
+            if let Some(distance) = &mut s.keyframe_distance {
+                ui.add(DragValue::new(distance).range(1..=600).suffix(" 프레임"));
+            }
+        });
+    });
+}
+
+/// 오디오 묶음의 칸들. 소리만 내보내는 형식은 소리를 늘 담고 코덱이 정해져 있다.
+fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
+    let audio_only = s.format.is_audio_only();
+    if !audio_only {
+        field(ui, "", |ui| {
+            ui.checkbox(&mut s.export_audio, "오디오 내보내기");
+        });
+    }
+    ui.add_enabled_ui(audio_only || s.export_audio, |ui| {
+        field(ui, "오디오 형식", |ui| {
+            if audio_only {
+                ui.label(RichText::new(s.audio_codec().label()).color(theme::TEXT_DIM));
+            } else {
+                // 담는 형식이 받지 않는 코덱은 흐리게 보인다.
+                let shown = s.audio_codec();
+                combo(ui, "오디오 형식", shown.label(), None, |ui| {
+                    for codec in AudioCodec::ALL {
+                        if option(ui, shown == codec, codec.label(), s.audio_codec_unavailable(codec)) {
+                            s.audio_codec = codec;
+                        }
+                    }
+                });
+            }
+        });
+        field(ui, "샘플 레이트", |ui| {
+            let label = |r: Option<u32>| match r {
+                None => format!("소스와 일치({source_rate} Hz)"),
+                Some(r) => format!("{r} Hz"),
+            };
+            combo(ui, "샘플 레이트", label(s.sample_rate), None, |ui| {
+                ui.selectable_value(&mut s.sample_rate, None, label(None));
+                for r in SAMPLE_RATES {
+                    ui.selectable_value(&mut s.sample_rate, Some(r), label(Some(r)));
+                }
+            });
+        });
+        field(ui, "채널", |ui| {
+            combo(ui, "채널", channels_text(s.channel_count()), None, |ui| {
+                for channels in [1, 2, 6] {
+                    ui.selectable_value(&mut s.channels, channels, channels_text(channels));
+                }
+            });
+        });
+        if s.audio_codec() == AudioCodec::Aac {
+            field(ui, "오디오 비트 전송률", |ui| {
+                combo(
+                    ui,
+                    "오디오 비트 전송률",
+                    format!("{} kbps", s.audio_bitrate_kbps),
+                    None,
+                    |ui| {
+                        for b in AUDIO_BITRATES {
+                            ui.selectable_value(&mut s.audio_bitrate_kbps, b, format!("{b} kbps"));
+                        }
+                    },
+                );
+            });
+        } else {
+            // 코덱이 담지 못하는 크기는 흐리게 하고, 지금 크기를 담지 못하면 담을 수 있는 것으로 바꾼다.
+            s.sample_size = s.sample_size();
+            field(ui, "샘플 크기", |ui| {
+                combo(ui, "샘플 크기", s.sample_size.label(), None, |ui| {
+                    for size in SampleSize::ALL {
+                        if option(ui, s.sample_size == size, size.label(), s.sample_size_unavailable(size)) {
+                            s.sample_size = size;
+                        }
+                    }
+                });
+            });
+        }
+        if s.audio_codec() == AudioCodec::Flac {
+            field(ui, "압축 수준", |ui| {
+                number(ui, "압축 수준", DragValue::new(&mut s.flac_level).range(0..=8));
+                ui.label(
+                    RichText::new("0 가장 빠름, 8 가장 작음")
+                        .size(11.5)
+                        .color(theme::TEXT_DIM),
+                );
+            });
+        }
+    });
+}
+
+/// 요약의 영상 줄: 크기(픽셀 종횡비), 프레임 속도, 프로그레시브, 형식마다의 것(FilmCraft의 줄을 줄인 것).
+fn summary_video(s: &ExportSettings, plan: Option<&RenderPlan>, (w, h): (u32, u32), rate: FrameRate) -> String {
+    let (n, d) = s.pixel_aspect.ratio();
+    let par = if n == d {
+        "1.0".to_string()
+    } else {
+        format!("{:.2}", f64::from(n) / f64::from(d))
+    };
+    let detail = match s.format {
+        Format::H264 => {
+            let bitrate = match (s.bitrate, plan.and_then(|p| s.video_bps(p))) {
+                (BitrateMode::Crf, _) | (_, None) => format!("CRF {}", s.crf),
+                (b, Some(bps)) => format!(
+                    "{}, 목표 {:.1} Mbps",
+                    match b {
+                        BitrateMode::Cbr => "CBR",
+                        BitrateMode::Vbr2 => "VBR, 2패스",
+                        _ => "VBR, 1패스",
+                    },
+                    bps / 1e6
+                ),
+            };
+            match (s.profile, s.all_intra) {
+                (Profile::High10, true) => format!("High 10 Intra (10비트), {bitrate}"),
+                (Profile::High10, false) => format!("High 10 (10비트), {bitrate}"),
+                (_, true) => format!("모든 프레임 키프레임, {bitrate}"),
+                _ => bitrate,
+            }
+        }
+        Format::ProRes => s.prores.label().to_string(),
+        Format::DnxHr => s.dnxhr.label().to_string(),
+        Format::Mjpeg | Format::Jpeg => format!("품질 {}", s.quality),
+        Format::Dpx => "10비트 RGB".to_string(),
+        Format::OpenExr => format!("16비트 half float, 선형, 압축 {}", s.exr_compression.label()),
+        _ => String::new(),
+    };
+    let mut line = format!("{w}×{h} ({par}), {}, 프로그레시브", rate_text(rate));
+    if !detail.is_empty() {
+        line.push_str(", ");
+        line.push_str(&detail);
+    }
+    if s.keeps_alpha() {
+        line.push_str(", 알파 포함");
+    }
+    line
+}
+
+/// 요약의 오디오 줄: 코덱, 샘플 레이트, 채널.
+fn summary_audio(s: &ExportSettings, rate: u32) -> String {
+    let codec = match s.audio_codec() {
+        AudioCodec::Aac => format!("AAC, {} kbps", s.audio_bitrate_kbps),
+        AudioCodec::Pcm => format!("비압축 {} PCM", s.sample_size().label()),
+        AudioCodec::Flac => format!("FLAC(무손실) {}, 수준 {}", s.sample_size().label(), s.flac_level),
+    };
+    format!("{codec}, {rate} Hz, {}", channels_text(s.channel_count()))
+}
+
+fn channels_text(channels: u32) -> &'static str {
+    match channels {
+        1 => "모노",
+        6 => "5.1",
+        _ => "스테레오",
+    }
 }
