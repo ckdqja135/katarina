@@ -48,8 +48,8 @@ use std::path::Path;
 
 use crate::animate;
 use katarina_core::{
-    AssetId, AudioSpan, Effects, Fade, FrameRate, Layer, MediaAsset, MediaKind, Mix, RenderPlan, Segment, SeqFrame,
-    SrcFrame, Stack, VideoStreamInfo,
+    AssetId, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Layer, MediaAsset, MediaKind, Mix, RenderPlan,
+    Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, VideoStreamInfo,
 };
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
@@ -356,6 +356,109 @@ pub fn black(out: &str, frames: i64, size: (u32, u32), rate: FrameRate) -> Strin
     )
 }
 
+/// 역방향 클립을 한 번에 뒤집어 읽는 최대 프레임 수: 뒤집기는 조각 전체를 메모리에 모으므로 긴 클립은
+/// 이만큼씩 나눠 읽는다.
+const REVERSE_CHUNK: i64 = 60;
+
+/// 틱을 초(소수 아홉 자리 문자열)로.
+fn seconds(t: Tick) -> String {
+    let nanos = i128::from(t.0) * 1_000_000_000 / i128::from(TICKS_PER_SECOND);
+    let sign = if nanos < 0 { "-" } else { "" };
+    let nanos = nanos.abs();
+    format!("{sign}{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000)
+}
+
+/// 두 수의 최대공약수.
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.max(1)
+}
+
+/// `timing`으로 클립 시간 `[t0, t0 + n)`을 원본에서 골라 시퀀스 프레임 격자의 `n`장으로 만드는 필터(입력
+/// 라벨 뒤, `prepare`와 `tail`은 앞뒤에 붙인다). 정방향은 원본을 "시퀀스 프레임 레이트 ÷ 속도"로 뽑고(빠르면
+/// 건너뛰고 느리면 되풀이한다), 역방향은 같은 장들을 거꾸로 세운다. 프레임 고정은 한 장을 되풀이한다.
+/// 시각은 클립 시간으로 매겨 `fade`(클립 시간)를 붙인 뒤 0부터 다시 매긴다.
+#[allow(clippy::too_many_arguments)]
+fn paced_filter(
+    timing: &Timing,
+    t0: i64,
+    n: i64,
+    rate: FrameRate,
+    prepare: &str,
+    fade: Option<Fade>,
+    layer: bool,
+    tail: &str,
+) -> String {
+    let prepare = if prepare.is_empty() {
+        String::new()
+    } else {
+        format!("{prepare},")
+    };
+    let pick = match timing.pace.hold {
+        Some(hold) => format!(
+            "fps=fps={}/{}:start_time={}:round=near,trim=end_frame=1,tpad=stop={}:stop_mode=clone",
+            rate.num(),
+            rate.den(),
+            seconds(hold),
+            (n - 1).max(0)
+        ),
+        None => {
+            let low = if timing.pace.reverse {
+                timing.source_at(t0 + n - 1, rate)
+            } else {
+                timing.source_at(t0, rate)
+            };
+            let (num, den) = (
+                u64::from(rate.num()) * u64::from(katarina_core::FULL_SPEED),
+                u64::from(rate.den()) * u64::from(timing.pace.speed),
+            );
+            let g = gcd(num, den);
+            format!(
+                "fps=fps={}/{}:start_time={}:round=near,tpad=stop=-1:stop_mode=clone,trim=end_frame={n}{}",
+                num / g,
+                den / g,
+                seconds(low),
+                if timing.pace.reverse { ",reverse" } else { "" }
+            )
+        }
+    };
+    // 뽑은 장은 "프레임 레이트 ÷ 속도"의 시간 단위와 길이를 지닌다. 시간 단위를 시퀀스 한 프레임으로 바꿔
+    // 장 번호(클립 시간)를 그대로 매기고(분수 시각이 잘려 겹치지 않게), 시퀀스 프레임 레이트로 한 번 더 맞춰
+    // 장마다 한 프레임 길이가 되게 한다(내보낼 때 인코더가 길이를 보고 장을 되풀이하지 않게).
+    format!(
+        "{prepare}{pick},settb=expr={den}/{num},setpts=N+({t0}),fps=fps={num}/{den}{},setpts=PTS-STARTPTS{tail}",
+        video_fade(fade, rate, layer),
+        num = rate.num(),
+        den = rate.den(),
+    )
+}
+
+/// 오디오 속도 바꾸기(앞에 쉼표): 피치를 지키면 `atempo`(0.5–100배씩 이어 붙인다), 아니면 재생 속도 자체를
+/// 바꿔 높이도 함께 바뀐다.
+fn tempo(speed: f64, keep_pitch: bool, source_rate: u32, output_rate: u32) -> String {
+    if (speed - 1.0).abs() < 1e-9 {
+        return format!(",aresample={output_rate}");
+    }
+    if !keep_pitch {
+        let shifted = (f64::from(source_rate) * speed).round().max(1.0) as u32;
+        return format!(",asetrate={shifted},aresample={output_rate}");
+    }
+    let mut left = speed;
+    let mut out = String::new();
+    while left < 0.5 {
+        out.push_str(",atempo=0.5");
+        left /= 0.5;
+    }
+    while left > 100.0 {
+        out.push_str(",atempo=100");
+        left /= 100.0;
+    }
+    out.push_str(&format!(",atempo={left:.6},aresample={output_rate}"));
+    out
+}
+
 /// 투명한 화면 `frames`장(`size`, 시퀀스 프레임 레이트).
 fn transparent(out: &str, frames: i64, size: (u32, u32), rate: FrameRate) -> String {
     format!(
@@ -446,6 +549,20 @@ impl Graph {
         if let Some(mix) = group[0].mix {
             return vec![self.video_mix(plan, &group[0], mix, size, flags, prefix)];
         }
+        if let (Some(timing), Some(source)) = (group[0].timing, video_source(plan, &group[0])) {
+            let segment = &group[0];
+            let prepare = fit(source.1, size, flags);
+            return vec![self.paced_video(
+                plan,
+                source,
+                &timing,
+                segment.src_in.0,
+                segment.frames(),
+                segment.fade,
+                (&prepare, false, ""),
+                prefix,
+            )];
+        }
         let Some((asset, video)) = video_source(plan, &group[0]) else {
             let label = format!("{prefix}k");
             self.statements
@@ -486,6 +603,25 @@ impl Graph {
                 let prefix = format!("{out}{t}x{g}");
                 if let Some(mix) = group[0].mix {
                     labels.push(self.audio_mix(plan, &group[0], mix, &prefix));
+                    continue;
+                }
+                let paced = group[0].timing.and_then(|t| {
+                    let asset = plan.asset(group[0].asset?)?;
+                    Some((t, asset, asset.info.audio.as_ref()?))
+                });
+                if let Some((timing, asset, stream)) = paced {
+                    let s = &group[0];
+                    let out_len = s.audio_span(rate, output_rate, output_rate).out_len;
+                    labels.push(self.paced_audio(
+                        plan,
+                        (asset, stream),
+                        &timing,
+                        s.src_in.0,
+                        s.frames(),
+                        out_len,
+                        (s.fade, &s.effects, s.animation),
+                        &prefix,
+                    ));
                     continue;
                 }
                 let stream = group[0]
@@ -549,6 +685,107 @@ impl Graph {
 }
 
 impl Graph {
+    /// 속도가 바뀐 클립 시간 `[t0, t0 + n)`을 원본에서 읽는다(`paced_filter`). 긴 역방향은 나눠 읽어 잇는다.
+    /// 출력 라벨을 돌려준다.
+    #[allow(clippy::too_many_arguments)]
+    fn paced_video(
+        &mut self,
+        plan: &RenderPlan,
+        source: (&MediaAsset, &VideoStreamInfo),
+        timing: &Timing,
+        t0: i64,
+        n: i64,
+        fade: Option<Fade>,
+        look: (&str, bool, &str),
+        prefix: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let (prepare, layer, tail) = look;
+        if timing.pace.reverse && timing.pace.hold.is_none() && n > REVERSE_CHUNK {
+            let mut labels = Vec::new();
+            let mut at = t0;
+            while at < t0 + n {
+                let len = REVERSE_CHUNK.min(t0 + n - at);
+                labels.push(self.paced_video(plan, source, timing, at, len, fade, look, &format!("{prefix}r{at}")));
+                at += len;
+            }
+            let out = format!("{prefix}j");
+            self.statements.push(join(&labels, false, "null", &out));
+            return out;
+        }
+        let (asset, video) = source;
+        let low = match timing.pace.hold {
+            Some(hold) => hold,
+            None if timing.pace.reverse => timing.source_at(t0 + n - 1, rate),
+            None => timing.source_at(t0, rate),
+        };
+        let seek = video_seek(asset, rate.tick_to_frame(low).max(0), rate);
+        let input = self.add_input(seek.input_args(&asset.info.path));
+        let out = format!("{prefix}p");
+        self.statements.push(format!(
+            "[{input}:{}]{}[{out}]",
+            video.index,
+            paced_filter(timing, t0, n, rate, prepare, fade, layer, tail)
+        ));
+        out
+    }
+
+    /// 속도가 바뀐 소리 클립의 클립 시간 `[t0, t0 + n)`을 출력 샘플 레이트 스테레오 `out_len`개로 읽는다. 시각을
+    /// 클립 시간으로 매겨 페이드와 볼륨(키프레임 포함)을 붙인다. 출력 라벨을 돌려준다.
+    #[allow(clippy::too_many_arguments)]
+    fn paced_audio(
+        &mut self,
+        plan: &RenderPlan,
+        source: (&MediaAsset, &AudioStreamInfo),
+        timing: &Timing,
+        t0: i64,
+        n: i64,
+        out_len: i64,
+        sound: (Option<Fade>, &Effects, Option<usize>),
+        prefix: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let output_rate = plan.sample_rate;
+        let (asset, stream) = source;
+        let out = format!("{prefix}s");
+        if timing.pace.hold.is_some() {
+            self.statements.push(silence(&out, out_len, output_rate));
+            return out;
+        }
+        let step = rate.frame_to_tick(1);
+        let (low, high) = if timing.pace.reverse {
+            (
+                timing.source_at(t0 + n - 1, rate),
+                Tick(timing.source_at(t0, rate).0 + timing.pace.scale(step).0),
+            )
+        } else {
+            (timing.source_at(t0, rate), timing.source_at(t0 + n, rate))
+        };
+        let sample = |t: Tick| (i128::from(t.0) * i128::from(stream.sample_rate) / i128::from(TICKS_PER_SECOND)) as i64;
+        let (first, last) = (sample(low).max(0), sample(high).max(sample(low).max(0) + 1));
+        let seek = InputSeek::with_audio_preroll(rate.tick_to_frame(low).max(0), rate);
+        let input = self.add_input(seek.input_args(&asset.info.path));
+        let (fade, effects, animation) = sound;
+        let animation = animation.and_then(|i| plan.animations.get(i));
+        self.statements.push(format!(
+            "[{input}:{}]aresample=async=1:first_pts={first},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
+             apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
+            stream.index,
+            last - first,
+            if timing.pace.reverse { ",areverse" } else { "" },
+            tempo(
+                timing.speed(),
+                timing.pace.maintain_pitch,
+                stream.sample_rate,
+                output_rate
+            ),
+            rate.sample_at_frame(t0, output_rate),
+            audio_fade(fade, rate, output_rate),
+            animate::volume(effects, animation, rate, 0),
+        ));
+        out
+    }
+
     /// 겹쳐 그리는 구간: 맨 아래 층이 화면을 다 가리면 그 층을, 아니면 검은 바탕을 깔고 위 층들을
     /// 아래부터 자기 자리에 얹는다. 출력 라벨을 돌려준다.
     fn video_stack(
@@ -573,6 +810,7 @@ impl Graph {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: layer.timing,
         };
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
@@ -600,7 +838,7 @@ impl Graph {
                     layer.asset,
                     mix.from.0,
                     mix.frames,
-                    (layer.effects, layer.animation),
+                    (layer.effects, layer.animation, layer.timing),
                     size,
                     flags,
                     &format!("{name}a"),
@@ -610,7 +848,7 @@ impl Graph {
                     mix.asset,
                     mix.to.0,
                     mix.frames,
-                    (mix.incoming, mix.incoming_animation),
+                    (mix.incoming, mix.incoming_animation, mix.incoming_timing),
                     size,
                     flags,
                     &format!("{name}b"),
@@ -645,19 +883,33 @@ impl Graph {
                     size,
                     |scale, end| convert(video, false, "", &format!("{scale}:flags={flags}"), flags, end),
                 );
-                let input = self.add_input(seek.input_args(&source.info.path));
-                let part = layer_part(
-                    &format!("{input}:{}", video.index),
-                    &name,
-                    &[read],
-                    seek,
-                    rate,
-                    &animated.prepare,
-                    true,
-                    &animated.tail,
-                );
-                self.statements.extend(part.statements);
-                let mut picture = part.outputs[0].clone();
+                let mut picture = match layer.timing {
+                    Some(timing) => self.paced_video(
+                        plan,
+                        (source, video),
+                        &timing,
+                        read.src_in.0,
+                        frames,
+                        read.fade,
+                        (&animated.prepare, true, &animated.tail),
+                        &name,
+                    ),
+                    None => {
+                        let input = self.add_input(seek.input_args(&source.info.path));
+                        let part = layer_part(
+                            &format!("{input}:{}", video.index),
+                            &name,
+                            &[read],
+                            seek,
+                            rate,
+                            &animated.prepare,
+                            true,
+                            &animated.tail,
+                        );
+                        self.statements.extend(part.statements);
+                        part.outputs[0].clone()
+                    }
+                };
                 if let Some(opacity) = &animated.opacity {
                     picture = animate::fade_alpha(
                         &mut self.statements,
@@ -676,19 +928,33 @@ impl Graph {
             let Some(place) = placement(video, layer.effects, output, size, flags) else {
                 continue;
             };
-            let input = self.add_input(seek.input_args(&source.info.path));
-            let part = layer_part(
-                &format!("{input}:{}", video.index),
-                &name,
-                &[read],
-                seek,
-                rate,
-                &place.prepare,
-                true,
-                "",
-            );
-            self.statements.extend(part.statements);
-            let picture = &part.outputs[0];
+            let picture = match layer.timing {
+                Some(timing) => self.paced_video(
+                    plan,
+                    (source, video),
+                    &timing,
+                    read.src_in.0,
+                    frames,
+                    read.fade,
+                    (&place.prepare, true, ""),
+                    &name,
+                ),
+                None => {
+                    let input = self.add_input(seek.input_args(&source.info.path));
+                    let part = layer_part(
+                        &format!("{input}:{}", video.index),
+                        &name,
+                        &[read],
+                        seek,
+                        rate,
+                        &place.prepare,
+                        true,
+                        "",
+                    );
+                    self.statements.extend(part.statements);
+                    part.outputs[0].clone()
+                }
+            };
             self.statements.push(format!(
                 "[{below}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2[{out}]",
                 place.center.0, place.center.1
@@ -708,14 +974,14 @@ impl Graph {
         asset: AssetId,
         start: i64,
         frames: i64,
-        look: (Effects, Option<usize>),
+        look: (Effects, Option<usize>, Option<Timing>),
         size: (u32, u32),
         flags: &str,
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
         let output = (plan.output.width, plan.output.height);
-        let (effects, animation) = look;
+        let (effects, animation, timing) = look;
         let animation = animation
             .and_then(|i| plan.animations.get(i))
             .filter(|a| a.changes_picture());
@@ -740,9 +1006,8 @@ impl Graph {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: None,
         };
-        let seek = video_seek(source, first, rate);
-        let input = self.add_input(seek.input_args(&source.info.path));
         let animated = animation.map(|a| {
             animate::animated_layer(video, &effects, a, first, output, size, |scale, end| {
                 convert(video, false, "", &format!("{scale}:flags={flags}"), flags, end)
@@ -753,19 +1018,38 @@ impl Graph {
             (None, Some(p)) => (p.prepare.as_str(), ""),
             (None, None) => unreachable!("checked above"),
         };
-        let part = layer_part(
-            &format!("{input}:{}", video.index),
-            prefix,
-            &[read],
-            seek,
-            rate,
-            prepare,
-            true,
-            tail,
-        );
-        self.statements.extend(part.statements);
-        let mut picture = part.outputs[0].clone();
-        let before = frames - (last - first);
+        // 속도가 바뀐 클립은 클립 시간을 그대로 읽는다(원본 앞뒤도 같은 식으로 잇는다).
+        let (mut picture, before) = match timing {
+            Some(timing) => (
+                self.paced_video(
+                    plan,
+                    (source, video),
+                    &timing,
+                    start,
+                    frames,
+                    None,
+                    (prepare, true, tail),
+                    prefix,
+                ),
+                0,
+            ),
+            None => {
+                let seek = video_seek(source, first, rate);
+                let input = self.add_input(seek.input_args(&source.info.path));
+                let part = layer_part(
+                    &format!("{input}:{}", video.index),
+                    prefix,
+                    &[read],
+                    seek,
+                    rate,
+                    prepare,
+                    true,
+                    tail,
+                );
+                self.statements.extend(part.statements);
+                (part.outputs[0].clone(), frames - (last - first))
+            }
+        };
         if before > 0 {
             let padded = format!("{prefix}p");
             self.statements
@@ -815,7 +1099,7 @@ impl Graph {
         let rate = plan.output.frame_rate;
         let a = self.clip_frames(
             plan,
-            segment.asset,
+            (segment.asset, segment.timing),
             mix.from.0,
             mix.frames,
             size,
@@ -824,7 +1108,7 @@ impl Graph {
         );
         let b = self.clip_frames(
             plan,
-            Some(mix.asset),
+            (Some(mix.asset), mix.incoming_timing),
             mix.to.0,
             mix.frames,
             size,
@@ -848,7 +1132,7 @@ impl Graph {
     fn clip_frames(
         &mut self,
         plan: &RenderPlan,
-        asset: Option<AssetId>,
+        clip: (Option<AssetId>, Option<Timing>),
         start: i64,
         frames: i64,
         size: (u32, u32),
@@ -856,6 +1140,25 @@ impl Graph {
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
+        let (asset, timing) = clip;
+        // 속도가 바뀐 클립은 클립 시간을 그대로 읽는다(앞뒤 여분도 같은 식으로 잇는다).
+        if let Some(timing) = timing
+            && let Some(source) = asset
+                .and_then(|id| plan.asset(id))
+                .and_then(|a| Some((a, a.info.video.as_ref()?)))
+        {
+            let prepare = fit(source.1, size, flags);
+            return self.paced_video(
+                plan,
+                source,
+                &timing,
+                start,
+                frames,
+                None,
+                (&prepare, false, ""),
+                prefix,
+            );
+        }
         let first = start.max(0);
         let last = (start + frames).max(first + 1);
         let piece = Segment {
@@ -868,6 +1171,7 @@ impl Graph {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: None,
         };
         let Some((source, video)) = video_source(plan, &piece) else {
             let label = format!("{prefix}k");
@@ -926,7 +1230,12 @@ impl Graph {
             ),
         ] {
             let label = format!("{prefix}{name}");
-            let read = self.audio_frames(plan, asset, start + skip, segment, &label);
+            let timing = if name == "a" {
+                segment.timing
+            } else {
+                mix.incoming_timing
+            };
+            let read = self.audio_frames(plan, (asset, timing), start + skip, segment, &label);
             let faded = format!("{label}f");
             self.statements.push(format!(
                 "[{read}]asetpts=(N+{shift})/SR/TB,afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
@@ -949,7 +1258,7 @@ impl Graph {
     fn audio_frames(
         &mut self,
         plan: &RenderPlan,
-        asset: Option<AssetId>,
+        clip: (Option<AssetId>, Option<Timing>),
         start: i64,
         segment: &Segment,
         prefix: &str,
@@ -957,6 +1266,25 @@ impl Graph {
         let rate = plan.output.frame_rate;
         let output_rate = plan.sample_rate;
         let len = segment.frames();
+        let (asset, timing) = clip;
+        // 속도가 바뀐 클립은 클립 시간을 그대로 읽는다(페이드·볼륨은 섞을 때 붙인다).
+        if let Some(timing) = timing
+            && let Some(source) = asset
+                .and_then(|id| plan.asset(id))
+                .and_then(|a| Some((a, a.info.audio.as_ref()?)))
+        {
+            let out_len = segment.audio_span(rate, output_rate, output_rate).out_len;
+            return self.paced_audio(
+                plan,
+                source,
+                &timing,
+                start,
+                len,
+                out_len,
+                (None, &Effects::default(), None),
+                prefix,
+            );
+        }
         let samples = |from: i64, frames: i64| {
             rate.sample_at_frame(from + frames, output_rate) - rate.sample_at_frame(from, output_rate)
         };
@@ -980,6 +1308,7 @@ impl Graph {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: None,
         };
         let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
         let input = self.add_input(seek.input_args(&source.info.path));
@@ -1102,7 +1431,9 @@ pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> 
             && prev.mix.is_none()
             && next.mix.is_none()
             && prev.stack.is_none()
-            && next.stack.is_none())
+            && next.stack.is_none()
+            && prev.timing.is_none()
+            && next.timing.is_none())
         .then(|| next.src_in.0 - prev.src_out.0)
     };
     let mut breaks: Vec<usize> = (1..segments.len())
@@ -1159,6 +1490,7 @@ mod tests {
                     effects: Effects::default(),
                     stack: None,
                     animation: None,
+                    timing: None,
                 };
                 at += b - a;
                 s

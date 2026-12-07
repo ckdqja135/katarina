@@ -532,10 +532,29 @@ fn context_menu(
         .collect();
     let all_enabled = !picked.is_empty() && picked.iter().all(|c| !c.disabled);
     let linked = picked.iter().any(|c| c.link.is_some());
-    let groups: [&[Command]; 3] = [
+    let video = picked.iter().any(|c| {
+        sequence
+            .clip(c.id)
+            .is_some_and(|(t, _)| t.kind == katarina_core::TrackKind::Video)
+    });
+    let at_playhead = picked.iter().any(|c| {
+        c.contains(project.playhead())
+            && sequence
+                .clip(c.id)
+                .is_some_and(|(t, _)| t.kind == katarina_core::TrackKind::Video)
+    });
+    // FilmCraft와 같은 묶음과 순서(속도/지속 시간, 비디오 옵션).
+    let groups: [&[Command]; 5] = [
         &[Command::Cut, Command::Copy, Command::Clear, Command::RippleDelete],
         &[Command::Enable, Command::Link],
         &[Command::AddMarker],
+        &[Command::SpeedDuration],
+        &[
+            Command::AddFrameHold,
+            Command::InsertFrameHoldSegment,
+            Command::FitToFrame,
+            Command::FillFrame,
+        ],
     ];
     for (n, group) in groups.into_iter().enumerate() {
         if n > 0 {
@@ -550,6 +569,9 @@ fn context_menu(
             let enabled = match command {
                 Command::AddMarker => true,
                 Command::Link => linked || picked.len() >= 2,
+                Command::SpeedDuration => picked.iter().any(|c| c.pace.hold.is_none()),
+                Command::AddFrameHold | Command::InsertFrameHoldSegment => at_playhead,
+                Command::FitToFrame | Command::FillFrame => video,
                 _ => !picked.is_empty(),
             };
             if ui.add_enabled(enabled, Button::new(label)).clicked() {

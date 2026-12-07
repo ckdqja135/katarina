@@ -20,6 +20,7 @@ mod panels;
 mod project_panel;
 mod sequence_dialog;
 mod source;
+mod speed_dialog;
 mod text_panel;
 mod tracks_dialog;
 mod transition_dialog;
@@ -308,6 +309,8 @@ pub struct KatarinaApp {
     track_dialog: Option<tracks_dialog::TrackDialog>,
     /// 시퀀스 설정 대화상자의 입력.
     sequence_dialog: Option<sequence_dialog::SequenceDraft>,
+    /// 속도/지속 시간 대화상자의 입력.
+    speed_dialog: Option<speed_dialog::SpeedDraft>,
     /// 전환 지속 시간 설정 대화상자.
     duration_dialog: Option<transition_dialog::DurationDialog>,
     /// 효과 패널에서 끄는 전환.
@@ -389,6 +392,7 @@ impl KatarinaApp {
             prompt: None,
             track_dialog: None,
             sequence_dialog: None,
+            speed_dialog: None,
             duration_dialog: None,
             transition_drag: None,
             effects_search: String::new(),
@@ -629,6 +633,14 @@ impl KatarinaApp {
             }),
             Command::ClearMarkers => self.project.sequence().is_some_and(|s| !s.markers().is_empty()),
             Command::Link => self.link_change().is_some(),
+            Command::SpeedDuration => self.selected_clips().iter().any(|c| c.pace.hold.is_none()),
+            Command::AddFrameHold | Command::InsertFrameHoldSegment => !self.video_clips_at_playhead().is_empty(),
+            Command::FitToFrame | Command::FillFrame => self.selected_clips().iter().any(|c| {
+                self.project
+                    .sequence()
+                    .and_then(|s| s.clip(c.id))
+                    .is_some_and(|(t, _)| t.kind == TrackKind::Video)
+            }),
             Command::MatchFrame => self.clip_at_playhead().is_some(),
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
@@ -1231,6 +1243,22 @@ impl KatarinaApp {
                     self.open_clip_in_source(clip);
                 }
             }
+            Command::SpeedDuration => self.open_speed_dialog(),
+            Command::AddFrameHold => {
+                let (clips, at) = (self.video_clips_at_playhead(), self.project.playhead());
+                self.edit(EditCommand::AddFrameHold { clips, at });
+            }
+            Command::InsertFrameHoldSegment => {
+                if let Some(&clip) = self.video_clips_at_playhead().first() {
+                    let at = self.project.playhead();
+                    self.edit(EditCommand::InsertFrameHoldSegment { clip, at });
+                }
+            }
+            Command::FitToFrame | Command::FillFrame => {
+                let clips = self.project.selection().to_vec();
+                let (at, fill) = (self.project.playhead(), command == Command::FillFrame);
+                self.edit(EditCommand::FitFrame { clips, at, fill });
+            }
             Command::RippleDelete => {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::RippleDelete { clips });
@@ -1569,6 +1597,35 @@ impl KatarinaApp {
         } else {
             starts.filter(|s| *s < now).max()
         }
+    }
+
+    /// 고른 클립들.
+    fn selected_clips(&self) -> Vec<katarina_core::Clip> {
+        let Some(sequence) = self.project.sequence() else {
+            return Vec::new();
+        };
+        self.project
+            .selection()
+            .iter()
+            .filter_map(|id| sequence.clip(*id).map(|(_, c)| c.clone()))
+            .collect()
+    }
+
+    /// 고른 영상 클립 중 재생 헤드가 안에 있는 것들(프레임 고정의 대상).
+    fn video_clips_at_playhead(&self) -> Vec<ClipId> {
+        let (Some(sequence), at) = (self.project.sequence(), self.project.playhead()) else {
+            return Vec::new();
+        };
+        self.project
+            .selection()
+            .iter()
+            .copied()
+            .filter(|id| {
+                sequence
+                    .clip(*id)
+                    .is_some_and(|(t, c)| t.kind == TrackKind::Video && c.contains(at))
+            })
+            .collect()
     }
 
     /// 재생 헤드 아래의 클립: 위 비디오 트랙부터, 다음 오디오 트랙(FilmCraft의 프레임 일치와 같다).
@@ -1968,6 +2025,7 @@ impl eframe::App for KatarinaApp {
         self.prompt_dialog(ui.ctx(), &mut actions);
         self.tracks_dialog(ui.ctx(), &mut actions);
         self.sequence_dialog(ui.ctx(), &mut actions);
+        self.speed_dialog(ui.ctx(), &mut actions);
         self.transition_duration_dialog(ui.ctx(), &mut actions);
 
         for action in actions {

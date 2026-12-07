@@ -18,7 +18,7 @@
 
 use crate::edit::{Edge, EditError};
 use crate::model::{ClipId, TrackId, TransitionId};
-use crate::time::{SeqFrame, Tick};
+use crate::time::SeqFrame;
 use crate::timeline::{Ids, Sequence, Track, TrackKind, Transition, TransitionKind};
 
 /// 영상 전환의 기본 길이(프레임).
@@ -281,27 +281,30 @@ impl Sequence {
         let tail = overlap.tail.min(c.frames - head);
         let before = t.clips().iter().find(|x| x.end() == c.start).map(|x| x.id);
         let after = t.clips().iter().find(|x| x.start == c.end()).map(|x| x.id);
-        let shift = |tick: Tick, frames: i64| Tick(tick.0 + rate.frame_to_tick(frames).0);
         if let Some(prev) = before.filter(|_| head > 0) {
             // 경계를 겹친 구간 가운데로: 앞 클립은 늘고 놓은 클립은 시작이 뒤로 간다.
             let half = head / 2;
             let t = self.track_mut(track).expect("found above");
-            t.clip_mut(prev).expect("found above").frames += half;
+            let p = t.clip_mut(prev).expect("found above");
+            p.source_in = p.source_in_after_end_move(half, rate);
+            p.frames += half;
             let c = t.clip_mut(clip).expect("found above");
+            c.source_in = c.source_in_after_start_move(half, rate);
             c.start.0 += half;
             c.frames -= half;
-            c.source_in = shift(c.source_in, half);
             self.put_transition(track, Some(prev), Some(clip), kind, half, head - half, ids);
         }
         if let Some(next) = after.filter(|_| tail > 0) {
             // 놓은 클립은 끝이 앞으로 오고 뒤 클립은 시작이 앞으로 늘어난다.
             let back = tail - tail / 2;
             let t = self.track_mut(track).expect("found above");
-            t.clip_mut(clip).expect("found above").frames -= back;
+            let c = t.clip_mut(clip).expect("found above");
+            c.source_in = c.source_in_after_end_move(-back, rate);
+            c.frames -= back;
             let n = t.clip_mut(next).expect("found above");
+            n.source_in = n.source_in_after_start_move(-back, rate);
             n.start.0 -= back;
             n.frames += back;
-            n.source_in = shift(n.source_in, -back);
             self.put_transition(track, Some(clip), Some(next), kind, tail / 2, back, ids);
         }
     }

@@ -37,6 +37,35 @@ pub fn smpte(frame: i64, rate: FrameRate) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}{separator}{frames:02}")
 }
 
+/// SMPTE 타임코드(`시:분:초:프레임`, 드롭 프레임은 `;`)를 프레임 수로([`smpte`]의 반대). 앞자리를 줄여 쓰면
+/// 0으로 친다(예: `2:15`는 2초 15프레임). 숫자가 아니거나 프레임이 한 초를 넘으면 `None`.
+pub fn parse_smpte(text: &str, rate: FrameRate) -> Option<i64> {
+    let nominal = (rate.as_f64().round() as i64).max(1);
+    let drop = match (rate.num(), rate.den()) {
+        (30000, 1001) => 2,
+        (60000, 1001) => 4,
+        _ => 0,
+    };
+    let parts: Vec<i64> = text
+        .trim()
+        .split([':', ';', '.'])
+        .map(|p| p.trim().parse::<i64>().ok().filter(|v| *v >= 0))
+        .collect::<Option<_>>()?;
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut all = [0i64; 4];
+    all[4 - parts.len()..].copy_from_slice(&parts);
+    let [hours, minutes, seconds, frames] = all;
+    if frames >= nominal {
+        return None;
+    }
+    let numbered = ((hours * 60 + minutes) * 60 + seconds) * nominal + frames;
+    // 드롭 프레임: 10분마다를 뺀 매분 처음 `drop`개의 번호는 건너뛴 번호다.
+    let total_minutes = hours * 60 + minutes;
+    Some(numbered - drop * (total_minutes - total_minutes / 10))
+}
+
 /// 프레임레이트 표기. 정수가 아니면 소수 둘째 자리까지와 원래 분수를 함께 보여 준다.
 pub fn frame_rate(rate: FrameRate) -> String {
     if rate.den() == 1 {
@@ -199,6 +228,24 @@ mod tests {
         assert_eq!(smpte(1800, ntsc), "00:01:00;02");
         assert_eq!(smpte(17982, ntsc), "00:10:00;00");
         assert_eq!(smpte(-3, ntsc), "00:00:00;00");
+    }
+
+    #[test]
+    fn timecodes_parse_back_to_frames() {
+        let fps30 = FrameRate::new(30, 1).unwrap();
+        let ntsc = FrameRate::new(30000, 1001).unwrap();
+        for rate in [fps30, ntsc] {
+            for frame in [0, 1, 29, 30, 1799, 1800, 17_982, 17_983, 107_892, 200_000] {
+                assert_eq!(
+                    parse_smpte(&smpte(frame, rate), rate),
+                    Some(frame),
+                    "{frame} at {rate:?}"
+                );
+            }
+        }
+        assert_eq!(parse_smpte("2:15", fps30), Some(75));
+        assert_eq!(parse_smpte("00:00:01:30", fps30), None);
+        assert_eq!(parse_smpte("abc", fps30), None);
     }
 
     #[test]

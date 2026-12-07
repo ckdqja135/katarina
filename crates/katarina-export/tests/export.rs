@@ -1304,3 +1304,69 @@ fn an_exported_file_stacks_a_small_upper_clip_over_the_lower_one() {
         }
     }
 }
+
+#[test]
+fn speed_changes_reverse_holds_and_their_dissolves_are_exported() {
+    let fx = Fixture::new();
+    let info = fx.clip("clip.mp4", &ClipSpec::standard());
+    let mut project = Project::new();
+    project.load_media(info);
+    // 0–120을 나눠 앞은 200%(60장, 원본 0–118의 짝수), 뒤 240장은 역방향(359→120).
+    project.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let clips: Vec<_> = project.sequence().unwrap().video_tracks()[0]
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let set = |project: &mut Project, clip, speed, reverse| {
+        project
+            .apply(EditCommand::SetSpeed {
+                clips: vec![clip],
+                speed,
+                reverse,
+                maintain_pitch: true,
+                ripple: true,
+                duration: None,
+            })
+            .unwrap();
+    };
+    set(&mut project, clips[0], 20_000, false);
+    set(&mut project, clips[1], 10_000, true);
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 300);
+    let out = fx.path("speed.mp4");
+    let status = fx.start(plan, &out, &fast()).expect("export starts").wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_frame_numbers(&fx.tools, &out);
+    let want: Vec<u32> = (0..120).step_by(2).chain((120..360).rev()).collect();
+    assert_eq!(frames, want);
+    let audio = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
+    assert_eq!(audio.len(), 10 * 48_000, "the sound is as long as the picture");
+
+    // 컷에 교차 디졸브를 놓아도(속도가 바뀐 두 클립의 여분을 읽어) 길이가 그대로다.
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: katarina_core::TransitionKind::CrossDissolve,
+            at: SeqFrame(60),
+            clips: Vec::new(),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: katarina_core::TransitionKind::ConstantPower,
+            at: SeqFrame(60),
+            clips: Vec::new(),
+        })
+        .unwrap();
+    let out = fx.path("speed-dissolve.mp4");
+    let status = fx
+        .start(project.render_plan().unwrap(), &out, &fast())
+        .expect("export starts")
+        .wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_frame_numbers(&fx.tools, &out);
+    assert_eq!(frames.len(), 300);
+    // 전환 밖은 그대로다.
+    assert_eq!(&frames[..30], &want[..30]);
+    assert_eq!(&frames[100..], &want[100..]);
+}

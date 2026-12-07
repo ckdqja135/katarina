@@ -4,9 +4,7 @@
 //! `timeline/ruler.rs`)와 같다.
 
 use eframe::egui::{Align2, Color32, CursorIcon, Painter, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{
-    Clip, EditCommand, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TICKS_PER_SECOND, TrackKind,
-};
+use katarina_core::{Clip, EditCommand, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TrackKind};
 use katarina_media::overview::{PEAK_RATE, SAMPLES_PER_PEAK};
 
 use super::interact::Outcome;
@@ -122,7 +120,7 @@ pub(super) fn clips(
             if let Some(asset) = project.asset(clip.asset) {
                 match row.kind {
                     TrackKind::Video if clip.disabled => {}
-                    TrackKind::Video => thumbnail(&p, body, clip, asset, overview),
+                    TrackKind::Video => thumbnail(&p, body, clip, asset, rate, overview),
                     TrackKind::Audio => waveform(&p, body, clip, asset, rate, darken_half(fill), overview),
                 }
             }
@@ -134,7 +132,11 @@ pub(super) fn clips(
                 Stroke::new(1.0, Color32::BLACK),
             );
             if body.width() > 24.0 {
-                let name = project.asset(clip.asset).map(|a| a.name()).unwrap_or_default();
+                // 원본을 1:1이 아니게 읽으면 이름 뒤에 속도를 붙인다(예: `[200%]`, FilmCraft와 같다).
+                let mut name = project.asset(clip.asset).map(|a| a.name()).unwrap_or_default();
+                if let Some(speed) = clip.speed_label() {
+                    name = format!("{name} {speed}");
+                }
                 p.with_clip_rect(body.shrink2(vec2(2.0, 0.0)).intersect(lane)).text(
                     pos2(body.left() + 6.0, body.top() + 8.5),
                     Align2::LEFT_CENTER,
@@ -152,7 +154,14 @@ pub(super) fn clips(
                 && asset.info.kind != MediaKind::Still
             {
                 let mark = Color32::from_rgba_unmultiplied(255, 255, 255, 220);
-                if clip.source_in.0 <= 0 {
+                // 역방향이면 클립의 앞이 원본의 끝이다.
+                let (at_first, at_last) = (clip.source_in.0 <= 0, clip.source_out(rate) >= asset.info.duration());
+                let (left_end, right_end) = if clip.pace.reverse {
+                    (at_last, at_first)
+                } else {
+                    (at_first, at_last)
+                };
+                if left_end && clip.pace.hold.is_none() {
                     p.add(Shape::convex_polygon(
                         vec![
                             body.left_top(),
@@ -163,7 +172,7 @@ pub(super) fn clips(
                         Stroke::NONE,
                     ));
                 }
-                if clip.source_out(rate) >= asset.info.duration() {
+                if right_end && clip.pace.hold.is_none() {
                     p.add(Shape::convex_polygon(
                         vec![
                             pos2(body.right() - 5.0, body.top()),
@@ -255,7 +264,7 @@ fn transitions(p: &Painter, layout: &Layout, row: &Row, track: &katarina_core::T
 }
 
 /// 클립 머리 프레임의 썸네일. 이름 줄(16) 아래에 원본 비율로 그린다.
-fn thumbnail(p: &Painter, body: Rect, clip: &Clip, asset: &MediaAsset, overview: &mut OverviewCache) {
+fn thumbnail(p: &Painter, body: Rect, clip: &Clip, asset: &MediaAsset, rate: FrameRate, overview: &mut OverviewCache) {
     let Some(video) = asset.info.video.as_ref() else {
         return;
     };
@@ -275,7 +284,8 @@ fn thumbnail(p: &Painter, body: Rect, clip: &Clip, asset: &MediaAsset, overview:
     if !tile.intersects(visible) {
         return;
     }
-    let frame = asset.info.frame_rate.tick_to_frame(clip.source_in);
+    // 클립 처음에 보이는 장(역방향·프레임 고정도).
+    let frame = asset.info.frame_rate.tick_to_frame(clip.source_at(clip.start, rate));
     if let Some(texture) = overview.thumbnail(asset, frame) {
         p.with_clip_rect(visible).image(
             texture.id(),
@@ -319,17 +329,17 @@ fn waveform(
     const MAX_BOOST: f32 = 3.981_072; // +12dB
     let gain = (1.0 / peaks.loudest.max(1e-9)).min(MAX_BOOST);
     let per_second = f64::from(PEAK_RATE) / SAMPLES_PER_PEAK as f64;
-    let source_start = clip.source_in.0 as f64 / TICKS_PER_SECOND as f64;
-    let seconds = clip.frames as f64 / rate.as_f64();
     let width = f64::from(body.width().max(1.0));
+    // 속도·역방향을 따라 원본 쪽 시각을 구한다.
     let index_at = |x: f32| {
-        let t = source_start + f64::from(x - body.left()) / width * seconds;
-        (t * per_second).max(0.0) as usize
+        let offset = f64::from(x - body.left()) / width * clip.frames as f64;
+        (clip.source_seconds_at(offset, rate) * per_second).max(0.0) as usize
     };
     let mut mesh = eframe::egui::Mesh::default();
     for x in (visible.left().floor() as i32)..(visible.right().ceil() as i32) {
         let x = x as f32;
-        let (from, to) = (index_at(x), index_at(x + 1.0));
+        let (a, b) = (index_at(x), index_at(x + 1.0));
+        let (from, to) = (a.min(b), a.max(b));
         let loudest = peaks
             .values
             .iter()

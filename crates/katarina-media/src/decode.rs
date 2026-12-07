@@ -55,8 +55,11 @@ pub fn video_command(
     group: &[Segment],
     size: (u32, u32),
 ) -> Result<Command, String> {
-    // 섞는 구간(교차 디졸브)과 겹쳐 그리는 구간은 원본 여럿을 함께 읽는다.
-    if let Some(first) = group.first().filter(|s| s.mix.is_some() || s.stack.is_some()) {
+    // 섞는 구간(교차 디졸브)과 겹쳐 그리는 구간은 원본 여럿을 함께 읽고, 속도가 바뀐 구간은 클립 시간으로 읽는다.
+    if let Some(first) = group
+        .first()
+        .filter(|s| s.mix.is_some() || s.stack.is_some() || s.timing.is_some())
+    {
         let mut g = graph::Graph::default();
         g.video(plan, group, size, "bilinear", 0, usize::MAX, "null", "out");
         let ids = graph::segment_assets(plan, first);
@@ -117,6 +120,7 @@ pub fn source_frame_command(
         effects: Effects::default(),
         stack: None,
         animation: None,
+        timing: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }

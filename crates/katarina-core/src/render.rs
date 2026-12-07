@@ -17,6 +17,9 @@
 //! - **볼륨**: 소리 구간은 클립의 볼륨([`Effects::volume`])을 갖는다.
 //! - **키프레임**: 시간에 따라 바뀌는 클립은 [`Animation`]을 가리킨다(원본 프레임마다의 값). 영상의
 //!   모양이나 불투명도가 바뀌는 클립은 언제나 겹쳐 그린다.
+//! - **속도**: 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 구간은 원본 프레임 대신 클립
+//!   시간(클립 시작부터의 프레임)으로 세고 [`Timing`]을 갖는다. 페이드·섞기·키프레임의 자리도 그
+//!   클립 시간이다.
 //! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
 //!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
 //!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
@@ -26,7 +29,8 @@ use std::fmt;
 
 use crate::effects::{Effects, Property};
 use crate::model::{AssetId, ClipId, MediaAsset};
-use crate::time::{FrameRate, SeqFrame, SrcFrame};
+use crate::speed::{FULL_SPEED, Pace};
+use crate::time::{FrameRate, SeqFrame, SrcFrame, Tick};
 use crate::timeline::{Clip, OutputSettings, Sequence, Track, TransitionKind};
 
 /// 시퀀스의 한 구간: 원본에서 연속으로 이어지는 내용이거나 간격.
@@ -51,6 +55,70 @@ pub struct Segment {
     pub stack: Option<usize>,
     /// 클립의 키프레임([`RenderPlan::animations`]의 번호). 영상 구간은 겹쳐 그리는 층에만 있다.
     pub animation: Option<usize>,
+    /// 원본을 1:1이 아니게 읽으면 그 시간. 이때 `src_in`·`src_out`은 클립 시간이다.
+    pub timing: Option<Timing>,
+}
+
+/// 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 시간: 클립 시간 `t`(클립 시작부터의 프레임)에
+/// 보이는 원본 시각을 클립과 같은 식으로 구한다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    pub source_in: Tick,
+    pub frames: i64,
+    pub pace: Pace,
+}
+
+impl Timing {
+    /// 클립의 시간. 원본을 1:1로 읽으면 `None`.
+    pub fn of(clip: &Clip) -> Option<Self> {
+        (!clip.pace.is_normal()).then_some(Self {
+            source_in: clip.source_in,
+            frames: clip.frames,
+            pace: clip.pace,
+        })
+    }
+
+    /// 클립 시간 `t`에 보이는 원본 시각(클립 밖도 같은 식으로 잇는다).
+    pub fn source_at(&self, t: i64, rate: FrameRate) -> Tick {
+        if let Some(hold) = self.pace.hold {
+            return hold;
+        }
+        if self.pace.reverse {
+            let span = self.pace.scale(rate.frame_to_tick(self.frames));
+            Tick(self.source_in.0 + span.0 - self.pace.scale(rate.frame_to_tick(t + 1)).0)
+        } else {
+            Tick(self.source_in.0 + self.pace.scale(rate.frame_to_tick(t)).0)
+        }
+    }
+
+    /// 원본 시각 `at`이 보이는 클립 시간(가장 가까운 프레임). 프레임 고정이면 0.
+    pub fn time_of(&self, at: Tick, rate: FrameRate) -> i64 {
+        if self.pace.hold.is_some() {
+            return 0;
+        }
+        let step = rate.frame_to_tick(1).0 as f64 * f64::from(self.pace.speed) / f64::from(FULL_SPEED);
+        let t = if self.pace.reverse {
+            let end = self.source_in.0 + self.pace.scale(rate.frame_to_tick(self.frames)).0;
+            (end - at.0) as f64 / step - 1.0
+        } else {
+            (at.0 - self.source_in.0) as f64 / step
+        };
+        t.round() as i64
+    }
+
+    /// 속도(1이 100%).
+    pub fn speed(&self) -> f64 {
+        f64::from(self.pace.speed) / f64::from(FULL_SPEED)
+    }
+}
+
+/// 클립의 시퀀스 위치 `at`을 구간이 세는 자리로: 원본을 1:1로 읽으면 원본 프레임, 아니면 클립 시간.
+fn clip_time(clip: &Clip, at: SeqFrame, rate: FrameRate) -> i64 {
+    if clip.pace.is_normal() {
+        rate.tick_to_frame(clip.source_at(at, rate))
+    } else {
+        at.0 - clip.start.0
+    }
 }
 
 /// 클립의 키프레임을 원본 프레임(시퀀스 프레임 격자)으로 센 것: 속성마다 (원본 프레임, 값). 그 사이는
@@ -88,13 +156,22 @@ struct Animations {
 impl Animations {
     /// 클립의 키프레임 번호. `picture`면 영상(모양·불투명도), 아니면 소리(볼륨)의 키프레임만 센다.
     fn index(&mut self, clip: &Clip, picture: bool) -> Option<usize> {
+        // 프레임 고정 클립은 한 시각만 보이므로 키프레임도 그 시각의 값에 멈춘다(구간의 고정 효과).
+        if clip.pace.hold.is_some() {
+            return None;
+        }
+        let rate = self.rate;
+        let timing = Timing::of(clip);
+        let frame = |at: Tick| timing.map_or_else(|| rate.tick_to_frame(at), |t| t.time_of(at, rate));
         let keys: Vec<(Property, Vec<FrameKey>)> = Property::ALL
             .into_iter()
             .filter(|p| (*p != Property::Volume) == picture)
             .filter(|p| !clip.keyframes.of(*p).is_empty())
             .map(|p| {
-                let keys = clip.keyframes.of(p).iter();
-                (p, keys.map(|k| (self.rate.tick_to_frame(k.at), k.value)).collect())
+                let mut keys: Vec<FrameKey> = clip.keyframes.of(p).iter().map(|k| (frame(k.at), k.value)).collect();
+                // 역방향이면 클립 시간의 순서가 원본과 거꾸로다.
+                keys.sort_by_key(|k| k.0);
+                (p, keys)
             })
             .collect();
         if keys.is_empty() {
@@ -126,6 +203,7 @@ pub struct Layer {
     pub mix: Option<Mix>,
     pub effects: Effects,
     pub animation: Option<usize>,
+    pub timing: Option<Timing>,
 }
 
 impl Layer {
@@ -152,6 +230,8 @@ pub struct Mix {
     pub incoming: Effects,
     /// 들어오는 클립의 키프레임([`RenderPlan::animations`]의 번호).
     pub incoming_animation: Option<usize>,
+    /// 들어오는 클립이 원본을 1:1이 아니게 읽으면 그 시간(`to`는 그 클립 시간).
+    pub incoming_timing: Option<Timing>,
 }
 
 impl Mix {
@@ -199,6 +279,7 @@ impl Segment {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: None,
         }
     }
 
@@ -322,14 +403,16 @@ fn clip_piece(
             fade: None,
             mix: Some(Mix {
                 incoming_animation: animations.index(b, picture),
+                incoming_timing: Timing::of(b),
                 ..mix
             }),
-            effects: a.effects,
+            effects: still_effects(a, rate),
             stack: None,
             animation: animations.index(a, picture),
+            timing: Timing::of(a),
         },
         _ => {
-            let src_in = SrcFrame(rate.tick_to_frame(clip.source_at(from, rate)));
+            let src_in = SrcFrame(clip_time(clip, from, rate));
             Segment {
                 asset: Some(clip.asset),
                 src_in,
@@ -337,11 +420,21 @@ fn clip_piece(
                 seq_start: from,
                 fade: fade_at(track, clip, from, rate),
                 mix: None,
-                effects: clip.effects,
+                effects: still_effects(clip, rate),
                 stack: None,
                 animation: animations.index(clip, picture),
+                timing: Timing::of(clip),
             }
         }
+    }
+}
+
+/// 구간의 고정 효과: 프레임 고정 클립은 고정한 시각의 값(키프레임 반영), 나머지는 클립의 고정값.
+fn still_effects(clip: &Clip, rate: FrameRate) -> Effects {
+    if clip.pace.hold.is_some() {
+        clip.effects_at(clip.start, rate)
+    } else {
+        clip.effects
     }
 }
 
@@ -357,7 +450,8 @@ fn push_piece(segments: &mut Vec<Segment>, piece: Segment) {
                 && last.mix == piece.mix
                 && last.effects == piece.effects
                 && last.stack == piece.stack
-                && last.animation == piece.animation =>
+                && last.animation == piece.animation
+                && last.timing == piece.timing =>
         {
             last.src_out = piece.src_out
         }
@@ -459,6 +553,7 @@ fn flatten_video(
                         mix: p.mix,
                         effects: p.effects,
                         animation: p.animation,
+                        timing: p.timing,
                     })
                     .collect();
                 let stack = Stack { layers, covered };
@@ -480,6 +575,7 @@ fn flatten_video(
                     effects: Effects::default(),
                     stack: Some(index),
                     animation: None,
+                    timing: None,
                 }
             }
         };
@@ -528,14 +624,15 @@ fn mix_at<'a>(
         if !here {
             return None;
         }
-        let source = |c: &Clip| SrcFrame(rate.tick_to_frame(c.source_at(start, rate)));
+        let source = |c: &Clip| SrcFrame(clip_time(c, start, rate));
         let mix = Mix {
             asset: b.asset,
             from: source(a),
             to: source(b),
             frames: t.frames,
-            incoming: b.effects,
+            incoming: still_effects(b, rate),
             incoming_animation: None,
+            incoming_timing: None,
         };
         Some((a, b, mix, start))
     })
@@ -544,7 +641,7 @@ fn mix_at<'a>(
 /// 클립의 `at` 자리에 걸친 전환의 페이드: 나가는 쪽(컷 앞)이면 사라지고, 들어오는 쪽(컷
 /// 뒤)이면 나타난다.
 fn fade_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<Fade> {
-    let source = |x: SeqFrame| SrcFrame(rate.tick_to_frame(clip.source_at(x, rate)));
+    let source = |x: SeqFrame| SrcFrame(clip_time(clip, x, rate));
     track.transitions().iter().find_map(|t| {
         let (start, end, cut) = track.transition_span(t)?;
         let black = t.kind == TransitionKind::DipToBlack;
@@ -652,6 +749,7 @@ impl RenderPlan {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: None,
         };
         RenderPlan {
             output: OutputSettings {
@@ -778,6 +876,7 @@ mod tests {
                     effects: Effects::default(),
                     stack: None,
                     animation: None,
+                    timing: None,
                 };
                 seq_start += b - a;
                 s
@@ -809,6 +908,7 @@ mod tests {
             effects: Effects::default(),
             stack: None,
             animation: None,
+            timing: None,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -836,6 +936,7 @@ mod tests {
                 effects: Effects::default(),
                 stack: None,
                 animation: None,
+                timing: None,
             },
         ];
         assert_eq!(
@@ -851,6 +952,7 @@ mod tests {
                     effects: Effects::default(),
                     stack: None,
                     animation: None,
+                    timing: None,
                 },
                 segments[1],
             ]

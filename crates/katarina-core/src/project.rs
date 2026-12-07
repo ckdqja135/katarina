@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
-use crate::effects::{EffectEdit, Effects, Property};
+use crate::effects::{EffectEdit, Effects, Property, fill_scale};
 use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -197,6 +197,33 @@ pub enum EditCommand {
         property: Property,
         at: SeqFrame,
     },
+    /// 속도/지속 시간: 클립들(연결 클립도)의 속도(0.01% 단위)와 방향, 오디오 피치 유지. `duration`이 있으면
+    /// 그 길이로 맞춘다. `ripple`이면 뒤 클립들을 민다.
+    SetSpeed {
+        clips: Vec<ClipId>,
+        speed: u32,
+        reverse: bool,
+        maintain_pitch: bool,
+        ripple: bool,
+        duration: Option<i64>,
+    },
+    /// 프레임 고정 추가: 재생 헤드 `at`의 영상 클립들을 나누고 뒤쪽을 그 한 장으로 멈춘다.
+    AddFrameHold {
+        clips: Vec<ClipId>,
+        at: SeqFrame,
+    },
+    /// 프레임 고정 세그먼트 삽입: `at`에 그 자리의 한 장을 2초 보이는 조각을 끼워 넣는다.
+    InsertFrameHoldSegment {
+        clip: ClipId,
+        at: SeqFrame,
+    },
+    /// 프레임에 맞춤(`fill`이 아니면)·프레임 채우기: 영상 클립들의 비율을 화면에 맞추거나 남는 곳 없이
+    /// 채우고 가운데에 둔다(재생 헤드 `at`의 값, 시계가 켜진 속성은 키프레임).
+    FitFrame {
+        clips: Vec<ClipId>,
+        at: SeqFrame,
+        fill: bool,
+    },
     /// 시퀀스 설정: 이름, 프레임 크기, 오디오 샘플 레이트. `scale_motion`이면 프레임 크기를 바꿀 때 위치를 새
     /// 화면에 맞춰 옮긴다.
     SequenceSettings {
@@ -339,6 +366,11 @@ impl EditCommand {
             EditCommand::ToggleAnimation { .. } => "애니메이션 전환",
             EditCommand::ToggleKeyframe { .. } => "키프레임 추가/제거",
             EditCommand::SequenceSettings { .. } => "시퀀스 설정",
+            EditCommand::SetSpeed { .. } => "속도/지속 시간",
+            EditCommand::AddFrameHold { .. } => "프레임 고정 추가",
+            EditCommand::InsertFrameHoldSegment { .. } => "프레임 고정 세그먼트 삽입",
+            EditCommand::FitFrame { fill: false, .. } => "프레임에 맞춤",
+            EditCommand::FitFrame { fill: true, .. } => "프레임 채우기",
             EditCommand::SetTransitionKind { kind, .. } => match kind {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
@@ -1094,6 +1126,54 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
         EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
         EditCommand::ToggleKeyframe { clip, property, at } => seq.toggle_keyframe(clip, property, at)?,
+        EditCommand::SetSpeed {
+            clips,
+            speed,
+            reverse,
+            maintain_pitch,
+            ripple,
+            duration,
+        } => seq.set_speed(&clips, speed, reverse, maintain_pitch, ripple, duration, &lengths)?,
+        EditCommand::AddFrameHold { clips, at } => {
+            effect.select = Some(seq.add_frame_hold(&clips, at, ids)?);
+        }
+        EditCommand::InsertFrameHoldSegment { clip, at } => {
+            effect.select = Some(vec![seq.insert_frame_hold_segment(clip, at, ids)?]);
+        }
+        EditCommand::FitFrame { clips, at, fill } => {
+            let output = seq.output();
+            let mut changed = 0;
+            for id in clips {
+                let Some((track, clip)) = seq.clip(id) else {
+                    return Err(EditError::ClipNotFound(id));
+                };
+                let video = assets
+                    .iter()
+                    .find(|a| a.id == clip.asset)
+                    .and_then(|a| a.info.video.as_ref());
+                let (Some(video), TrackKind::Video) = (video, track.kind) else {
+                    continue;
+                };
+                let scale = if fill {
+                    fill_scale((video.width, video.height), (output.width, output.height))
+                } else {
+                    Effects::default().scale
+                };
+                let effects = Effects {
+                    scale,
+                    position: None,
+                    ..clip.effects_at(at, output.frame_rate)
+                };
+                match seq.set_effects(id, effects, at) {
+                    Ok(()) => changed += 1,
+                    Err(EditError::Unchanged) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if changed == 0 {
+                return Err(EditError::Unchanged);
+            }
+        }
         EditCommand::SequenceSettings {
             name,
             width,

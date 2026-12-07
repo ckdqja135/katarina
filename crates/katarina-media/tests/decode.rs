@@ -342,6 +342,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 effects: Effects::default(),
                 stack: None,
                 animation: None,
+                timing: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -1747,4 +1748,90 @@ fn keyframes_grow_turn_fade_and_quieten_clips_over_time() {
     assert!((level(0) - 0.5).abs() < 0.01, "{}", level(0));
     assert!((level(30) - 0.354).abs() < 0.01, "{}", level(30));
     assert!((level(90) - 0.2506).abs() < 0.01, "{}", level(90));
+}
+
+/// 계획의 모든 영상 구간을 묶음마다 디코딩한 프레임 번호.
+fn all_frame_numbers(fx: &Fixture, plan: &RenderPlan) -> Vec<u32> {
+    katarina_media::graph::group_segments(&plan.segments, 30, usize::MAX)
+        .iter()
+        .flat_map(|group| fx.frame_numbers(plan, group))
+        .collect()
+}
+
+#[test]
+fn speed_reverse_and_frame_holds_pick_the_right_frames_and_sounds() {
+    let fx = Fixture::new();
+    let info = fx.clip("clip.mp4", &ClipSpec::standard());
+    let mut project = Project::new();
+    project.load_media(info);
+    let clip = project.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let speed = |project: &mut Project, speed: u32, reverse: bool, keep_pitch: bool| {
+        project
+            .apply(EditCommand::SetSpeed {
+                clips: vec![clip],
+                speed,
+                reverse,
+                maintain_pitch: keep_pitch,
+                ripple: false,
+                duration: None,
+            })
+            .unwrap();
+        project.render_plan().unwrap()
+    };
+
+    // 200%: 원본을 한 장 걸러 180장.
+    let plan = speed(&mut project, 20_000, false, true);
+    assert_eq!(all_frame_numbers(&fx, &plan), (0..360).step_by(2).collect::<Vec<u32>>());
+    // 피치를 지키면 신호음의 높이는 그대로, 간격은 절반(0.25초).
+    let bursts = kit::find_bursts(&kit::to_mono(&fx.audio(&plan, SeqFrame(0), 48_000)), 48_000);
+    assert_eq!(
+        bursts.iter().map(|b| b.index()).collect::<Vec<_>>(),
+        (0..24).collect::<Vec<_>>()
+    );
+    // (atempo는 짧은 창을 겹쳐 잇기 때문에 시작이 몇 ms 흔들린다: 한 프레임 안.)
+    assert!((bursts[4].onset as i64 - 48_000).abs() < 1_600, "{}", bursts[4].onset);
+    // 지키지 않으면 높이가 두 배가 된다(400+100k Hz → 800+200k Hz).
+    let plan = speed(&mut project, 20_000, false, false);
+    let bursts = kit::find_bursts(&kit::to_mono(&fx.audio(&plan, SeqFrame(0), 48_000)), 48_000);
+    assert_eq!(bursts[3].index(), 4 + 2 * 3, "{bursts:?}");
+
+    // 50%: 한 장을 두 번씩, 720장.
+    let plan = speed(&mut project, 5_000, false, true);
+    let numbers = all_frame_numbers(&fx, &plan);
+    assert_eq!(numbers.len(), 720);
+    assert!(
+        numbers
+            .iter()
+            .enumerate()
+            .all(|(k, n)| (*n as i64 - k as i64 / 2).abs() <= 1),
+        "{:?}",
+        &numbers[..12]
+    );
+    assert_eq!(numbers[100], 50);
+
+    // 역방향(나눠 읽는 경계 포함): 359부터 0까지.
+    let plan = speed(&mut project, 10_000, true, false);
+    assert_eq!(all_frame_numbers(&fx, &plan), (0..360).rev().collect::<Vec<u32>>());
+    // 소리도 거꾸로: 마지막 신호음부터.
+    let bursts = kit::find_bursts(&kit::to_mono(&fx.audio(&plan, SeqFrame(0), 48_000)), 48_000);
+    assert_eq!(bursts.first().map(|b| b.index()), Some(23));
+    assert_eq!(bursts.last().map(|b| b.index()), Some(0));
+    // 멈춘 화면 한 장(정지 화면 디코딩)도 같은 자리를 읽는다.
+    let still = plan.frame_at(SeqFrame(100)).unwrap();
+    assert_eq!(fx.frame_numbers(&plan, &[still]), [259]);
+
+    // 프레임 고정: 100에서 나누고 뒤쪽은 원본 100을 끝까지.
+    let plan = speed(&mut project, 10_000, false, false);
+    let _ = plan;
+    project
+        .apply(EditCommand::AddFrameHold {
+            clips: vec![clip],
+            at: SeqFrame(100),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    let numbers = all_frame_numbers(&fx, &plan);
+    assert_eq!(numbers.len(), 360);
+    assert_eq!(&numbers[..100], (0..100).collect::<Vec<u32>>().as_slice());
+    assert!(numbers[100..].iter().all(|n| *n == 100), "{:?}", &numbers[100..110]);
 }

@@ -16,6 +16,7 @@ use std::fmt;
 use crate::effects::{Effects, Keyframes};
 use crate::model::{AssetId, ClipId, LinkId, MediaInfo, TrackId};
 use crate::project::TrackChange;
+use crate::speed::Pace;
 use crate::time::{SeqFrame, Tick};
 use crate::timeline::{Clip, Ids, LinkMap, Sequence, TrackKind};
 
@@ -79,6 +80,10 @@ pub enum EditError {
     Unchanged,
     /// 시계(애니메이션)가 꺼진 속성이라 키프레임을 넣을 수 없다.
     NotAnimated,
+    /// 속도는 0.01%–10000%, 길이는 한 프레임 이상이어야 한다.
+    BadSpeed,
+    /// 재생 헤드가 영상 클립 위에 있지 않다.
+    NoVideoClipAt,
     /// 프레임 크기는 16–8192의 짝수여야 한다.
     BadFrameSize,
     /// 오디오 샘플 레이트는 8–192kHz여야 한다.
@@ -134,18 +139,21 @@ pub struct Removed {
 
 impl Sequence {
     /// 복사본에서 편집을 실행하고, 성공했을 때만 바꿔 넣는다.
-    fn transaction<T>(&mut self, edit: impl FnOnce(&mut Sequence) -> Result<T, EditError>) -> Result<T, EditError> {
+    pub(crate) fn transaction<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Sequence) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
         let mut draft = self.clone();
         let out = edit(&mut draft)?;
         *self = draft;
         Ok(out)
     }
 
-    fn track_of(&self, clip: ClipId) -> Result<TrackId, EditError> {
+    pub(crate) fn track_of(&self, clip: ClipId) -> Result<TrackId, EditError> {
         self.clip(clip).map(|(t, _)| t.id).ok_or(EditError::ClipNotFound(clip))
     }
 
-    fn clip_copy(&self, clip: ClipId) -> Result<Clip, EditError> {
+    pub(crate) fn clip_copy(&self, clip: ClipId) -> Result<Clip, EditError> {
         self.clip(clip)
             .map(|(_, c)| c.clone())
             .ok_or(EditError::ClipNotFound(clip))
@@ -206,7 +214,7 @@ impl Sequence {
     }
 
     /// 리플 편집 때 함께 밀리는 트랙: 동기화 잠금되고 잠기지 않은 트랙과 `own`.
-    fn ripple_tracks(&self, own: &[TrackId]) -> Vec<TrackId> {
+    pub(crate) fn ripple_tracks(&self, own: &[TrackId]) -> Vec<TrackId> {
         self.tracks()
             .filter(|t| !t.locked && (t.sync_lock || own.contains(&t.id)))
             .map(|t| t.id)
@@ -455,6 +463,7 @@ impl Sequence {
                     disabled: false,
                     effects: Effects::default(),
                     keyframes: Keyframes::default(),
+                    pace: Pace::default(),
                 },
             )
         };
@@ -843,12 +852,15 @@ impl Sequence {
                 match edge {
                     Edge::In => {
                         new.frames -= delta;
-                        new.source_in = old.source_at(SeqFrame(old.start.0 + delta), rate);
+                        new.source_in = old.source_in_after_start_move(delta, rate);
                         if !ripple {
                             new.start.0 += delta;
                         }
                     }
-                    Edge::Out => new.frames += delta,
+                    Edge::Out => {
+                        new.frames += delta;
+                        new.source_in = old.source_in_after_end_move(delta, rate);
+                    }
                 }
                 if new.frames < 1 {
                     return Err(EditError::TooShort(*id));
@@ -919,10 +931,11 @@ impl Sequence {
                 seq.unlocked(track)?;
                 let mut nl = l.clone();
                 nl.frames += delta;
+                nl.source_in = l.source_in_after_end_move(delta, rate);
                 let mut nr = r.clone();
                 nr.start.0 += delta;
                 nr.frames -= delta;
-                nr.source_in = r.source_at(SeqFrame(r.start.0 + delta), rate);
+                nr.source_in = r.source_in_after_start_move(delta, rate);
                 for (c, before) in [(&nl, &l), (&nr, &r)] {
                     let length = sources(c.asset).ok_or(EditError::UnknownAsset(c.asset))?;
                     if c.frames < 1 {
@@ -958,8 +971,7 @@ impl Sequence {
                 seq.unlocked(track)?;
                 let old = seq.clip_copy(*id)?;
                 let length = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
-                let mut new = old.clone();
-                new.source_in = Tick(old.source_in.0 + rate.frame_to_tick(delta).0);
+                let new = old.slipped(delta, rate);
                 if new.source_in.0 < 0 || new.source_out(rate) > length {
                     return Err(EditError::OutOfSource(*id));
                 }
@@ -994,13 +1006,14 @@ impl Sequence {
                 if let Some(p) = &prev {
                     let mut np = p.clone();
                     np.frames += delta;
+                    np.source_in = p.source_in_after_end_move(delta, rate);
                     changed.push(np);
                 }
                 if let Some(n) = &next {
                     let mut nn = n.clone();
                     nn.start.0 += delta;
                     nn.frames -= delta;
-                    nn.source_in = n.source_at(SeqFrame(n.start.0 + delta), rate);
+                    nn.source_in = n.source_in_after_start_move(delta, rate);
                     changed.push(nn);
                 }
                 for x in &changed {

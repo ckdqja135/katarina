@@ -1,0 +1,273 @@
+//! 속도/지속 시간(속도, 역방향, 리플, 길이로 맞추기), 속도가 바뀐 클립의 편집, 프레임 고정, 프레임에
+//! 맞춤·채우기.
+
+use std::path::PathBuf;
+
+use katarina_core::{
+    AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, MediaInfo, MediaKind, Project, SeqFrame,
+    VideoStreamInfo,
+};
+
+fn fps30() -> FrameRate {
+    FrameRate::new(30, 1).unwrap()
+}
+
+/// 12초(360프레임) 1280×720 영상 하나를 V1·A1에 놓은 프로젝트.
+fn loaded() -> Project {
+    let info = MediaInfo {
+        path: PathBuf::from("/videos/바다.mp4"),
+        kind: MediaKind::Movie,
+        frame_rate: fps30(),
+        frame_count: 360,
+        video: Some(VideoStreamInfo {
+            hdr: None,
+            interlaced: false,
+            pixel_aspect: None,
+            index: 0,
+            codec: "h264".into(),
+            width: 1280,
+            height: 720,
+            pix_fmt: "yuv420p".into(),
+            color_space: None,
+        }),
+        audio: Some(AudioStreamInfo {
+            index: 1,
+            codec: "aac".into(),
+            sample_rate: 48_000,
+            channels: 2,
+        }),
+        notices: Vec::new(),
+    };
+    let mut p = Project::new();
+    p.load_media(info);
+    p
+}
+
+fn clips_on(p: &Project, name: &str) -> Vec<(i64, i64, ClipId)> {
+    let seq = p.sequence().unwrap();
+    seq.tracks()
+        .find(|t| t.name == name)
+        .unwrap()
+        .clips()
+        .iter()
+        .map(|c| (c.start.0, c.end().0, c.id))
+        .collect()
+}
+
+fn v1(p: &Project) -> ClipId {
+    clips_on(p, "V1")[0].2
+}
+
+/// 시퀀스 위치 `at`에 보이는 원본 프레임.
+fn shows(p: &Project, clip: ClipId, at: i64) -> i64 {
+    let c = p.sequence().unwrap().clip(clip).unwrap().1.clone();
+    fps30().tick_to_frame(c.source_at(SeqFrame(at), fps30()))
+}
+
+fn speed(p: &mut Project, clip: ClipId, percent: u32, reverse: bool, ripple: bool) -> Result<(), EditError> {
+    p.apply(EditCommand::SetSpeed {
+        clips: vec![clip],
+        speed: percent * 100,
+        reverse,
+        maintain_pitch: false,
+        ripple,
+        duration: None,
+    })
+}
+
+#[test]
+fn speed_changes_the_clip_length_and_where_the_source_is_read() {
+    let mut p = loaded();
+    let clip = v1(&p);
+    // 200%: 같은 원본 360프레임을 180프레임에 보인다. 연결된 소리도 함께.
+    speed(&mut p, clip, 200, false, false).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "속도/지속 시간");
+    assert_eq!(clips_on(&p, "V1")[0].1, 180);
+    assert_eq!(clips_on(&p, "A1")[0].1, 180);
+    assert_eq!(
+        (shows(&p, clip, 0), shows(&p, clip, 90), shows(&p, clip, 179)),
+        (0, 180, 358)
+    );
+    let label = p.sequence().unwrap().clip(clip).unwrap().1.speed_label();
+    assert_eq!(label.as_deref(), Some("[200%]"));
+    // 50%: 720프레임으로 늘어난다(뒤에 클립이 없다).
+    speed(&mut p, clip, 50, false, false).unwrap();
+    assert_eq!(clips_on(&p, "V1")[0].1, 720);
+    assert_eq!(shows(&p, clip, 100), 50);
+    // 역방향: 처음에 원본 끝, 끝에 원본 처음.
+    speed(&mut p, clip, 100, true, false).unwrap();
+    assert_eq!(clips_on(&p, "V1")[0].1, 360);
+    assert_eq!((shows(&p, clip, 0), shows(&p, clip, 359)), (359, 0));
+    let label = p.sequence().unwrap().clip(clip).unwrap().1.speed_label();
+    assert_eq!(label.as_deref(), Some("[-100%]"));
+    // 길이로 맞추기: 240프레임이면 150%.
+    p.apply(EditCommand::SetSpeed {
+        clips: vec![clip],
+        speed: 10_000,
+        reverse: false,
+        maintain_pitch: true,
+        ripple: false,
+        duration: Some(240),
+    })
+    .unwrap();
+    let c = p.sequence().unwrap().clip(clip).unwrap().1.clone();
+    assert_eq!((c.frames, c.pace.speed, c.pace.maintain_pitch), (240, 15_000, true));
+    // 범위 밖은 거부, 같은 값이면 바꿀 것이 없다.
+    assert_eq!(speed(&mut p, clip, 0, false, false), Err(EditError::BadSpeed));
+    assert_eq!(
+        p.apply(EditCommand::SetSpeed {
+            clips: vec![clip],
+            speed: 15_000,
+            reverse: false,
+            maintain_pitch: true,
+            ripple: false,
+            duration: None,
+        }),
+        Err(EditError::Unchanged)
+    );
+    // 저장했다 열어도 남는다.
+    let reopened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(reopened.sequence(), p.sequence());
+}
+
+#[test]
+fn slowing_down_stops_at_the_next_clip_unless_it_ripples() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let first = v1(&p);
+    // 앞 조각을 50%로: 리플이 아니면 다음 클립(120) 앞까지만 늘어난다(원본의 앞 60프레임만 보인다).
+    speed(&mut p, first, 50, false, false).unwrap();
+    assert_eq!(clips_on(&p, "V1")[0].1, 120);
+    assert_eq!(clips_on(&p, "V1")[1].0, 120);
+    p.undo();
+    // 리플이면 240으로 늘고 뒤 클립(소리도)이 120만큼 밀린다.
+    speed(&mut p, first, 50, false, true).unwrap();
+    let (video, audio) = (clips_on(&p, "V1"), clips_on(&p, "A1"));
+    assert_eq!((video[0].1, video[1].0, video[1].1), (240, 240, 480));
+    assert_eq!((audio[0].1, audio[1].0), (240, 240));
+    // 다시 빠르게(100%, 리플)면 뒤 클립을 당긴다.
+    speed(&mut p, first, 100, false, true).unwrap();
+    assert_eq!(clips_on(&p, "V1")[1].0, 120);
+}
+
+#[test]
+fn trims_splits_and_slips_follow_the_speed_and_direction() {
+    let mut p = loaded();
+    let clip = v1(&p);
+    speed(&mut p, clip, 200, false, false).unwrap();
+    // 시작을 10프레임 다듬으면 원본은 20프레임 뒤에서 시작한다.
+    p.apply(EditCommand::Trim {
+        clip,
+        edge: Edge::In,
+        delta: 10,
+        ripple: false,
+        linked: false,
+    })
+    .unwrap();
+    assert_eq!(shows(&p, clip, 10), 20);
+    p.undo();
+    // 역방향 클립을 나누면 왼쪽은 원본 끝쪽, 오른쪽은 처음 쪽을 보인다.
+    speed(&mut p, clip, 100, true, false).unwrap();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(100) }).unwrap();
+    let parts = clips_on(&p, "V1");
+    let (left, right) = (parts[0].2, parts[1].2);
+    assert_eq!((shows(&p, left, 0), shows(&p, left, 99)), (359, 260));
+    assert_eq!((shows(&p, right, 100), shows(&p, right, 359)), (259, 0));
+    // 역방향 클립의 끝을 당기면(10프레임 짧게) 원본의 앞 10프레임이 빠진다.
+    p.apply(EditCommand::Trim {
+        clip: right,
+        edge: Edge::Out,
+        delta: -10,
+        ripple: false,
+        linked: false,
+    })
+    .unwrap();
+    assert_eq!(shows(&p, right, 349), 10);
+    assert_eq!(shows(&p, right, 100), 259);
+}
+
+#[test]
+fn frame_holds_freeze_the_picture_at_the_playhead() {
+    let mut p = loaded();
+    let clip = v1(&p);
+    // 프레임 고정 추가: 100에서 나누고 뒤쪽은 원본 100프레임을 끝까지 보인다. 소리는 나누지 않는다.
+    p.apply(EditCommand::AddFrameHold {
+        clips: vec![clip],
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "프레임 고정 추가");
+    let video = clips_on(&p, "V1");
+    assert_eq!(
+        video.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+        [(0, 100), (100, 360)]
+    );
+    assert_eq!(clips_on(&p, "A1").len(), 1);
+    let held = video[1].2;
+    assert_eq!(p.selection(), [held]);
+    assert_eq!((shows(&p, held, 100), shows(&p, held, 300)), (100, 100));
+    let c = p.sequence().unwrap().clip(held).unwrap().1.clone();
+    assert_eq!(c.link, None);
+    assert_eq!(c.pace.hold, Some(fps30().frame_to_tick(100)));
+    // 재생 헤드가 영상 클립 위에 없으면 할 수 없다.
+    assert_eq!(
+        p.apply(EditCommand::AddFrameHold {
+            clips: vec![clips_on(&p, "A1")[0].2],
+            at: SeqFrame(50),
+        }),
+        Err(EditError::NoVideoClipAt)
+    );
+    p.undo();
+
+    // 프레임 고정 세그먼트 삽입: 100에 2초(60프레임)짜리 멈춘 화면을 끼우고 뒤(소리도)를 민다.
+    p.apply(EditCommand::InsertFrameHoldSegment {
+        clip,
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "프레임 고정 세그먼트 삽입");
+    let video = clips_on(&p, "V1");
+    assert_eq!(
+        video.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+        [(0, 100), (100, 160), (160, 420)]
+    );
+    assert_eq!(shows(&p, video[1].2, 130), 100);
+    assert_eq!(shows(&p, video[2].2, 160), 100, "the rest continues after the hold");
+    let audio = clips_on(&p, "A1");
+    assert_eq!(
+        audio.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(),
+        [(0, 100), (160, 420)]
+    );
+}
+
+#[test]
+fn fit_and_fill_frame_scale_video_clips() {
+    // 16:9 원본이 9:16 화면을 채우려면 화면에 맞춘 크기의 3.16배.
+    assert_eq!(katarina_core::fill_scale((1280, 720), (720, 1280)), 3161);
+    assert_eq!(katarina_core::fill_scale((1920, 1080), (1920, 1080)), 1000);
+    let mut p = loaded();
+    let clip = v1(&p);
+    p.apply(EditCommand::SequenceSettings {
+        name: String::new(),
+        width: 720,
+        height: 1280,
+        sample_rate: 48_000,
+        scale_motion: true,
+    })
+    .unwrap();
+    let fit = |p: &mut Project, fill| {
+        p.apply(EditCommand::FitFrame {
+            clips: vec![clip],
+            at: SeqFrame(0),
+            fill,
+        })
+    };
+    fit(&mut p, true).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "프레임 채우기");
+    let effects = p.sequence().unwrap().clip(clip).unwrap().1.effects;
+    assert_eq!((effects.scale, effects.position), (3161, None));
+    assert_eq!(fit(&mut p, true), Err(EditError::Unchanged));
+    fit(&mut p, false).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "프레임에 맞춤");
+    assert_eq!(p.sequence().unwrap().clip(clip).unwrap().1.effects.scale, 1000);
+}

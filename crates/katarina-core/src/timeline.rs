@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::effects::{Effects, Keyframes};
 use crate::model::{AssetId, CaptionId, ClipId, LinkId, TrackId, TransitionId};
+use crate::speed::Pace;
 use crate::time::{FrameRate, SeqFrame, Tick};
 
 /// 시퀀스의 출력 설정.
@@ -47,6 +48,9 @@ pub struct Clip {
     /// 시간에 따라 바뀌는 속성의 키프레임.
     #[serde(default, skip_serializing_if = "Keyframes::is_empty")]
     pub keyframes: Keyframes,
+    /// 속도·역방향·프레임 고정(속도/지속 시간).
+    #[serde(default, skip_serializing_if = "Pace::is_default")]
+    pub pace: Pace,
 }
 
 impl Clip {
@@ -57,16 +61,6 @@ impl Clip {
     /// `at`이 클립 안에 있는지(끝은 제외).
     pub fn contains(&self, at: SeqFrame) -> bool {
         self.start <= at && at < self.end()
-    }
-
-    /// 시퀀스 위치 `at`에 해당하는 소스 시각. `rate`는 시퀀스 프레임 레이트.
-    pub fn source_at(&self, at: SeqFrame, rate: FrameRate) -> Tick {
-        Tick(self.source_in.0 + rate.frame_to_tick(at.0 - self.start.0).0)
-    }
-
-    /// 소스에서 쓰는 구간의 끝 시각.
-    pub fn source_out(&self, rate: FrameRate) -> Tick {
-        self.source_at(self.end(), rate)
     }
 }
 
@@ -252,18 +246,21 @@ impl Track {
     ) -> Option<ClipId> {
         let index = self.clips.iter().position(|c| c.start < at && at < c.end())?;
         let left = &mut self.clips[index];
+        let (left_source, right_source) = left.split_sources(at, rate);
         let right = Clip {
             id: ClipId(ids.fresh()),
             asset: left.asset,
             start: at,
             frames: left.end().0 - at.0,
-            source_in: left.source_at(at, rate),
+            source_in: right_source,
             link: links.relink(left.link, ids),
             disabled: left.disabled,
             effects: left.effects,
             keyframes: left.keyframes.clone(),
+            pace: left.pace,
         };
         left.frames = at.0 - left.start.0;
+        left.source_in = left_source;
         let (left_id, id) = (left.id, right.id);
         self.clips.insert(index + 1, right);
         // 나눈 클립 끝에 걸린 전환은 끝을 가진 오른쪽 조각을 따라간다.

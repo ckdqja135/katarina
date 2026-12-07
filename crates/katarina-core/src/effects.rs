@@ -432,3 +432,12 @@ impl Sequence {
         Ok(())
     }
 }
+
+/// `source`(보이는 크기) 원본이 `frame`을 남는 곳 없이 채우는 비율(0.1% 단위, 화면에 맞춘 크기에 대해).
+pub fn fill_scale(source: (u32, u32), frame: (u32, u32)) -> i32 {
+    let (iw, ih) = (f64::from(source.0.max(1)), f64::from(source.1.max(1)));
+    let (w, h) = (f64::from(frame.0), f64::from(frame.1));
+    let ratio = (w / iw).max(h / ih) / (w / iw).min(h / ih);
+    // 남는 줄이 생기지 않게 올린다.
+    (ratio * 1000.0 - 1e-6).ceil() as i32
+}
