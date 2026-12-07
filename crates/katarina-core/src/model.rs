@@ -117,6 +117,9 @@ pub enum MediaKind {
     /// 프로젝트의 다른 시퀀스(중첩). 파일이 아니라 그 시퀀스를 그린 결과가 원본이다. 프로젝트 파일에는
     /// 남지 않고, 시퀀스에서 그때그때 만든다([`crate::Sequence::as_source`]).
     Sequence,
+    /// 그래픽 클립의 캔버스(레이어를 그린 투명한 그림). 사진처럼 길이가 정해져 있지 않다. 프로젝트 파일에는
+    /// 남지 않는다([`crate::graphic`]).
+    Graphic,
 }
 
 /// 사진을 처음 놓을 때의 길이(초). FilmCraft의 Still Image Default Duration 기본값.
@@ -145,7 +148,7 @@ impl MediaInfo {
     /// 소스 전체 길이(틱). 사진은 길이가 없어 하루로 친다.
     pub fn duration(&self) -> Tick {
         match self.kind {
-            MediaKind::Still => Tick(STILL_LENGTH_SECONDS * crate::time::TICKS_PER_SECOND as i64),
+            MediaKind::Still | MediaKind::Graphic => Tick(STILL_LENGTH_SECONDS * crate::time::TICKS_PER_SECOND as i64),
             _ => self.frame_rate.frame_to_tick(self.frame_count),
         }
     }
@@ -163,7 +166,7 @@ impl MediaInfo {
     pub fn placement_frames(&self, rate: FrameRate) -> i64 {
         match self.kind {
             // 5초를 가장 가까운 프레임 수로(최소 한 프레임).
-            MediaKind::Still => {
+            MediaKind::Still | MediaKind::Graphic => {
                 let (n, d) = (STILL_DEFAULT_SECONDS * i64::from(rate.num()), i64::from(rate.den()));
                 ((2 * n + d) / (2 * d)).max(1)
             }
@@ -181,7 +184,7 @@ pub struct MediaAsset {
 impl MediaAsset {
     /// 파일 이름(폴더 제외). 중첩 시퀀스는 그 시퀀스의 이름이다.
     pub fn name(&self) -> String {
-        if self.info.kind == MediaKind::Sequence {
+        if matches!(self.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
             return self.info.path.to_string_lossy().into_owned();
         }
         self.info

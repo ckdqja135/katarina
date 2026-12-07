@@ -378,6 +378,8 @@ pub struct RenderPlan {
     pub assets: Vec<MediaAsset>,
     /// 이 시퀀스에 클립으로 놓인 다른 시퀀스들의 계획(그 시퀀스를 가리키는 원본 번호와 함께).
     pub nests: Vec<(AssetId, Arc<RenderPlan>)>,
+    /// 그래픽 클립의 내용(그 그림을 가리키는 원본 번호와 함께, [`crate::Graphic::source_id`]).
+    pub graphics: Vec<(AssetId, Arc<crate::graphic::Graphic>)>,
     /// 간격과 화면을 다 가리지 않는 곳을 검정 대신 투명하게 그린다(다른 시퀀스 안에 놓인 시퀀스 가운데
     /// 그런 곳이 있는 것). 이 계획을 읽는 쪽은 투명한 부분이 있는 영상으로 다룬다.
     pub transparent: bool,
@@ -436,8 +438,8 @@ fn clip_piece(
 ) -> Segment {
     match mix_at(track, clip, from, rate) {
         // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다.
-        Some((a, b, mix, start)) if can_mix(a.asset) && can_mix(b.asset) => Segment {
-            asset: Some(a.asset),
+        Some((a, b, mix, start)) if can_mix(a.source()) && can_mix(b.source()) => Segment {
+            asset: Some(a.source()),
             src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
             src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
             seq_start: from,
@@ -458,7 +460,7 @@ fn clip_piece(
         _ => {
             let src_in = SrcFrame(clip_time(clip, from, rate));
             Segment {
-                asset: Some(clip.asset),
+                asset: Some(clip.source()),
                 src_in,
                 src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
                 seq_start: from,
@@ -520,9 +522,9 @@ fn flatten_audio(
     for pair in edges(&[track], duration).windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         let piece = match track.clip_at(from).filter(|c| !c.disabled) {
-            Some(clip) if usable(find(clip.asset)?) => {
+            Some(clip) if usable(find(clip.source())?) => {
                 for id in mix_at(track, clip, from, rate)
-                    .map(|m| [m.0.asset, m.1.asset])
+                    .map(|m| [m.0.source(), m.1.source()])
                     .into_iter()
                     .flatten()
                 {
@@ -563,7 +565,7 @@ fn flatten_video(
             let Some(clip) = track.clip_at(from).filter(|c| !c.disabled) else {
                 continue;
             };
-            find(clip.asset)?;
+            find(clip.source())?;
             let piece = clip_piece(track, clip, from, to, rate, true, animations, |id| find(id).is_ok());
             if let Some(mix) = piece.mix {
                 find(mix.asset)?;
@@ -684,7 +686,7 @@ fn mix_at<'a>(
         }
         let source = |c: &Clip| SrcFrame(clip_time(c, start, rate));
         let mix = Mix {
-            asset: b.asset,
+            asset: b.source(),
             from: source(a),
             to: source(b),
             frames: t.frames,
@@ -794,6 +796,7 @@ impl RenderPlan {
             looks: animations.looks,
             assets: assets.to_vec(),
             nests: Vec::new(),
+            graphics: Vec::new(),
             transparent,
         })
     }
@@ -811,6 +814,7 @@ impl RenderPlan {
             looks: Vec::new(),
             assets: Vec::new(),
             nests: Vec::new(),
+            graphics: Vec::new(),
             transparent: true,
         }
     }
@@ -860,6 +864,7 @@ impl RenderPlan {
             looks: Vec::new(),
             assets: vec![asset.clone()],
             nests: Vec::new(),
+            graphics: Vec::new(),
             transparent: false,
         }
     }
@@ -873,12 +878,17 @@ impl RenderPlan {
         self.nests.iter().find(|(n, _)| *n == id).map(|(_, p)| &**p)
     }
 
-    /// 이 계획과 그 안에 중첩된 계획들이 읽는 파일 원본 모두(중첩 시퀀스 자체는 뺀다).
+    /// 이 계획과 그 안에 중첩된 계획들이 읽는 파일 원본 모두(중첩 시퀀스와 그래픽 클립의 그림은 뺀다).
     pub fn media(&self) -> Vec<&MediaAsset> {
         let mut all: Vec<&MediaAsset> = self
             .assets
             .iter()
-            .filter(|a| a.info.kind != crate::model::MediaKind::Sequence)
+            .filter(|a| {
+                !matches!(
+                    a.info.kind,
+                    crate::model::MediaKind::Sequence | crate::model::MediaKind::Graphic
+                )
+            })
             .collect();
         for (_, nest) in &self.nests {
             for asset in nest.media() {
@@ -956,6 +966,7 @@ impl RenderPlan {
             looks: self.looks.clone(),
             assets: self.assets.clone(),
             nests: self.nests.clone(),
+            graphics: self.graphics.clone(),
             transparent: self.transparent,
         }
     }

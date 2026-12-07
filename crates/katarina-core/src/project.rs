@@ -354,6 +354,40 @@ pub enum EditCommand {
         asset: AssetId,
         marks: Marks<Tick>,
     },
+    /// 자막 트랙의 스타일을 바꾼다.
+    SetCaptionStyle {
+        track: TrackId,
+        style: Box<crate::captions::CaptionStyle>,
+    },
+    /// 그래픽 클립을 새로 만들어 레이어 하나를 넣는다(재생 헤드 `at`부터 5초). 새 클립을 고른다.
+    NewGraphic {
+        layer: Box<crate::graphic::GraphicLayer>,
+        at: SeqFrame,
+    },
+    /// 그래픽 클립의 맨 앞에 레이어를 더한다.
+    AddGraphicLayer {
+        clip: ClipId,
+        layer: Box<crate::graphic::GraphicLayer>,
+    },
+    /// 그래픽 클립의 레이어들을 바꾼다(자리, 새 레이어).
+    SetGraphicLayers {
+        clip: ClipId,
+        layers: Vec<(usize, crate::graphic::GraphicLayer)>,
+        edit: crate::graphic::GraphicEdit,
+    },
+    RemoveGraphicLayer {
+        clip: ClipId,
+        index: usize,
+    },
+    /// 레이어의 순서를 바꾼다(0이 맨 뒤).
+    MoveGraphicLayer {
+        clip: ClipId,
+        from: usize,
+        to: usize,
+    },
+    ResetGraphicDuration {
+        clip: ClipId,
+    },
     /// 효과 패널의 효과를 고른 클립들에 적용한다: 비디오 효과는 영상 클립, 오디오 효과는 소리 클립의 효과
     /// 목록 끝에 더한다.
     ApplyFx {
@@ -460,6 +494,13 @@ impl EditCommand {
             EditCommand::Slide { .. } => "슬라이드",
             EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
             EditCommand::ApplyFx { .. } => "효과 적용",
+            EditCommand::NewGraphic { .. } => "새 그래픽",
+            EditCommand::SetCaptionStyle { .. } => "자막 스타일",
+            EditCommand::AddGraphicLayer { .. } => "그래픽 레이어 추가",
+            EditCommand::SetGraphicLayers { edit, .. } => edit.label(),
+            EditCommand::RemoveGraphicLayer { .. } => "그래픽 레이어 삭제",
+            EditCommand::MoveGraphicLayer { .. } => "그래픽 레이어 배치",
+            EditCommand::ResetGraphicDuration { .. } => "지속 시간 재설정",
             EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => "효과 매개변수 변경",
             EditCommand::SetFx { reset: true, .. } => "효과 재설정",
             EditCommand::ToggleFx { .. } => "효과 켜기/끄기",
@@ -1011,6 +1052,16 @@ impl Project {
     /// 생기면(다시 실행) 다시 연다.
     fn settle(&mut self, playhead: SeqFrame) {
         self.nested = self.doc.sequences.iter().map(|s| s.as_source()).collect();
+        // 그래픽 클립의 캔버스: 보는 시퀀스의 프레임 크기.
+        let output = self
+            .active
+            .and_then(|id| self.doc.sequence(id))
+            .or(self.doc.sequences.first().map(|s| &**s))
+            .map(|s| s.output());
+        if let Some(o) = output {
+            self.nested
+                .push(crate::graphic::canvas(o.width, o.height, o.frame_rate));
+        }
         let (doc, lost) = (&self.doc, &mut self.lost);
         self.open.retain(|id| {
             doc.sequence(*id).is_some() || {
@@ -1374,6 +1425,9 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     // 시퀀스는 원본처럼 놓을 수 있다(중첩). 자기 자신을 품게 되는 편집은 끝에서 거부한다.
     let mut sources = assets.clone();
     sources.extend(sequences.iter().map(|s| s.as_source()));
+    // 그래픽 클립의 캔버스(사진처럼 길이가 정해져 있지 않다).
+    let output = sequences[index].output();
+    sources.push(crate::graphic::canvas(output.width, output.height, output.frame_rate));
     let assets = &sources;
     let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(|a| a.info.duration());
     let mut effect = Effect::default();
@@ -1468,6 +1522,18 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
         EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
         EditCommand::ApplyFx { clips, kind } => seq.apply_fx(&clips, kind)?,
+        EditCommand::SetCaptionStyle { track, style } => seq.set_caption_style(track, &style)?,
+        EditCommand::NewGraphic { layer, at } => {
+            let clip = seq.new_graphic(*layer, at, ids)?;
+            effect.select = Some(vec![clip]);
+        }
+        EditCommand::AddGraphicLayer { clip, layer } => {
+            seq.add_graphic_layer(clip, *layer)?;
+        }
+        EditCommand::SetGraphicLayers { clip, layers, .. } => seq.set_graphic_layers(clip, &layers)?,
+        EditCommand::RemoveGraphicLayer { clip, index } => seq.remove_graphic_layer(clip, index)?,
+        EditCommand::MoveGraphicLayer { clip, from, to } => seq.move_graphic_layer(clip, from, to)?,
+        EditCommand::ResetGraphicDuration { clip } => seq.reset_graphic_duration(clip)?,
         EditCommand::SetFx {
             clip, index, values, ..
         } => seq.set_fx(clip, index, &values)?,

@@ -9,6 +9,7 @@ mod edit;
 mod effects;
 mod fx;
 pub mod grade;
+pub mod graphic;
 mod model;
 mod nest;
 mod project;
@@ -18,13 +19,17 @@ mod time;
 mod timeline;
 mod transition;
 
-pub use captions::{CAPTION_SECONDS, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt, write_srt_range};
+pub use captions::{
+    CAPTION_SECONDS, CaptionAlign, CaptionAnchor, CaptionStyle, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt,
+    write_srt_range,
+};
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use effects::{
     EffectEdit, Effects, FRAME_SIZE_RANGE, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property,
     ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE, fill_scale,
 };
 pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading};
+pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
 pub use model::{
     AssetId, AudioStreamInfo, CaptionId, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
     STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,

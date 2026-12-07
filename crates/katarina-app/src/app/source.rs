@@ -151,6 +151,10 @@ impl KatarinaApp {
             return;
         };
         let Some((_, clip)) = sequence.clip(clip) else { return };
+        // 그래픽 클립은 읽을 원본 파일이 없다.
+        if clip.graphic.is_some() {
+            return;
+        }
         let Some(asset) = self.project.asset(clip.asset) else {
             return;
         };

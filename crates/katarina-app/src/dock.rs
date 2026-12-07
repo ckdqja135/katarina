@@ -38,6 +38,7 @@ pub enum Panel {
     Text,
     ColorGrading,
     VideoScopes,
+    EssentialGraphics,
 }
 
 /// 작업 영역.
@@ -45,6 +46,7 @@ pub enum Panel {
 pub enum Workspace {
     Editing,
     Color,
+    CaptionsAndGraphics,
 }
 
 impl Panel {
@@ -64,6 +66,7 @@ impl Panel {
             Panel::Text => "텍스트",
             Panel::ColorGrading => "색 보정",
             Panel::VideoScopes => "비디오 스코프",
+            Panel::EssentialGraphics => "기본 그래픽",
         }
     }
 
@@ -99,6 +102,7 @@ impl Panel {
             Panel::AudioMeters => &[Panel::AudioMeters],
             Panel::ColorGrading => &[Panel::ColorGrading, Panel::Properties, Panel::Effects],
             Panel::VideoScopes => &[Panel::VideoScopes, Panel::Source, Panel::EffectControls],
+            Panel::EssentialGraphics => &[Panel::Properties, Panel::EssentialGraphics, Panel::Text],
         }
     }
 }
@@ -150,7 +154,11 @@ fn editing() -> DockState<Panel> {
         0.57,
         vec![Panel::Project, Panel::Info, Panel::Effects, Panel::History],
     );
-    let [monitors, _properties] = tree.split_right(top, 0.72, vec![Panel::Properties, Panel::Text]);
+    let [monitors, _properties] = tree.split_right(
+        top,
+        0.72,
+        vec![Panel::Properties, Panel::EssentialGraphics, Panel::Text],
+    );
     let [_source, _program] = tree.split_right(monitors, 0.5, vec![Panel::Program]);
     // 도구와 오디오 미터의 비율은 그릴 때 너비(점)에 맞춰 다시 정한다.
     let [_project, tools] = tree.split_right(bottom, 0.29, vec![Panel::Tools]);
@@ -172,11 +180,29 @@ fn color() -> DockState<Panel> {
     state
 }
 
+/// "자막 및 그래픽" 작업 영역의 기본 배치(FilmCraft와 같다).
+fn captions_and_graphics() -> DockState<Panel> {
+    let mut state = DockState::new(vec![Panel::Text, Panel::Source, Panel::EffectControls]);
+    let tree = state.main_surface_mut();
+    let [left, _graphics] = tree.split_right(
+        NodeIndex::root(),
+        0.78,
+        vec![Panel::EssentialGraphics, Panel::Properties],
+    );
+    let [top, bottom] = tree.split_below(left, 0.5, vec![Panel::Project]);
+    let [_text, _program] = tree.split_right(top, 0.4, vec![Panel::Program]);
+    let [_project, tools] = tree.split_right(bottom, 0.3, vec![Panel::Tools]);
+    let [_tools, timeline] = tree.split_right(tools, 0.08, vec![Panel::Timeline]);
+    let [_timeline, _meters] = tree.split_right(timeline, 0.85, vec![Panel::AudioMeters]);
+    state
+}
+
 /// 작업 영역의 기본 배치.
 fn default_of(workspace: Workspace) -> DockState<Panel> {
     match workspace {
         Workspace::Editing => editing(),
         Workspace::Color => color(),
+        Workspace::CaptionsAndGraphics => captions_and_graphics(),
     }
 }
 

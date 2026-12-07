@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 katarina-core.workspace = true
+katarina-text.workspace = true
 cpal = "0.18"
 log = "0.4"
 rtrb = "0.4"

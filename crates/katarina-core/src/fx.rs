@@ -987,7 +987,7 @@ impl Clip {
 
 impl Sequence {
     /// 잠기지 않은 트랙의 클립.
-    fn fx_target(&mut self, clip: ClipId) -> Result<&mut Clip, EditError> {
+    pub(crate) fn fx_target(&mut self, clip: ClipId) -> Result<&mut Clip, EditError> {
         let track = self.clip(clip).ok_or(EditError::ClipNotFound(clip))?.0.id;
         self.unlocked(track)?;
         self.track_mut(track)

@@ -136,6 +136,8 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             report(clip.id, faded, EffectEdit::Opacity, &r, actions);
         });
         applied(ui, clip, *locked, actions);
+        // 그래픽 클립의 레이어들(텍스트·모양).
+        super::graphics_panel::effect_controls(ui, app, clip, *locked, actions);
     }
     if let Some((clip, locked)) = &audio {
         let line = Line {

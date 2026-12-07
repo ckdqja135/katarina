@@ -259,7 +259,11 @@ fn burn_in_spans_and_range_srt_follow_the_export_range() {
     })
     .unwrap();
     let seq = p.sequence().unwrap();
-    let spans = seq.caption_spans(SeqFrame(60), SeqFrame(300));
+    let spans: Vec<(i64, i64, Vec<String>)> = seq
+        .caption_spans(SeqFrame(60), SeqFrame(300))
+        .into_iter()
+        .map(|(a, b, texts)| (a, b, texts.into_iter().map(|(t, _)| t).collect()))
+        .collect();
     assert_eq!(
         spans,
         [

@@ -94,6 +94,8 @@ pub enum EditError {
     NoClipForEffect,
     /// 그런 효과가 없다.
     NoEffect,
+    /// 그래픽 클립이나 그 레이어가 아니다.
+    NoGraphic,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -471,6 +473,7 @@ impl Sequence {
                     keyframes: Keyframes::default(),
                     pace: Pace::default(),
                     fx: Vec::new(),
+                    graphic: None,
                 },
             )
         };

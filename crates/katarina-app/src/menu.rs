@@ -12,6 +12,22 @@ use crate::timeline::Tool;
 /// 메뉴, 단축키, 상단 바가 실행하는 명령.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
+    /// 그래픽 ▸ 새 레이어(언제나 새 그래픽 클립).
+    NewLayer(NewLayer),
+    /// 그래픽 ▸ 비디오 프레임에 정렬.
+    AlignFrame(Edge),
+    /// 그래픽 ▸ 선택 영역에 정렬(레이어 둘 이상).
+    AlignSelection(Edge),
+    /// 그래픽 ▸ 분포(레이어 셋 이상).
+    Distribute(Spread),
+    /// 그래픽 ▸ 배치.
+    Arrange(Arrange),
+    /// 그래픽 ▸ 선택 ▸ 다음(참)·이전 그래픽.
+    SelectGraphic(bool),
+    /// 그래픽 ▸ 선택 ▸ 다음(참)·이전 레이어.
+    SelectLayer(bool),
+    ResetGraphic,
+    ResetGraphicDuration,
     NewProject,
     NewSequence,
     OpenProject,
@@ -87,6 +103,7 @@ pub enum Command {
     ZoomToSequence,
     WorkspaceEditing,
     WorkspaceColor,
+    WorkspaceCaptions,
     ResetWorkspace,
     ShowPanel(Panel),
     ReportIssue,
@@ -188,6 +205,7 @@ impl Command {
             Command::ZoomToSequence => "시퀀스에 맞게 확대/축소".into(),
             Command::WorkspaceEditing => "편집".into(),
             Command::WorkspaceColor => "색상".into(),
+            Command::WorkspaceCaptions => "자막 및 그래픽".into(),
             Command::ResetWorkspace => "저장된 레이아웃으로 재설정".into(),
             Command::ShowPanel(panel) => panel.title().into(),
             Command::ReportIssue => "문제 신고…".into(),
@@ -208,6 +226,30 @@ impl Command {
             Command::GoToStart => "시퀀스 시작으로 이동".into(),
             Command::GoToEnd => "시퀀스 끝으로 이동".into(),
             Command::Tool(tool) => tool.name().into(),
+            Command::NewLayer(what) => match what {
+                NewLayer::Text => "텍스트",
+                NewLayer::Rectangle => "사각형",
+                NewLayer::Ellipse => "타원",
+                NewLayer::Polygon => "다각형",
+            }
+            .into(),
+            Command::AlignFrame(edge) | Command::AlignSelection(edge) => edge.label().into(),
+            Command::Distribute(how) => how.label().into(),
+            Command::Arrange(how) => how.label().into(),
+            Command::SelectGraphic(next) => if next {
+                "다음 그래픽 선택"
+            } else {
+                "이전 그래픽 선택"
+            }
+            .into(),
+            Command::SelectLayer(next) => if next {
+                "다음 레이어 선택"
+            } else {
+                "이전 레이어 선택"
+            }
+            .into(),
+            Command::ResetGraphic => "모든 매개변수 재설정".into(),
+            Command::ResetGraphicDuration => "지속 시간 재설정".into(),
             Command::Deselect => "모두 선택 해제".into(),
         }
     }
@@ -279,6 +321,7 @@ impl Command {
             Command::ZoomToSequence => key(Modifiers::NONE, Key::Backslash),
             Command::WorkspaceEditing => key(alt_shift, Key::Num1),
             Command::WorkspaceColor => key(alt_shift, Key::Num3),
+            Command::WorkspaceCaptions => key(alt_shift, Key::Num6),
             Command::ResetWorkspace => key(alt_shift, Key::Num0),
             Command::ShowPanel(panel) => panel.shortcut_digit().and_then(|digit| key(Modifiers::SHIFT, digit)),
             Command::ReportIssue | Command::CheckForUpdates => None,
@@ -297,6 +340,22 @@ impl Command {
             Command::NextEdit => key(Modifiers::NONE, Key::ArrowDown),
             Command::GoToStart => key(Modifiers::NONE, Key::Home),
             Command::GoToEnd => key(Modifiers::NONE, Key::End),
+            Command::NewLayer(NewLayer::Text) => key(Modifiers::COMMAND, Key::T),
+            Command::NewLayer(NewLayer::Rectangle) => key(Modifiers::COMMAND | Modifiers::ALT, Key::R),
+            Command::NewLayer(NewLayer::Ellipse) => key(Modifiers::COMMAND | Modifiers::ALT, Key::E),
+            Command::Arrange(Arrange::Front) => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::CloseBracket),
+            Command::Arrange(Arrange::Forward) => key(Modifiers::COMMAND, Key::CloseBracket),
+            Command::Arrange(Arrange::Backward) => key(Modifiers::COMMAND, Key::OpenBracket),
+            Command::Arrange(Arrange::Back) => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::OpenBracket),
+            Command::SelectLayer(true) => key(Modifiers::COMMAND | Modifiers::ALT, Key::CloseBracket),
+            Command::SelectLayer(false) => key(Modifiers::COMMAND | Modifiers::ALT, Key::OpenBracket),
+            Command::NewLayer(_)
+            | Command::AlignFrame(_)
+            | Command::AlignSelection(_)
+            | Command::Distribute(_)
+            | Command::SelectGraphic(_)
+            | Command::ResetGraphic
+            | Command::ResetGraphicDuration => None,
             Command::Tool(tool) => match tool {
                 Tool::Selection => key(Modifiers::NONE, Key::V),
                 Tool::TrackSelectForward => key(Modifiers::NONE, Key::A),
@@ -308,6 +367,9 @@ impl Command {
                 Tool::Slide => key(Modifiers::NONE, Key::U),
                 Tool::Hand => key(Modifiers::NONE, Key::H),
                 Tool::Zoom => key(Modifiers::NONE, Key::Z),
+                Tool::Pen => key(Modifiers::NONE, Key::P),
+                Tool::Type => key(Modifiers::NONE, Key::T),
+                Tool::Rectangle | Tool::Ellipse => None,
             },
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
         }
@@ -328,6 +390,95 @@ impl Command {
         self.shortcut()
             .is_some_and(|s| s.modifiers.command || s.modifiers.ctrl || s.modifiers.alt)
             && (self == Command::Quit || menu_commands().contains(&self))
+    }
+}
+
+/// 새 레이어의 종류(메뉴).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum NewLayer {
+    Text,
+    Rectangle,
+    Ellipse,
+    Polygon,
+}
+
+/// 정렬할 가장자리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Edge {
+    Left,
+    HCenter,
+    Right,
+    Top,
+    VCenter,
+    Bottom,
+}
+
+impl Edge {
+    pub const ALL: [Edge; 6] = [
+        Edge::Left,
+        Edge::HCenter,
+        Edge::Right,
+        Edge::Top,
+        Edge::VCenter,
+        Edge::Bottom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Edge::Left => "왼쪽",
+            Edge::HCenter => "가로 중앙",
+            Edge::Right => "오른쪽",
+            Edge::Top => "위쪽",
+            Edge::VCenter => "세로 중앙",
+            Edge::Bottom => "아래쪽",
+        }
+    }
+}
+
+/// 분포.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Spread {
+    Vertical,
+    VerticalSpace,
+    Horizontal,
+    HorizontalSpace,
+}
+
+impl Spread {
+    pub const ALL: [Spread; 4] = [
+        Spread::Vertical,
+        Spread::VerticalSpace,
+        Spread::Horizontal,
+        Spread::HorizontalSpace,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Spread::Vertical => "세로 분포",
+            Spread::VerticalSpace => "세로 간격 분포",
+            Spread::Horizontal => "가로 분포",
+            Spread::HorizontalSpace => "가로 간격 분포",
+        }
+    }
+}
+
+/// 배치(앞뒤 순서).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Arrange {
+    Front,
+    Forward,
+    Backward,
+    Back,
+}
+
+impl Arrange {
+    pub fn label(self) -> &'static str {
+        match self {
+            Arrange::Front => "맨 앞으로 가져오기",
+            Arrange::Forward => "앞으로 가져오기",
+            Arrange::Backward => "뒤로 보내기",
+            Arrange::Back => "맨 뒤로 보내기",
+        }
     }
 }
 
@@ -481,6 +632,71 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
+        title: "그래픽",
+        items: &[
+            Item::Submenu(
+                "새 레이어",
+                &[
+                    Item::Command(Command::NewLayer(NewLayer::Text)),
+                    Item::Command(Command::NewLayer(NewLayer::Rectangle)),
+                    Item::Command(Command::NewLayer(NewLayer::Ellipse)),
+                    Item::Command(Command::NewLayer(NewLayer::Polygon)),
+                ],
+            ),
+            Item::Submenu(
+                "비디오 프레임에 정렬",
+                &[
+                    Item::Command(Command::AlignFrame(Edge::Left)),
+                    Item::Command(Command::AlignFrame(Edge::HCenter)),
+                    Item::Command(Command::AlignFrame(Edge::Right)),
+                    Item::Command(Command::AlignFrame(Edge::Top)),
+                    Item::Command(Command::AlignFrame(Edge::VCenter)),
+                    Item::Command(Command::AlignFrame(Edge::Bottom)),
+                ],
+            ),
+            Item::Submenu(
+                "선택 영역에 정렬",
+                &[
+                    Item::Command(Command::AlignSelection(Edge::Left)),
+                    Item::Command(Command::AlignSelection(Edge::HCenter)),
+                    Item::Command(Command::AlignSelection(Edge::Right)),
+                    Item::Command(Command::AlignSelection(Edge::Top)),
+                    Item::Command(Command::AlignSelection(Edge::VCenter)),
+                    Item::Command(Command::AlignSelection(Edge::Bottom)),
+                ],
+            ),
+            Item::Submenu(
+                "분포",
+                &[
+                    Item::Command(Command::Distribute(Spread::Vertical)),
+                    Item::Command(Command::Distribute(Spread::VerticalSpace)),
+                    Item::Command(Command::Distribute(Spread::Horizontal)),
+                    Item::Command(Command::Distribute(Spread::HorizontalSpace)),
+                ],
+            ),
+            Item::Submenu(
+                "배치",
+                &[
+                    Item::Command(Command::Arrange(Arrange::Front)),
+                    Item::Command(Command::Arrange(Arrange::Forward)),
+                    Item::Command(Command::Arrange(Arrange::Backward)),
+                    Item::Command(Command::Arrange(Arrange::Back)),
+                ],
+            ),
+            Item::Submenu(
+                "선택",
+                &[
+                    Item::Command(Command::SelectGraphic(true)),
+                    Item::Command(Command::SelectGraphic(false)),
+                    Item::Command(Command::SelectLayer(true)),
+                    Item::Command(Command::SelectLayer(false)),
+                ],
+            ),
+            Item::Command(Command::ResetGraphic),
+            Item::Command(Command::ResetGraphicDuration),
+        ],
+    },
+    Menu {
         title: "보기",
         items: &[
             Item::Command(Command::ZoomIn),
@@ -496,6 +712,7 @@ pub const MENUS: &[Menu] = &[
                 &[
                     Item::Check(Command::WorkspaceEditing),
                     Item::Check(Command::WorkspaceColor),
+                    Item::Check(Command::WorkspaceCaptions),
                     Item::Separator,
                     Item::Command(Command::ResetWorkspace),
                 ],
@@ -505,6 +722,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ShowPanel(Panel::ColorGrading)),
             Item::Command(Command::ShowPanel(Panel::EffectControls)),
             Item::Command(Command::ShowPanel(Panel::Effects)),
+            Item::Command(Command::ShowPanel(Panel::EssentialGraphics)),
             Item::Command(Command::ShowPanel(Panel::History)),
             Item::Command(Command::ShowPanel(Panel::Info)),
             Item::Command(Command::ShowPanel(Panel::Program)),

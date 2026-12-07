@@ -221,6 +221,8 @@ fn accelerator(command: Command) -> Option<Accelerator> {
     text.push_str(match shortcut.logical_key {
         egui::Key::Num0 => "0",
         egui::Key::Num1 => "1",
+        egui::Key::OpenBracket => "[",
+        egui::Key::CloseBracket => "]",
         key => key.name(),
     });
     text.parse().ok()

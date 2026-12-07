@@ -57,6 +57,11 @@ pub enum Tool {
     Slide,
     Hand,
     Zoom,
+    /// 그래픽 도구: 프로그램 모니터에 그린다(타임라인에서는 선택 도구처럼 움직인다).
+    Pen,
+    Rectangle,
+    Ellipse,
+    Type,
 }
 
 impl Tool {
@@ -67,8 +72,20 @@ impl Tool {
         &[Tool::Ripple, Tool::Rolling],
         &[Tool::Razor],
         &[Tool::Slip, Tool::Slide],
+        &[Tool::Pen, Tool::Rectangle, Tool::Ellipse],
         &[Tool::Hand, Tool::Zoom],
+        &[Tool::Type],
     ];
+
+    /// 프로그램 모니터에 그래픽을 그리는 도구인지.
+    pub fn is_graphics(self) -> bool {
+        matches!(self, Tool::Pen | Tool::Rectangle | Tool::Ellipse | Tool::Type)
+    }
+
+    /// 타임라인에서 쓰는 도구: 그래픽 도구는 선택 도구처럼 움직인다.
+    pub fn in_timeline(self) -> Tool {
+        if self.is_graphics() { Tool::Selection } else { self }
+    }
 
     pub fn icon(self) -> Icon {
         match self {
@@ -82,6 +99,10 @@ impl Tool {
             Tool::Slide => Icon::Slide,
             Tool::Hand => Icon::Hand,
             Tool::Zoom => Icon::Zoom,
+            Tool::Pen => Icon::Pen,
+            Tool::Rectangle => Icon::Rectangle,
+            Tool::Ellipse => Icon::Ellipse,
+            Tool::Type => Icon::Type,
         }
     }
 
@@ -103,6 +124,10 @@ impl Tool {
             Tool::Slide => "밀기 도구",
             Tool::Hand => "손 도구",
             Tool::Zoom => "확대/축소 도구",
+            Tool::Pen => "펜 도구",
+            Tool::Rectangle => "사각형 도구",
+            Tool::Ellipse => "타원 도구",
+            Tool::Type => "문자 도구",
         }
     }
 
@@ -123,6 +148,12 @@ impl Tool {
             Tool::Slide => "밀기 도구: 클립을 옮기고 앞뒤 클립 길이를 맞춥니다.",
             Tool::Hand => "손 도구: 끌어서 타임라인을 옆으로 옮깁니다.",
             Tool::Zoom => "확대/축소 도구: 누르면 확대하고, ⌥를 누르고 누르면 축소합니다.",
+            Tool::Pen => "펜 도구: 프로그램 모니터를 눌러 점을 찍고, 첫 점을 다시 누르거나 Return으로 도형을 닫습니다.",
+            Tool::Rectangle => "사각형 도구: 프로그램 모니터에서 끌어 사각형을 그립니다.",
+            Tool::Ellipse => "타원 도구: 프로그램 모니터에서 끌어 타원을 그립니다.",
+            Tool::Type => {
+                "문자 도구: 프로그램 모니터를 누르면 포인트 텍스트, 끌면 단락 텍스트를 만듭니다. 글자를 누르면 고칩니다."
+            }
         }
     }
 }

@@ -117,8 +117,19 @@ pub(crate) fn plan(
         sources.push(source);
         nests.push((inner.id, built));
     }
+    // 그래픽 클립: 내용마다 그 그림을 원본으로.
+    let mut graphics: Vec<(AssetId, Arc<crate::graphic::Graphic>)> = Vec::new();
+    for clip in sequence.clips() {
+        let Some(graphic) = &clip.graphic else { continue };
+        let id = graphic.source_id();
+        if graphics.iter().all(|(g, _)| *g != id) {
+            sources.push(graphic.as_source(sequence.frame_rate()));
+            graphics.push((id, graphic.clone()));
+        }
+    }
     let mut plan = RenderPlan::build(sequence, &sources, nested)?;
     plan.nests = nests;
+    plan.graphics = graphics;
     Ok(plan)
 }
 

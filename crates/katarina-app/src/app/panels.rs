@@ -50,6 +50,7 @@ impl PanelBody for Body<'_> {
             Panel::Text => super::text_panel::show(self.app, ui, self.actions),
             Panel::ColorGrading => super::color_panel::show(self.app, ui, self.actions),
             Panel::VideoScopes => super::scopes_panel::show(self.app, ui),
+            Panel::EssentialGraphics => super::graphics_panel::show(self.app, ui, self.actions),
         }
     }
 }
@@ -219,8 +220,16 @@ impl Body<'_> {
             captions,
             motion: app.motion_target(),
         };
-        let events = view.show(ui, &input);
+        let mut events = view.show(ui, &input);
+        let picture = view.picture_rect();
         self.app.program_view = view;
+        // 그래픽 레이어 편집(모니터 화면 위). 글자 레이어를 두 번 눌렀으면 모션 상자 대신 글자를 고친다.
+        if let Some(picture) = picture {
+            let area = ui.max_rect().intersect(picture.expand(40.0));
+            if super::graphics_overlay::show(self.app, ui, picture, area, self.actions) {
+                events.retain(|e| !matches!(e, crate::monitor::MonitorEvent::PictureDoubleClicked(_)));
+            }
+        }
         self.actions
             .extend(events.into_iter().map(|e| Action::Monitor(MonitorKind::Program, e)));
     }
@@ -297,7 +306,7 @@ impl Body<'_> {
                 project: &self.app.project,
                 overview: &mut self.app.overview,
                 playing,
-                tool: self.app.tool,
+                tool: self.app.tool.in_timeline(),
                 dropping,
                 transition: self.app.transition_drag,
                 effect: self.app.fx_drag,
@@ -427,6 +436,11 @@ impl Body<'_> {
 
     /// 속성: 선택한 클립(없으면 프로젝트의 영상)의 원본 정보.
     fn properties(&mut self, ui: &mut Ui) {
+        // 그래픽 클립을 고르면 기본 그래픽과 같은 편집(FilmCraft와 같다).
+        if super::graphics::selected_graphic(self.app).is_some() {
+            super::graphics_panel::show(self.app, ui, self.actions);
+            return;
+        }
         let Some(asset) = self.asset() else {
             empty(ui, "선택한 항목이 없습니다.");
             return;

@@ -5,6 +5,7 @@
 //! 편집 명령은 `edit.rs`에 있다.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -55,9 +56,17 @@ pub struct Clip {
     /// 적용한 효과들(효과 패널에서 놓은 것, 적용 순서).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx: Vec<Fx>,
+    /// 그래픽 클립의 레이어들. 있으면 `asset`은 [`crate::GRAPHIC_ASSET`]이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graphic: Option<Arc<crate::graphic::Graphic>>,
 }
 
 impl Clip {
+    /// 렌더 계획에서 이 클립이 읽는 원본: 그래픽이면 그 내용의 그림.
+    pub fn source(&self) -> AssetId {
+        self.graphic.as_ref().map_or(self.asset, |g| g.source_id())
+    }
+
     pub fn end(&self) -> SeqFrame {
         SeqFrame(self.start.0 + self.frames)
     }
@@ -263,6 +272,7 @@ impl Track {
             keyframes: left.keyframes.clone(),
             pace: left.pace,
             fx: left.fx.clone(),
+            graphic: left.graphic.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;
@@ -385,6 +395,9 @@ pub struct CaptionTrack {
     pub id: TrackId,
     pub name: String,
     pub(crate) captions: Vec<Caption>,
+    /// 이 트랙의 자막 모양.
+    #[serde(default)]
+    pub style: crate::captions::CaptionStyle,
     /// 눈: 프로그램 모니터와 번인에 보인다.
     pub visible: bool,
     pub locked: bool,

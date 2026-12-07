@@ -330,8 +330,9 @@ fn captions_are_burned_into_the_export_or_written_beside_it() {
             a.0.iter().zip(b.0.iter()).any(|(p, q)| p.abs_diff(*q) > 40)
         })
         .count();
+    // 자막 칸(상자와 글자)만큼 바뀐다.
     assert!(
-        changed > 1000,
+        changed > 300,
         "the export preview does not show the burned caption ({changed})"
     );
     export(&mut e, "the sidecar export");

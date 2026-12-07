@@ -48,6 +48,10 @@ pub enum Icon {
     /// 소스 모니터의 끌기 단추: 필름(비디오)과 막대 파형(오디오).
     Film,
     Audio,
+    Pen,
+    Rectangle,
+    Ellipse,
+    Type,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -111,6 +115,35 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.rect_filled(Rect::from_min_max(p(18.0, 6.0), p(20.0, 18.0)), 0.0, color);
         }
         Icon::Selection => fill(&[(7.0, 3.0), (7.0, 19.0), (11.0, 15.0), (18.0, 15.0)]),
+        Icon::Pen => {
+            // 펜촉.
+            line(&[
+                (12.0, 3.0),
+                (18.0, 13.0),
+                (14.0, 20.0),
+                (10.0, 20.0),
+                (6.0, 13.0),
+                (12.0, 3.0),
+            ]);
+            line(&[(12.0, 3.0), (12.0, 12.0)]);
+            painter.circle_filled(p(12.0, 13.0), 1.4 * k, color);
+        }
+        Icon::Rectangle => {
+            painter.rect_stroke(
+                Rect::from_min_max(p(4.0, 6.0), p(20.0, 18.0)),
+                0.0,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+        }
+        Icon::Ellipse => {
+            painter.add(Shape::ellipse_stroke(p(12.0, 12.0), vec2(8.0 * k, 6.0 * k), stroke));
+        }
+        Icon::Type => {
+            line(&[(5.0, 7.0), (5.0, 4.0), (19.0, 4.0), (19.0, 7.0)]);
+            line(&[(12.0, 4.0), (12.0, 20.0)]);
+            line(&[(9.0, 20.0), (15.0, 20.0)]);
+        }
         Icon::Razor => {
             // 칼날과 손잡이.
             fill(&[(14.0, 3.0), (21.0, 10.0), (17.0, 12.0), (12.0, 7.0)]);

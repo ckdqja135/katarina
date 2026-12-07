@@ -220,12 +220,11 @@ impl KatarinaApp {
             return Ok(None);
         }
         let output = sequence.output();
-        let mut burner = crate::captions::Burner::default();
         let burned: Vec<(i64, i64, Vec<crate::captions::Burned>)> = spans
             .iter()
-            .map(|(a, b, texts)| {
-                let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-                (*a, *b, burner.burn(&texts, output.width, output.height))
+            .map(|(a, b, items)| {
+                let image = crate::captions::burn(items, output.width, output.height);
+                (*a, *b, image.into_iter().collect())
             })
             .collect();
         let images = || burned.iter().flat_map(|(_, _, images)| images);

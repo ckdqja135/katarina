@@ -754,7 +754,16 @@ fn click(
             events.push(TimelineEvent::Select(picked));
         }
         Tool::Hand => {}
-        Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide => {
+        // 그래픽 도구는 타임라인에 오기 전에 선택 도구로 바뀐다([`Tool::in_timeline`]).
+        Tool::Selection
+        | Tool::Ripple
+        | Tool::Rolling
+        | Tool::Slip
+        | Tool::Slide
+        | Tool::Pen
+        | Tool::Rectangle
+        | Tool::Ellipse
+        | Tool::Type => {
             if let Hit::Empty { track } = target
                 && !modifiers.shift
                 && !modifiers.command

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/katarina-core",
+    "crates/katarina-text",
     "crates/katarina-media",
     "crates/katarina-export",
     "crates/katarina-app",
@@ -16,6 +17,7 @@ publish = false
 
 [workspace.dependencies]
 katarina-core = { path = "crates/katarina-core" }
+katarina-text = { path = "crates/katarina-text" }
 katarina-media = { path = "crates/katarina-media" }
 katarina-export = { path = "crates/katarina-export" }
 katarina-testkit = { path = "crates/katarina-testkit" }

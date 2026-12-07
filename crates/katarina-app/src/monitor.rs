@@ -82,7 +82,8 @@ pub struct MonitorInput<'a> {
     /// 소스 모니터에서 타임라인으로 끌어 낼 수 있는 것(비디오, 오디오). 프로그램 모니터는 `None`.
     pub drag: Option<(bool, bool)>,
     /// 화면 위에 보일 자막(C1부터). 프로그램 모니터만 쓴다.
-    pub captions: Vec<&'a str>,
+    /// 보이는 자막과 그 트랙의 스타일(C1부터).
+    pub captions: Vec<(String, katarina_core::CaptionStyle)>,
     /// 모션 상자를 그릴 클립(프로그램 모니터에서 모션을 고른 클립).
     pub motion: Option<MotionTarget>,
 }

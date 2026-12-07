@@ -1,112 +1,26 @@
-//! 자막 모양과 그리기.
+//! 자막 그리기(FilmCraft `crates/captions/src/burn.rs`와 같다). 프로그램 모니터의 미리보기와 내보내기 번인이 같은
+//! 그림을 쓴다: 글자 엔진([`katarina_text`])으로 화면 크기에 맞춰 그린다.
 //!
-//! 프로그램 모니터의 미리보기(egui 그리기)와 내보내기 번인(CPU로 그린 RGBA)이 같은 글꼴·크기·배치를
-//! 쓴다. 모양은 FilmCraft의 기본 자막 스타일(`crates/project/src/caption.rs`)과 같다: 1080줄 화면에서
-//! 54px, 흰 글자, 알파 191의 검은 배경, 아래 가운데, 아래 여백 8%, 줄 간격 1.25. 글꼴은 Inter와 같은
-//! 라틴 글자에 한글이 들어 있는 Pretendard SemiBold다. 여러 자막 트랙이 함께 보이면 C1을 맨 아래에
-//! 두고 위로 쌓는다.
+//! 자막 트랙마다 스타일([`CaptionStyle`])이 있다. 크기는 1080줄 화면 기준이고 화면 높이에 비례한다.
+//!
+//! ```text
+//!  위(Top)      ─ 여백 ─┐
+//!                      ┌──────────────┐  ← 줄마다 상자(가로 여백 0.3 × 크기)
+//!  가운데(Middle)       │  한 줄 자막   │
+//!                      └──────────────┘
+//!  아래(Bottom) ─ 여백 ─┘   줄 높이 = 크기 × 줄 간격, 화면 너비의 90 %에서 낱말 단위로 줄바꿈
+//! ```
+//!
+//! 여러 트랙이 함께 보이면 마지막 트랙부터 그려 C1이 맨 위에 온다. 그리는 순서는 상자, 외곽선, 글자다.
 
-use std::sync::Arc;
+use std::hash::{Hash, Hasher};
 
-use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{
-    Align, Color32, FontData, FontDefinitions, FontFamily, FontId, Painter, Pos2, Rect, Vec2, pos2, vec2,
-};
-use eframe::epaint::text::{Fonts, TextOptions};
-
-/// 자막 글꼴 묶음 이름.
-const FAMILY: &str = "caption";
-/// 글자 색과 배경색(FilmCraft 기본값).
-const TEXT: Color32 = Color32::WHITE;
-const BACKGROUND: [u8; 4] = [0, 0, 0, 191];
-
-/// 자막 글꼴을 글꼴 목록에 넣는다(미리보기와 번인이 같은 글꼴을 쓴다).
-pub fn add_font(defs: &mut FontDefinitions) {
-    defs.font_data.insert(
-        "pretendard-semibold".into(),
-        Arc::new(FontData::from_static(include_bytes!(
-            "../assets/fonts/Pretendard-SemiBold.otf"
-        ))),
-    );
-    defs.families
-        .insert(FontFamily::Name(FAMILY.into()), vec!["pretendard-semibold".into()]);
-}
-
-/// `width × height` 화면에서의 자막 배치.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Look {
-    /// 글자 크기.
-    size: f32,
-    /// 배경 칸의 안쪽 여백(가로, 세로).
-    pad: Vec2,
-    /// 화면 아래에서 맨 아래 자막 칸까지.
-    bottom: f32,
-    /// 줄을 바꾸는 너비.
-    wrap: f32,
-}
-
-fn look(width: f32, height: f32) -> Look {
-    let size = 54.0 * height / 1080.0;
-    Look {
-        size,
-        pad: vec2(size * 0.4, size * 0.15),
-        bottom: height * 0.08,
-        wrap: width * 0.84,
-    }
-}
-
-fn job(text: &str, look: &Look) -> LayoutJob {
-    let mut job = LayoutJob::simple(
-        text.to_string(),
-        FontId::new(look.size, FontFamily::Name(FAMILY.into())),
-        TEXT,
-        look.wrap,
-    );
-    job.halign = Align::Center;
-    if let Some(section) = job.sections.first_mut() {
-        section.format = TextFormat {
-            line_height: Some(look.size * 1.25),
-            ..section.format.clone()
-        };
-    }
-    job
-}
-
-/// 배경 칸들: 아래에서 위로 쌓은 (칸, 글을 놓을 자리). `size`는 글 덩어리 크기.
-fn stack(frame: Rect, look: &Look, sizes: &[Vec2]) -> Vec<(Rect, Pos2)> {
-    let mut bottom = frame.bottom() - look.bottom;
-    sizes
-        .iter()
-        .map(|size| {
-            let block = Rect::from_min_max(
-                pos2(
-                    frame.center().x - size.x / 2.0 - look.pad.x,
-                    bottom - size.y - 2.0 * look.pad.y,
-                ),
-                pos2(frame.center().x + size.x / 2.0 + look.pad.x, bottom),
-            );
-            bottom = block.top() - look.pad.y;
-            // 가운데 맞춤 글은 x = 0이 가운데다.
-            (block, pos2(frame.center().x, block.top() + look.pad.y))
-        })
-        .collect()
-}
-
-/// 미리보기: 영상이 그려진 사각형 `frame` 위에 자막들(C1부터)을 그린다.
-pub fn paint(painter: &Painter, frame: Rect, texts: &[&str]) {
-    if texts.is_empty() || frame.height() < 8.0 {
-        return;
-    }
-    let look = look(frame.width(), frame.height());
-    let galleys: Vec<_> = texts.iter().map(|t| painter.layout_job(job(t, &look))).collect();
-    let sizes: Vec<Vec2> = galleys.iter().map(|g| g.rect.size()).collect();
-    let p = painter.with_clip_rect(frame);
-    let [r, g, b, a] = BACKGROUND;
-    for (galley, (block, at)) in galleys.into_iter().zip(stack(frame, &look, &sizes)) {
-        p.rect_filled(block, 0.0, Color32::from_rgba_unmultiplied(r, g, b, a));
-        p.galley(at, galley, TEXT);
-    }
-}
+use eframe::egui::{self, Color32, Painter, Rect, TextureOptions, pos2, vec2};
+use katarina_core::{CaptionAlign, CaptionAnchor, CaptionStyle};
+use katarina_text::draw::{self, Canvas, Content, LayerSpec, Look, Stroke};
+use katarina_text::layout::{self, ParagraphStyle, TextStyle};
+use katarina_text::mask::StrokeKind;
+use katarina_text::raster::Affine;
 
 /// 번인할 자막 그림: 화면에서 왼쪽 위 자리와 크기, 스트레이트 알파 RGBA.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,79 +32,273 @@ pub struct Burned {
     pub rgba: Vec<u8>,
 }
 
-/// 번인용 자막 그리기. 글꼴을 한 번 읽어 여러 자막에 쓴다.
-pub struct Burner {
-    fonts: Fonts,
+fn colour(c: [u8; 4]) -> [f32; 4] {
+    c.map(|v| f32::from(v) / 255.0)
 }
 
-impl Default for Burner {
-    fn default() -> Self {
-        let mut defs = FontDefinitions::empty();
-        add_font(&mut defs);
-        Self {
-            fonts: Fonts::new(TextOptions::default(), defs),
-        }
+/// 자막 한 줄을 그릴 자리.
+struct LineSpot {
+    text: String,
+    style: TextStyle,
+    x: f32,
+    baseline: f32,
+    /// 상자 `[x0, y0, x1, y1]`(없으면 `None`).
+    background: Option<[f32; 4]>,
+    fill: [f32; 4],
+    background_color: [f32; 4],
+    outline: Option<(f32, [f32; 4])>,
+}
+
+fn text_style(style: &CaptionStyle, px: f32) -> TextStyle {
+    TextStyle {
+        family: if style.font.is_empty() {
+            "Inter".into()
+        } else {
+            style.font.clone()
+        },
+        style: if style.font_style.is_empty() {
+            "SemiBold".into()
+        } else {
+            style.font_style.clone()
+        },
+        size: px,
+        ..TextStyle::default()
     }
 }
 
-impl Burner {
-    /// `width × height` 영상에 함께 보이는 자막들(C1부터)을 그린다. 미리보기와 같은 배치다.
-    pub fn burn(&mut self, texts: &[&str], width: u32, height: u32) -> Vec<Burned> {
-        let frame = Rect::from_min_size(Pos2::ZERO, vec2(width as f32, height as f32));
-        let look = look(frame.width(), frame.height());
-        let mut view = self.fonts.with_pixels_per_point(1.0);
-        let galleys: Vec<_> = texts.iter().map(|t| view.layout_job(job(t, &look))).collect();
-        // 글자는 배치할 때 아틀라스에 그려지므로 배치한 뒤에 아틀라스를 읽는다.
-        let atlas = view.image();
-        let sizes: Vec<Vec2> = galleys.iter().map(|g| g.rect.size()).collect();
-        let [br, bg, bb, ba] = BACKGROUND;
-        let mut out = Vec::new();
-        for (galley, (block, at)) in galleys.iter().zip(stack(frame, &look, &sizes)) {
-            let block = block.round().intersect(frame);
-            let (x0, y0) = (block.left() as i64, block.top() as i64);
-            let (w, h) = (block.width() as i64, block.height() as i64);
-            if w <= 0 || h <= 0 {
-                continue;
+/// 한 줄의 너비.
+fn width_of(text: &str, style: &TextStyle) -> f32 {
+    let l = layout::layout(text, style, &ParagraphStyle::default());
+    l.bounds[2] - l.bounds[0]
+}
+
+/// 빈칸에서 낱말 단위로 `max` 너비에 맞춰 줄을 나눈다(줄바꿈 문자도 따른다).
+fn wrap(text: &str, style: &TextStyle, max: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut current = String::new();
+        for word in paragraph.split(' ') {
+            let candidate = if current.is_empty() {
+                word.to_string()
+            } else {
+                format!("{current} {word}")
+            };
+            if !current.is_empty() && width_of(&candidate, style) > max {
+                lines.push(std::mem::take(&mut current));
+                current = word.to_string();
+            } else {
+                current = candidate;
             }
-            let mut rgba = [br, bg, bb, ba].repeat((w * h) as usize);
-            for row in &galley.rows {
-                for glyph in &row.glyphs {
-                    let uv = glyph.uv_rect;
-                    if uv.is_nothing() {
-                        continue;
-                    }
-                    let left_top = at + row.pos.to_vec2() + glyph.pos.to_vec2() + uv.offset;
-                    let (gx, gy) = (left_top.x.round() as i64 - x0, left_top.y.round() as i64 - y0);
-                    for v in uv.min[1]..uv.max[1] {
-                        for u in uv.min[0]..uv.max[0] {
-                            let (x, y) = (gx + i64::from(u - uv.min[0]), gy + i64::from(v - uv.min[1]));
-                            if x < 0 || y < 0 || x >= w || y >= h {
-                                continue;
-                            }
-                            let cover = f32::from(atlas[(usize::from(u), usize::from(v))].a()) / 255.0;
-                            let i = ((y * w + x) * 4) as usize;
-                            // 흰 글자를 반투명 검은 배경 위에 얹는다(스트레이트 알파).
-                            let under = f32::from(rgba[i + 3]) / 255.0;
-                            let alpha = cover + under * (1.0 - cover);
-                            for c in 0..3 {
-                                let below = f32::from(rgba[i + c]) / 255.0 * under * (1.0 - cover);
-                                let color = (cover + below) / alpha.max(f32::EPSILON);
-                                rgba[i + c] = (color * 255.0).round().clamp(0.0, 255.0) as u8;
-                            }
-                            rgba[i + 3] = (alpha * 255.0).round() as u8;
-                        }
-                    }
-                }
-            }
-            out.push(Burned {
-                x: x0 as u32,
-                y: y0 as u32,
-                width: w as u32,
-                height: h as u32,
-                rgba,
+        }
+        lines.push(current);
+    }
+    lines
+}
+
+/// `width × height` 화면에서 보이는 자막들(C1부터)의 줄 자리.
+fn spots(items: &[(String, CaptionStyle)], width: u32, height: u32) -> Vec<LineSpot> {
+    let (w, h) = (width as f32, height as f32);
+    let scale = h / 1080.0;
+    let mut out = Vec::new();
+    // 마지막 트랙부터 그려 C1이 위에 온다.
+    for (text, style) in items.iter().rev() {
+        let px = ((style.size as f32 / 10.0).clamp(4.0, 256.0) * scale).clamp(4.0, h.max(4.0));
+        let ts = text_style(style, px);
+        let lines = wrap(text, &ts, 0.9 * w);
+        let lh = px * (style.line_spacing as f32 / 100.0).clamp(0.8, 4.0);
+        let pad_x = (0.3 * px).round();
+        let block = lh * lines.len() as f32;
+        let margin = (style.margin as f32 / 1000.0).clamp(0.0, 0.45) * h;
+        let top = match style.anchor {
+            CaptionAnchor::Top => margin,
+            CaptionAnchor::Middle => (h - block) / 2.0,
+            CaptionAnchor::Bottom => h - margin - block,
+        }
+        .max(0.0)
+        .round();
+        let side = 0.05 * w;
+        let first = layout::layout("Ag", &ts, &ParagraphStyle::default());
+        let (asc, desc) = first
+            .lines
+            .first()
+            .map_or((px * 0.8, px * 0.2), |l| (l.ascent, l.descent));
+        for (k, line) in lines.into_iter().enumerate() {
+            let lw = width_of(&line, &ts);
+            let x = match style.align {
+                CaptionAlign::Left => side + pad_x,
+                CaptionAlign::Right => w - side - pad_x - lw,
+                CaptionAlign::Center => (w - lw) / 2.0,
+            };
+            let line_top = top + lh * k as f32;
+            let baseline = (line_top + (lh - (asc + desc)) / 2.0 + asc).round();
+            let outline = (style.outline as f32 / 10.0 * scale).clamp(0.0, 64.0);
+            out.push(LineSpot {
+                background: (style.background && !line.trim().is_empty()).then_some([
+                    x - pad_x,
+                    line_top,
+                    x + lw + pad_x,
+                    line_top + lh,
+                ]),
+                text: line,
+                style: ts.clone(),
+                x,
+                baseline,
+                fill: colour(style.color),
+                background_color: colour(style.background_color),
+                outline: (outline > 0.0).then_some((outline, colour(style.outline_color))),
             });
         }
-        out
+    }
+    out
+}
+
+/// 보이는 자막들을 `width × height` 화면에 그린 그림 하나(자막이 없으면 `None`).
+pub fn burn(items: &[(String, CaptionStyle)], width: u32, height: u32) -> Option<Burned> {
+    if items.is_empty() || width == 0 || height == 0 {
+        return None;
+    }
+    let spots = spots(items, width, height);
+    // 그릴 범위: 상자들과 글자 줄(외곽선과 여유 포함).
+    let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+    let mut grow = |r: [f32; 4]| {
+        b[0] = b[0].min(r[0]);
+        b[1] = b[1].min(r[1]);
+        b[2] = b[2].max(r[2]);
+        b[3] = b[3].max(r[3]);
+    };
+    for s in &spots {
+        if let Some(r) = s.background {
+            grow(r);
+        }
+        let l = layout::layout(&s.text, &s.style, &ParagraphStyle::default());
+        let extra = s.outline.map_or(0.0, |o| o.0) + 0.35 * s.style.size + 2.0;
+        grow([
+            s.x + l.bounds[0] - extra,
+            s.baseline + l.bounds[1] - extra,
+            s.x + l.bounds[2] + extra,
+            s.baseline + l.bounds[3] + extra,
+        ]);
+    }
+    let x0 = b[0].floor().max(0.0) as i32;
+    let y0 = b[1].floor().max(0.0) as i32;
+    let x1 = (b[2].ceil() as i32).min(width as i32);
+    let y1 = (b[3].ceil() as i32).min(height as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let (cw, ch) = ((x1 - x0) as usize, (y1 - y0) as usize);
+    let mut canvas = Canvas::new(cw, ch);
+    let shift = |x: f32, y: f32| Affine::translate(x - x0 as f32, y - y0 as f32);
+    // 상자 먼저, 그다음 글자(외곽선과 칠).
+    for s in &spots {
+        if let Some(r) = s.background {
+            draw::draw(
+                &mut canvas,
+                &LayerSpec {
+                    content: Content::Rectangle {
+                        size: (r[2] - r[0], r[3] - r[1]),
+                        radius: 0.0,
+                    },
+                    look: Look {
+                        fill: Some(s.background_color),
+                        ..Look::default()
+                    },
+                    transform: shift((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0),
+                    opacity: 1.0,
+                },
+            );
+        }
+    }
+    for s in &spots {
+        draw::draw(
+            &mut canvas,
+            &LayerSpec {
+                content: Content::Text {
+                    text: s.text.clone(),
+                    style: s.style.clone(),
+                    para: ParagraphStyle::default(),
+                },
+                look: Look {
+                    fill: Some(s.fill),
+                    strokes: s
+                        .outline
+                        .map(|(width, color)| Stroke {
+                            color,
+                            width,
+                            kind: StrokeKind::Outer,
+                        })
+                        .into_iter()
+                        .collect(),
+                    ..Look::default()
+                },
+                transform: shift(s.x, s.baseline),
+                opacity: 1.0,
+            },
+        );
+    }
+    Some(Burned {
+        x: x0 as u32,
+        y: y0 as u32,
+        width: cw as u32,
+        height: ch as u32,
+        rgba: canvas.rgba8(),
+    })
+}
+
+/// 미리보기의 자막 그림(그린 것과 그 열쇠).
+#[derive(Clone)]
+struct Preview {
+    key: u64,
+    image: Option<(egui::TextureHandle, Rect)>,
+}
+
+/// 미리보기: 영상이 그려진 사각형 `frame` 위에 보이는 자막들(C1부터)을 그린다. 화면 픽셀 크기로 그려 두고 자막이나
+/// 크기가 바뀔 때만 다시 그린다.
+pub fn paint(painter: &Painter, frame: Rect, items: &[(String, CaptionStyle)]) {
+    if items.is_empty() || frame.height() < 8.0 {
+        return;
+    }
+    let ctx = painter.ctx();
+    let ppp = ctx.pixels_per_point();
+    let (w, h) = (
+        (frame.width() * ppp).round() as u32,
+        (frame.height() * ppp).round() as u32,
+    );
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (items, w, h).hash(&mut hasher);
+    let key = hasher.finish();
+    let id = egui::Id::unique("caption-preview");
+    let cached: Option<Preview> = ctx.data(|d| d.get_temp(id));
+    let preview = match cached {
+        Some(p) if p.key == key => p,
+        old => {
+            let image = burn(items, w, h).map(|b| {
+                let pixels = egui::ColorImage::from_rgba_unmultiplied([b.width as usize, b.height as usize], &b.rgba);
+                let texture = match old.and_then(|p| p.image) {
+                    Some((mut t, _)) => {
+                        t.set(pixels, TextureOptions::LINEAR);
+                        t
+                    }
+                    None => ctx.load_texture("caption-preview", pixels, TextureOptions::LINEAR),
+                };
+                let at = Rect::from_min_size(
+                    pos2(b.x as f32 / ppp, b.y as f32 / ppp),
+                    vec2(b.width as f32 / ppp, b.height as f32 / ppp),
+                );
+                (texture, at)
+            });
+            let p = Preview { key, image };
+            ctx.data_mut(|d| d.insert_temp(id, p.clone()));
+            p
+        }
+    };
+    if let Some((texture, at)) = &preview.image {
+        painter.image(
+            texture.id(),
+            at.translate(frame.min.to_vec2()),
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 }
 
@@ -198,38 +306,57 @@ impl Burner {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_caption_burns_white_glyphs_on_a_translucent_box_at_the_bottom_centre() {
-        let mut burner = Burner::default();
-        let burned = burner.burn(&["안녕하세요 Hello"], 1920, 1080);
-        assert_eq!(burned.len(), 1);
-        let b = &burned[0];
-        // 가운데, 아래 여백 8%(86px) 위.
-        let centre = b.x + b.width / 2;
-        assert!((centre as i64 - 960).abs() <= 1, "{b:?}");
-        assert_eq!(b.y + b.height, 1080 - 86);
-        assert!(
-            b.width > 300 && b.height > 54 && b.height < 120,
-            "{}x{}",
-            b.width,
-            b.height
-        );
-        // 배경은 알파 191의 검정이고, 글자 자리에는 흰 픽셀이 있다.
-        let pixels: Vec<&[u8]> = b.rgba.chunks(4).collect();
-        assert_eq!(pixels[0], [0, 0, 0, 191]);
-        let white = pixels.iter().filter(|p| p[0] > 240 && p[3] == 255).count();
-        assert!(white > 500, "{white} white pixels");
+    fn white_box() -> CaptionStyle {
+        CaptionStyle::default()
     }
 
     #[test]
-    fn captions_of_two_tracks_stack_upwards_and_long_lines_wrap() {
-        let mut burner = Burner::default();
-        let long = "아주 긴 자막은 화면 너비의 84%에서 줄을 바꾸어 두 줄이나 세 줄로 나뉘어 보여야 합니다 정말로요";
-        let burned = burner.burn(&[long, "위"], 1280, 720);
-        assert_eq!(burned.len(), 2);
-        let (first, second) = (&burned[0], &burned[1]);
-        assert!(first.width <= (1280.0 * 0.84 + 60.0) as u32, "{}", first.width);
-        assert!(first.height > 2 * 36, "wrapped into several lines: {}", first.height);
-        assert!(second.y + second.height <= first.y, "C2 sits above C1");
+    fn a_caption_burns_white_glyphs_on_a_translucent_box_at_the_bottom_centre() {
+        let b = burn(&[("Hello".into(), white_box())], 1920, 1080).unwrap();
+        let px = |x: u32, y: u32| &b.rgba[((y * b.width + x) * 4) as usize..((y * b.width + x) * 4 + 4) as usize];
+        // 상자(알파 191의 검정)의 아래 끝은 화면 아래에서 8 %(86px) 위, 가운데.
+        let rows: Vec<u32> = (0..b.height)
+            .filter(|&y| (0..b.width).any(|x| px(x, y)[3] == 191))
+            .collect();
+        let (left, right) = (
+            (0..b.width).find(|&x| px(x, rows[0])[3] == 191).unwrap(),
+            (0..b.width).rev().find(|&x| px(x, rows[0])[3] == 191).unwrap(),
+        );
+        let bottom = b.y + rows.last().unwrap() + 1;
+        assert!(
+            ((1080 - bottom) as i32 - 86).abs() <= 2,
+            "bottom margin {}",
+            1080 - bottom
+        );
+        let cx = b.x + (left + right).div_ceil(2);
+        assert!((cx as i32 - 960).abs() <= 2, "centred {cx}");
+        let white = b.rgba.chunks(4).filter(|p| p[0] > 240 && p[3] == 255).count();
+        assert!(white > 200, "{white}");
+    }
+
+    #[test]
+    fn styles_move_resize_outline_and_wrap() {
+        let top = CaptionStyle {
+            anchor: CaptionAnchor::Top,
+            align: CaptionAlign::Left,
+            background: false,
+            outline: 40,
+            size: 1080,
+            ..CaptionStyle::default()
+        };
+        let b = burn(&[("Top left".into(), top)], 1920, 1080).unwrap();
+        assert!(b.y < 120 && b.x < 160, "{} {}", b.x, b.y);
+        // 외곽선(검정)이 있다.
+        let dark = b.rgba.chunks(4).filter(|p| p[0] < 20 && p[3] > 200).count();
+        assert!(dark > 200, "{dark}");
+        // 긴 줄은 화면 너비의 90 %에서 줄을 바꾼다.
+        let long = "word ".repeat(60);
+        let wrapped = burn(&[(long, CaptionStyle::default())], 1920, 1080).unwrap();
+        assert!(
+            wrapped.width <= 1920 * 95 / 100 && wrapped.height > 120,
+            "{} {}",
+            wrapped.width,
+            wrapped.height
+        );
     }
 }

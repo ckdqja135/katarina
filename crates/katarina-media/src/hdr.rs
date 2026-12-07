@@ -192,12 +192,14 @@ fn lut_dir() -> PathBuf {
 
 /// 색 보정 LUT 파일 이름의 앞.
 pub(crate) const GRADE_PREFIX: &str = "grade-";
+/// 그래픽 클립 그림 파일 이름의 앞([`katarina_core::Graphic::file_name`]).
+const GRAPHIC_PREFIX: &str = "graphic-";
 /// 이만큼 쓰이지 않은 색 보정 LUT은 지운다(값을 끌 때마다 새 파일이 생긴다).
 const GRADE_KEEP: Duration = Duration::from_secs(60);
 
 /// LUT 폴더에 `name` 파일이 없으면 `text`로 만든다(다른 스레드·프로세스와 겹쳐도 완성된 파일만 보이도록 임시
 /// 이름으로 쓴 뒤 바꾼다). 이미 있으면 쓰인 시각만 새로 한다.
-pub(crate) fn write_lut(name: &str, text: impl FnOnce() -> String) -> io::Result<()> {
+pub(crate) fn write_lut<T: AsRef<[u8]>>(name: &str, text: impl FnOnce() -> T) -> io::Result<()> {
     static TEMP: AtomicU64 = AtomicU64::new(0);
     static WRITTEN: AtomicU64 = AtomicU64::new(0);
     let folder = lut_dir();
@@ -234,15 +236,27 @@ fn prune_grades(folder: &std::path::Path) {
             .metadata()
             .and_then(|m| m.modified())
             .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > GRADE_KEEP));
-        if old && entry.file_name().to_string_lossy().starts_with(GRADE_PREFIX) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if old && (name.starts_with(GRADE_PREFIX) || name.starts_with(GRAPHIC_PREFIX)) {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
-/// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT과 색 보정 LUT([`crate::fx`]가 쓴다)이 있는 곳. 둘 다
-/// 없으면 `None`.
+/// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT, 색 보정 LUT([`crate::fx`]가 쓴다), 그래픽 클립의
+/// 그림이 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서 그린다.
 pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
+    fn graphics(plan: &RenderPlan) -> io::Result<bool> {
+        let mut any = false;
+        for (_, graphic) in &plan.graphics {
+            write_lut(&graphic.file_name(), || crate::graphic::pam(graphic))?;
+            any = true;
+        }
+        for (_, inner) in &plan.nests {
+            any |= graphics(inner)?;
+        }
+        Ok(any)
+    }
     fn grades(plan: &RenderPlan) -> bool {
         let here = plan
             .looks
@@ -251,8 +265,9 @@ pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
             .any(|f| f.enabled && f.kind == FxKind::ColorGrading);
         here || plan.nests.iter().any(|(_, inner)| grades(inner))
     }
+    let drawn = graphics(plan)?;
     let dir = prepare(plan.media())?;
-    if dir.is_none() && grades(plan) {
+    if dir.is_none() && (drawn || grades(plan)) {
         fs::create_dir_all(lut_dir())?;
         return Ok(Some(lut_dir()));
     }

@@ -13,6 +13,83 @@ use crate::model::{CaptionId, TrackId};
 use crate::time::{FrameRate, SeqFrame};
 use crate::timeline::{Caption, CaptionTrack, Ids, Sequence};
 
+/// 자막 줄의 가로 정렬.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum CaptionAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+/// 자막 덩어리를 붙이는 화면 가장자리.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum CaptionAnchor {
+    Top,
+    Middle,
+    #[default]
+    Bottom,
+}
+
+/// 자막 트랙의 스타일(FilmCraft `crates/project/src/caption.rs`의 `CaptionStyle`과 같다). 트랙의 모든 자막에
+/// 쓴다. 숫자는 정수로 둔다: 크기·외곽선은 1080줄 화면의 0.1px, 여백은 화면 높이의 1/1000, 줄 간격은 글자 크기의
+/// 1/100.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CaptionStyle {
+    /// 글꼴(없으면 Inter).
+    pub font: String,
+    pub font_style: String,
+    pub size: i32,
+    /// sRGB 스트레이트 RGBA.
+    pub color: [u8; 4],
+    /// 줄마다 뒤에 상자.
+    pub background: bool,
+    pub background_color: [u8; 4],
+    pub align: CaptionAlign,
+    pub anchor: CaptionAnchor,
+    pub margin: i32,
+    pub line_spacing: i32,
+    /// 0이면 없다.
+    pub outline: i32,
+    pub outline_color: [u8; 4],
+}
+
+impl Default for CaptionStyle {
+    fn default() -> Self {
+        Self {
+            font: "Inter".into(),
+            font_style: "SemiBold".into(),
+            size: 540,
+            color: [255, 255, 255, 255],
+            background: true,
+            background_color: [0, 0, 0, 191],
+            align: CaptionAlign::Center,
+            anchor: CaptionAnchor::Bottom,
+            margin: 80,
+            line_spacing: 125,
+            outline: 0,
+            outline_color: [0, 0, 0, 255],
+        }
+    }
+}
+
+impl CaptionStyle {
+    /// 범위 안으로(크기 4–400, 외곽선 0–40, 여백 0–0.45, 줄 간격 0.8–4).
+    pub fn clamped(&self) -> CaptionStyle {
+        CaptionStyle {
+            size: self.size.clamp(40, 4000),
+            outline: self.outline.clamp(0, 400),
+            margin: self.margin.clamp(0, 450),
+            line_spacing: self.line_spacing.clamp(80, 400),
+            ..self.clone()
+        }
+    }
+}
+
+/// 번인할 자막 구간: (시작, 끝, (글, 트랙의 스타일)들).
+pub type CaptionSpan = (i64, i64, Vec<(String, CaptionStyle)>);
+
 /// 재생 헤드에 추가하는 자막의 길이(초).
 pub const CAPTION_SECONDS: i64 = 3;
 /// 새 자막의 글(FilmCraft의 "New caption").
@@ -27,6 +104,7 @@ impl Sequence {
             id,
             name,
             captions: Vec::new(),
+            style: CaptionStyle::default(),
             visible: true,
             locked: false,
             sync_lock: true,
@@ -303,9 +381,33 @@ pub fn write_srt_range(track: &CaptionTrack, rate: FrameRate, start: SeqFrame, e
 }
 
 impl Sequence {
+    /// 자막 트랙의 스타일을 바꾼다(범위 안으로 맞춘다).
+    pub fn set_caption_style(&mut self, track: TrackId, style: &CaptionStyle) -> Result<(), EditError> {
+        let t = self
+            .captions
+            .iter_mut()
+            .find(|t| t.id == track)
+            .ok_or(EditError::NoSuchTrack)?;
+        let style = style.clamped();
+        if t.style == style {
+            return Err(EditError::Unchanged);
+        }
+        t.style = style;
+        Ok(())
+    }
+
+    /// `at`에 보이는 자막과 그 트랙의 스타일(C1부터).
+    pub fn styled_captions_at(&self, at: SeqFrame) -> Vec<(&Caption, &CaptionStyle)> {
+        self.captions
+            .iter()
+            .filter(|t| t.visible)
+            .filter_map(|t| t.caption_at(at).map(|c| (c, &t.style)))
+            .collect()
+    }
+
     /// 번인할 자막: `[start, end)` 안에서 보이는 자막(보이는 트랙, C1부터)이 같은 구간마다
-    /// (구간 시작, 끝, 글들). 위치는 `start`를 0으로 센다. 자막이 없는 구간은 빠진다.
-    pub fn caption_spans(&self, start: SeqFrame, end: SeqFrame) -> Vec<(i64, i64, Vec<String>)> {
+    /// (구간 시작, 끝, (글, 트랙의 스타일)들). 위치는 `start`를 0으로 센다. 자막이 없는 구간은 빠진다.
+    pub fn caption_spans(&self, start: SeqFrame, end: SeqFrame) -> Vec<CaptionSpan> {
         let mut cuts: Vec<i64> = self
             .captions
             .iter()
@@ -316,12 +418,12 @@ impl Sequence {
             .collect();
         cuts.sort_unstable();
         cuts.dedup();
-        let mut spans: Vec<(i64, i64, Vec<String>)> = Vec::new();
+        let mut spans: Vec<CaptionSpan> = Vec::new();
         for pair in cuts.windows(2) {
-            let texts: Vec<String> = self
-                .captions_at(SeqFrame(pair[0]))
+            let texts: Vec<(String, CaptionStyle)> = self
+                .styled_captions_at(SeqFrame(pair[0]))
                 .into_iter()
-                .map(|c| c.text.clone())
+                .map(|(c, s)| (c.text.clone(), s.clone()))
                 .collect();
             if texts.is_empty() {
                 continue;

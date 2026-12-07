@@ -393,7 +393,7 @@ pub fn video_source<'a>(plan: &'a RenderPlan, segment: &Segment) -> Option<(&'a 
 /// 프레임 격자가 그 한 장을 되풀이한다.
 pub fn video_seek(asset: &MediaAsset, first: i64, rate: FrameRate) -> InputSeek {
     match asset.info.kind {
-        MediaKind::Still => InputSeek::before(0, rate),
+        MediaKind::Still | MediaKind::Graphic => InputSeek::before(0, rate),
         _ => InputSeek::before(first, rate),
     }
 }

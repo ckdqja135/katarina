@@ -47,6 +47,8 @@ pub const LABEL_MOVIE: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x64);
 pub const LABEL_STILL: Color32 = Color32::from_rgb(0x6b, 0x1c, 0x82);
 /// 시퀀스(중첩 클립): FilmCraft의 Forest.
 pub const LABEL_SEQUENCE: Color32 = Color32::from_rgb(0x40, 0x4a, 0x11);
+/// 그래픽 클립(FilmCraft의 Rose).
+pub const LABEL_GRAPHIC: Color32 = Color32::from_rgb(0x80, 0x18, 0x36);
 /// 트랙 헤더의 M(음소거)과 S(솔로)가 켜졌을 때.
 pub const MUTE_ON: Color32 = Color32::from_rgb(0x2d, 0x9d, 0x78);
 pub const SOLO_ON: Color32 = Color32::from_rgb(0xf0, 0xf0, 0x4f);
@@ -200,7 +202,6 @@ fn install_fonts(ctx: &egui::Context) {
         .entry(FontFamily::Monospace)
         .or_default()
         .insert(0, "jbmono".into());
-    crate::captions::add_font(&mut fonts);
     // 굵은 글꼴에 없는 글자는 기본 글꼴 묶음으로, 그래도 없으면(한글) 운영체제 글꼴로 대신한다.
     let rest: Vec<String> = fonts.families[&FontFamily::Proportional].clone();
     for (name, face) in [("semibold", "inter-semibold"), ("medium", "inter-medium")] {

@@ -822,7 +822,10 @@ mod tests {
 
     #[test]
     fn layout_prefers_four_by_three_cells() {
-        let cells = layout(Rect::from_min_size(eframe::egui::pos2(0.0, 0.0), vec2(1200.0, 300.0)), 4);
+        let cells = layout(
+            Rect::from_min_size(eframe::egui::pos2(0.0, 0.0), vec2(1200.0, 300.0)),
+            4,
+        );
         assert_eq!(cells.len(), 4);
         // 넓은 칸이면 한 줄에 넷.
         assert!(cells[3].min.y < 10.0, "{cells:?}");

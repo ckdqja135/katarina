@@ -204,6 +204,7 @@ impl KatarinaApp {
             MediaKind::Still => 1,
             MediaKind::AudioOnly => 2,
             MediaKind::Sequence => 3,
+            MediaKind::Graphic => 4,
         };
         items.sort_by(|a, b| {
             let by = match self.project_view.sort {

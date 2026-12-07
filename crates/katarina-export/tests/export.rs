@@ -1530,3 +1530,39 @@ fn color_grading_is_exported_through_its_lookup_table() {
     );
     assert!(graded > plain * 1.2, "plain {plain}, graded {graded}");
 }
+
+#[test]
+fn graphic_clips_are_exported_from_their_drawn_picture() {
+    use katarina_core::GraphicLayer;
+    use katarina_core::graphic::ShapeLayer;
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip.mp4", &ClipSpec::standard()));
+    let (w, h) = {
+        let o = project.sequence().unwrap().output();
+        (o.width as i32, o.height as i32)
+    };
+    // 캔버스를 다 덮는 흰 사각형.
+    let mut layer = GraphicLayer::shape(ShapeLayer {
+        size: (w * 10 + 100, h * 10 + 100),
+        ..ShapeLayer::default()
+    });
+    layer.look.fill_color = [255, 255, 255, 255];
+    project
+        .apply(EditCommand::NewGraphic {
+            layer: Box::new(layer),
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    let out = fx.path("graphic.mp4");
+    let plan = project.render_plan().unwrap();
+    assert_eq!(
+        fx.start(plan, &out, &fast()).expect("export starts").wait(),
+        ExportStatus::Succeeded(out.clone())
+    );
+    let frames = kit::decode_gray(&fx.tools, &out, (320, 180));
+    let mean = |f: &[u8]| f.iter().map(|&v| f64::from(v)).sum::<f64>() / f.len() as f64;
+    assert!(mean(&frames[30]) > 240.0, "white graphic: {}", mean(&frames[30]));
+    // 5초 뒤에는 원본이 보인다.
+    assert!(mean(&frames[200]) < 200.0, "after the graphic: {}", mean(&frames[200]));
+}

@@ -160,12 +160,10 @@ impl Header<'_> {
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
         let workspaces = button(ui, Icon::Workspaces, "workspaces", "작업 영역");
-        let color = (self.menu.checked)(Command::WorkspaceColor);
-        let current = if color {
-            Command::WorkspaceColor
-        } else {
-            Command::WorkspaceEditing
-        };
+        let current = [Command::WorkspaceColor, Command::WorkspaceCaptions]
+            .into_iter()
+            .find(|c| (self.menu.checked)(*c))
+            .unwrap_or(Command::WorkspaceEditing);
         let name = p.layout_no_wrap(current.label(), theme::ui(11.0), theme::TEXT_DIM);
         let name_rect = Rect::from_min_size(
             pos2(rx - name.size().x + 10.0, rect.center().y - 10.0),
@@ -220,7 +218,11 @@ impl Header<'_> {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                             ui.set_min_width(220.0);
-                            for workspace in [Command::WorkspaceEditing, Command::WorkspaceColor] {
+                            for workspace in [
+                                Command::WorkspaceEditing,
+                                Command::WorkspaceColor,
+                                Command::WorkspaceCaptions,
+                            ] {
                                 if ui.selectable_label(workspace == current, workspace.label()).clicked() {
                                     events.push(Event::Command(workspace));
                                     ui.ctx().data_mut(|d| d.insert_temp(popup, false));

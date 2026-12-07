@@ -52,10 +52,11 @@ pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
     }
 }
 
-/// 클립의 라벨 색: 영상과 소리가 다 있는 원본은 Iris, 영상만 Violet, 소리만 Caribbean, 사진 Lavender.
+/// 클립의 라벨 색: 영상과 소리가 다 있는 원본은 Iris, 영상만 Violet, 소리만 Caribbean, 사진 Lavender, 그래픽 Rose.
 fn label_color(project: &Project, asset: katarina_core::AssetId) -> Color32 {
     match project.asset(asset).map(|a| &a.info) {
         Some(info) if info.kind == MediaKind::Still => theme::LABEL_STILL,
+        Some(info) if info.kind == MediaKind::Graphic => theme::LABEL_GRAPHIC,
         Some(info) if info.kind == MediaKind::Sequence => theme::LABEL_SEQUENCE,
         Some(info) if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
         Some(info) if info.video.is_some() => theme::LABEL_VIDEO,
@@ -118,8 +119,11 @@ pub(super) fn clips(
                 ],
                 Stroke::new(1.0, lighten(fill, 0.15)),
             );
-            // 중첩 클립(원본이 시퀀스)은 읽을 파일이 없어 썸네일과 파형을 그리지 않는다.
-            if let Some(asset) = project.asset(clip.asset).filter(|a| a.info.kind != MediaKind::Sequence) {
+            // 중첩 클립(원본이 시퀀스)과 그래픽 클립은 읽을 파일이 없어 썸네일과 파형을 그리지 않는다.
+            if let Some(asset) = project
+                .asset(clip.asset)
+                .filter(|a| !matches!(a.info.kind, MediaKind::Sequence | MediaKind::Graphic))
+            {
                 match row.kind {
                     TrackKind::Video if clip.disabled => {}
                     TrackKind::Video => thumbnail(&p, body, clip, asset, rate, overview),
@@ -135,7 +139,10 @@ pub(super) fn clips(
             );
             if body.width() > 24.0 {
                 // 원본을 1:1이 아니게 읽으면 이름 뒤에 속도를 붙인다(예: `[200%]`, FilmCraft와 같다).
-                let mut name = project.asset(clip.asset).map(|a| a.name()).unwrap_or_default();
+                let mut name = match &clip.graphic {
+                    Some(g) => g.clip_name(),
+                    None => project.asset(clip.asset).map(|a| a.name()).unwrap_or_default(),
+                };
                 if let Some(speed) = clip.speed_label() {
                     name = format!("{name} {speed}");
                 }

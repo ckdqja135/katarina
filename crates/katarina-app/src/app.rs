@@ -16,6 +16,9 @@ mod color_panel;
 mod effect_controls;
 mod effects_panel;
 mod export_page;
+mod graphics;
+mod graphics_overlay;
+mod graphics_panel;
 mod modes;
 mod nest_dialog;
 mod panels;
@@ -201,6 +204,8 @@ enum Action {
         extra: Option<katarina_core::Extra>,
         dragging: bool,
     },
+    /// 그래픽 레이어를 더하거나 바꾼다.
+    Graphic(graphics::GraphicAction),
     /// 색 보정의 LUT 파일을 찾아 넣는다.
     BrowseLut {
         clip: ClipId,
@@ -364,6 +369,8 @@ pub struct KatarinaApp {
     fx_drag: Option<katarina_core::FxKind>,
     /// 효과 패널의 검색어.
     effects_search: String,
+    /// 그래픽 클립 편집(고른 레이어, 모니터에서 고치는 글자).
+    graphics: graphics::GraphicsUi,
     /// 비디오 스코프의 설정과 그린 그림.
     scopes: crate::scopes::ScopesState,
     scope_textures: scopes_panel::ScopeTextures,
@@ -388,6 +395,8 @@ pub struct KatarinaApp {
 impl KatarinaApp {
     pub fn new(cc: &eframe::CreationContext<'_>, services: Services) -> Self {
         theme::apply(&cc.egui_ctx);
+        // 시스템 글꼴 목록을 미리 찾아 둔다(글꼴을 처음 고를 때 기다리지 않게).
+        thread::spawn(katarina_text::fonts::scan_system_fonts);
         let update_check = {
             let (tx, rx) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -451,6 +460,7 @@ impl KatarinaApp {
             fx_drag: None,
             effects_search: String::new(),
             effects_drag_started: false,
+            graphics: graphics::GraphicsUi::default(),
             scopes: crate::scopes::ScopesState::default(),
             scope_textures: Vec::new(),
             motion_box: None,
@@ -471,6 +481,16 @@ impl KatarinaApp {
     }
 
     /// 프로그램 모니터에서 시퀀스 화면을 그린 사각형.
+    /// 프로그램 모니터에서 그래픽 글자를 고치는 중인지.
+    pub fn editing_graphic_text(&self) -> bool {
+        self.graphics.editing()
+    }
+
+    /// 고른 그래픽 레이어들.
+    pub fn selected_graphic_layers(&self) -> Vec<usize> {
+        self.graphics.layers.clone()
+    }
+
     pub fn program_picture(&self) -> Option<Rect> {
         self.program_view.picture_rect()
     }
@@ -486,7 +506,7 @@ impl KatarinaApp {
     }
 
     /// 화면에 보이는 프레임(재생 중이면 플레이어가 낸 프레임)의 자막들(C1부터).
-    fn shown_captions(&self) -> Vec<&str> {
+    fn shown_captions(&self) -> Vec<(String, katarina_core::CaptionStyle)> {
         let shown = self
             .snapshot
             .as_ref()
@@ -494,7 +514,12 @@ impl KatarinaApp {
             .map_or(self.project.playhead(), |f| f.seq_frame);
         self.project
             .sequence()
-            .map(|s| s.captions_at(shown).into_iter().map(|c| c.text.as_str()).collect())
+            .map(|s| {
+                s.styled_captions_at(shown)
+                    .into_iter()
+                    .map(|(c, style)| (c.text.clone(), style.clone()))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -668,7 +693,23 @@ impl KatarinaApp {
     /// 메뉴 항목을 지금 쓸 수 있는지.
     fn enabled(&self, command: Command) -> bool {
         let has_sequence = self.project.duration() > 0;
+        let target = || graphics::target_graphic(self);
+        let chosen = || target().map_or(0, |c| graphics::selected_layers(self, c.id).len());
         match command {
+            Command::NewLayer(_) => self.project.sequence().is_some(),
+            Command::AlignFrame(_)
+            | Command::Arrange(_)
+            | Command::SelectLayer(_)
+            | Command::ResetGraphic
+            | Command::ResetGraphicDuration => {
+                target().is_some_and(|c| c.graphic.as_ref().is_some_and(|g| !g.layers.is_empty()))
+            }
+            Command::AlignSelection(_) => chosen() >= 2,
+            Command::Distribute(_) => chosen() >= 3,
+            Command::SelectGraphic(_) => self
+                .project
+                .sequence()
+                .is_some_and(|s| s.clips().any(|c| c.graphic.is_some())),
             Command::Import => self.can_import(),
             Command::ClearRecent => !self.prefs.recent_projects.is_empty(),
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
@@ -762,6 +803,7 @@ impl KatarinaApp {
         match command {
             Command::WorkspaceEditing => self.layout.workspace() == dock::Workspace::Editing,
             Command::WorkspaceColor => self.layout.workspace() == dock::Workspace::Color,
+            Command::WorkspaceCaptions => self.layout.workspace() == dock::Workspace::CaptionsAndGraphics,
             Command::ToggleSnap => self.timeline.snapping(),
             Command::ToggleLinkedSelection => self.timeline.linked_selection(),
             // 고른 클립이 모두 쓰이고 있으면 표시한다.
@@ -1109,6 +1151,60 @@ impl KatarinaApp {
         }
     }
 
+    /// 그래픽 레이어를 더하거나 바꾼다. 더한 글자 레이어는 바로 고친다.
+    fn graphic_action(&mut self, action: graphics::GraphicAction) {
+        match action {
+            graphics::GraphicAction::Add { layer, into, edit } => {
+                let text = layer.as_text().is_some();
+                let steps = self.project.history().len();
+                let (clip, index, uid) = match into {
+                    Some(clip) => {
+                        let Some(g) = self
+                            .project
+                            .sequence()
+                            .and_then(|s| s.clip(clip))
+                            .and_then(|(_, c)| c.graphic.clone())
+                        else {
+                            return;
+                        };
+                        self.edit_with(EditCommand::AddGraphicLayer { clip, layer }, false);
+                        (clip, g.layers.len(), g.next_uid())
+                    }
+                    None => {
+                        let at = self.project.playhead();
+                        self.edit_with(EditCommand::NewGraphic { layer, at }, false);
+                        let Some(&clip) = self.project.selection().first() else {
+                            return;
+                        };
+                        (clip, 0, 1)
+                    }
+                };
+                if self.project.history().len() == steps {
+                    return;
+                }
+                self.project.select(Some(clip));
+                self.graphics.clip = Some(clip);
+                self.graphics.layers = vec![index];
+                self.graphics.edit = (edit && text).then_some(graphics::TextEdit {
+                    clip,
+                    uid,
+                    caret: 0,
+                    anchor: 0,
+                    started: false,
+                });
+            }
+            graphics::GraphicAction::Set {
+                clip,
+                layers,
+                edit,
+                dragging,
+            } => {
+                let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
+                self.edit_with(EditCommand::SetGraphicLayers { clip, layers, edit }, continuing);
+            }
+        }
+    }
+
     /// LUT 파일을 골라 색 보정에 넣는다. 읽을 수 없거나 .cube가 아니면 알린다.
     fn browse_lut(&mut self, clip: ClipId, index: usize, param: usize) {
         let Some(path) = (self.services.pick_lut)() else {
@@ -1251,6 +1347,32 @@ impl KatarinaApp {
             return;
         }
         match command {
+            Command::NewLayer(what) => {
+                if let Some(action) = graphics::menu_new(self, what) {
+                    self.mode = Mode::Edit;
+                    self.apply(action);
+                }
+            }
+            Command::AlignFrame(edge) => self.apply_opt(graphics::align(self, edge, false)),
+            Command::AlignSelection(edge) => self.apply_opt(graphics::align(self, edge, true)),
+            Command::Distribute(how) => self.apply_opt(graphics::distribute(self, how, false)),
+            Command::Arrange(how) => {
+                if let Some(command) = graphics::arrange(self, how) {
+                    self.edit(command);
+                }
+            }
+            Command::SelectGraphic(next) => {
+                if let Some(at) = graphics::select_graphic(self, next) {
+                    self.seek(at);
+                }
+            }
+            Command::SelectLayer(next) => graphics::select_layer(self, next),
+            Command::ResetGraphic => self.apply_opt(graphics::reset_all(self)),
+            Command::ResetGraphicDuration => {
+                if let Some(clip) = graphics::target_graphic(self) {
+                    self.edit(EditCommand::ResetGraphicDuration { clip: clip.id });
+                }
+            }
             Command::NewProject => self.after_saving(Then::NewProject),
             Command::NewSequence => self.open_new_sequence(),
             Command::OpenProject => self.after_saving(Then::OpenProject),
@@ -1449,12 +1571,12 @@ impl KatarinaApp {
             Command::ZoomIn => self.timeline.zoom_in(self.project.playhead()),
             Command::ZoomOut => self.timeline.zoom_out(self.project.playhead()),
             Command::ZoomToSequence => self.timeline.fit(),
-            Command::WorkspaceEditing | Command::WorkspaceColor => {
+            Command::WorkspaceEditing | Command::WorkspaceColor | Command::WorkspaceCaptions => {
                 self.mode = Mode::Edit;
-                self.layout.switch(if command == Command::WorkspaceColor {
-                    dock::Workspace::Color
-                } else {
-                    dock::Workspace::Editing
+                self.layout.switch(match command {
+                    Command::WorkspaceColor => dock::Workspace::Color,
+                    Command::WorkspaceCaptions => dock::Workspace::CaptionsAndGraphics,
+                    _ => dock::Workspace::Editing,
                 });
             }
             Command::ResetWorkspace => {
@@ -1494,6 +1616,12 @@ impl KatarinaApp {
             Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
             Command::Tool(tool) => self.tool = tool,
             Command::Deselect => self.project.select(None),
+        }
+    }
+
+    fn apply_opt(&mut self, action: Option<Action>) {
+        if let Some(action) = action {
+            self.apply(action);
         }
     }
 
@@ -1555,6 +1683,7 @@ impl KatarinaApp {
                 );
             }
             Action::BrowseLut { clip, index, param } => self.browse_lut(clip, index, param),
+            Action::Graphic(action) => self.graphic_action(action),
             Action::TransitionDuration(id) => self.open_transition_duration(id),
             Action::EffectsDragStarted => self.effects_drag_started = true,
             Action::SelectMotion(clip) => self.motion_box = clip,
@@ -1776,12 +1905,18 @@ impl KatarinaApp {
 
     /// 클립의 모션 상자 계산에 쓰는 값: 재생 헤드 자리의 효과(키프레임 반영). 영상이 없는 원본이면 `None`.
     fn picture_of(&self, clip: &katarina_core::Clip) -> Option<MotionTarget> {
-        let video = self.project.asset(clip.asset)?.info.video.as_ref()?;
+        let source = match &clip.graphic {
+            Some(g) => (g.width, g.height),
+            None => {
+                let video = self.project.asset(clip.asset)?.info.video.as_ref()?;
+                (video.width, video.height)
+            }
+        };
         let sequence = self.project.sequence()?;
         let output = sequence.output();
         Some(MotionTarget {
             effects: clip.effects_at(self.project.playhead(), sequence.frame_rate()),
-            source: (video.width, video.height),
+            source,
             sequence: (output.width, output.height),
         })
     }
@@ -1884,8 +2019,9 @@ impl KatarinaApp {
         if self.prompt.is_some() || self.track_dialog.is_some() || self.duration_dialog.is_some() {
             return;
         }
-        let typing = ui.ctx().egui_wants_keyboard_input();
-        let text = ui.ctx().text_edit_focused();
+        // 프로그램 모니터에서 그래픽 글자를 고치는 중이면 입력란처럼 다룬다.
+        let typing = ui.ctx().egui_wants_keyboard_input() || self.graphics.editing();
+        let text = ui.ctx().text_edit_focused() || self.graphics.editing();
         let native = self.integrated_titlebar();
         ui.input_mut(|input| {
             // 메뉴 막대가 받지 못하고 창으로 들어온 ⌘ 조합(진단용).

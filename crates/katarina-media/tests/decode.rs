@@ -2590,3 +2590,63 @@ fn color_grading_is_baked_into_lookup_tables_and_filters() {
     );
     assert!(px(&g5, 158, 90) > 205, "sharpened edge {}", px(&g5, 158, 90));
 }
+
+#[test]
+fn graphic_clips_are_drawn_over_the_picture() {
+    use katarina_core::GraphicLayer;
+    use katarina_core::graphic::{ShapeLayer, TextLayer};
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(split_clip(&fx, "split.mov"));
+    // 100×60 빨간 사각형(가운데)과 흰 글자.
+    project
+        .apply(EditCommand::NewGraphic {
+            layer: Box::new(GraphicLayer::shape(ShapeLayer {
+                size: (1000, 600),
+                ..ShapeLayer::default()
+            })),
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    let clip = project.selection()[0];
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+    let g1 = green_at(&fx, &project.render_plan().unwrap(), 10);
+    assert!(
+        (px(&g1, 160, 90) as i32 - 51).abs() <= 3,
+        "red box {}",
+        px(&g1, 160, 90)
+    );
+    assert!((px(&g1, 40, 90) as i32 - 200).abs() <= 3 && (px(&g1, 280, 90) as i32 - 50).abs() <= 3);
+    let mut text = GraphicLayer::text(TextLayer {
+        text: "WWW".into(),
+        size: 600,
+        ..TextLayer::default()
+    });
+    text.transform.position = Some((2000, 1700));
+    project
+        .apply(EditCommand::AddGraphicLayer {
+            clip,
+            layer: Box::new(text),
+        })
+        .unwrap();
+    let g2 = green_at(&fx, &project.render_plan().unwrap(), 10);
+    let bright = (125..170)
+        .flat_map(|y| (200..320).map(move |x| (x, y)))
+        .filter(|&(x, y)| px(&g2, x, y) > 230)
+        .count();
+    assert!(bright > 300, "white text over the dark half: {bright}");
+    // 클립의 불투명도는 그림 전체에 걸린다.
+    let mut effects = project.sequence().unwrap().clip(clip).unwrap().1.effects;
+    effects.opacity = 500;
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects,
+            edit: katarina_core::EffectEdit::Opacity,
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    let g3 = green_at(&fx, &project.render_plan().unwrap(), 10);
+    let half = px(&g3, 200, 90) as i32;
+    assert!((half - (51 + 50) / 2).abs() <= 6, "half opacity {half}");
+}
