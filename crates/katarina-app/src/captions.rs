@@ -217,18 +217,18 @@ pub fn burn(items: &[(String, CaptionStyle)], width: u32, height: u32) -> Option
                     text: s.text.clone(),
                     style: s.style.clone(),
                     para: ParagraphStyle::default(),
+                    runs: Vec::new(),
                 },
                 look: Look {
                     fill: Some(s.fill),
-                    strokes: s
-                        .outline
-                        .map(|(width, color)| Stroke {
+                    strokes: [
+                        s.outline.map(|(width, color)| Stroke {
                             color,
                             width,
                             kind: StrokeKind::Outer,
-                        })
-                        .into_iter()
-                        .collect(),
+                        }),
+                        None,
+                    ],
                     ..Look::default()
                 },
                 transform: shift(s.x, s.baseline),

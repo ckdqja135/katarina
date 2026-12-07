@@ -244,12 +244,15 @@ fn prune_grades(folder: &std::path::Path) {
 }
 
 /// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT, 색 보정 LUT([`crate::fx`]가 쓴다), 그래픽 클립의
-/// 그림이 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서 그린다.
+/// 그림이 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서 그린다(움직이는 그래픽은 읽을 때 필요한
+/// 프레임만 그린다).
 pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
     fn graphics(plan: &RenderPlan) -> io::Result<bool> {
         let mut any = false;
         for (_, graphic) in &plan.graphics {
-            write_lut(&graphic.file_name(), || crate::graphic::pam(graphic))?;
+            if !graphic.animated() {
+                write_lut(&graphic.file_name(), || crate::graphic::qoi_file(graphic))?;
+            }
             any = true;
         }
         for (_, inner) in &plan.nests {

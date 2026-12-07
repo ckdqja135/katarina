@@ -611,6 +611,34 @@ impl Graph {
         until: i64,
         audio: bool,
     ) -> String {
+        // 움직이는 그래픽: 필요한 프레임을 그림으로 그려 이미지 순서로 읽고, 그 클립 시각을 매긴다.
+        if let Some(graphic) = plan.graphic(asset.id).filter(|g| g.animated()) {
+            let rate = asset.info.frame_rate;
+            let first = seek.first_frame.max(0);
+            let end = until.max(first + 1);
+            if let Err(e) = crate::graphic::write_frames(graphic, rate, first..end) {
+                log::warn!("could not draw the graphic frames: {e}");
+            }
+            let input = self.add_input(
+                [
+                    "-framerate".to_string(),
+                    format!("{}/{}", rate.num(), rate.den()),
+                    "-start_number".to_string(),
+                    first.to_string(),
+                    "-protocol_whitelist".to_string(),
+                    "file".to_string(),
+                    "-i".to_string(),
+                    graphic.frame_pattern(),
+                ]
+                .map(OsString::from)
+                .to_vec(),
+            );
+            let out = format!("gfx{}_", self.nests);
+            self.nests += 1;
+            self.statements
+                .push(format!("[{input}:0]setpts=(N+{first})/FRAME_RATE/TB[{out}]"));
+            return out;
+        }
         let Some(inner) = plan.nest(asset.id) else {
             let input = self.add_input(seek.input_args(&asset.info.path));
             return format!("{input}:{index}");

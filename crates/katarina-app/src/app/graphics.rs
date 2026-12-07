@@ -58,12 +58,14 @@ pub(super) enum GraphicAction {
         into: Option<ClipId>,
         edit: bool,
     },
-    /// 레이어들을 바꾼다. `dragging`이면 같은 끌기의 앞 변경에 합친다.
+    /// 레이어들을 바꾼다. `dragging`이면 같은 끌기의 앞 변경에 합친다. `at`이 있으면 레이어는 그 원본 시각에서
+    /// 본 모습을 고친 것이라, 키프레임이 있는 값은 그 자리의 키프레임으로 바꾼다(`GraphicLayer::rebase`).
     Set {
         clip: ClipId,
         layers: Vec<(usize, GraphicLayer)>,
         edit: GraphicEdit,
         dragging: bool,
+        at: Option<i64>,
     },
 }
 
@@ -129,6 +131,8 @@ pub(super) struct LayerView {
     pub to_screen: Affine,
     /// 레이어 공간의 논리적 경계.
     pub bounds: [f32; 4],
+    /// 이 모습을 본 클립 원본 시각(틱).
+    pub time: i64,
 }
 
 impl LayerView {
@@ -161,6 +165,104 @@ impl LayerView {
     }
 }
 
+/// 재생 헤드(클립 안으로 맞춘다)의 클립 원본 시각(틱): 레이어 값을 보이고 키프레임을 찍는 자리.
+pub(super) fn time_of(app: &KatarinaApp, clip: &Clip) -> i64 {
+    let rate = app
+        .project
+        .sequence()
+        .map_or(katarina_core::FrameRate::new(30, 1).expect("a valid rate"), |s| {
+            s.frame_rate()
+        });
+    clip.key_time(app.project.playhead(), rate).0
+}
+
+/// 재생 헤드에서 본 그래픽(키프레임을 그 시각의 값으로 바꾼 레이어들).
+pub(super) fn shown(app: &KatarinaApp, clip: &Clip) -> Option<katarina_core::Graphic> {
+    let g = clip.graphic.as_ref()?;
+    let t = time_of(app, clip);
+    let mut out = (**g).clone();
+    out.layers = g.layers.iter().map(|l| l.evaluated(t)).collect();
+    Some(out)
+}
+
+/// 위치 고정을 잴 그래픽: 재생 헤드 자리에서 보이는 그대로(인트로·아웃트로와 다른 고정까지), 롤만 끄고.
+fn measured(app: &KatarinaApp, clip: &Clip) -> Option<katarina_core::Graphic> {
+    let rate = app.project.sequence()?.frame_rate();
+    let mut g = (*clip.placed_graphic(rate)?).clone();
+    g.roll.mode = katarina_core::graphic_design::RollMode::Off;
+    let frame = rate.tick_to_frame(clip.key_time(app.project.playhead(), rate));
+    Some(katarina_media::graphic::resolved(&g, frame, rate))
+}
+
+/// 반응형 디자인 - 위치: 레이어 `index`를 `to`에 `edges` 가장자리로 고정한다(`None`이나 가장자리가 없으면 푼다).
+/// 간격은 지금 재생 헤드 자리에서 잰다. 대상 레이어가 없어졌으면 간격은 그대로 둔다.
+pub(super) fn pin(
+    app: &KatarinaApp,
+    clip: &Clip,
+    index: usize,
+    to: Option<katarina_core::graphic_design::PinTo>,
+    edges: [bool; 4],
+) -> Option<Action> {
+    use katarina_core::graphic_design::{Pin, PinTo};
+    let g = clip.graphic.as_ref()?;
+    let mut layer = g.layers.get(index)?.clone();
+    let canvas = (g.width, g.height);
+    layer.pin = match to {
+        Some(to) if edges.iter().any(|e| *e) => {
+            let shown = measured(app, clip)?;
+            let own = katarina_media::graphic::canvas_bounds(shown.layers.get(index)?, canvas);
+            let target = match to {
+                PinTo::Frame => Some([0.0, 0.0, canvas.0 as f32, canvas.1 as f32]),
+                PinTo::Layer(uid) => shown
+                    .layers
+                    .iter()
+                    .find(|l| l.uid == uid)
+                    .map(|l| katarina_media::graphic::canvas_bounds(l, canvas)),
+            };
+            let offsets = match target {
+                Some(t) => [0, 1, 2, 3].map(|k| ((own[k] - t[k]) * 10.0).round() as i32),
+                None => layer.pin.map_or([0; 4], |p| p.offsets),
+            };
+            Some(Pin { to, edges, offsets })
+        }
+        _ => None,
+    };
+    Some(Action::Graphic(GraphicAction::Set {
+        clip: clip.id,
+        layers: vec![(index, layer)],
+        edit: GraphicEdit::Pin,
+        dragging: false,
+        at: None,
+    }))
+}
+
+/// 여러 레이어를 함께 옮길 때(정렬, 분포, 여럿 끌기) 고정 간격도 그만큼 옮겨 옮긴 자리에 남게 한다. 대상도 같이
+/// 옮겼으면 대상이 옮긴 만큼은 빼서, 함께 옮기면 간격은 그대로다.
+pub(super) fn follow_pins(before: &[(usize, GraphicLayer)], after: &mut [(usize, GraphicLayer)], canvas: (u32, u32)) {
+    use katarina_core::graphic_design::PinTo;
+    let centre = ((canvas.0 * 5) as i32, (canvas.1 * 5) as i32);
+    let pos = |l: &GraphicLayer| l.transform.position.unwrap_or(centre);
+    let deltas: Vec<(u64, (i32, i32))> = before
+        .iter()
+        .zip(after.iter())
+        .map(|((_, b), (_, a))| (b.uid, (pos(a).0 - pos(b).0, pos(a).1 - pos(b).1)))
+        .collect();
+    for (k, (_, layer)) in after.iter_mut().enumerate() {
+        let Some(pin) = &mut layer.pin else { continue };
+        let (mut dx, mut dy) = deltas[k].1;
+        if let PinTo::Layer(uid) = pin.to
+            && let Some((_, (tx, ty))) = deltas.iter().find(|(u, _)| *u == uid)
+        {
+            dx -= tx;
+            dy -= ty;
+        }
+        pin.offsets[0] += dx;
+        pin.offsets[2] += dx;
+        pin.offsets[1] += dy;
+        pin.offsets[3] += dy;
+    }
+}
+
 /// 클립의 캔버스 → 화면.
 pub(super) fn clip_matrix(app: &KatarinaApp, clip: &Clip, picture: Rect) -> Option<Affine> {
     let g = clip.graphic.as_ref()?;
@@ -174,10 +276,10 @@ pub(super) fn clip_matrix(app: &KatarinaApp, clip: &Clip, picture: Rect) -> Opti
     Some(canvas_to_screen(&target, picture))
 }
 
-/// 레이어 하나의 모니터 자리.
-pub(super) fn layer_view(clip: &Clip, index: usize, clip_to_screen: Affine) -> Option<LayerView> {
+/// 레이어 하나의 모니터 자리(원본 시각 `time`에서 본 모습).
+pub(super) fn layer_view(clip: &Clip, index: usize, clip_to_screen: Affine, time: i64) -> Option<LayerView> {
     let g = clip.graphic.as_ref()?;
-    let layer = g.layers.get(index)?.clone();
+    let layer = g.layers.get(index)?.evaluated(time);
     let canvas = (g.width, g.height);
     let spec = katarina_media::graphic::layer_spec(&layer, canvas);
     Some(LayerView {
@@ -188,6 +290,7 @@ pub(super) fn layer_view(clip: &Clip, index: usize, clip_to_screen: Affine) -> O
         to_screen: clip_to_screen.then_after(&spec.transform),
         bounds: katarina_text::draw::bounds(&spec.content),
         layer,
+        time,
     })
 }
 
@@ -206,8 +309,9 @@ pub(super) fn visible_layers(app: &KatarinaApp, picture: Rect) -> Vec<LayerView>
             continue;
         };
         let count = clip.graphic.as_ref().map_or(0, |g| g.layers.len());
+        let time = time_of(app, clip);
         for index in (0..count).rev() {
-            if let Some(view) = layer_view(clip, index, m).filter(|v| v.layer.enabled) {
+            if let Some(view) = layer_view(clip, index, m, time).filter(|v| v.layer.enabled) {
                 out.push(view);
             }
         }
@@ -330,7 +434,8 @@ fn target_layers(app: &KatarinaApp) -> Option<(Clip, Vec<usize>)> {
 /// 비디오 프레임(또는 선택 영역)에 정렬.
 pub(super) fn align(app: &KatarinaApp, edge: Edge, to_selection: bool) -> Option<Action> {
     let (clip, layers) = target_layers(app)?;
-    let g = clip.graphic.as_ref()?;
+    let time = time_of(app, &clip);
+    let g = &shown(app, &clip)?;
     let canvas = (g.width, g.height);
     let boxes: Vec<[f32; 4]> = layers.iter().map(|&i| canvas_box(&g.layers[i], canvas)).collect();
     let reference = if to_selection && boxes.len() >= 2 {
@@ -341,7 +446,7 @@ pub(super) fn align(app: &KatarinaApp, edge: Edge, to_selection: bool) -> Option
     } else {
         [0.0, 0.0, canvas.0 as f32, canvas.1 as f32]
     };
-    let changes = layers
+    let mut changes: Vec<(usize, GraphicLayer)> = layers
         .iter()
         .zip(&boxes)
         .map(|(&i, b)| {
@@ -357,18 +462,22 @@ pub(super) fn align(app: &KatarinaApp, edge: Edge, to_selection: bool) -> Option
             (i, moved(&g.layers[i], canvas, delta))
         })
         .collect();
+    let before: Vec<(usize, GraphicLayer)> = changes.iter().map(|(i, _)| (*i, g.layers[*i].clone())).collect();
+    follow_pins(&before, &mut changes, canvas);
     Some(Action::Graphic(GraphicAction::Set {
         clip: clip.id,
         layers: changes,
         edit: GraphicEdit::Align,
         dragging: false,
+        at: Some(time),
     }))
 }
 
 /// 분포(레이어 셋 이상).
 pub(super) fn distribute(app: &KatarinaApp, how: Spread, all: bool) -> Option<Action> {
     let (clip, mut layers) = target_layers(app)?;
-    let g = clip.graphic.as_ref()?;
+    let time = time_of(app, &clip);
+    let g = &shown(app, &clip)?;
     if all {
         layers = (0..g.layers.len()).collect();
     }
@@ -410,11 +519,14 @@ pub(super) fn distribute(app: &KatarinaApp, how: Spread, all: bool) -> Option<Ac
             }
         }
     }
+    let before: Vec<(usize, GraphicLayer)> = changes.iter().map(|(i, _)| (*i, g.layers[*i].clone())).collect();
+    follow_pins(&before, &mut changes, canvas);
     Some(Action::Graphic(GraphicAction::Set {
         clip: clip.id,
         layers: changes,
         edit: GraphicEdit::Distribute,
         dragging: false,
+        at: Some(time),
     }))
 }
 
@@ -455,6 +567,7 @@ pub(super) fn reset_all(app: &KatarinaApp) -> Option<Action> {
         layers: changes,
         edit: GraphicEdit::Reset,
         dragging: false,
+        at: None,
     }))
 }
 

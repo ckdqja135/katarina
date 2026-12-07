@@ -12,11 +12,13 @@
 //! 원점이다. 도형은 가운데가 원점이다. 레이어 → 캔버스 = `이동(위치) · 회전 · 비율 · 이동(−기준점)`이고 위치가
 //! 없으면 캔버스 가운데다.
 
+use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::graphic_design::{Key, Param, Pin, ResponsiveTime, Roll, RollMode, StyleRun};
 use crate::model::{AssetId, MediaAsset, MediaInfo, MediaKind, VideoStreamInfo};
 use crate::time::FrameRate;
 
@@ -39,6 +41,26 @@ pub struct Graphic {
     pub height: u32,
     /// 그리는 순서(처음 것이 맨 뒤).
     pub layers: Vec<GraphicLayer>,
+    /// 롤·크롤.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub roll: Roll,
+    /// 반응형 디자인 - 시간(인트로·아웃트로).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub time: ResponsiveTime,
+    /// 렌더 계획에서 이 그래픽이 놓인 클립(움직이는 그래픽만): 시간을 맞추는 데 쓴다.
+    #[serde(skip)]
+    pub placement: Option<Placement>,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// 그래픽이 놓인 클립: 원본 시작과 클립이 쓰는 원본 길이(틱).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Placement {
+    pub source_in: i64,
+    pub length: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -109,6 +131,9 @@ pub struct TextLayer {
     /// 0.1px. 0이면 글자만큼.
     pub box_height: i32,
     pub vertical: bool,
+    /// 글자별 스타일(글자 수로 센 범위).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<StyleRun>,
 }
 
 impl Default for TextLayer {
@@ -132,6 +157,7 @@ impl Default for TextLayer {
             box_width: 0,
             box_height: 0,
             vertical: false,
+            runs: Vec::new(),
         }
     }
 }
@@ -301,6 +327,12 @@ pub struct GraphicLayer {
     pub look: Look,
     #[serde(default)]
     pub transform: Transform,
+    /// 매개변수의 키프레임(원본 시각).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<Param, Vec<Key>>,
+    /// 반응형 디자인 - 위치.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
 }
 
 fn yes() -> bool {
@@ -317,6 +349,8 @@ impl GraphicLayer {
             content: Content::Text(text),
             look: Look::default(),
             transform: Transform::default(),
+            keys: BTreeMap::new(),
+            pin: None,
         }
     }
 
@@ -332,6 +366,8 @@ impl GraphicLayer {
                 ..Look::default()
             },
             transform: Transform::default(),
+            keys: BTreeMap::new(),
+            pin: None,
         }
     }
 
@@ -373,6 +409,7 @@ impl GraphicLayer {
                 box_width: t.box_width,
                 box_height: t.box_height,
                 vertical: t.vertical,
+                runs: t.runs.clone(),
                 ..TextLayer::default()
             }),
             Content::Shape(s) => Content::Shape(ShapeLayer {
@@ -387,16 +424,44 @@ impl GraphicLayer {
             Content::Text(t) => GraphicLayer::text(t),
             Content::Shape(s) => GraphicLayer::shape(s),
         };
+        // 남기는 매개변수의 키프레임만 남고 나머지는 고정된 기본값이 된다.
+        let keep = [
+            Param::Text,
+            Param::FontSize,
+            Param::ShapeSize,
+            Param::Sides,
+            Param::BoxWidth,
+            Param::BoxHeight,
+        ];
         GraphicLayer {
             uid: self.uid,
             enabled: self.enabled,
             name: self.name.clone(),
+            keys: self
+                .keys
+                .iter()
+                .filter(|(p, _)| keep.contains(p))
+                .map(|(p, k)| (*p, k.clone()))
+                .collect(),
+            pin: self.pin,
             ..fresh
         }
     }
 }
 
 impl Graphic {
+    /// `width × height` 캔버스의 그래픽.
+    pub fn new(width: u32, height: u32, layers: Vec<GraphicLayer>) -> Graphic {
+        Graphic {
+            width,
+            height,
+            layers,
+            roll: Roll::default(),
+            time: ResponsiveTime::default(),
+            placement: None,
+        }
+    }
+
     /// 클립의 이름: 글자 레이어 하나뿐이면 그 첫 줄, 아니면 "그래픽"(도형만 있으면 "모양").
     pub fn clip_name(&self) -> String {
         if let [layer] = self.layers.as_slice() {
@@ -428,7 +493,47 @@ impl Graphic {
 
     /// 그린 그림 파일 이름(FFmpeg가 작업 폴더에서 읽는다).
     pub fn file_name(&self) -> String {
-        format!("graphic-{:016x}.pam", self.content_hash())
+        format!("graphic-{:016x}.qoi", self.content_hash())
+    }
+
+    /// 시간에 따라 바뀌는지(레이어 키프레임, 롤·크롤). 바뀌면 프레임마다 그린다([`Graphic::at`]).
+    pub fn animated(&self) -> bool {
+        self.roll.mode != RollMode::Off || self.layers.iter().any(|l| !l.keys.is_empty())
+    }
+
+    /// 원본 프레임 `frame`(프레임 레이트 `rate`)의 (키프레임을 읽을 시각, 클립 안 시각, 클립 길이) 틱.
+    pub fn times(&self, frame: i64, rate: FrameRate) -> (i64, i64, i64) {
+        let mt = rate.frame_to_tick(frame).0;
+        let Some(p) = self.placement else {
+            return (mt, mt, 0);
+        };
+        let u = mt - p.source_in;
+        let t = if self.time.is_on() {
+            self.time.remap(u, p.length)
+        } else {
+            mt
+        };
+        (t, u, p.length)
+    }
+
+    /// 원본 프레임 `frame`에 보이는 레이어들(키프레임을 그 시각의 값으로 바꾼 것). 위치 고정과 롤은 경계를 재야
+    /// 하므로 그리는 쪽이 한다.
+    pub fn at(&self, frame: i64, rate: FrameRate) -> Graphic {
+        let (t, ..) = self.times(frame, rate);
+        Graphic {
+            layers: self.layers.iter().map(|l| l.evaluated(t)).collect(),
+            ..self.clone()
+        }
+    }
+
+    /// 프레임마다 그린 그림 파일 이름(`frame`번째).
+    pub fn frame_name(&self, frame: i64) -> String {
+        format!("graphic-{:016x}-{frame:06}.qoi", self.content_hash())
+    }
+
+    /// 프레임 그림 파일들의 이름 틀(FFmpeg의 이미지 순서 입력).
+    pub fn frame_pattern(&self) -> String {
+        format!("graphic-{:016x}-%06d.qoi", self.content_hash())
     }
 
     /// 렌더 계획에 넣을 원본: 투명한 캔버스 크기의 사진.
@@ -442,7 +547,7 @@ impl Graphic {
                 frame_count: 0,
                 video: Some(VideoStreamInfo {
                     index: 0,
-                    codec: "pam".into(),
+                    codec: "qoi".into(),
                     width: self.width,
                     height: self.height,
                     pix_fmt: "rgba".into(),
@@ -474,7 +579,7 @@ pub fn canvas(width: u32, height: u32, rate: FrameRate) -> MediaAsset {
             frame_count: 0,
             video: Some(VideoStreamInfo {
                 index: 0,
-                codec: "pam".into(),
+                codec: "qoi".into(),
                 width,
                 height,
                 pix_fmt: "rgba".into(),
@@ -504,6 +609,14 @@ pub enum GraphicEdit {
     Distribute,
     Arrange,
     Reset,
+    /// 반응형 디자인 - 위치(고정).
+    Pin,
+    /// 글자별 스타일.
+    CharStyle,
+    /// 시계(애니메이션 전환).
+    Keyframe,
+    /// 키프레임 추가·제거(◆).
+    AddKeyframe,
 }
 
 impl GraphicEdit {
@@ -517,6 +630,10 @@ impl GraphicEdit {
             GraphicEdit::Distribute => "레이어 분포",
             GraphicEdit::Arrange => "그래픽 레이어 배치",
             GraphicEdit::Reset => "모든 매개변수 재설정",
+            GraphicEdit::Pin => "반응형 디자인 - 위치",
+            GraphicEdit::CharStyle => "문자 스타일",
+            GraphicEdit::Keyframe => "애니메이션 전환",
+            GraphicEdit::AddKeyframe => "키프레임 추가/제거",
         }
     }
 }
@@ -562,11 +679,11 @@ impl crate::timeline::Sequence {
             keyframes: Default::default(),
             pace: Default::default(),
             fx: Vec::new(),
-            graphic: Some(std::sync::Arc::new(Graphic {
-                width: output.width,
-                height: output.height,
-                layers: vec![layer],
-            })),
+            graphic: Some(std::sync::Arc::new(Graphic::new(
+                output.width,
+                output.height,
+                vec![layer],
+            ))),
         };
         self.track_mut(track).expect("found or made").place(clip);
         Ok(id)
@@ -654,6 +771,61 @@ impl crate::timeline::Sequence {
         Ok(())
     }
 
+    /// 롤·크롤 설정을 바꾼다(시간은 0 아래로 내려가지 않는다).
+    pub fn set_roll(&mut self, clip: crate::model::ClipId, roll: Roll) -> Result<(), crate::edit::EditError> {
+        let roll = Roll {
+            preroll: roll.preroll.max(0),
+            ease_in: roll.ease_in.max(0),
+            ease_out: roll.ease_out.max(0),
+            postroll: roll.postroll.max(0),
+            ..roll
+        };
+        let g = self.graphic_mut(clip)?;
+        if g.roll == roll {
+            return Err(crate::edit::EditError::Unchanged);
+        }
+        g.roll = roll;
+        Ok(())
+    }
+
+    /// 반응형 디자인 - 시간: 인트로·아웃트로 길이(틱). 처음 켤 때 클립의 원본 시작과 길이를 기억하고, 둘 다 0이면
+    /// 끈다. 둘을 더해 그래픽보다 길면 거부한다.
+    pub fn set_responsive_time(
+        &mut self,
+        clip: crate::model::ClipId,
+        intro: Option<i64>,
+        outro: Option<i64>,
+    ) -> Result<(), crate::edit::EditError> {
+        let rate = self.frame_rate();
+        let (source_in, length) = {
+            let (_, c) = self.clip(clip).ok_or(crate::edit::EditError::ClipNotFound(clip))?;
+            (c.source_in.0, c.source_span(rate).0)
+        };
+        let g = self.graphic_mut(clip)?;
+        let mut t = g.time;
+        if !t.is_on() {
+            t.design_in = source_in;
+            t.design_duration = length;
+        }
+        if let Some(i) = intro {
+            t.intro = i.max(0);
+        }
+        if let Some(o) = outro {
+            t.outro = o.max(0);
+        }
+        if t.intro + t.outro > t.design_duration {
+            return Err(crate::edit::EditError::IntroOutroTooLong);
+        }
+        if t.intro == 0 && t.outro == 0 {
+            t = ResponsiveTime::default();
+        }
+        if g.time == t {
+            return Err(crate::edit::EditError::Unchanged);
+        }
+        g.time = t;
+        Ok(())
+    }
+
     /// 지속 시간 재설정: 5초(다음 클립 앞까지).
     pub fn reset_graphic_duration(&mut self, clip: crate::model::ClipId) -> Result<(), crate::edit::EditError> {
         let rate = self.frame_rate();
@@ -698,11 +870,7 @@ mod tests {
         assert!(!reset.look.stroke.on && reset.transform.position.is_none());
         assert_eq!(reset.as_text().unwrap().size, 600, "font size stays");
         assert_eq!(reset.uid, 7);
-        let g = Graphic {
-            width: 1920,
-            height: 1080,
-            layers: vec![layer],
-        };
+        let g = Graphic::new(1920, 1080, vec![layer]);
         assert_eq!(g.clip_name(), "First line");
         assert_ne!(g.source_id(), GRAPHIC_ASSET);
         let json = serde_json::to_string(&g).unwrap();

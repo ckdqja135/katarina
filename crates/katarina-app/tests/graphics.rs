@@ -137,6 +137,45 @@ impl Editor {
         self.harness.event(eframe::egui::Event::Text(text.into()));
         self.steps(2);
     }
+
+    /// 눈금자를 눌러 재생 헤드를 `frame`으로 옮긴다.
+    fn seek(&mut self, frame: i64) {
+        let p = self.app().timeline().ruler_point(frame).unwrap();
+        self.click(p);
+        assert_eq!(self.app().project().playhead(), SeqFrame(frame));
+    }
+
+    /// 숫자 칸을 눌러 값을 새로 쓴다.
+    fn type_number(&mut self, label: &str, text: &str) {
+        self.harness.get_by_role_and_label(Role::SpinButton, label).click();
+        self.steps(2);
+        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        self.steps(1);
+        self.harness
+            .get_by_role_and_label(Role::SpinButton, label)
+            .type_text(text);
+        self.steps(2);
+    }
+
+    /// `at`에서 휠을 굴린다(음수면 아래쪽이 보인다).
+    fn wheel(&mut self, at: Pos2, dy: f32) {
+        use eframe::egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase};
+        self.harness.hover_at(at);
+        self.steps(1);
+        self.harness.event(Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: vec2(0.0, dy),
+            phase: TouchPhase::Move,
+            source: MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        self.steps(3);
+    }
+
+    fn press(&mut self, role: Role, label: &str) {
+        self.harness.get_by_role_and_label(role, label).click();
+        self.steps(2);
+    }
 }
 
 fn text_of(g: &Graphic, index: usize) -> String {
@@ -197,7 +236,7 @@ fn titles_are_made_typed_moved_and_styled() {
     e.tab("기본 그래픽");
     common::check_names(&e.harness);
     // 위 섹션을 접어 모양(칠·선·배경·그림자)이 보이게 한다.
-    for section in ["정렬 및 변형", "텍스트"] {
+    for section in ["레이어", "반응형 디자인 - 위치", "정렬 및 변형", "텍스트"] {
         e.harness.get_by_role_and_label(Role::Button, section).click();
         e.steps(2);
     }
@@ -290,4 +329,95 @@ fn caption_tracks_get_a_style_from_the_text_panel() {
         .count();
     // 테스트 영상은 작아서 자막도 작다.
     assert!(white > 8, "caption at the top: {white}");
+}
+
+#[test]
+fn titles_get_keyframes_character_styles_pins_and_a_roll() {
+    use katarina_core::graphic_design::{Param, PinTo, RollMode, Value};
+    let mut e = editor();
+    e.menu(&["그래픽", "새 레이어", "텍스트"]);
+    e.tab("기본 그래픽");
+    assert_eq!(e.app().selected_graphic_layers(), [0]);
+    e.press(Role::Button, "레이어");
+
+    // 불투명도 시계를 켜고 1초 뒤에서 값을 바꾸면 그 자리에 키프레임이 생긴다(고정 값은 그대로).
+    e.press(Role::Button, "불투명도 애니메이션 전환");
+    assert_eq!(e.labels().last(), Some(&"애니메이션 전환"));
+    assert_eq!(e.graphic().layers[0].keys[&Param::Opacity].len(), 1);
+    e.seek(30);
+    e.type_number("불투명도", "40");
+    let layer = e.graphic().layers[0].clone();
+    let values: Vec<Value> = layer.keys[&Param::Opacity].iter().map(|k| k.value.clone()).collect();
+    assert_eq!(values, [Value::Num(1000), Value::Num(400)]);
+    assert_eq!(layer.transform.opacity, 1000);
+    common::check_names(&e.harness);
+
+    // 반응형 디자인 - 위치: 비디오 프레임에 고정하고 오른쪽 가장자리를 끈다.
+    e.press(Role::ComboBox, "고정 대상");
+    e.harness.get_by_label("비디오 프레임").click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"반응형 디자인 - 위치"));
+    let pin = e.graphic().layers[0].pin.expect("pinned");
+    assert_eq!((pin.to, pin.edges), (PinTo::Frame, [true; 4]));
+    // 왼쪽 정렬 점 텍스트는 캔버스 가운데에서 시작한다: 왼쪽 간격 = 캔버스 너비의 절반.
+    assert_eq!(pin.offsets[0], (e.graphic().width * 5) as i32, "{:?}", pin.offsets);
+    e.press(Role::Button, "오른쪽 고정");
+    assert_eq!(e.graphic().layers[0].pin.unwrap().edges, [true, true, false, true]);
+
+    // 문자 도구로 글자를 고치며 첫 글자를 고르면 스타일 단추는 그 글자에만 간다(글꼴 크기 시계는 숨는다).
+    e.harness.key_press(Key::T);
+    e.steps(2);
+    let p = e.at(0.5, 0.5);
+    e.click(p);
+    assert!(e.app().editing_graphic_text(), "editing");
+    e.harness.key_press(Key::Home);
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    e.steps(2);
+    for section in ["반응형 디자인 - 위치", "정렬 및 변형"] {
+        e.press(Role::Button, section);
+    }
+    assert!(e.harness.query_by_label("글꼴 크기 애니메이션 전환").is_none());
+    // 작은 창이라 패널을 내려 스타일 단추가 보이게 한다.
+    let panel = e
+        .harness
+        .get_by_role_and_label(Role::SpinButton, "글꼴 크기")
+        .rect()
+        .center();
+    e.wheel(panel, -300.0);
+    e.press(Role::Button, "가짜 굵게");
+    assert_eq!(e.labels().last(), Some(&"문자 스타일"));
+    let text = e.graphic().layers[0].as_text().unwrap().clone();
+    assert_eq!(text.runs.len(), 1);
+    assert_eq!((text.runs[0].start, text.runs[0].end), (0, 1));
+    assert_eq!(text.runs[0].style.faux_bold, Some(true));
+    assert!(!text.faux_bold, "the layer stays");
+    assert!(e.app().editing_graphic_text(), "still editing");
+    // 패널 칸에 친 숫자는 칸으로 간다(글자로 들어가지 않는다).
+    e.type_number("기준선 이동", "12");
+    let text = e.graphic().layers[0].as_text().unwrap().clone();
+    assert_eq!(text.text, "새 텍스트");
+    assert_eq!(text.runs[0].style.baseline_shift, Some(120));
+    assert_eq!(text.baseline_shift, 0);
+    e.harness.key_press(Key::Escape);
+    e.steps(2);
+
+    // 레이어 선택을 놓으면 반응형 디자인 - 시간: 인트로 길이, 롤.
+    e.harness.key_press(Key::V);
+    e.steps(2);
+    let empty = e.at(0.03, 0.97);
+    e.click(empty);
+    assert!(e.app().selected_graphic_layers().is_empty());
+    e.type_number("인트로 길이", "15");
+    let rate = e.app().project().sequence().unwrap().frame_rate();
+    assert_eq!(e.graphic().time.intro, rate.frame_to_tick(15).0);
+    assert_eq!(e.labels().last(), Some(&"반응형 디자인 - 시간"));
+    e.press(Role::ComboBox, "롤");
+    e.harness.get_by_label("왼쪽으로 크롤").click();
+    e.steps(2);
+    assert_eq!(e.graphic().roll.mode, RollMode::CrawlLeft);
+    assert_eq!(e.labels().last(), Some(&"롤/크롤 옵션"));
+    e.press(Role::CheckBox, "화면 밖에서 시작");
+    assert!(e.graphic().roll.start_off);
+    common::check_names(&e.harness);
 }

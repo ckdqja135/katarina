@@ -143,6 +143,8 @@ pub struct Glyph {
     pub cluster: usize,
     pub synth_bold: bool,
     pub synth_italic: bool,
+    /// 스타일 번호(0이 기본, `i + 1`이 글자별 스타일 `runs[i]`).
+    pub run: usize,
 }
 
 /// 한 줄.
@@ -167,6 +169,8 @@ pub struct Layout {
     pub lines: Vec<Line>,
     /// 밑줄과 취소선 사각형 `[x0, y0, x1, y1]`.
     pub decorations: Vec<[f32; 4]>,
+    /// 밑줄·취소선마다의 스타일 번호.
+    pub decoration_runs: Vec<usize>,
     /// 논리적 경계 `[x0, y0, x1, y1]`(글꼴의 위·아래 높이와 너비, 잉크가 아니다).
     pub bounds: [f32; 4],
     /// 고른 글꼴이 없어 Inter로 대신했다.
@@ -243,10 +247,24 @@ impl Layout {
 
 /// 문단을 배치한다(캐시).
 pub fn layout(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Arc<Layout> {
+    layout_rich(text, style, &[], para)
+}
+
+/// 글자별 스타일이 있는 문단을 배치한다(캐시). `runs`는 원문 바이트 범위마다의 스타일이고, 겹치면 나중 것이
+/// 이긴다. 글리프의 `run`은 0이 기본 스타일, `i + 1`이 `runs[i]`다.
+pub fn layout_rich(
+    text: &str,
+    style: &TextStyle,
+    runs: &[(Range<usize>, TextStyle)],
+    para: &ParagraphStyle,
+) -> Arc<Layout> {
     type Cache = Mutex<(HashMap<u64, (Arc<Layout>, u64)>, u64)>;
     static CACHE: OnceLock<Cache> = OnceLock::new();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (text, style, para).hash(&mut hasher);
+    for (r, s) in runs {
+        (r.start, r.end, s).hash(&mut hasher);
+    }
     let key = hasher.finish();
     let cache = CACHE.get_or_init(Default::default);
     {
@@ -258,7 +276,7 @@ pub fn layout(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Arc<Layou
             return entry.0.clone();
         }
     }
-    let result = Arc::new(compute(text, style, para));
+    let result = Arc::new(compute(text, style, runs, para));
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     if c.0.len() >= 512 {
         let mut stamps: Vec<u64> = c.0.values().map(|e| e.1).collect();
@@ -292,16 +310,51 @@ struct Shaped {
     dy: f32,
     size: f32,
     rtl: bool,
+    /// 스타일 번호(0이 기본).
+    style: usize,
 }
 
-/// 같은 면·방향·크기로 함께 모양을 잡는 글자들.
+/// 같은 면·방향·크기·스타일로 함께 모양을 잡는 글자들.
 struct Item {
     range: Range<usize>,
     glyphs: Vec<Shaped>,
 }
 
+/// 스타일 하나를 고른 면과 치수.
+struct Resolved {
+    style: TextStyle,
+    size: f32,
+    primary: fonts::Resolved,
+    metrics: fonts::Metrics,
+    /// 자간(px).
+    tracking: f32,
+}
+
+impl Resolved {
+    fn of(style: &TextStyle) -> Resolved {
+        let size = style.size.max(0.1);
+        let primary = fonts::resolve(&style.family, &style.style);
+        Resolved {
+            style: style.clone(),
+            size,
+            primary,
+            metrics: fonts::metrics(primary.face, size),
+            tracking: style.tracking * size / 1000.0,
+        }
+    }
+}
+
 /// 글자들을 한 번에 모양 잡는다. `mapped`는 대문자로 바꾼 글, `back`은 그 바이트 위치 → 원문 위치.
-fn shape(face: FaceId, mapped: &str, back: &[usize], size: f32, rtl: bool, style: &TextStyle) -> Vec<Shaped> {
+#[allow(clippy::too_many_arguments)]
+fn shape(
+    face: FaceId,
+    mapped: &str,
+    back: &[usize],
+    size: f32,
+    rtl: bool,
+    style: &TextStyle,
+    index: usize,
+) -> Vec<Shaped> {
     let f = fonts::face(face);
     let Some(loaded) = f.loaded() else {
         return Vec::new();
@@ -344,6 +397,7 @@ fn shape(face: FaceId, mapped: &str, back: &[usize], size: f32, rtl: bool, style
             dy: pos.y_offset as f32 * k,
             size,
             rtl,
+            style: index,
         })
         .collect()
 }
@@ -355,19 +409,28 @@ struct Paragraph {
     clusters: Vec<(usize, f32)>,
 }
 
-fn compute(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
-    let size = style.size.max(0.1);
-    let primary = fonts::resolve(&style.family, &style.style);
-    let base = fonts::metrics(primary.face, size);
+fn compute(text: &str, style: &TextStyle, runs: &[(Range<usize>, TextStyle)], para: &ParagraphStyle) -> Layout {
+    let rich = !runs.is_empty();
+    let styles: Vec<Resolved> = std::iter::once(style)
+        .chain(runs.iter().map(|(_, s)| s))
+        .map(Resolved::of)
+        .collect();
+    let base_style = &styles[0];
+    let (size, primary, base) = (base_style.size, base_style.primary, base_style.metrics);
+    // 바이트 위치 → 스타일 번호(나중 범위가 이긴다).
+    let style_of = |pos: usize| {
+        runs.iter()
+            .rposition(|(r, _)| r.start <= pos && pos < r.end)
+            .map_or(0, |i| i + 1)
+    };
     let line_h = (base.ascent + base.descent + base.line_gap).max(0.5 * size) + para.leading;
-    let tracking = style.tracking * size / 1000.0;
     let width = para.width;
     let mut out = Layout {
-        missing_font: primary.missing,
+        missing_font: styles.iter().any(|s| s.primary.missing),
         ..Layout::default()
     };
-    let mut baseline = if width.is_some() { base.ascent } else { 0.0 };
-    let mut first_line = true;
+    let mut baseline = 0.0;
+    let mut previous_descent: Option<f32> = None;
     let mut offset = 0usize;
     'paragraphs: for raw in text.split('\n') {
         let start = offset;
@@ -376,7 +439,7 @@ fn compute(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
         let default_level = para.rtl.map(|r| if r { Level::rtl() } else { Level::ltr() });
         let bidi = BidiInfo::new(piece, default_level);
         let para_rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
-        let shaped = shape_paragraph(piece, &bidi, primary, size, tracking, style);
+        let shaped = shape_paragraph(piece, &bidi, &styles, |i| style_of(start + i));
         // 줄 나누기(영역 텍스트만).
         let ranges = match width {
             Some(w) if !piece.is_empty() => break_lines(piece, &shaped, w),
@@ -401,12 +464,12 @@ fn compute(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
                 || (para.align == Align::Justify && width.is_some() && !last_of_paragraph && spaces > 0);
             // 글리프 놓기(보이는 순서).
             let mut glyphs = Vec::new();
-            let mut extents: Vec<(usize, f32, f32, bool)> = Vec::new();
+            let mut extents: Vec<(usize, f32, f32, bool, usize)> = Vec::new();
             let mut pen = 0.0f32;
             if !piece.is_empty() && range.start < range.end {
                 let paragraph = &bidi.paragraphs[0];
-                let (_, runs) = bidi.visual_runs(paragraph, range.clone());
-                for run in runs {
+                let (_, vruns) = bidi.visual_runs(paragraph, range.clone());
+                for run in vruns {
                     let run_rtl = bidi.levels[run.start].is_rtl();
                     let mut items: Vec<&Item> = shaped
                         .items
@@ -418,45 +481,60 @@ fn compute(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
                     }
                     for item in items {
                         for g in item.glyphs.iter().filter(|g| run.contains(&g.cluster)) {
+                            let st = &styles[g.style];
                             glyphs.push(Glyph {
                                 face: g.face,
                                 id: g.id,
                                 x: pen + g.dx,
-                                y: -g.dy - style.baseline_shift,
+                                y: -g.dy - st.style.baseline_shift,
                                 size: g.size,
                                 cluster: start + g.cluster,
-                                synth_bold: primary.synth_bold || style.faux_bold,
-                                synth_italic: primary.synth_italic || style.faux_italic,
+                                synth_bold: st.primary.synth_bold || st.style.faux_bold,
+                                synth_italic: st.primary.synth_italic || st.style.faux_italic,
+                                run: g.style,
                             });
                             let before = pen;
                             pen += g.advance;
                             if space_extra > 0.0 && g.cluster < ce && piece[g.cluster..].starts_with(' ') {
                                 pen += space_extra;
                             }
-                            extents.push((g.cluster, before, pen, g.rtl));
+                            extents.push((g.cluster, before, pen, g.rtl, g.style));
                         }
                     }
                 }
             }
-            // 줄의 위·아래: 기본 면, 다른 면의 글리프가 있으면 그만큼 키운다.
+            // 줄의 위·아래: 기본 면, 다른 면(글자별 스타일이 있으면 다른 크기도)의 글리프만큼 키운다.
             let (mut ascent, mut descent) = (base.ascent, base.descent);
             for g in &glyphs {
-                if g.face != primary.face {
+                if g.face != primary.face || (rich && (g.size - size).abs() > 1e-3) {
                     let m = fonts::metrics(g.face, g.size);
                     ascent = ascent.max(m.ascent);
                     descent = descent.max(m.descent);
                 }
             }
-            if !first_line {
-                baseline += line_h;
-                if let (Some(_), Some(h)) = (width, para.height)
-                    && baseline + descent > h + 0.01
-                {
-                    out.overflow = true;
-                    break 'paragraphs;
+            match previous_descent {
+                None => {
+                    baseline = match (width, rich) {
+                        (None, _) => 0.0,
+                        (Some(_), false) => base.ascent,
+                        (Some(_), true) => ascent,
+                    };
+                }
+                Some(prev) => {
+                    baseline += if rich {
+                        line_h.max(prev + ascent + para.leading)
+                    } else {
+                        line_h
+                    };
+                    if let (Some(_), Some(h)) = (width, para.height)
+                        && baseline + descent > h + 0.01
+                    {
+                        out.overflow = true;
+                        break 'paragraphs;
+                    }
                 }
             }
-            first_line = false;
+            previous_descent = Some(descent);
             // 정렬.
             let trail = if last_of_paragraph { trailing } else { 0.0 };
             let left_trim = if para_rtl { trailing } else { 0.0 };
@@ -483,19 +561,64 @@ fn compute(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
             let line_x = shift + left_trim;
             let line_w = if justified { width.unwrap_or(content) } else { content };
             // 커서 자리: 글자 묶음의 너비를 그 안의 글자 수로 나눈다.
-            let carets = carets(piece, range.clone(), &extents, shift, start, para_rtl);
-            if line_w > 0.0 {
-                let decorate = |pos: f32, thick: f32| {
-                    let y0 = baseline - style.baseline_shift + pos;
-                    [line_x, y0, line_x + line_w, y0 + thick]
-                };
-                if style.underline {
-                    out.decorations
-                        .push(decorate(base.underline_pos, base.underline_thickness));
+            let plain: Vec<(usize, f32, f32, bool)> = extents.iter().map(|e| (e.0, e.1, e.2, e.3)).collect();
+            let carets = carets(piece, range.clone(), &plain, shift, start, para_rtl);
+            if !rich {
+                if line_w > 0.0 {
+                    let decorate = |pos: f32, thick: f32| {
+                        let y0 = baseline - style.baseline_shift + pos;
+                        [line_x, y0, line_x + line_w, y0 + thick]
+                    };
+                    if style.underline {
+                        out.decorations
+                            .push(decorate(base.underline_pos, base.underline_thickness));
+                        out.decoration_runs.push(0);
+                    }
+                    if style.strikethrough {
+                        out.decorations
+                            .push(decorate(base.strikethrough_pos, base.strikethrough_thickness));
+                        out.decoration_runs.push(0);
+                    }
                 }
-                if style.strikethrough {
-                    out.decorations
-                        .push(decorate(base.strikethrough_pos, base.strikethrough_thickness));
+            } else {
+                // 글자 묶음마다, 그 스타일에 밑줄·취소선이 있으면 그 너비만큼(같은 스타일이 붙어 있으면 잇는다).
+                let mut cells: Vec<(usize, f32, f32, usize)> = Vec::new();
+                for &(c, x0, x1, _, st) in &extents {
+                    if c >= ce {
+                        continue;
+                    }
+                    match cells.iter_mut().find(|e| e.0 == c) {
+                        Some(e) => {
+                            e.1 = e.1.min(x0);
+                            e.2 = e.2.max(x1);
+                        }
+                        None => cells.push((c, x0, x1, st)),
+                    }
+                }
+                cells.sort_by(|a, b| a.1.total_cmp(&b.1));
+                for under in [true, false] {
+                    let mut segments: Vec<(f32, f32, usize)> = Vec::new();
+                    for &(_, x0, x1, st) in &cells {
+                        let s = &styles[st].style;
+                        if !(if under { s.underline } else { s.strikethrough }) {
+                            continue;
+                        }
+                        match segments.last_mut() {
+                            Some(seg) if seg.2 == st && (x0 - seg.1).abs() < 0.01 => seg.1 = x1,
+                            _ => segments.push((x0, x1, st)),
+                        }
+                    }
+                    for (x0, x1, st) in segments {
+                        let r = &styles[st];
+                        let (pos, thick) = if under {
+                            (r.metrics.underline_pos, r.metrics.underline_thickness)
+                        } else {
+                            (r.metrics.strikethrough_pos, r.metrics.strikethrough_thickness)
+                        };
+                        let y0 = baseline - r.style.baseline_shift + pos;
+                        out.decorations.push([x0 + shift, y0, x1 + shift, y0 + thick]);
+                        out.decoration_runs.push(st);
+                    }
                 }
             }
             out.glyphs.extend(glyphs);
@@ -532,36 +655,31 @@ fn compute(text: &str, style: &TextStyle, para: &ParagraphStyle) -> Layout {
     out
 }
 
-/// 문단의 글자들을 모양 잡는다: 대문자, 대체 글꼴, 방향이 같은 글자끼리 묶어 한 번에.
-fn shape_paragraph(
-    piece: &str,
-    bidi: &BidiInfo,
-    primary: fonts::Resolved,
-    size: f32,
-    tracking: f32,
-    style: &TextStyle,
-) -> Paragraph {
-    // 글자마다 (원문 위치, 바꾼 글자, 면, 작은 대문자인지, 오른쪽→왼쪽인지).
-    let chars: Vec<(usize, char, FaceId, bool, bool)> = piece
+/// 문단의 글자들을 모양 잡는다: 대문자, 대체 글꼴, 면·크기·방향·스타일이 같은 글자끼리 묶어 한 번에.
+fn shape_paragraph(piece: &str, bidi: &BidiInfo, styles: &[Resolved], style_of: impl Fn(usize) -> usize) -> Paragraph {
+    // 글자마다 (원문 위치, 바꾼 글자, 면, 작은 대문자인지, 오른쪽→왼쪽인지, 스타일).
+    let chars: Vec<(usize, char, FaceId, bool, bool, usize)> = piece
         .char_indices()
         .map(|(i, c)| {
+            let st = style_of(i).min(styles.len() - 1);
+            let style = &styles[st];
             let c = if c == '\t' { ' ' } else { c };
-            let (mapped, small) = match style.caps {
+            let (mapped, small) = match style.style.caps {
                 Caps::Normal => (c, false),
                 Caps::All => (upper_single(c), false),
                 Caps::Small if c.is_lowercase() => (upper_single(c), true),
                 Caps::Small => (c, false),
             };
-            let face = fonts::fallback_for(primary.face, mapped);
-            (i, mapped, face, small, bidi.levels[i].is_rtl())
+            let face = fonts::fallback_for(style.primary.face, mapped);
+            (i, mapped, face, small, bidi.levels[i].is_rtl(), st)
         })
         .collect();
     let mut items = Vec::new();
     let mut k = 0;
     while k < chars.len() {
-        let (_, _, face, small, rtl) = chars[k];
+        let (_, _, face, small, rtl, st) = chars[k];
         let mut j = k + 1;
-        while j < chars.len() && (chars[j].2, chars[j].3, chars[j].4) == (face, small, rtl) {
+        while j < chars.len() && (chars[j].2, chars[j].3, chars[j].4, chars[j].5) == (face, small, rtl, st) {
             j += 1;
         }
         let start = chars[k].0;
@@ -574,13 +692,18 @@ fn shape_paragraph(
             }
             mapped.push(c);
         }
-        let item_size = if small { size * SMALL_CAPS_SCALE } else { size };
-        let mut glyphs = shape(face, &mapped, &back, item_size, rtl, style);
-        // 자간: 글자 묶음마다 마지막 글리프 뒤에.
+        let style = &styles[st];
+        let item_size = if small {
+            style.size * SMALL_CAPS_SCALE
+        } else {
+            style.size
+        };
+        let mut glyphs = shape(face, &mapped, &back, item_size, rtl, &style.style, st);
+        // 자간: 글자 묶음마다 마지막 글리프 뒤에(그 스타일의 크기로).
         for i in 0..glyphs.len() {
             let last = glyphs.get(i + 1).is_none_or(|n| n.cluster != glyphs[i].cluster);
             if last {
-                glyphs[i].advance += tracking;
+                glyphs[i].advance += style.tracking;
             }
         }
         items.push(Item {

@@ -120,11 +120,13 @@ pub(crate) fn plan(
     // 그래픽 클립: 내용마다 그 그림을 원본으로.
     let mut graphics: Vec<(AssetId, Arc<crate::graphic::Graphic>)> = Vec::new();
     for clip in sequence.clips() {
-        let Some(graphic) = &clip.graphic else { continue };
+        let Some(graphic) = clip.placed_graphic(sequence.frame_rate()) else {
+            continue;
+        };
         let id = graphic.source_id();
         if graphics.iter().all(|(g, _)| *g != id) {
             sources.push(graphic.as_source(sequence.frame_rate()));
-            graphics.push((id, graphic.clone()));
+            graphics.push((id, graphic));
         }
     }
     let mut plan = RenderPlan::build(sequence, &sources, nested)?;

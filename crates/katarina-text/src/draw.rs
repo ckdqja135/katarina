@@ -35,6 +35,8 @@ pub enum Content {
         text: String,
         style: TextStyle,
         para: ParagraphStyle,
+        /// 글자별 스타일(원문 바이트 범위, 겹치면 나중 것).
+        runs: Vec<TextRun>,
     },
     /// 가운데가 원점인 둥근 사각형.
     Rectangle {
@@ -53,6 +55,16 @@ pub enum Content {
         points: Vec<(f32, f32)>,
         size: (f32, f32),
     },
+}
+
+/// 글자별 스타일 하나: 바이트 범위, 글자 서식, 자기 칠 색(없으면 레이어의 칠), 선 1·2(레이어 것을 덮어 정한
+/// 것, 꺼져 있으면 `None`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextRun {
+    pub range: std::ops::Range<usize>,
+    pub style: TextStyle,
+    pub fill: Option<[f32; 4]>,
+    pub strokes: [Option<Stroke>; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -93,8 +105,8 @@ pub struct Shadow {
 pub struct Look {
     pub fill: Option<[f32; 4]>,
     pub gradient: Option<Gradient>,
-    /// 켜진 선들: 선 1, 선 2 순서.
-    pub strokes: Vec<Stroke>,
+    /// 선 1과 선 2(꺼져 있으면 `None`).
+    pub strokes: [Option<Stroke>; 2],
     pub background: Option<Background>,
     pub shadow: Option<Shadow>,
 }
@@ -201,7 +213,7 @@ impl Image {
 /// 내용의 레이어 공간 논리적 경계 `[x0, y0, x1, y1]`.
 pub fn bounds(content: &Content) -> [f32; 4] {
     match content {
-        Content::Text { text, style, para } => layout::layout(text, style, para).bounds,
+        Content::Text { .. } => text_layout(content).map_or([0.0; 4], |l| l.bounds),
         Content::Path { points, size } if points.len() >= 3 => {
             let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
             for &(x, y) in points {
@@ -223,7 +235,16 @@ pub fn bounds(content: &Content) -> [f32; 4] {
 /// 텍스트 레이어의 배치(텍스트가 아니면 `None`).
 pub fn text_layout(content: &Content) -> Option<std::sync::Arc<Layout>> {
     match content {
-        Content::Text { text, style, para } => Some(layout::layout(text, style, para)),
+        Content::Text {
+            text,
+            style,
+            para,
+            runs,
+        } => {
+            let runs: Vec<(std::ops::Range<usize>, TextStyle)> =
+                runs.iter().map(|r| (r.range.clone(), r.style.clone())).collect();
+            Some(layout::layout_rich(text, style, &runs, para))
+        }
         _ => None,
     }
 }
@@ -249,18 +270,20 @@ fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
-/// 내용의 덮임(글자와 밑줄, 또는 도형).
-fn coverage(content: &Content, m: &Affine, frame: &Mask) -> (Mask, bool) {
+/// 내용의 덮임(글자와 밑줄, 또는 도형). `which`는 그릴 스타일 번호(글자만).
+fn coverage(content: &Content, m: &Affine, frame: &Mask, which: &dyn Fn(usize) -> bool) -> (Mask, bool) {
     let mut cov = frame.same_frame();
     match content {
-        Content::Text { text, style, para } => {
-            let lay = layout::layout(text, style, para);
+        Content::Text { .. } => {
+            let Some(lay) = text_layout(content) else {
+                return (cov, false);
+            };
             if lay.glyphs.is_empty() && lay.decorations.is_empty() {
                 return (cov, false);
             }
             let s = m.scale_factor();
             for g in &lay.glyphs {
-                if g.size * s < 0.5 {
+                if g.size * s < 0.5 || !which(g.run) {
                     continue;
                 }
                 let face = fonts::face(g.face);
@@ -287,13 +310,13 @@ fn coverage(content: &Content, m: &Affine, frame: &Mask) -> (Mask, bool) {
                 }
                 cov.fill(&path);
             }
-            if !lay.decorations.is_empty() {
-                let mut pen = PathBuilder::new(*m);
-                for d in &lay.decorations {
+            let mut pen = PathBuilder::new(*m);
+            for (d, run) in lay.decorations.iter().zip(&lay.decoration_runs) {
+                if which(*run) {
                     raster::round_rect(&mut pen, *d, 0.0);
                 }
-                cov.fill(&pen.finish());
             }
+            cov.fill(&pen.finish());
             (cov, true)
         }
         _ => {
@@ -345,17 +368,24 @@ pub fn draw(canvas: &mut Canvas, spec: &LayerSpec) {
     let s = m.scale_factor().max(1e-6);
     let lb = bounds(&spec.content);
     let look = &spec.look;
+    let runs: &[TextRun] = match &spec.content {
+        Content::Text { runs, .. } => runs,
+        _ => &[],
+    };
+    let reach = |st: &Stroke| match st.kind {
+        StrokeKind::Outer => st.width,
+        StrokeKind::Center => st.width / 2.0,
+        StrokeKind::Inner => 0.0,
+    };
     let stroke_out = look
         .strokes
         .iter()
-        .map(|st| match st.kind {
-            StrokeKind::Outer => st.width,
-            StrokeKind::Center => st.width / 2.0,
-            StrokeKind::Inner => 0.0,
-        })
+        .flatten()
+        .chain(runs.iter().flat_map(|r| r.strokes.iter().flatten()))
+        .map(reach)
         .fold(0.0, f32::max);
     let overhang = match &spec.content {
-        Content::Text { style, .. } => 0.35 * style.size,
+        Content::Text { style, .. } => 0.35 * runs.iter().map(|r| r.style.size).fold(style.size, f32::max),
         _ => 0.0,
     };
     let mut rbox = device_box(&m, pad(lb, overhang + stroke_out + 2.0 / s));
@@ -389,24 +419,81 @@ pub fn draw(canvas: &mut Canvas, spec: &LayerSpec) {
         return;
     }
     let frame = Mask::new(x0, y0, w, h);
-    let (cov, drawn) = coverage(&spec.content, &m, &frame);
+    let all = |_: usize| true;
+    let (cov, drawn) = coverage(&spec.content, &m, &frame, &all);
     if !drawn && look.background.is_none() {
         return;
     }
-    let strokes: Vec<(Mask, &Stroke)> = look
-        .strokes
-        .iter()
-        .filter(|st| st.width > 0.0 && st.width.is_finite())
-        .map(|st| {
-            let mut sm = mask::stroke(&cov, st.width * s, st.kind);
+    // 글리프나 밑줄이 있는 스타일 번호(0이 레이어).
+    let owners: Vec<usize> = match text_layout(&spec.content) {
+        Some(l) if !runs.is_empty() => {
+            let mut v: Vec<usize> = l
+                .glyphs
+                .iter()
+                .map(|g| g.run)
+                .chain(l.decoration_runs.iter().copied())
+                .collect();
+            v.sort_unstable();
+            v.dedup();
+            v
+        }
+        _ => vec![0],
+    };
+    let group_cov = |group: &[usize]| coverage(&spec.content, &m, &frame, &|r| group.contains(&r)).0;
+    // 선: 스타일마다 선이 같으면 전체 덮임으로, 다르면 같은 선끼리 묶은 덮임으로.
+    let mut strokes: Vec<(Mask, Stroke)> = Vec::new();
+    for slot in 0..2 {
+        let style_of = |r: usize| {
+            if r == 0 {
+                look.strokes[slot]
+            } else {
+                runs[r - 1].strokes[slot]
+            }
+        };
+        let active = |st: &Stroke| st.width > 0.0 && st.width.is_finite();
+        let mut groups: Vec<(Stroke, Vec<usize>)> = Vec::new();
+        for &r in &owners {
+            if let Some(st) = style_of(r).filter(active) {
+                match groups.iter_mut().find(|g| g.0 == st) {
+                    Some(g) => g.1.push(r),
+                    None => groups.push((st, vec![r])),
+                }
+            }
+        }
+        let uniform = owners.iter().all(|&r| style_of(r) == look.strokes[slot]);
+        for (st, group) in groups {
+            let source = if uniform { cov.clone() } else { group_cov(&group) };
+            let mut sm = mask::stroke(&source, st.width * s, st.kind);
             if look.fill.is_none() && st.kind == StrokeKind::Outer {
                 for (v, c) in sm.data.iter_mut().zip(&cov.data) {
                     *v = v.min(1.0 - c);
                 }
             }
-            (sm, st)
-        })
-        .collect();
+            strokes.push((sm, st));
+        }
+    }
+    // 칠: 스타일마다 자기 색(없으면 레이어 색)으로 묶는다.
+    let fills: Vec<(Mask, Option<[f32; 4]>)> = match look.fill {
+        None => Vec::new(),
+        Some(_) => {
+            let colour = |r: usize| if r == 0 { None } else { runs[r - 1].fill };
+            let mut groups: Vec<(Option<[f32; 4]>, Vec<usize>)> = Vec::new();
+            for &r in &owners {
+                let c = colour(r);
+                match groups.iter_mut().find(|g| g.0 == c) {
+                    Some(g) => g.1.push(r),
+                    None => groups.push((c, vec![r])),
+                }
+            }
+            if groups.len() <= 1 && groups.first().is_none_or(|g| g.0.is_none()) {
+                vec![(cov.clone(), None)]
+            } else {
+                // 레이어 색(그레이디언트 포함)이 먼저, 자기 색이 위에.
+                groups.sort_by_key(|g| g.0.is_some());
+                groups.into_iter().map(|(c, group)| (group_cov(&group), c)).collect()
+            }
+        }
+    };
     let background = look.background.map(|bg| {
         let mut bm = frame.same_frame();
         let mut pen = PathBuilder::new(m);
@@ -449,18 +536,28 @@ pub fn draw(canvas: &mut Canvas, spec: &LayerSpec) {
         img.paint(premul(bg.color), bm);
     }
     // 3. 바깥쪽 선(선 2 먼저).
-    for (sm, st) in strokes.iter().rev().filter(|(_, st)| st.kind == StrokeKind::Outer) {
+    let order = |k: usize| {
+        strokes
+            .iter()
+            .filter(move |(_, st)| (st.kind == StrokeKind::Outer) == (k == 0))
+    };
+    let slots: Vec<&(Mask, Stroke)> = order(0).collect();
+    for (sm, st) in slots.iter().rev() {
         img.paint(premul(st.color), sm);
     }
-    // 4. 칠.
-    if let Some(fill) = look.fill {
-        match (&look.gradient, m.inverse()) {
-            (Some(g), Some(inv)) => paint_gradient(&mut img, &cov, g, lb, &inv),
-            _ => img.paint(premul(fill), &cov),
+    // 4. 칠(레이어 색이나 그레이디언트, 그다음 글자별 색).
+    if let Some(base) = look.fill {
+        for (mask, own) in &fills {
+            match (own, &look.gradient, m.inverse()) {
+                (None, Some(g), Some(inv)) => paint_gradient(&mut img, mask, g, lb, &inv),
+                (None, ..) => img.paint(premul(base), mask),
+                (Some(c), ..) => img.paint(premul(*c), mask),
+            }
         }
     }
     // 5. 가운데·안쪽 선.
-    for (sm, st) in strokes.iter().rev().filter(|(_, st)| st.kind != StrokeKind::Outer) {
+    let inner: Vec<&(Mask, Stroke)> = order(1).collect();
+    for (sm, st) in inner.iter().rev() {
         img.paint(premul(st.color), sm);
     }
     // 6. 레이어 불투명도, 캔버스에 얹기.
@@ -534,6 +631,7 @@ mod tests {
                 text: text.into(),
                 style: TextStyle::default(),
                 para: ParagraphStyle::default(),
+                runs: Vec::new(),
             },
             look: Look {
                 fill: Some([1.0; 4]),
@@ -559,7 +657,7 @@ mod tests {
         // 바깥 선은 글자 둘레를 넓힌다.
         let mut stroked = Canvas::new(400, 200);
         let mut spec = white_text("HI");
-        spec.look.strokes.push(Stroke {
+        spec.look.strokes[0] = Some(Stroke {
             color: [0.0, 0.0, 0.0, 1.0],
             width: 6.0,
             kind: StrokeKind::Outer,
@@ -589,6 +687,43 @@ mod tests {
         draw(&mut shadowed, &spec);
         let dark = shadowed.data.iter().filter(|p| p[3] > 0.5 && p[0] < 0.1).count();
         assert!(dark > 500, "{dark}");
+    }
+
+    #[test]
+    fn character_runs_get_their_own_size_fill_and_stroke() {
+        let mut c = Canvas::new(600, 300);
+        let mut spec = white_text("AB");
+        if let Content::Text { runs, .. } = &mut spec.content {
+            runs.push(TextRun {
+                range: 1..2,
+                style: TextStyle {
+                    size: 200.0,
+                    ..TextStyle::default()
+                },
+                fill: Some([1.0, 0.0, 0.0, 1.0]),
+                strokes: [
+                    Some(Stroke {
+                        color: [0.0, 0.0, 1.0, 1.0],
+                        width: 4.0,
+                        kind: StrokeKind::Outer,
+                    }),
+                    None,
+                ],
+            });
+        }
+        spec.transform = Affine::translate(20.0, 250.0);
+        draw(&mut c, &spec);
+        let rgba = c.rgba8();
+        let count = |f: &dyn Fn(&[u8]) -> bool| rgba.chunks(4).filter(|p| f(p)).count();
+        assert!(count(&|p| p[0] > 240 && p[1] > 240 && p[3] > 240) > 300, "white A");
+        assert!(count(&|p| p[0] > 240 && p[1] < 20 && p[3] > 240) > 1500, "big red B");
+        assert!(
+            count(&|p| p[2] > 240 && p[0] < 20 && p[3] > 240) > 300,
+            "blue stroke around B only"
+        );
+        // 큰 글자가 있는 줄은 위로 높아진다.
+        let l = text_layout(&spec.content).unwrap();
+        assert!(l.lines[0].ascent > 150.0, "{}", l.lines[0].ascent);
     }
 
     #[test]

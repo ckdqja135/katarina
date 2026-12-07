@@ -1198,7 +1198,23 @@ impl KatarinaApp {
                 layers,
                 edit,
                 dragging,
+                at,
             } => {
+                // 본 모습을 고친 것이면, 키프레임이 있는 값은 그 자리의 키프레임으로.
+                let layers = match (at, self.project.sequence().and_then(|s| s.clip(clip))) {
+                    (Some(t), Some((_, c))) if c.graphic.is_some() => {
+                        let g = c.graphic.as_ref().expect("checked");
+                        let canvas = (g.width, g.height);
+                        layers
+                            .into_iter()
+                            .map(|(i, l)| match g.layers.get(i) {
+                                Some(stored) => (i, stored.rebase(&stored.evaluated(t), &l, t, canvas)),
+                                None => (i, l),
+                            })
+                            .collect()
+                    }
+                    _ => layers,
+                };
                 let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
                 self.edit_with(EditCommand::SetGraphicLayers { clip, layers, edit }, continuing);
             }

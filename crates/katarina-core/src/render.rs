@@ -438,8 +438,8 @@ fn clip_piece(
 ) -> Segment {
     match mix_at(track, clip, from, rate) {
         // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다.
-        Some((a, b, mix, start)) if can_mix(a.source()) && can_mix(b.source()) => Segment {
-            asset: Some(a.source()),
+        Some((a, b, mix, start)) if can_mix(a.source(rate)) && can_mix(b.source(rate)) => Segment {
+            asset: Some(a.source(rate)),
             src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
             src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
             seq_start: from,
@@ -460,7 +460,7 @@ fn clip_piece(
         _ => {
             let src_in = SrcFrame(clip_time(clip, from, rate));
             Segment {
-                asset: Some(clip.source()),
+                asset: Some(clip.source(rate)),
                 src_in,
                 src_out: SrcFrame(src_in.0 + (to.0 - from.0)),
                 seq_start: from,
@@ -522,9 +522,9 @@ fn flatten_audio(
     for pair in edges(&[track], duration).windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         let piece = match track.clip_at(from).filter(|c| !c.disabled) {
-            Some(clip) if usable(find(clip.source())?) => {
+            Some(clip) if usable(find(clip.source(rate))?) => {
                 for id in mix_at(track, clip, from, rate)
-                    .map(|m| [m.0.source(), m.1.source()])
+                    .map(|m| [m.0.source(rate), m.1.source(rate)])
                     .into_iter()
                     .flatten()
                 {
@@ -565,7 +565,7 @@ fn flatten_video(
             let Some(clip) = track.clip_at(from).filter(|c| !c.disabled) else {
                 continue;
             };
-            find(clip.source())?;
+            find(clip.source(rate))?;
             let piece = clip_piece(track, clip, from, to, rate, true, animations, |id| find(id).is_ok());
             if let Some(mix) = piece.mix {
                 find(mix.asset)?;
@@ -686,7 +686,7 @@ fn mix_at<'a>(
         }
         let source = |c: &Clip| SrcFrame(clip_time(c, start, rate));
         let mix = Mix {
-            asset: b.source(),
+            asset: b.source(rate),
             from: source(a),
             to: source(b),
             frames: t.frames,
@@ -871,6 +871,11 @@ impl RenderPlan {
 
     pub fn asset(&self, id: AssetId) -> Option<&MediaAsset> {
         self.assets.iter().find(|a| a.id == id)
+    }
+
+    /// 원본 `id`가 그래픽 클립의 그림이면 그 그래픽.
+    pub fn graphic(&self, id: AssetId) -> Option<&Arc<crate::graphic::Graphic>> {
+        self.graphics.iter().find(|(g, _)| *g == id).map(|(_, g)| g)
     }
 
     /// 원본 `id`가 중첩된 시퀀스면 그 계획.

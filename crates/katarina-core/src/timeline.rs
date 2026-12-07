@@ -63,8 +63,23 @@ pub struct Clip {
 
 impl Clip {
     /// 렌더 계획에서 이 클립이 읽는 원본: 그래픽이면 그 내용의 그림.
-    pub fn source(&self) -> AssetId {
-        self.graphic.as_ref().map_or(self.asset, |g| g.source_id())
+    pub fn source(&self, rate: FrameRate) -> AssetId {
+        self.placed_graphic(rate).map_or(self.asset, |g| g.source_id())
+    }
+
+    /// 렌더 계획에 넣을 그래픽: 움직이는 그래픽이면 놓인 자리(원본 시작과 길이)를 붙인다.
+    pub fn placed_graphic(&self, rate: FrameRate) -> Option<Arc<crate::graphic::Graphic>> {
+        let g = self.graphic.as_ref()?;
+        if !g.animated() {
+            return Some(g.clone());
+        }
+        Some(Arc::new(crate::graphic::Graphic {
+            placement: Some(crate::graphic::Placement {
+                source_in: self.source_in.0,
+                length: self.source_span(rate).0,
+            }),
+            ..(**g).clone()
+        }))
     }
 
     pub fn end(&self) -> SeqFrame {

@@ -42,6 +42,8 @@ pub(super) enum Drag {
         from: Vec<(usize, GraphicLayer)>,
         canvas: (u32, u32),
         clip_to_screen: Affine,
+        /// 레이어들을 본 원본 시각.
+        time: i64,
     },
     Handle {
         view: Box<LayerView>,
@@ -396,10 +398,11 @@ fn press(
                 start,
                 from: layers
                     .iter()
-                    .filter_map(|&i| Some((i, g.layers.get(i)?.clone())))
+                    .filter_map(|&i| Some((i, g.layers.get(i)?.evaluated(v.time))))
                     .collect(),
                 canvas: (g.width, g.height),
                 clip_to_screen: v.clip_to_screen,
+                time: v.time,
             })
         }
         _ => None,
@@ -428,6 +431,7 @@ fn drag_to(
             from,
             canvas,
             clip_to_screen,
+            time,
         } => {
             let mut d = p - *start;
             // 프로그램 모니터의 가장자리·가운데에 붙는다(⌘는 끈다).
@@ -445,15 +449,20 @@ fn drag_to(
                 }
             }
             let delta = back(clip_to_screen, pos2(d.x, d.y));
-            let layers = from
+            let mut layers: Vec<(usize, GraphicLayer)> = from
                 .iter()
                 .map(|(i, l)| (*i, graphics::moved(l, *canvas, delta)))
                 .collect();
+            // 여럿을 함께 옮기면 고정 간격도 따라간다(하나만 끌면 고정된 축으로 돌아간다, FilmCraft와 같다).
+            if from.len() > 1 {
+                graphics::follow_pins(from, &mut layers, *canvas);
+            }
             actions.push(Action::Graphic(GraphicAction::Set {
                 clip: *clip,
                 layers,
                 edit: GraphicEdit::Move,
                 dragging: true,
+                at: Some(*time),
             }));
         }
         Drag::Handle { view, handle, start } => {
@@ -463,6 +472,7 @@ fn drag_to(
                     layers: vec![(view.index, layer)],
                     edit: GraphicEdit::Resize,
                     dragging: true,
+                    at: Some(view.time),
                 }));
             }
         }
@@ -478,6 +488,7 @@ fn drag_to(
                 layers: vec![(view.index, layer)],
                 edit: GraphicEdit::Move,
                 dragging: true,
+                at: Some(view.time),
             }));
         }
         Drag::Corner { view, corner, start } => {
@@ -496,6 +507,7 @@ fn drag_to(
                 layers: vec![(view.index, layer)],
                 edit: GraphicEdit::Resize,
                 dragging: true,
+                at: Some(view.time),
             }));
         }
         Drag::NewTextBox { start } => {
@@ -1050,6 +1062,10 @@ fn keys(app: &mut KatarinaApp, ui: &mut Ui, v: &LayerView, actions: &mut Vec<Act
     let Some(mut edit) = app.graphics.edit.clone() else {
         return;
     };
+    // 패널의 입력 칸(글자를 골라 둔 채 글꼴 크기를 치는 등)에 포커스가 있으면 키는 그 칸의 것이다.
+    if ui.ctx().memory(|m| m.focused().is_some()) {
+        return;
+    }
     let original = text_of(v);
     let mut text = original.clone();
     let clamp = |s: &str, i: usize| {
@@ -1199,16 +1215,20 @@ fn keys(app: &mut KatarinaApp, ui: &mut Ui, v: &LayerView, actions: &mut Vec<Act
             replace(&mut text, &mut edit, &pending);
         }
     }
-    if text != original {
-        let mut layer = v.layer.clone();
-        if let Content::Text(t) = &mut layer.content {
-            t.text = text.clone();
-        }
+    if text != original
+        && let Some(stored) = app
+            .project
+            .sequence()
+            .and_then(|s| s.clip(v.clip))
+            .and_then(|(_, c)| c.graphic.as_ref()?.layers.get(v.index).cloned())
+    {
+        // 글자별 스타일이 따라오고, 글에 키프레임이 있으면 재생 헤드 자리의 키프레임이 바뀐다.
         actions.push(Action::Graphic(GraphicAction::Set {
             clip: v.clip,
-            layers: vec![(v.index, layer)],
+            layers: vec![(v.index, stored.with_text(&text, v.time))],
             edit: GraphicEdit::Text,
             dragging: edit.started,
+            at: None,
         }));
         edit.started = true;
     }

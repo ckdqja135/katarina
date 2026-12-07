@@ -73,7 +73,7 @@ fn a_new_graphic_goes_above_the_clips_at_the_playhead() {
     assert_eq!(plan.graphics.len(), 1);
     let source = plan.asset(g.source_id()).unwrap();
     assert_eq!(source.info.kind, MediaKind::Graphic);
-    assert!(source.info.path.to_string_lossy().ends_with(".pam"));
+    assert!(source.info.path.to_string_lossy().ends_with(".qoi"));
     assert!(plan.frame_at(SeqFrame(40)).is_some());
     // 같은 자리에 또 만들면 그 위 트랙(없으면 새 트랙).
     p.apply(EditCommand::NewGraphic {

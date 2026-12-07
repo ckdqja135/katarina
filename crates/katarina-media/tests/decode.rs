@@ -2650,3 +2650,84 @@ fn graphic_clips_are_drawn_over_the_picture() {
     let half = px(&g3, 200, 90) as i32;
     assert!((half - (51 + 50) / 2).abs() <= 6, "half opacity {half}");
 }
+
+#[test]
+fn animated_graphics_are_drawn_frame_by_frame() {
+    use katarina_core::graphic::ShapeLayer;
+    use katarina_core::graphic_design::{Param, Roll, RollMode, Value};
+    use katarina_core::{GraphicLayer, TICKS_PER_SECOND};
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(split_clip(&fx, "split.mov"));
+    // 캔버스를 다 덮는 흰 사각형: 불투명도 0(0초) → 100(1초).
+    let mut layer = GraphicLayer::shape(ShapeLayer {
+        size: (4000, 2000),
+        ..ShapeLayer::default()
+    });
+    layer.look.fill_color = [255, 255, 255, 255];
+    let second = TICKS_PER_SECOND as i64;
+    layer.toggle_animation(Param::Opacity, 0, (320, 180));
+    layer.set_at(Param::Opacity, 0, Value::Num(0));
+    layer.set_at(Param::Opacity, second, Value::Num(1000));
+    project
+        .apply(EditCommand::NewGraphic {
+            layer: Box::new(layer),
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    let clip = project.selection()[0];
+    let plan = project.render_plan().unwrap();
+    assert!(plan.graphics[0].1.animated());
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+    let g0 = green_at(&fx, &plan, 0);
+    let g15 = green_at(&fx, &plan, 15);
+    let g45 = green_at(&fx, &plan, 45);
+    assert!(
+        (px(&g0, 280, 90) as i32 - 50).abs() <= 3,
+        "transparent at 0: {}",
+        px(&g0, 280, 90)
+    );
+    let mid = px(&g15, 280, 90) as i32;
+    assert!((mid - 152).abs() <= 8, "half way at 15: {mid}");
+    assert!(px(&g45, 280, 90) >= 252, "white after 1 s: {}", px(&g45, 280, 90));
+    // 롤(화면 밖에서 들어와 밖으로): 처음은 비고, 가운데쯤은 덮는다.
+    let mut small = GraphicLayer::shape(ShapeLayer {
+        size: (3200, 400),
+        ..ShapeLayer::default()
+    });
+    small.look.fill_color = [255, 255, 255, 255];
+    let mut plain = project.clone();
+    plain.undo();
+    plain
+        .apply(EditCommand::NewGraphic {
+            layer: Box::new(small),
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    let rolled = plain.selection()[0];
+    plain
+        .apply(EditCommand::SetRoll {
+            clip: rolled,
+            roll: Roll {
+                mode: RollMode::Roll,
+                start_off: true,
+                end_off: true,
+                ..Roll::default()
+            },
+        })
+        .unwrap();
+    let plan = plain.render_plan().unwrap();
+    let first = green_at(&fx, &plan, 0);
+    assert!(
+        px(&first, 160, 90) < 220,
+        "starts below the frame: {}",
+        px(&first, 160, 90)
+    );
+    // 5초(150장) 동안 위로: 반쯤 지나면 띠가 가운데를 지난다.
+    let middle = green_at(&fx, &plan, 74);
+    assert!(
+        (60..120).any(|y| px(&middle, 160, y) >= 250),
+        "the band passes the middle"
+    );
+    let _ = clip;
+}

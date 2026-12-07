@@ -388,6 +388,17 @@ pub enum EditCommand {
     ResetGraphicDuration {
         clip: ClipId,
     },
+    /// 롤·크롤 설정.
+    SetRoll {
+        clip: ClipId,
+        roll: crate::graphic_design::Roll,
+    },
+    /// 반응형 디자인 - 시간(인트로·아웃트로, 틱. `None`은 그대로).
+    SetResponsiveTime {
+        clip: ClipId,
+        intro: Option<i64>,
+        outro: Option<i64>,
+    },
     /// 효과 패널의 효과를 고른 클립들에 적용한다: 비디오 효과는 영상 클립, 오디오 효과는 소리 클립의 효과
     /// 목록 끝에 더한다.
     ApplyFx {
@@ -501,6 +512,8 @@ impl EditCommand {
             EditCommand::RemoveGraphicLayer { .. } => "그래픽 레이어 삭제",
             EditCommand::MoveGraphicLayer { .. } => "그래픽 레이어 배치",
             EditCommand::ResetGraphicDuration { .. } => "지속 시간 재설정",
+            EditCommand::SetRoll { .. } => "롤/크롤 옵션",
+            EditCommand::SetResponsiveTime { .. } => "반응형 디자인 - 시간",
             EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => "효과 매개변수 변경",
             EditCommand::SetFx { reset: true, .. } => "효과 재설정",
             EditCommand::ToggleFx { .. } => "효과 켜기/끄기",
@@ -1534,6 +1547,8 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::RemoveGraphicLayer { clip, index } => seq.remove_graphic_layer(clip, index)?,
         EditCommand::MoveGraphicLayer { clip, from, to } => seq.move_graphic_layer(clip, from, to)?,
         EditCommand::ResetGraphicDuration { clip } => seq.reset_graphic_duration(clip)?,
+        EditCommand::SetRoll { clip, roll } => seq.set_roll(clip, roll)?,
+        EditCommand::SetResponsiveTime { clip, intro, outro } => seq.set_responsive_time(clip, intro, outro)?,
         EditCommand::SetFx {
             clip, index, values, ..
         } => seq.set_fx(clip, index, &values)?,

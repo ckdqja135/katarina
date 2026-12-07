@@ -10,6 +10,7 @@ mod effects;
 mod fx;
 pub mod grade;
 pub mod graphic;
+pub mod graphic_design;
 mod model;
 mod nest;
 mod project;

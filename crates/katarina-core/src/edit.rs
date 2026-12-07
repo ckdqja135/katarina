@@ -96,6 +96,8 @@ pub enum EditError {
     NoEffect,
     /// 그래픽 클립이나 그 레이어가 아니다.
     NoGraphic,
+    /// 인트로와 아웃트로를 더하면 그래픽보다 길다.
+    IntroOutroTooLong,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른

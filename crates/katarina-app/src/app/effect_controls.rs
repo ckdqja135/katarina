@@ -392,31 +392,64 @@ fn property_line(
             let on_key = clip.keyframes.of(property).iter().any(|k| k.at == here);
             let previous = keys.iter().rev().find(|&&f| f < playhead.0).copied();
             let next = keys.iter().find(|&&f| f > playhead.0).copied();
-            for (what, target, shape) in [
-                ("이전 키프레임", previous, Glyph::Left),
-                ("키프레임 추가/제거", None, Glyph::Diamond(on_key)),
-                ("다음 키프레임", next, Glyph::Right),
-            ] {
-                let can = matches!(shape, Glyph::Diamond(_)) || target.is_some();
-                let (rect, response) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
-                let enabled = ui.is_enabled() && can;
-                response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} {what}")));
-                glyph(ui, rect, shape, enabled, response.hovered());
-                if enabled && response.on_hover_text(what).clicked() {
-                    actions.push(match target {
-                        Some(frame) => Action::Seek(SeqFrame(frame)),
-                        None => edit(EditCommand::ToggleKeyframe {
-                            clip: clip.id,
-                            property,
-                            at: playhead,
-                        }),
-                    });
-                }
+            match navigator(ui, name, previous, on_key, next) {
+                Some(Some(frame)) => actions.push(Action::Seek(SeqFrame(frame))),
+                Some(None) => actions.push(edit(EditCommand::ToggleKeyframe {
+                    clip: clip.id,
+                    property,
+                    at: playhead,
+                })),
+                None => {}
             }
             lane(ui, line, name, &keys, actions);
         });
     });
+}
+
+/// ◀ ◆ ▶: 이전 키프레임(시퀀스 프레임), 재생 헤드에 키프레임이 있는지, 다음 키프레임. 누른 것을 돌려준다:
+/// `Some(Some(프레임))`은 그리로 가기, `Some(None)`은 ◆(키프레임 추가/제거).
+pub(super) fn navigator(
+    ui: &mut Ui,
+    name: &str,
+    previous: Option<i64>,
+    on_key: bool,
+    next: Option<i64>,
+) -> Option<Option<i64>> {
+    let mut clicked = None;
+    for (what, target, shape) in [
+        ("이전 키프레임", previous, Glyph::Left),
+        ("키프레임 추가/제거", None, Glyph::Diamond(on_key)),
+        ("다음 키프레임", next, Glyph::Right),
+    ] {
+        let can = matches!(shape, Glyph::Diamond(_)) || target.is_some();
+        let (rect, response) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
+        let enabled = ui.is_enabled() && can;
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{name} {what}")));
+        glyph(ui, rect, shape, enabled, response.hovered());
+        if enabled && response.on_hover_text(what).clicked() {
+            clicked = Some(target);
+        }
+    }
+    clicked
+}
+
+/// 다른 칸(그래픽 레이어)의 키프레임 줄: `keys`는 시퀀스 프레임.
+pub(super) fn key_lane(
+    ui: &mut Ui,
+    clip: &Clip,
+    rate: FrameRate,
+    playhead: SeqFrame,
+    name: &str,
+    keys: &[i64],
+    actions: &mut Vec<Action>,
+) {
+    let line = Line {
+        clip,
+        locked: false,
+        rate,
+        playhead,
+    };
+    lane(ui, &line, name, keys, actions);
 }
 
 /// 오른쪽 작은 타임라인: 클립 구간에 키프레임(◆)과 재생 헤드. ◆를 누르면 그 자리로 간다.
@@ -464,7 +497,7 @@ fn tint(enabled: bool, hovered: bool) -> Color32 {
 }
 
 /// 시계: 원과 바늘. 켜지면 파랗다.
-fn stopwatch(ui: &Ui, rect: Rect, on: bool, hovered: bool) {
+pub(super) fn stopwatch(ui: &Ui, rect: Rect, on: bool, hovered: bool) {
     let painter = ui.painter();
     let color = if on {
         theme::ACCENT
