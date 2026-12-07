@@ -37,7 +37,7 @@ const SCROLL_BAR_SPACE: f32 = 14.0;
 type Picked = Option<(Clip, bool)>;
 
 /// 고른 영상 클립과 소리 클립(연결된 짝 포함).
-fn chosen(app: &KatarinaApp) -> (Picked, Picked) {
+pub(super) fn chosen(app: &KatarinaApp) -> (Picked, Picked) {
     let Some(sequence) = app.project.sequence() else {
         return (None, None);
     };
@@ -229,6 +229,33 @@ fn applied(ui: &mut Ui, clip: &Clip, locked: bool, actions: &mut Vec<Action>) {
                     ui.add_space(ICON + ui.spacing().item_spacing.x);
                     super::panels::cell(ui, FX_NAME_W, RichText::new(param.name).color(theme::TEXT_DIM));
                     let label = format!("{name} {}", param.name);
+                    // 곡선·휠·LUT은 색 보정 패널에서 바꾸고, 여기서는 상태만 보인다(FilmCraft와 같다).
+                    let summary = match param.form {
+                        Form::Curve { hue } => {
+                            let points = fx.curve(p);
+                            let plain = if hue {
+                                points.is_empty()
+                            } else {
+                                points == Fx::new(fx.kind).curve(p)
+                            };
+                            Some(if plain {
+                                "기본값".to_string()
+                            } else {
+                                format!("사용자 정의(점 {}개)", points.len())
+                            })
+                        }
+                        Form::Wheel => {
+                            let (x, y) = fx.point(p);
+                            Some(format!("{:.2}, {:.2}", f64::from(x) / 1000.0, f64::from(y) / 1000.0))
+                        }
+                        Form::Lut => Some(fx.lut(p).map_or("없음".to_string(), |(name, _)| name.to_string())),
+                        _ => None,
+                    };
+                    if let Some(text) = summary {
+                        let r = ui.label(RichText::new(text).color(theme::TEXT_DIM));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
+                        return;
+                    }
                     let mut value = fx.value(p);
                     let (response, done) = parameter(ui, param.form, &mut value, &label);
                     if response.drag_started() {
@@ -304,6 +331,7 @@ fn parameter(ui: &mut Ui, form: Form, value: &mut i32, label: &str) -> (egui::Re
             let changed = response.changed();
             (response, changed)
         }
+        Form::Curve { .. } | Form::Wheel | Form::Lut => (ui.label(""), false),
     }
 }
 

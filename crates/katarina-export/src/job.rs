@@ -133,8 +133,8 @@ impl ExportJob {
         if exists(&destination) {
             return Err(ExportError::DestinationExists(destination));
         }
-        // HDR 원본의 SDR 변환 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
-        let lut_dir = hdr::prepare(plan.media())
+        // HDR 원본의 SDR 변환 LUT과 색 보정 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
+        let lut_dir = hdr::prepare_plan(&plan)
             .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
 
         remove_stale_temps(&folder);

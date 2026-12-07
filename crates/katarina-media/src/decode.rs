@@ -64,7 +64,8 @@ pub fn video_command(
     {
         let mut g = graph::Graph::default();
         g.video(plan, group, size, "bilinear", 0, usize::MAX, "null", "out");
-        return raw_frames(tools, &g.inputs, &g.statements, plan.media());
+        let dir = hdr::prepare_plan(plan).map_err(|e| format!("could not write a colour table: {e}"))?;
+        return raw_frames(tools, &g.inputs, &g.statements, dir);
     }
     let (asset, video) = group
         .first()
@@ -74,11 +75,12 @@ pub fn video_command(
 }
 
 /// 필터 그래프의 `[out]`을 RGBA 프레임으로 표준 출력에 쓰는 명령.
-fn raw_frames<'a>(
+/// `dir`은 LUT 파일이 있어 FFmpeg를 실행할 폴더다.
+fn raw_frames(
     tools: &FfmpegTools,
     inputs: &[std::ffi::OsString],
     statements: &[String],
-    assets: impl IntoIterator<Item = &'a MediaAsset>,
+    dir: Option<std::path::PathBuf>,
 ) -> Result<Command, String> {
     let mut cmd = command(&tools.ffmpeg);
     cmd.args(GLOBAL_ARGS)
@@ -95,7 +97,7 @@ fn raw_frames<'a>(
         ])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Some(dir) = hdr::prepare(assets).map_err(|e| format!("could not write the HDR conversion table: {e}"))? {
+    if let Some(dir) = dir {
         cmd.current_dir(dir);
     }
     Ok(cmd)
@@ -146,7 +148,8 @@ fn frames_command(
     );
     let mut statements = part.statements;
     statements.push(graph::join(&part.outputs, false, "null", "out"));
-    raw_frames(tools, &seek.input_args(&asset.info.path), &statements, [asset])
+    let dir = hdr::prepare([asset]).map_err(|e| format!("could not write the HDR conversion table: {e}"))?;
+    raw_frames(tools, &seek.input_args(&asset.info.path), &statements, dir)
 }
 
 /// `from`부터 시퀀스 끝까지 들리는 트랙들을 섞은 소리를 `sample_rate`Hz 스테레오 32비트

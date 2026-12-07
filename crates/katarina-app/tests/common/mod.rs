@@ -17,6 +17,7 @@ pub fn services() -> Services {
         pick_export_folder: Box::new(|_: &Path| None),
         pick_open_project: Box::new(|| None),
         pick_save_project: Box::new(|_: &str| None),
+        pick_lut: Box::new(|| None),
         audio: AudioBackend::Disabled,
         export: ExportSettings::default(),
         // 내보내는 테스트는 임시 폴더를 준다. 없으면 현재 폴더에 쓴다.

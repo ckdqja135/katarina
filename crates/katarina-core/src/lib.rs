@@ -8,6 +8,7 @@ mod captions;
 mod edit;
 mod effects;
 mod fx;
+pub mod grade;
 mod model;
 mod nest;
 mod project;
@@ -23,7 +24,7 @@ pub use effects::{
     EffectEdit, Effects, FRAME_SIZE_RANGE, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property,
     ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE, fill_scale,
 };
-pub use fx::{Form, Fx, FxKind, Param};
+pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading};
 pub use model::{
     AssetId, AudioStreamInfo, CaptionId, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
     STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,

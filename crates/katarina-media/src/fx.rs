@@ -12,6 +12,11 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex};
+
+use katarina_core::grade::{self, GRADE_LUT_SIZE, GradeStep};
 use katarina_core::{Fx, FxKind};
 
 /// 효과를 적용하는 그림의 픽셀 형식.
@@ -500,8 +505,122 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
             };
             Some(static_mask(&alpha, size))
         }
+        FxKind::ColorGrading => color_grading(fx, size),
         _ => None,
     }
+}
+
+/// 색 보정의 단계들. 같은 값이면 다시 계산하지 않는다(프레임마다 명령을 만들기 때문이다).
+fn grading_steps(fx: &Fx) -> (u64, Arc<Vec<GradeStep>>) {
+    static CACHE: Mutex<Option<HashMap<u64, Arc<Vec<GradeStep>>>>> = Mutex::new(None);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    fx.hash(&mut hasher);
+    let key = hasher.finish();
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = cache.get_or_insert_with(HashMap::new);
+    // 단계 하나가 1MB쯤이라 최근 것 몇 개만 둔다.
+    if cache.len() > 8 {
+        cache.clear();
+    }
+    let steps = cache.entry(key).or_insert_with(|| Arc::new(grade::steps(fx))).clone();
+    (key, steps)
+}
+
+/// 색 보정: 색을 바꾸는 부분은 3D LUT 파일로 구워 `lut3d`로, 비네트·HSL 보조의 키 다듬기·선명하게는 필터로.
+fn color_grading(fx: &Fx, size: (u32, u32)) -> Option<String> {
+    let (key, steps) = grading_steps(fx);
+    let cube = |i: usize, which: &str, data: &[[f32; 3]]| {
+        let name = format!("{}{key:016x}-{i}{which}.cube", crate::hdr::GRADE_PREFIX);
+        if let Err(e) = crate::hdr::write_lut(&name, || grade::cube_text(GRADE_LUT_SIZE, data)) {
+            log::warn!("could not write {name}: {e}");
+        }
+        format!("lut3d=file={name}:interp=tetrahedral")
+    };
+    let mut filters = Vec::new();
+    for (i, step) in steps.iter().enumerate() {
+        match step {
+            GradeStep::Lut(data) => filters.push(cube(i, "", data)),
+            GradeStep::Vignette {
+                amount,
+                midpoint,
+                roundness,
+                feather,
+            } => {
+                // 가장자리로 갈수록 1에 가까운 부드러운 계단 e로 k = 1 + 0.2·양·e. 음수면 곱하고(어둡게), 양수면
+                // 덮는다(밝게: v + (1 − v)(k − 1)). 가림판은 한 장만 계산한다.
+                let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
+                let stretch = (w / h).powf(f64::from(roundness.clamp(-1.0, 1.0)));
+                let edge = format!(
+                    "clip((hypot((X/W-0.5)*2*{},(Y/H-0.5)*2)/sqrt(2)-{})/{},0,1)",
+                    num(stretch),
+                    num(f64::from(midpoint * 0.9)),
+                    num(f64::from(feather.max(0.01) * 0.9))
+                );
+                let smooth = format!("({edge})*({edge})*(3-2*({edge}))");
+                let amount = f64::from(*amount);
+                let value = if amount < 0.0 {
+                    format!("255*max(1+{}*{smooth},0)", num(0.2 * amount))
+                } else {
+                    format!("255*clip({}*{smooth},0,1)", num(0.2 * amount))
+                };
+                let mode = if amount < 0.0 { "multiply" } else { "screen" };
+                let p = label();
+                filters.push(format!(
+                    "null[{p}o];color=c=black:s={}x{}:r=1:d=1,{WORKING},geq=r='{value}':g='{value}':b='{value}':a=255,\
+                     trim=end_frame=1[{p}m];[{p}o][{p}m]blend=c0_mode={mode}:c1_mode={mode}:c2_mode={mode}:c3_mode=normal",
+                    size.0, size.1
+                ));
+            }
+            GradeStep::Secondary {
+                correct,
+                key: mask,
+                denoise,
+                median,
+                sigma,
+            } => {
+                // 보정한 색과 키를 따로 만들고, 키를 다듬은 만큼 섞는다.
+                let p = label();
+                let mut refine = String::new();
+                if *denoise > 0.0 {
+                    refine.push_str(&format!(
+                        ",split=2[{p}a][{p}b];[{p}a]median=radius={median}[{p}d];[{p}d][{p}b]\
+                         blend=c0_opacity={0}:c1_opacity={0}:c2_opacity={0}:c3_opacity=0",
+                        num(f64::from(denoise.min(1.0)))
+                    ));
+                }
+                if *sigma >= 0.3 {
+                    refine.push_str(&format!(",gblur=sigma={}", num(f64::from(*sigma))));
+                }
+                filters.push(format!(
+                    "split=3[{p}o][{p}c][{p}k];[{p}c]{}[{p}cc];[{p}k]{}{refine}[{p}kk];[{p}o][{p}cc][{p}kk]maskedmerge=planes=7",
+                    cube(i, "c", correct),
+                    cube(i, "k", mask)
+                ));
+            }
+            GradeStep::Sharpen(amount) => {
+                // 원래 값 + (원래 값 − 흐린 값) × 양: 흐림은 표준 편차 1.2픽셀(7×7)이다.
+                let k = f64::from(*amount);
+                let taps: Vec<f64> = (-3..=3)
+                    .map(|i| (-(f64::from(i * i)) / (2.0 * 1.2 * 1.2)).exp())
+                    .collect();
+                let total: f64 = taps.iter().sum::<f64>().powi(2);
+                let mut matrix = [0i64; 49];
+                for (i, a) in taps.iter().enumerate() {
+                    for (j, b) in taps.iter().enumerate() {
+                        matrix[i * 7 + j] = (-k * a * b / total * 4096.0).round() as i64;
+                    }
+                }
+                let others: i64 = matrix.iter().sum::<i64>() - matrix[24];
+                matrix[24] = 4096 - others;
+                let m: Vec<String> = matrix.iter().map(i64::to_string).collect();
+                let m = m.join(" ");
+                filters.push(format!(
+                    "convolution=0m='{m}':0rdiv=1/4096:1m='{m}':1rdiv=1/4096:2m='{m}':2rdiv=1/4096"
+                ));
+            }
+        }
+    }
+    (!filters.is_empty()).then(|| filters.join(","))
 }
 
 /// 오디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`. 채널을 다루는 효과는 먼저 스테레오로 맞춘다.

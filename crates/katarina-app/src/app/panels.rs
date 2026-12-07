@@ -48,6 +48,8 @@ impl PanelBody for Body<'_> {
             Panel::Program => self.program(ui),
             Panel::Properties => self.properties(ui),
             Panel::Text => super::text_panel::show(self.app, ui, self.actions),
+            Panel::ColorGrading => super::color_panel::show(self.app, ui, self.actions),
+            Panel::VideoScopes => super::scopes_panel::show(self.app, ui),
         }
     }
 }
@@ -116,7 +118,7 @@ fn sequence_tabs(
 }
 
 /// 패널 가운데의 흐린 안내 문구.
-fn empty(ui: &mut Ui, message: &str) {
+pub(super) fn empty(ui: &mut Ui, message: &str) {
     let rect = ui.max_rect();
     ui.painter().text(
         rect.center(),

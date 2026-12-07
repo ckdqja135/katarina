@@ -19,6 +19,7 @@ mod native_menu;
 mod overview;
 mod prefs;
 mod project_file;
+pub mod scopes;
 mod text;
 mod theme;
 pub mod timeline;

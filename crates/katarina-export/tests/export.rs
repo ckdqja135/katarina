@@ -1486,3 +1486,47 @@ fn clip_effects_are_exported_on_reversed_and_dissolved_clips() {
     let audio = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
     assert_eq!(audio.len(), 12 * 48_000, "the sound keeps its length");
 }
+
+#[test]
+fn color_grading_is_exported_through_its_lookup_table() {
+    use katarina_core::{FxKind, grading as g};
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip.mp4", &ClipSpec::standard()));
+    let clip = project.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let plain_out = fx.path("plain.mp4");
+    let plan = project.render_plan().unwrap();
+    assert_eq!(
+        fx.start(plan, &plain_out, &fast()).expect("export starts").wait(),
+        ExportStatus::Succeeded(plain_out.clone())
+    );
+    project
+        .apply(EditCommand::ApplyFx {
+            clips: vec![clip],
+            kind: FxKind::ColorGrading,
+        })
+        .unwrap();
+    let mut values = project.sequence().unwrap().clip(clip).unwrap().1.fx[0].values.clone();
+    values[g::EXPOSURE] = 10;
+    project
+        .apply(EditCommand::SetFx {
+            clip,
+            index: 0,
+            values,
+            reset: false,
+        })
+        .unwrap();
+    let out = fx.path("graded.mp4");
+    let plan = project.render_plan().unwrap();
+    assert_eq!(
+        fx.start(plan, &out, &fast()).expect("export starts").wait(),
+        ExportStatus::Succeeded(out.clone())
+    );
+    // 노출 +1: 회색 바탕이 한 스톱 밝아진다.
+    let mean = |frames: &[Vec<u8>]| frames[30].iter().map(|&v| f64::from(v)).sum::<f64>() / frames[30].len() as f64;
+    let (plain, graded) = (
+        mean(&kit::decode_gray(&fx.tools, &plain_out, (320, 180))),
+        mean(&kit::decode_gray(&fx.tools, &out, (320, 180))),
+    );
+    assert!(graded > plain * 1.2, "plain {plain}, graded {graded}");
+}

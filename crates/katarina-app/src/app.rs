@@ -12,6 +12,7 @@
 //!
 //! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
 
+mod color_panel;
 mod effect_controls;
 mod effects_panel;
 mod export_page;
@@ -19,6 +20,7 @@ mod modes;
 mod nest_dialog;
 mod panels;
 mod project_panel;
+mod scopes_panel;
 mod sequence_dialog;
 mod source;
 mod speed_dialog;
@@ -81,6 +83,8 @@ pub struct Services {
     pub pick_export_folder: PickExport,
     pub pick_open_project: PickProject,
     pub pick_save_project: PickProjectDestination,
+    /// 색 보정의 LUT 파일(.cube)을 고른다.
+    pub pick_lut: PickProject,
     pub audio: AudioBackend,
     /// 내보내기 화면의 처음 설정.
     pub export: ExportSettings,
@@ -132,6 +136,12 @@ impl Services {
                     .set_file_name(name)
                     .save_file()
             }),
+            pick_lut: Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title("LUT 찾아보기")
+                    .add_filter("LUT 파일", &["cube"])
+                    .pick_file()
+            }),
             audio: AudioBackend::Device,
             export: ExportSettings::default(),
             export_folder: movies_folder(),
@@ -182,6 +192,20 @@ enum Action {
         values: Vec<i32>,
         reset: bool,
         dragging: bool,
+    },
+    /// 색 보정 패널에서 곡선·휠·LUT을 바꾼다. `dragging`이면 같은 끌기의 앞 변경에 합친다.
+    SetFxExtra {
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        extra: Option<katarina_core::Extra>,
+        dragging: bool,
+    },
+    /// 색 보정의 LUT 파일을 찾아 넣는다.
+    BrowseLut {
+        clip: ClipId,
+        index: usize,
+        param: usize,
     },
     /// 전환 지속 시간 설정을 연다.
     TransitionDuration(TransitionId),
@@ -340,6 +364,9 @@ pub struct KatarinaApp {
     fx_drag: Option<katarina_core::FxKind>,
     /// 효과 패널의 검색어.
     effects_search: String,
+    /// 비디오 스코프의 설정과 그린 그림.
+    scopes: crate::scopes::ScopesState,
+    scope_textures: scopes_panel::ScopeTextures,
     /// 효과 컨트롤에서 끌기를 막 시작했다(다음 변경은 새 작업 내역 단계).
     effects_drag_started: bool,
     /// 모션을 고른 클립: 프로그램 모니터에 모션 상자를 그린다.
@@ -424,6 +451,8 @@ impl KatarinaApp {
             fx_drag: None,
             effects_search: String::new(),
             effects_drag_started: false,
+            scopes: crate::scopes::ScopesState::default(),
+            scope_textures: Vec::new(),
             motion_box: None,
             caption_edit: None,
             focus_caption: None,
@@ -499,6 +528,16 @@ impl KatarinaApp {
 
     pub fn is_importing(&self) -> bool {
         self.importing.is_some()
+    }
+
+    /// 비디오 스코프의 설정.
+    pub fn scopes(&self) -> &crate::scopes::ScopesState {
+        &self.scopes
+    }
+
+    /// 지금 작업 영역.
+    pub fn workspace(&self) -> dock::Workspace {
+        self.layout.workspace()
     }
 
     pub fn timeline(&self) -> &TimelineView {
@@ -721,6 +760,8 @@ impl KatarinaApp {
     /// 켜고 끄는 메뉴 항목이 켜져 있는지.
     fn checked(&self, command: Command) -> bool {
         match command {
+            Command::WorkspaceEditing => self.layout.workspace() == dock::Workspace::Editing,
+            Command::WorkspaceColor => self.layout.workspace() == dock::Workspace::Color,
             Command::ToggleSnap => self.timeline.snapping(),
             Command::ToggleLinkedSelection => self.timeline.linked_selection(),
             // 고른 클립이 모두 쓰이고 있으면 표시한다.
@@ -1068,6 +1109,45 @@ impl KatarinaApp {
         }
     }
 
+    /// LUT 파일을 골라 색 보정에 넣는다. 읽을 수 없거나 .cube가 아니면 알린다.
+    fn browse_lut(&mut self, clip: ClipId, index: usize, param: usize) {
+        let Some(path) = (self.services.pick_lut)() else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if std::fs::metadata(&path).is_ok_and(|m| m.len() > katarina_core::LUT_MAX_BYTES as u64) {
+            self.say(
+                MessageKind::Error,
+                format!("LUT 파일 ‘{name}’이(가) 너무 큽니다(16MB까지)."),
+            );
+            return;
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| katarina_core::grade::CubeLut::parse(&text).map(|_| text));
+        match text {
+            Ok(text) => self.edit_with(
+                EditCommand::SetFxExtra {
+                    clip,
+                    index,
+                    param,
+                    extra: Some(katarina_core::Extra::Lut { name, text }),
+                },
+                false,
+            ),
+            Err(error) => {
+                log::warn!("could not read the LUT {}: {error}", path.display());
+                self.say(
+                    MessageKind::Error,
+                    format!("LUT 파일 ‘{name}’을(를) 읽을 수 없습니다. .cube 형식인지 확인하세요."),
+                );
+            }
+        }
+    }
+
     /// 재생 헤드 앞(또는 뒤)의 가장 가까운 편집 지점: 클립 경계.
     fn edit_point(&self, forward: bool) -> Option<SeqFrame> {
         let points = self.project.sequence()?.edit_points();
@@ -1369,7 +1449,14 @@ impl KatarinaApp {
             Command::ZoomIn => self.timeline.zoom_in(self.project.playhead()),
             Command::ZoomOut => self.timeline.zoom_out(self.project.playhead()),
             Command::ZoomToSequence => self.timeline.fit(),
-            Command::WorkspaceEditing => self.mode = Mode::Edit,
+            Command::WorkspaceEditing | Command::WorkspaceColor => {
+                self.mode = Mode::Edit;
+                self.layout.switch(if command == Command::WorkspaceColor {
+                    dock::Workspace::Color
+                } else {
+                    dock::Workspace::Editing
+                });
+            }
             Command::ResetWorkspace => {
                 self.layout.reset();
                 self.mode = Mode::Edit;
@@ -1449,6 +1536,25 @@ impl KatarinaApp {
                     continuing,
                 );
             }
+            Action::SetFxExtra {
+                clip,
+                index,
+                param,
+                extra,
+                dragging,
+            } => {
+                let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
+                self.edit_with(
+                    EditCommand::SetFxExtra {
+                        clip,
+                        index,
+                        param,
+                        extra,
+                    },
+                    continuing,
+                );
+            }
+            Action::BrowseLut { clip, index, param } => self.browse_lut(clip, index, param),
             Action::TransitionDuration(id) => self.open_transition_duration(id),
             Action::EffectsDragStarted => self.effects_drag_started = true,
             Action::SelectMotion(clip) => self.motion_box = clip,

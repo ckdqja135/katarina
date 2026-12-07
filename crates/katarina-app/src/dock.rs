@@ -1,10 +1,15 @@
-//! 패널 배치(도킹). 기본 배치는 FilmCraft의 "편집" 작업 영역과 같다
+//! 패널 배치(도킹). 작업 영역은 FilmCraft의 "편집"과 "색상"이다
 //! (FilmCraft `crates/ui-egui/src/dock.rs`의 `workspace_root`).
 //!
 //! ```text
-//! 위 57% : [소스, 효과 컨트롤] 36% | [프로그램] 36% | [속성] 28%
-//! 아래 43%: [프로젝트, 정보, 작업 내역] 29% | [도구] 64 | [타임라인] | [오디오 미터] 116
+//! 편집  위 57% : [소스, 효과 컨트롤] 36% | [프로그램] 36% | [속성] 28%
+//!       아래 43%: [프로젝트, 정보, 작업 내역] 29% | [도구] 64 | [타임라인] | [오디오 미터] 116
+//! 색상  왼쪽 79%: 위 58% [비디오 스코프, 소스, 효과 컨트롤] 42% | [프로그램]
+//!                 아래 42% [프로젝트, 정보, 작업 내역] 30% | [도구] | [타임라인] | [오디오 미터]
+//!       오른쪽 21%: [색 보정, 효과]
 //! ```
+//!
+//! 작업 영역마다 배치를 따로 기억해 오가도 그대로다.
 //!
 //! 탭을 끌어 옮기고 경계를 끌어 크기를 바꿀 수 있다. 도구와 오디오 미터는 창 크기가
 //! 바뀌어도 너비(점)를 유지한다.
@@ -31,6 +36,15 @@ pub enum Panel {
     Program,
     Properties,
     Text,
+    ColorGrading,
+    VideoScopes,
+}
+
+/// 작업 영역.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Workspace {
+    Editing,
+    Color,
 }
 
 impl Panel {
@@ -48,6 +62,8 @@ impl Panel {
             Panel::Program => "프로그램",
             Panel::Properties => "속성",
             Panel::Text => "텍스트",
+            Panel::ColorGrading => "색 보정",
+            Panel::VideoScopes => "비디오 스코프",
         }
     }
 
@@ -81,6 +97,8 @@ impl Panel {
             Panel::Tools => &[Panel::Tools],
             Panel::Timeline => &[Panel::Timeline],
             Panel::AudioMeters => &[Panel::AudioMeters],
+            Panel::ColorGrading => &[Panel::ColorGrading, Panel::Properties, Panel::Effects],
+            Panel::VideoScopes => &[Panel::VideoScopes, Panel::Source, Panel::EffectControls],
         }
     }
 }
@@ -98,6 +116,9 @@ pub trait PanelBody {
 
 pub struct Layout {
     state: DockState<Panel>,
+    workspace: Workspace,
+    /// 지금 쓰지 않는 작업 영역의 배치.
+    others: Vec<(Workspace, DockState<Panel>)>,
     tools_width: f32,
     meters_width: f32,
     /// 이번 프레임에 경계를 맞춰 둔 분할: (노드, 맞춘 비율).
@@ -110,6 +131,8 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             state: editing(),
+            workspace: Workspace::Editing,
+            others: Vec::new(),
             tools_width: TOOLS_WIDTH,
             meters_width: METERS_WIDTH,
             pinned: Vec::new(),
@@ -136,10 +159,55 @@ fn editing() -> DockState<Panel> {
     state
 }
 
+/// "색상" 작업 영역의 기본 배치(FilmCraft와 같다).
+fn color() -> DockState<Panel> {
+    let mut state = DockState::new(vec![Panel::VideoScopes, Panel::Source, Panel::EffectControls]);
+    let tree = state.main_surface_mut();
+    let [left, _grading] = tree.split_right(NodeIndex::root(), 0.79, vec![Panel::ColorGrading, Panel::Effects]);
+    let [top, bottom] = tree.split_below(left, 0.58, vec![Panel::Project, Panel::Info, Panel::History]);
+    let [_scopes, _program] = tree.split_right(top, 0.42, vec![Panel::Program]);
+    let [_project, tools] = tree.split_right(bottom, 0.3, vec![Panel::Tools]);
+    let [_tools, timeline] = tree.split_right(tools, 0.08, vec![Panel::Timeline]);
+    let [_timeline, _meters] = tree.split_right(timeline, 0.85, vec![Panel::AudioMeters]);
+    state
+}
+
+/// 작업 영역의 기본 배치.
+fn default_of(workspace: Workspace) -> DockState<Panel> {
+    match workspace {
+        Workspace::Editing => editing(),
+        Workspace::Color => color(),
+    }
+}
+
 impl Layout {
-    /// 작업 영역을 기본 배치로 되돌린다.
+    /// 지금 작업 영역을 기본 배치로 되돌린다(도구와 오디오 미터의 너비도).
     pub fn reset(&mut self) {
-        *self = Self::default();
+        self.state = default_of(self.workspace);
+        self.tools_width = TOOLS_WIDTH;
+        self.meters_width = METERS_WIDTH;
+        self.pinned.clear();
+        self.menu = None;
+    }
+
+    pub fn workspace(&self) -> Workspace {
+        self.workspace
+    }
+
+    /// 작업 영역을 바꾼다: 지금 배치는 기억하고, 가는 작업 영역은 기억한 배치(없으면 기본 배치)로 연다.
+    pub fn switch(&mut self, workspace: Workspace) {
+        if workspace == self.workspace {
+            return;
+        }
+        let saved = match self.others.iter().position(|(w, _)| *w == workspace) {
+            Some(i) => self.others.remove(i).1,
+            None => default_of(workspace),
+        };
+        let old = std::mem::replace(&mut self.state, saved);
+        self.others.push((self.workspace, old));
+        self.workspace = workspace;
+        self.pinned.clear();
+        self.menu = None;
     }
 
     /// 배치 안의 패널들.

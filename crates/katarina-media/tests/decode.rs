@@ -2482,3 +2482,111 @@ fn sound_effects_hear_the_clip_before_where_playback_starts() {
     assert_eq!(bursts[3].index(), 4 + 2 * 3, "{bursts:?}");
     assert!((bursts[3].onset as i64 - 3 * 24_000).abs() < 2_400, "{:?}", bursts[3]);
 }
+
+#[test]
+fn color_grading_is_baked_into_lookup_tables_and_filters() {
+    use katarina_core::{Extra, FxKind, grading as g};
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(split_clip(&fx, "split.mov"));
+    let clip = project.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::ApplyFx {
+            clips: vec![clip],
+            kind: FxKind::ColorGrading,
+        })
+        .unwrap();
+    let set = |project: &mut Project, param: usize, value: i32| {
+        let mut values = project.sequence().unwrap().clip(clip).unwrap().1.fx[0].values.clone();
+        values[param] = value;
+        project
+            .apply(EditCommand::SetFx {
+                clip,
+                index: 0,
+                values,
+                reset: false,
+            })
+            .unwrap();
+        project.render_plan().unwrap()
+    };
+    let extra = |project: &mut Project, param: usize, extra: Option<Extra>| {
+        project
+            .apply(EditCommand::SetFxExtra {
+                clip,
+                index: 0,
+                param,
+                extra,
+            })
+            .unwrap();
+        project.render_plan().unwrap()
+    };
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+
+    // 아무것도 바꾸지 않으면 그대로다.
+    let g0 = green_at(&fx, &project.render_plan().unwrap(), 10);
+    assert!((px(&g0, 40, 90) as i32 - 200).abs() <= 2 && (px(&g0, 280, 90) as i32 - 50).abs() <= 2);
+
+    // 노출 +1: 선형으로 두 배(밝은 곳 200은 넘쳐 255, 어두운 곳 50은 약 71).
+    let plan = set(&mut project, g::EXPOSURE, 10);
+    let g1 = green_at(&fx, &plan, 10);
+    assert!(px(&g1, 40, 90) >= 252, "exposure light {}", px(&g1, 40, 90));
+    assert!(
+        (px(&g1, 280, 90) as i32 - 71).abs() <= 3,
+        "exposure dark {}",
+        px(&g1, 280, 90)
+    );
+    set(&mut project, g::EXPOSURE, 0);
+
+    // 루마 곡선 0.2 → 0.6: 어두운 곳(약 0.196)이 밝아진다.
+    let plan = extra(
+        &mut project,
+        g::CURVE_LUMA,
+        Some(Extra::Curve(vec![(0, 0), (2000, 6000), (10_000, 10_000)])),
+    );
+    let g2 = green_at(&fx, &plan, 10);
+    assert!(px(&g2, 280, 90) > 140, "curve {}", px(&g2, 280, 90));
+    extra(&mut project, g::CURVE_LUMA, None);
+
+    // 비네트 −5: 모서리가 어두워지고 가운데는 그대로다.
+    let plan = set(&mut project, g::VIGNETTE_AMOUNT, -50);
+    let g3 = green_at(&fx, &plan, 10);
+    assert!(
+        px(&g3, 1, 1) < 100 && (px(&g3, 120, 90) as i32 - 200).abs() <= 3,
+        "vignette {}",
+        px(&g3, 1, 1)
+    );
+    set(&mut project, g::VIGNETTE_AMOUNT, 0);
+
+    // 룩 LUT 파일(반전): 밝은 곳 200 → 55.
+    let mut text = String::from("LUT_3D_SIZE 2\n");
+    for b in 0..2 {
+        for gg in 0..2 {
+            for r in 0..2 {
+                text.push_str(&format!("{} {} {}\n", 1 - r, 1 - gg, 1 - b));
+            }
+        }
+    }
+    let plan = extra(
+        &mut project,
+        g::LOOK_LUT,
+        Some(Extra::Lut {
+            name: "invert.cube".into(),
+            text,
+        }),
+    );
+    let g4 = green_at(&fx, &plan, 10);
+    assert!((px(&g4, 40, 90) as i32 - 55).abs() <= 3, "look lut {}", px(&g4, 40, 90));
+    extra(&mut project, g::LOOK_LUT, None);
+
+    // HSL 보조(회색은 채도가 없어 키 밖이다) + 흐림 + 선명하게: 필터가 받아들여지고 그림 크기가 그대로다.
+    set(&mut project, g::HSL_ON, 1);
+    set(&mut project, g::HSL_BLUR, 300);
+    let plan = set(&mut project, g::SHARPEN, 500);
+    let g5 = green_at(&fx, &plan, 10);
+    assert!(
+        (px(&g5, 40, 90) as i32 - 200).abs() <= 4,
+        "untouched by the key {}",
+        px(&g5, 40, 90)
+    );
+    assert!(px(&g5, 158, 90) > 205, "sharpened edge {}", px(&g5, 158, 90));
+}

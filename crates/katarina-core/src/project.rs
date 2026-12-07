@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::effects::{EffectEdit, Effects, Property, fill_scale};
-use crate::fx::FxKind;
+use crate::fx::{Extra, FxKind};
 use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -367,6 +367,13 @@ pub enum EditCommand {
         values: Vec<i32>,
         reset: bool,
     },
+    /// 효과의 곡선·휠·LUT 매개변수 하나를 바꾼다(색 보정 패널). `None`이면 기본값으로.
+    SetFxExtra {
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        extra: Option<Extra>,
+    },
     /// 효과를 켜거나 끈다(fx 단추).
     ToggleFx {
         clip: ClipId,
@@ -453,7 +460,7 @@ impl EditCommand {
             EditCommand::Slide { .. } => "슬라이드",
             EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
             EditCommand::ApplyFx { .. } => "효과 적용",
-            EditCommand::SetFx { reset: false, .. } => "효과 매개변수 변경",
+            EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => "효과 매개변수 변경",
             EditCommand::SetFx { reset: true, .. } => "효과 재설정",
             EditCommand::ToggleFx { .. } => "효과 켜기/끄기",
             EditCommand::RemoveFx { .. } => "효과 제거",
@@ -1464,6 +1471,12 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::SetFx {
             clip, index, values, ..
         } => seq.set_fx(clip, index, &values)?,
+        EditCommand::SetFxExtra {
+            clip,
+            index,
+            param,
+            extra,
+        } => seq.set_fx_extra(clip, index, param, extra)?,
         EditCommand::ToggleFx { clip, index } => seq.toggle_fx(clip, index)?,
         EditCommand::RemoveFx { clip, index } => seq.remove_fx(clip, index)?,
         EditCommand::ToggleKeyframe { clip, property, at } => seq.toggle_keyframe(clip, property, at)?,

@@ -8,6 +8,8 @@
 //! 매개변수는 정수로 둔다([`Form::Number`]는 소수 자릿수만큼 10을 곱한 값). 정확히 같은지 비교할 수 있어
 //! 렌더 계획이 같은 효과의 구간을 합치고, 저장한 값이 그대로 돌아온다. 매개변수의 키프레임은 아직 없다.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
@@ -32,7 +34,32 @@ pub enum Form {
     Color,
     /// 여럿 가운데 하나(그 번호).
     Choice(&'static [&'static str]),
+    /// 곡선(점들, [`Fx::curve`]). `hue`면 색조 곡선(점이 없으면 그대로, 0.5가 그대로)이고, 아니면 0–1 곡선(처음에는
+    /// 대각선)이다.
+    Curve { hue: bool },
+    /// 색상 휠의 점(단위 원 안, [`Fx::point`]).
+    Wheel,
+    /// LUT 파일([`Fx::lut`]).
+    Lut,
 }
+
+/// 숫자로 담지 못하는 매개변수 값(곡선, 휠, LUT).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Extra {
+    /// 곡선의 점 (x, y), 0–10000(1이 10000), 더한 순서대로.
+    Curve(Vec<(i32, i32)>),
+    /// 휠의 점 (x, y), 0.001 단위, 단위 원 안.
+    Point(i32, i32),
+    /// LUT 파일: 이름과 내용(.cube). 프로젝트에 내용을 담아 파일을 옮겨도 그대로다.
+    Lut { name: String, text: String },
+}
+
+/// 곡선 점의 단위(1이 이것).
+pub const CURVE_ONE: i32 = 10_000;
+/// 휠 점의 단위(1이 이것).
+pub const WHEEL_ONE: i32 = 1000;
+/// 프로젝트에 담을 수 있는 LUT 파일의 최대 크기(바이트).
+pub const LUT_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// 매개변수 하나의 정의.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +77,7 @@ impl Param {
             Form::Check => value.clamp(0, 1),
             Form::Color => value & 0xFF_FFFF,
             Form::Choice(names) => value.clamp(0, names.len() as i32 - 1),
+            Form::Curve { .. } | Form::Wheel | Form::Lut => 0,
         }
     }
 
@@ -125,6 +153,106 @@ const fn choice(name: &'static str, default: i32, names: &'static [&'static str]
     }
 }
 
+const fn curve(name: &'static str, hue: bool) -> Param {
+    Param {
+        name,
+        default: 0,
+        form: Form::Curve { hue },
+    }
+}
+
+const fn wheel(name: &'static str) -> Param {
+    Param {
+        name,
+        default: 0,
+        form: Form::Wheel,
+    }
+}
+
+const fn lut(name: &'static str) -> Param {
+    Param {
+        name,
+        default: 0,
+        form: Form::Lut,
+    }
+}
+
+/// 색 보정 효과([`FxKind::ColorGrading`]) 매개변수의 자리(FilmCraft `crates/project/src/effect.rs`의 `lumetri`와
+/// 같은 순서, HDR에서만 듣는 값은 뺐다).
+pub mod grading {
+    pub const BASIC_ON: usize = 0;
+    pub const INPUT_LUT: usize = 1;
+    pub const TEMPERATURE: usize = 2;
+    pub const TINT: usize = 3;
+    pub const EXPOSURE: usize = 4;
+    pub const CONTRAST: usize = 5;
+    pub const HIGHLIGHTS: usize = 6;
+    pub const SHADOWS: usize = 7;
+    pub const WHITES: usize = 8;
+    pub const BLACKS: usize = 9;
+    pub const SATURATION: usize = 10;
+    pub const CREATIVE_ON: usize = 11;
+    pub const LOOK: usize = 12;
+    pub const LOOK_LUT: usize = 13;
+    pub const LOOK_INTENSITY: usize = 14;
+    pub const FADED_FILM: usize = 15;
+    pub const SHARPEN: usize = 16;
+    pub const VIBRANCE: usize = 17;
+    pub const CREATIVE_SATURATION: usize = 18;
+    pub const SHADOW_TINT: usize = 19;
+    pub const HIGHLIGHT_TINT: usize = 20;
+    pub const CURVES_ON: usize = 21;
+    pub const CURVE_LUMA: usize = 22;
+    pub const CURVE_RED: usize = 23;
+    pub const CURVE_GREEN: usize = 24;
+    pub const CURVE_BLUE: usize = 25;
+    pub const HUE_VS_SAT: usize = 26;
+    pub const HUE_VS_HUE: usize = 27;
+    pub const HUE_VS_LUMA: usize = 28;
+    pub const LUMA_VS_SAT: usize = 29;
+    pub const SAT_VS_SAT: usize = 30;
+    pub const WHEELS_ON: usize = 31;
+    pub const WHEEL_SHADOWS: usize = 32;
+    pub const WHEEL_SHADOWS_LIGHT: usize = 33;
+    pub const WHEEL_MIDTONES: usize = 34;
+    pub const WHEEL_MIDTONES_LIGHT: usize = 35;
+    pub const WHEEL_HIGHLIGHTS: usize = 36;
+    pub const WHEEL_HIGHLIGHTS_LIGHT: usize = 37;
+    pub const HSL_ON: usize = 38;
+    pub const HSL_HUE: usize = 39;
+    pub const HSL_HUE_RANGE: usize = 40;
+    pub const HSL_SAT_MIN: usize = 41;
+    pub const HSL_LUMA_MIN: usize = 42;
+    pub const HSL_LUMA_MAX: usize = 43;
+    pub const HSL_SOFT: usize = 44;
+    pub const HSL_SHOW_MASK: usize = 45;
+    pub const HSL_DENOISE: usize = 46;
+    pub const HSL_BLUR: usize = 47;
+    pub const HSL_TEMPERATURE: usize = 48;
+    pub const HSL_TINT: usize = 49;
+    pub const HSL_SATURATION: usize = 50;
+    pub const HSL_HUE_SHIFT: usize = 51;
+    pub const VIGNETTE_ON: usize = 52;
+    pub const VIGNETTE_AMOUNT: usize = 53;
+    pub const VIGNETTE_MIDPOINT: usize = 54;
+    pub const VIGNETTE_ROUNDNESS: usize = 55;
+    pub const VIGNETTE_FEATHER: usize = 56;
+    /// 룩 메뉴(0은 없음).
+    pub const LOOKS: &[&str] = &[
+        "없음",
+        "틸 & 오렌지",
+        "따뜻한 필름",
+        "차가운 파랑",
+        "블리치 바이패스",
+        "바랜 매트",
+        "단색",
+        "골든 아워",
+        "야간",
+    ];
+    /// 마스크 표시 메뉴.
+    pub const MASK_VIEWS: &[&str] = &["끔", "색상/회색", "색상/검정", "흰색/검정"];
+}
+
 const PERCENT: &str = " %";
 const DB: &str = " dB";
 const HZ: &str = " Hz";
@@ -155,6 +283,7 @@ pub enum FxKind {
     CameraBlur,
     EdgeFeather,
     LinearWipe,
+    ColorGrading,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -187,7 +316,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 48] = [
+    pub const ALL: [FxKind; 49] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -209,6 +338,7 @@ impl FxKind {
         FxKind::CameraBlur,
         FxKind::EdgeFeather,
         FxKind::LinearWipe,
+        FxKind::ColorGrading,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -276,6 +406,7 @@ impl FxKind {
             FxKind::CameraBlur => "카메라 흐림",
             FxKind::EdgeFeather => "가장자리 페더",
             FxKind::LinearWipe => "선형 닦아내기(레거시)",
+            FxKind::ColorGrading => "색 보정",
             FxKind::Amplify => "증폭",
             FxKind::ChannelMixer => "채널 믹서",
             FxKind::ChannelVolume => "채널 볼륨",
@@ -329,6 +460,7 @@ impl FxKind {
             FxKind::CameraBlur => "Camera Blur",
             FxKind::EdgeFeather => "Edge Feather",
             FxKind::LinearWipe => "Linear Wipe (Legacy)",
+            FxKind::ColorGrading => "Color Grading",
             FxKind::Amplify => "Amplify",
             FxKind::ChannelMixer => "Channel Mixer",
             FxKind::ChannelVolume => "Channel Volume",
@@ -365,7 +497,7 @@ impl FxKind {
         let (ko, en) = match self {
             Levels => ("조정", "Adjust"),
             GaussianBlur | Sharpen => ("흐림 및 선명", "Blur & Sharpen"),
-            BrightnessContrast | Tint | Vignette => ("색상 보정", "Color Correction"),
+            BrightnessContrast | Tint | Vignette | ColorGrading => ("색상 보정", "Color Correction"),
             BlackAndWhite | GammaCorrection | Invert => ("이미지 컨트롤", "Image Control"),
             LumaKey => ("키잉", "Keying"),
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
@@ -684,6 +816,69 @@ impl FxKind {
             }
             PitchShifter => const { &[number("반음", 0, -12, 12, 0, ""), number("센트", 0, -100, 100, 0, "")] },
             Balance => const { &[number("밸런스", 0, -1000, 1000, 1, "")] },
+            ColorGrading => {
+                const {
+                    &[
+                        check("기본 보정", true),
+                        lut("입력 LUT"),
+                        number("색온도", 0, -1000, 1000, 1, ""),
+                        number("색조", 0, -1000, 1000, 1, ""),
+                        number("노출", 0, -50, 50, 1, ""),
+                        number("대비", 0, -1000, 1000, 1, ""),
+                        number("밝은 영역", 0, -1000, 1000, 1, ""),
+                        number("어두운 영역", 0, -1000, 1000, 1, ""),
+                        number("흰색", 0, -1000, 1000, 1, ""),
+                        number("검정", 0, -1000, 1000, 1, ""),
+                        number("채도", 1000, 0, 2000, 1, ""),
+                        check("크리에이티브", true),
+                        choice("룩", 0, grading::LOOKS),
+                        lut("룩 LUT"),
+                        number("강도", 1000, 0, 2000, 1, ""),
+                        number("바랜 필름", 0, 0, 1000, 1, ""),
+                        number("선명하게", 0, -1000, 1000, 1, ""),
+                        number("활기", 0, -1000, 1000, 1, ""),
+                        number("채도", 1000, 0, 2000, 1, ""),
+                        color("그림자 색조", 0x80_8080),
+                        color("밝은 영역 색조", 0x80_8080),
+                        check("곡선", true),
+                        curve("루마 곡선", false),
+                        curve("빨강 곡선", false),
+                        curve("녹색 곡선", false),
+                        curve("파랑 곡선", false),
+                        curve("색조 대 채도", true),
+                        curve("색조 대 색조", true),
+                        curve("색조 대 휘도", true),
+                        curve("휘도 대 채도", true),
+                        curve("채도 대 채도", true),
+                        check("색상 휠 및 일치", true),
+                        wheel("어두운 영역"),
+                        number("어두운 영역 밝기", 0, -1000, 1000, 1, ""),
+                        wheel("중간 톤"),
+                        number("중간 톤 밝기", 0, -1000, 1000, 1, ""),
+                        wheel("밝은 영역"),
+                        number("밝은 영역 밝기", 0, -1000, 1000, 1, ""),
+                        check("HSL 보조 사용", false),
+                        number("색조 중심", 0, 0, 360, 0, "°"),
+                        number("색조 범위", 30, 1, 180, 0, "°"),
+                        number("채도 최소", 10, 0, 100, 0, ""),
+                        number("휘도 최소", 5, 0, 100, 0, ""),
+                        number("휘도 최대", 95, 0, 100, 0, ""),
+                        number("부드럽게", 200, 0, 1000, 1, ""),
+                        choice("마스크 표시", 0, grading::MASK_VIEWS),
+                        number("노이즈 제거", 0, 0, 1000, 1, ""),
+                        number("흐림", 0, 0, 1000, 1, ""),
+                        number("색온도", 0, -1000, 1000, 1, ""),
+                        number("색조", 0, -1000, 1000, 1, ""),
+                        number("채도", 1000, 0, 2000, 1, ""),
+                        number("색조 이동", 0, -1800, 1800, 1, "°"),
+                        check("비네트", true),
+                        number("양", 0, -50, 50, 1, ""),
+                        number("중간점", 500, 0, 1000, 1, ""),
+                        number("둥글기", 0, -1000, 1000, 1, ""),
+                        number("페더", 500, 0, 1000, 1, ""),
+                    ]
+                }
+            }
             BlackAndWhite | HorizontalFlip | VerticalFlip | FillLeft | FillRight | SwapChannels | InvertAudio => &[],
         }
     }
@@ -698,6 +893,9 @@ pub struct Fx {
     pub enabled: bool,
     /// 매개변수 값([`FxKind::params`]의 순서). 모자라는 뒤쪽은 기본값이다.
     pub values: Vec<i32>,
+    /// 숫자가 아닌 매개변수 값(곡선, 휠, LUT): 매개변수 자리마다. 없으면 기본값이다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extras: BTreeMap<usize, Extra>,
 }
 
 fn on() -> bool {
@@ -715,6 +913,32 @@ impl Fx {
             kind,
             enabled: true,
             values: kind.params().iter().map(|p| p.default).collect(),
+            extras: BTreeMap::new(),
+        }
+    }
+
+    /// `index`번째 곡선 매개변수의 점들(0–[`CURVE_ONE`]). 값이 없으면 0–1 곡선은 대각선, 색조 곡선은 비어 있다.
+    pub fn curve(&self, index: usize) -> Vec<(i32, i32)> {
+        match (self.extras.get(&index), self.kind.params().get(index).map(|p| p.form)) {
+            (Some(Extra::Curve(points)), _) => points.clone(),
+            (_, Some(Form::Curve { hue: false })) => vec![(0, 0), (CURVE_ONE, CURVE_ONE)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// `index`번째 휠 매개변수의 점(0.001 단위). 값이 없으면 가운데.
+    pub fn point(&self, index: usize) -> (i32, i32) {
+        match self.extras.get(&index) {
+            Some(Extra::Point(x, y)) => (*x, *y),
+            _ => (0, 0),
+        }
+    }
+
+    /// `index`번째 LUT 매개변수: (이름, .cube 내용). 없으면 `None`.
+    pub fn lut(&self, index: usize) -> Option<(&str, &str)> {
+        match self.extras.get(&index) {
+            Some(Extra::Lut { name, text }) => Some((name, text)),
+            _ => None,
         }
     }
 
@@ -750,7 +974,7 @@ impl Fx {
     /// 모든 매개변수가 기본값인지.
     pub fn is_default(&self) -> bool {
         let params = self.kind.params();
-        (0..params.len()).all(|i| self.value(i) == params[i].default)
+        (0..params.len()).all(|i| self.value(i) == params[i].default) && self.extras.is_empty()
     }
 }
 
@@ -806,6 +1030,57 @@ impl Sequence {
             return Err(EditError::Unchanged);
         }
         fx.values = fitted;
+        Ok(())
+    }
+
+    /// 효과의 곡선·휠·LUT 매개변수 하나를 바꾼다(`None`이면 기본값으로). 맞지 않는 값은 거부한다.
+    pub fn set_fx_extra(
+        &mut self,
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        extra: Option<Extra>,
+    ) -> Result<(), EditError> {
+        let fx = self.fx_mut(clip, index)?;
+        let form = fx.kind.params().get(param).map(|p| p.form).ok_or(EditError::NoEffect)?;
+        let extra = match (form, extra) {
+            (_, None) => None,
+            (Form::Curve { .. }, Some(Extra::Curve(points))) => Some(Extra::Curve(
+                points
+                    .into_iter()
+                    .map(|(x, y)| (x.clamp(0, CURVE_ONE), y.clamp(0, CURVE_ONE)))
+                    .collect(),
+            )),
+            (Form::Wheel, Some(Extra::Point(x, y))) => {
+                // 단위 원 안으로.
+                let len = (f64::from(x).hypot(f64::from(y)) / f64::from(WHEEL_ONE)).max(1.0);
+                Some(Extra::Point(
+                    (f64::from(x) / len).round() as i32,
+                    (f64::from(y) / len).round() as i32,
+                ))
+            }
+            (Form::Lut, Some(Extra::Lut { name, text })) if text.len() <= LUT_MAX_BYTES => {
+                Some(Extra::Lut { name, text })
+            }
+            _ => return Err(EditError::NoEffect),
+        };
+        // 기본값과 같으면 지운다(곡선은 대각선·빈 곡선, 휠은 가운데).
+        let default = |e: &Extra| match e {
+            Extra::Point(0, 0) => true,
+            Extra::Curve(points) => match form {
+                Form::Curve { hue: true } => points.is_empty(),
+                _ => *points == [(0, 0), (CURVE_ONE, CURVE_ONE)],
+            },
+            _ => false,
+        };
+        let extra = extra.filter(|e| !default(e));
+        if fx.extras.get(&param) == extra.as_ref() {
+            return Err(EditError::Unchanged);
+        }
+        match extra {
+            Some(e) => fx.extras.insert(param, e),
+            None => fx.extras.remove(&param),
+        };
         Ok(())
     }
 

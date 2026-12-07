@@ -216,6 +216,7 @@ mod mac {
                 let p = project_file.clone();
                 move |_: &str| Some(p.clone())
             }),
+            pick_lut: Box::new(|| None),
             audio: AudioBackend::Disabled,
             export: ExportSettings::default(),
             export_folder: Some(dir.path().to_path_buf()),
