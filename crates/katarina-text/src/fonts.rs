@@ -655,6 +655,30 @@ pub struct Metrics {
 }
 
 /// 면 `id`를 `px` 크기로 쓸 때의 치수.
+/// 글리프의 세로 원점이 기준선 위로 얼마나 높은지(px). OpenType `VORG`가 있으면 그것, 아니면 잉크 위 끝과
+/// `vmtx`의 위 여백. 없거나 터무니없으면 `None`.
+pub(crate) fn vertical_origin(id: FaceId, gid: u32, px: f32) -> Option<f32> {
+    use skrifa::MetadataProvider;
+    use skrifa::raw::TableProvider;
+    let f = face(id);
+    let font = f.loaded()?.font()?;
+    let glyph = skrifa::GlyphId::new(gid);
+    let units = match font.vorg() {
+        Ok(table) => f32::from(table.vertical_origin_y(glyph)),
+        Err(_) => {
+            let bounds = font
+                .glyph_metrics(
+                    skrifa::instance::Size::unscaled(),
+                    skrifa::instance::LocationRef::default(),
+                )
+                .bounds(glyph)?;
+            bounds.y_max + f32::from(font.vmtx().ok()?.side_bearing(glyph)?)
+        }
+    };
+    let origin = units * px / metrics(id, px).units_per_em;
+    (origin.is_finite() && origin.abs() < px * 4.0).then_some(origin)
+}
+
 pub fn metrics(id: FaceId, px: f32) -> Metrics {
     let fallback = Metrics {
         ascent: 0.8 * px,

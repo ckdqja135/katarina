@@ -18,6 +18,8 @@ pub enum Command {
     AlignFrame(Edge),
     /// 그래픽 ▸ 선택 영역에 정렬(레이어 둘 이상).
     AlignSelection(Edge),
+    /// 그래픽 ▸ 그룹으로 비디오 프레임에 정렬(레이어 둘 이상, 함께 옮긴다).
+    AlignGroup(Edge),
     /// 그래픽 ▸ 분포(레이어 셋 이상).
     Distribute(Spread),
     /// 그래픽 ▸ 배치.
@@ -28,6 +30,14 @@ pub enum Command {
     SelectLayer(bool),
     ResetGraphic,
     ResetGraphicDuration,
+    /// 그래픽 ▸ 자막을 그래픽으로 변환.
+    UpgradeCaptions,
+    /// 그래픽 ▸ 프로젝트 글꼴 바꾸기….
+    ReplaceFonts,
+    /// 그래픽 ▸ 모션 그래픽 템플릿으로 내보내기…(참이면 파일 ▸ 내보내기 ▸ 모션 그래픽 템플릿…).
+    ExportTemplate(bool),
+    /// 그래픽 ▸ 모션 그래픽 템플릿 설치….
+    InstallTemplate,
     NewProject,
     NewSequence,
     OpenProject,
@@ -228,12 +238,16 @@ impl Command {
             Command::Tool(tool) => tool.name().into(),
             Command::NewLayer(what) => match what {
                 NewLayer::Text => "텍스트",
+                NewLayer::VerticalText => "세로 텍스트",
+                NewLayer::FromFile => "파일에서…",
                 NewLayer::Rectangle => "사각형",
                 NewLayer::Ellipse => "타원",
                 NewLayer::Polygon => "다각형",
             }
             .into(),
-            Command::AlignFrame(edge) | Command::AlignSelection(edge) => edge.label().into(),
+            Command::AlignFrame(edge) | Command::AlignSelection(edge) | Command::AlignGroup(edge) => {
+                edge.label().into()
+            }
             Command::Distribute(how) => how.label().into(),
             Command::Arrange(how) => how.label().into(),
             Command::SelectGraphic(next) => if next {
@@ -250,6 +264,11 @@ impl Command {
             .into(),
             Command::ResetGraphic => "모든 매개변수 재설정".into(),
             Command::ResetGraphicDuration => "지속 시간 재설정".into(),
+            Command::UpgradeCaptions => "자막을 그래픽으로 변환".into(),
+            Command::ReplaceFonts => "프로젝트 글꼴 바꾸기…".into(),
+            Command::ExportTemplate(false) => "모션 그래픽 템플릿으로 내보내기…".into(),
+            Command::ExportTemplate(true) => "모션 그래픽 템플릿…".into(),
+            Command::InstallTemplate => "모션 그래픽 템플릿 설치…".into(),
             Command::Deselect => "모두 선택 해제".into(),
         }
     }
@@ -352,10 +371,15 @@ impl Command {
             Command::NewLayer(_)
             | Command::AlignFrame(_)
             | Command::AlignSelection(_)
+            | Command::AlignGroup(_)
             | Command::Distribute(_)
             | Command::SelectGraphic(_)
             | Command::ResetGraphic
-            | Command::ResetGraphicDuration => None,
+            | Command::ResetGraphicDuration
+            | Command::UpgradeCaptions
+            | Command::ReplaceFonts
+            | Command::ExportTemplate(_)
+            | Command::InstallTemplate => None,
             Command::Tool(tool) => match tool {
                 Tool::Selection => key(Modifiers::NONE, Key::V),
                 Tool::TrackSelectForward => key(Modifiers::NONE, Key::A),
@@ -369,7 +393,7 @@ impl Command {
                 Tool::Zoom => key(Modifiers::NONE, Key::Z),
                 Tool::Pen => key(Modifiers::NONE, Key::P),
                 Tool::Type => key(Modifiers::NONE, Key::T),
-                Tool::Rectangle | Tool::Ellipse => None,
+                Tool::Rectangle | Tool::Ellipse | Tool::VerticalType => None,
             },
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
         }
@@ -397,6 +421,9 @@ impl Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum NewLayer {
     Text,
+    VerticalText,
+    /// 파일에서…: 가져온 그림·영상을 재생 헤드의 클립들 위에 놓는다(그래픽 레이어가 아니다).
+    FromFile,
     Rectangle,
     Ellipse,
     Polygon,
@@ -518,7 +545,13 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::Import),
             Item::Separator,
-            Item::Submenu("내보내기", &[Item::Command(Command::ExportMedia)]),
+            Item::Submenu(
+                "내보내기",
+                &[
+                    Item::Command(Command::ExportMedia),
+                    Item::Command(Command::ExportTemplate(true)),
+                ],
+            ),
         ],
     },
     Menu {
@@ -638,9 +671,11 @@ pub const MENUS: &[Menu] = &[
                 "새 레이어",
                 &[
                     Item::Command(Command::NewLayer(NewLayer::Text)),
+                    Item::Command(Command::NewLayer(NewLayer::VerticalText)),
                     Item::Command(Command::NewLayer(NewLayer::Rectangle)),
                     Item::Command(Command::NewLayer(NewLayer::Ellipse)),
                     Item::Command(Command::NewLayer(NewLayer::Polygon)),
+                    Item::Command(Command::NewLayer(NewLayer::FromFile)),
                 ],
             ),
             Item::Submenu(
@@ -652,6 +687,17 @@ pub const MENUS: &[Menu] = &[
                     Item::Command(Command::AlignFrame(Edge::Top)),
                     Item::Command(Command::AlignFrame(Edge::VCenter)),
                     Item::Command(Command::AlignFrame(Edge::Bottom)),
+                ],
+            ),
+            Item::Submenu(
+                "그룹으로 비디오 프레임에 정렬",
+                &[
+                    Item::Command(Command::AlignGroup(Edge::Left)),
+                    Item::Command(Command::AlignGroup(Edge::HCenter)),
+                    Item::Command(Command::AlignGroup(Edge::Right)),
+                    Item::Command(Command::AlignGroup(Edge::Top)),
+                    Item::Command(Command::AlignGroup(Edge::VCenter)),
+                    Item::Command(Command::AlignGroup(Edge::Bottom)),
                 ],
             ),
             Item::Submenu(
@@ -694,6 +740,10 @@ pub const MENUS: &[Menu] = &[
             ),
             Item::Command(Command::ResetGraphic),
             Item::Command(Command::ResetGraphicDuration),
+            Item::Command(Command::ExportTemplate(false)),
+            Item::Command(Command::InstallTemplate),
+            Item::Command(Command::UpgradeCaptions),
+            Item::Command(Command::ReplaceFonts),
         ],
     },
     Menu {

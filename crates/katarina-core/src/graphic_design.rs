@@ -597,7 +597,7 @@ fn expand(runs: &[StyleRun], n: usize) -> Vec<CharStyle> {
 }
 
 /// 글자마다의 스타일을 범위로 묶는다(빈 스타일은 빼고, 같은 스타일이 이어지면 합친다).
-fn compress(v: &[CharStyle]) -> Vec<StyleRun> {
+pub fn compress(v: &[CharStyle]) -> Vec<StyleRun> {
     let mut out: Vec<StyleRun> = Vec::new();
     for (i, s) in v.iter().enumerate() {
         if s.is_empty() {

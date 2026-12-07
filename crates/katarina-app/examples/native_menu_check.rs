@@ -217,6 +217,8 @@ mod mac {
                 move |_: &str| Some(p.clone())
             }),
             pick_lut: Box::new(|| None),
+            pick_template: Box::new(|| None),
+            templates: None,
             audio: AudioBackend::Disabled,
             export: ExportSettings::default(),
             export_folder: Some(dir.path().to_path_buf()),

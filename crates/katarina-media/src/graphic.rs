@@ -149,6 +149,7 @@ pub fn content(layer: &GraphicLayer) -> draw::Content {
                     width: boxed.then(|| tenths(t.box_width).max(0.0)),
                     height: (boxed && t.box_height > 0).then(|| tenths(t.box_height)),
                     rtl: None,
+                    vertical: t.vertical,
                 },
             }
         }
@@ -316,7 +317,12 @@ pub fn resolved(graphic: &Graphic, frame: i64, rate: FrameRate) -> Graphic {
 
 /// 그래픽을 그린 sRGB 스트레이트 RGBA(캔버스 크기). 숨긴 레이어는 그리지 않는다.
 pub fn render(graphic: &Graphic) -> Vec<u8> {
-    draw_layers(&resolved(graphic, 0, FrameRate::new(30, 1).expect("a valid rate")))
+    render_at(graphic, 0, FrameRate::new(30, 1).expect("a valid rate"))
+}
+
+/// 원본 프레임 `frame`(프레임 레이트 `rate`)에 보이는 그래픽을 그린 것.
+pub fn render_at(graphic: &Graphic, frame: i64, rate: FrameRate) -> Vec<u8> {
+    draw_layers(&resolved(graphic, frame, rate))
 }
 
 /// 시각을 맞춘 그래픽의 레이어들을 그린다.

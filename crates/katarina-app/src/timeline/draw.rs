@@ -663,6 +663,9 @@ pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
     if let Some(rect) = outcome.fx_drop {
         p.rect_stroke(rect, 2.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
     }
+    if let Some(rect) = outcome.template_drop {
+        p.rect_stroke(rect, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
+    }
     // FilmCraft와 같이 반투명한 흰 칸에 흰 테두리, 삽입이면 첫 칸 위에 "삽입".
     for (k, band) in outcome.drop.iter().enumerate() {
         p.rect_filled(*band, 3.0, Color32::from_white_alpha(40));

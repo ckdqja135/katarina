@@ -41,6 +41,32 @@ pub(super) struct GraphicsUi {
     pub pen: Vec<(f32, f32)>,
     /// 입력기로 조합 중인 글자(아직 넣지 않았다).
     pub preedit: String,
+    /// 열린 텍스트 속성 대화상자.
+    pub text_properties: Option<TextProperties>,
+    /// 기본 그래픽에서 고른 탭(없으면 그래픽 클립을 골랐으면 편집, 아니면 찾아보기).
+    pub tab: Option<super::templates::Tab>,
+}
+
+/// 텍스트 속성 대화상자: 열 때 본 레이어와 그 값(고치는 값).
+#[derive(Clone, Debug)]
+pub(super) struct TextProperties {
+    pub clip: ClipId,
+    pub index: usize,
+    /// 단락 텍스트(상자가 있다).
+    pub paragraph: bool,
+    pub vertical: bool,
+    pub ligatures: bool,
+}
+
+/// 정렬의 기준.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AlignTo {
+    /// 레이어마다 비디오 프레임에.
+    Frame,
+    /// 고른 레이어들을 둘러싼 상자에.
+    Selection,
+    /// 고른 레이어들을 한 덩어리로 비디오 프레임에(함께 옮긴다).
+    Group,
 }
 
 impl GraphicsUi {
@@ -183,6 +209,129 @@ pub(super) fn shown(app: &KatarinaApp, clip: &Clip) -> Option<katarina_core::Gra
     let mut out = (**g).clone();
     out.layers = g.layers.iter().map(|l| l.evaluated(t)).collect();
     Some(out)
+}
+
+/// 텍스트 속성 ▸ 텍스트 레이어 유형: 포인트 텍스트(상자 없이, 상자가 줄바꿈한 곳은 진짜 줄바꿈으로)나 단락
+/// 텍스트(글에 맞춘 상자)로 바꾼다. 글은 화면에서 제자리에 있다: 원점이 첫 기준선과 상자 왼쪽 위 사이를 옮겨 가고
+/// 기준점이 그만큼 따라간다. 이미 그 유형이면 `Ok(None)`.
+pub(super) fn set_text_type(
+    app: &KatarinaApp,
+    clip: ClipId,
+    index: usize,
+    paragraph: bool,
+) -> Result<Option<GraphicAction>, &'static str> {
+    use katarina_core::graphic::{Content, TextAlign};
+    use katarina_core::graphic_design::{Param, Value, compress, range_styles};
+    let c = app
+        .project
+        .sequence()
+        .and_then(|s| s.clip(clip))
+        .map(|(_, c)| c.clone())
+        .ok_or("그래픽 클립이 없습니다.")?;
+    let g = c.graphic.as_ref().ok_or("그래픽 클립이 없습니다.")?;
+    let stored = g.layers.get(index).ok_or("레이어가 없습니다.")?;
+    let t = time_of(app, &c);
+    let shown = stored.evaluated(t);
+    let tp = shown.as_text().ok_or("글자 레이어가 아닙니다.")?.clone();
+    if (tp.box_width > 0) == paragraph {
+        return Ok(None);
+    }
+    if tp.vertical {
+        return Err("세로 텍스트는 언제나 포인트 텍스트입니다.");
+    }
+    let layout = |l: &GraphicLayer| {
+        katarina_text::draw::text_layout(&katarina_media::graphic::content(l)).ok_or("글자 레이어가 아닙니다.")
+    };
+    let with_text = |f: &dyn Fn(&mut katarina_core::graphic::TextLayer)| {
+        let mut l = shown.clone();
+        if let Content::Text(t) = &mut l.content {
+            f(t);
+        }
+        l
+    };
+    // 포인트 텍스트의 원점(정렬점)이 너비 `w` 상자의 어디에 오는지.
+    let origin_x = |w: f32| match tp.align {
+        TextAlign::Center => w / 2.0,
+        TextAlign::Right => w,
+        TextAlign::Left | TextAlign::Justify => 0.0,
+    };
+    let (after, shift) = if paragraph {
+        let widest = layout(&shown)?.lines.iter().map(|l| l.width).fold(0.0, f32::max);
+        // 어느 줄도 줄바꿈하지 않게 조금 넉넉히.
+        let w = (widest.ceil() + 1.0).clamp(1.0, 100_000.0);
+        let boxed = layout(&with_text(&|t| {
+            t.box_width = (w * 10.0) as i32;
+            t.box_height = 0;
+        }))?;
+        let h = (boxed.bounds[3].ceil() + 1.0).clamp(1.0, 100_000.0);
+        let after = with_text(&|t| {
+            t.box_width = (w * 10.0) as i32;
+            t.box_height = (h * 10.0) as i32;
+        });
+        (after, (origin_x(w), boxed.lines.first().map_or(0.0, |l| l.baseline)))
+    } else {
+        // 상자가 가린 줄까지 모두.
+        let all = layout(&with_text(&|t| t.box_height = 0))?;
+        let old = &tp.text;
+        let chars = |b: usize| old.get(..b).map_or(0, |s| s.chars().count());
+        let n = old.chars().count();
+        let styles = range_styles(&tp.runs, n, 0, n);
+        let style_at = |i: usize| styles.get(i).cloned().unwrap_or_default();
+        let (mut text, mut new_styles) = (String::with_capacity(old.len()), Vec::new());
+        for (i, l) in all.lines.iter().enumerate() {
+            let line = old.get(l.range.clone()).unwrap_or_default();
+            // 줄바꿈한 줄은 다음 줄이 바로 이어진다: 끝 빈칸이 줄바꿈이 된다.
+            let wrapped = all.lines.get(i + 1).is_some_and(|next| next.range.start == l.range.end);
+            let kept = if wrapped { line.trim_end() } else { line };
+            text.push_str(kept);
+            let first = chars(l.range.start);
+            new_styles.extend((first..first + kept.chars().count()).map(style_at));
+            if i + 1 < all.lines.len() {
+                text.push('\n');
+                let at = if wrapped {
+                    chars(l.range.end).saturating_sub(1)
+                } else {
+                    chars(l.range.end)
+                };
+                new_styles.push(style_at(at));
+            }
+        }
+        let runs = compress(&new_styles);
+        let after = with_text(&|t| {
+            t.text = text.clone();
+            t.runs = runs.clone();
+            t.box_width = 0;
+            t.box_height = 0;
+        });
+        (
+            after,
+            (
+                -origin_x(tp.box_width as f32 / 10.0),
+                -all.lines.first().map_or(0.0, |l| l.baseline),
+            ),
+        )
+    };
+    let mut layer = stored.rebase(&shown, &after, t, (g.width, g.height));
+    if let (Content::Text(o), Some(a)) = (&mut layer.content, after.as_text()) {
+        o.runs = a.runs.clone();
+    }
+    // 기준점(고정 값과 모든 키프레임)을 원점이 옮긴 만큼.
+    let (dx, dy) = ((shift.0 * 10.0).round() as i32, (shift.1 * 10.0).round() as i32);
+    layer.transform.anchor = (layer.transform.anchor.0 + dx, layer.transform.anchor.1 + dy);
+    if let Some(keys) = layer.keys.get_mut(&Param::Anchor) {
+        for k in keys {
+            if let Value::Point(x, y) = k.value {
+                k.value = Value::Point(x + dx, y + dy);
+            }
+        }
+    }
+    Ok(Some(GraphicAction::Set {
+        clip,
+        layers: vec![(index, layer)],
+        edit: GraphicEdit::TextType,
+        dragging: false,
+        at: None,
+    }))
 }
 
 /// 위치 고정을 잴 그래픽: 재생 헤드 자리에서 보이는 그대로(인트로·아웃트로와 다른 고정까지), 롤만 끄고.
@@ -344,6 +493,15 @@ pub(super) fn new_text(text: &str, size_px: f32, position: (f32, f32)) -> Graphi
     layer
 }
 
+/// 새 세로 텍스트 레이어(언제나 포인트 텍스트).
+pub(super) fn new_vertical_text(text: &str, size_px: f32, position: (f32, f32)) -> GraphicLayer {
+    let mut layer = new_text(text, size_px, position);
+    if let katarina_core::graphic::Content::Text(t) = &mut layer.content {
+        t.vertical = true;
+    }
+    layer
+}
+
 /// 새 도형 레이어(빨간 칠).
 pub(super) fn new_shape(shape: ShapeKind, size: (f32, f32), position: (f32, f32)) -> GraphicLayer {
     let mut layer = GraphicLayer::shape(ShapeLayer {
@@ -371,6 +529,8 @@ pub(super) fn menu_new(app: &KatarinaApp, what: NewLayer) -> Option<Action> {
     let centre = (w as f32 / 2.0, h as f32 / 2.0);
     let layer = match what {
         NewLayer::Text => new_text("새 텍스트", 100.0, centre),
+        NewLayer::VerticalText => new_vertical_text("새 텍스트", 100.0, centre),
+        NewLayer::FromFile => return None,
         NewLayer::Rectangle => new_shape(ShapeKind::Rectangle, (400.0, 200.0), centre),
         NewLayer::Ellipse => new_shape(ShapeKind::Ellipse, (400.0, 200.0), centre),
         NewLayer::Polygon => {
@@ -390,17 +550,7 @@ pub(super) fn menu_new(app: &KatarinaApp, what: NewLayer) -> Option<Action> {
 
 /// 레이어의 캔버스 위 축 정렬 경계.
 pub(super) fn canvas_box(layer: &GraphicLayer, canvas: (u32, u32)) -> [f32; 4] {
-    let spec = katarina_media::graphic::layer_spec(layer, canvas);
-    let b = katarina_text::draw::bounds(&spec.content);
-    let corners = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])].map(|p| spec.transform.apply(p));
-    let mut r = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
-    for (x, y) in corners {
-        r[0] = r[0].min(x);
-        r[1] = r[1].min(y);
-        r[2] = r[2].max(x);
-        r[3] = r[3].max(y);
-    }
-    r
+    katarina_media::graphic::canvas_bounds(layer, canvas)
 }
 
 /// 레이어를 캔버스 px `(dx, dy)`만큼 옮긴 것.
@@ -431,20 +581,26 @@ fn target_layers(app: &KatarinaApp) -> Option<(Clip, Vec<usize>)> {
     Some((clip, layers))
 }
 
-/// 비디오 프레임(또는 선택 영역)에 정렬.
-pub(super) fn align(app: &KatarinaApp, edge: Edge, to_selection: bool) -> Option<Action> {
+/// 비디오 프레임(또는 선택 영역)에 정렬. 그룹이면 고른 레이어들을 둘러싼 상자를 프레임에 맞추는 만큼 모두
+/// 함께 옮긴다.
+pub(super) fn align(app: &KatarinaApp, edge: Edge, to: AlignTo) -> Option<Action> {
     let (clip, layers) = target_layers(app)?;
     let time = time_of(app, &clip);
     let g = &shown(app, &clip)?;
     let canvas = (g.width, g.height);
-    let boxes: Vec<[f32; 4]> = layers.iter().map(|&i| canvas_box(&g.layers[i], canvas)).collect();
-    let reference = if to_selection && boxes.len() >= 2 {
-        boxes
-            .iter()
-            .copied()
-            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?
-    } else {
-        [0.0, 0.0, canvas.0 as f32, canvas.1 as f32]
+    let mut boxes: Vec<[f32; 4]> = layers.iter().map(|&i| canvas_box(&g.layers[i], canvas)).collect();
+    let union = boxes
+        .iter()
+        .copied()
+        .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])?;
+    let frame = [0.0, 0.0, canvas.0 as f32, canvas.1 as f32];
+    let reference = match to {
+        AlignTo::Selection if boxes.len() >= 2 => union,
+        AlignTo::Group => {
+            boxes.iter_mut().for_each(|b| *b = union);
+            frame
+        }
+        _ => frame,
     };
     let mut changes: Vec<(usize, GraphicLayer)> = layers
         .iter()

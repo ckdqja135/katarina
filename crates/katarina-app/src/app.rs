@@ -16,6 +16,7 @@ mod color_panel;
 mod effect_controls;
 mod effects_panel;
 mod export_page;
+mod fonts_dialog;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
@@ -27,7 +28,9 @@ mod scopes_panel;
 mod sequence_dialog;
 mod source;
 mod speed_dialog;
+mod templates;
 mod text_panel;
+mod text_properties_dialog;
 mod tracks_dialog;
 mod transition_dialog;
 
@@ -88,6 +91,10 @@ pub struct Services {
     pub pick_save_project: PickProjectDestination,
     /// 색 보정의 LUT 파일(.cube)을 고른다.
     pub pick_lut: PickProject,
+    /// 설치할 그래픽 템플릿 파일(.kgt)을 고른다.
+    pub pick_template: PickProject,
+    /// 사용자 그래픽 템플릿 폴더. `None`이면 내장 템플릿만 쓴다(테스트).
+    pub templates: Option<PathBuf>,
     pub audio: AudioBackend,
     /// 내보내기 화면의 처음 설정.
     pub export: ExportSettings,
@@ -145,6 +152,13 @@ impl Services {
                     .add_filter("LUT 파일", &["cube"])
                     .pick_file()
             }),
+            pick_template: Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title("모션 그래픽 템플릿 설치")
+                    .add_filter("Katarina 그래픽 템플릿", &[katarina_core::template::EXTENSION])
+                    .pick_file()
+            }),
+            templates: crate::prefs::default_path().and_then(|p| p.parent().map(|d| d.join("Graphics Templates"))),
             audio: AudioBackend::Device,
             export: ExportSettings::default(),
             export_folder: movies_folder(),
@@ -188,6 +202,12 @@ enum Action {
     DragTransition(TransitionKind),
     /// 효과 패널에서 효과를 끌기 시작했다(타임라인의 클립에 놓을 수 있다).
     DragFx(katarina_core::FxKind),
+    /// 그래픽 템플릿(id)을 놓는다: 자리(없으면 재생 헤드), 트랙(없으면 자동).
+    ApplyTemplate(String, Option<SeqFrame>, Option<katarina_core::TrackId>),
+    /// 타임라인에 끌어 온 템플릿을 놓는다.
+    DropTemplate(SeqFrame, Option<katarina_core::TrackId>),
+    /// 사용자 그래픽 템플릿(id)을 지운다.
+    RemoveTemplate(String),
     /// 효과 컨트롤에서 효과의 매개변수를 바꾼다. `dragging`이면 끄는 중이라 같은 끌기의 앞 변경에 합친다.
     SetFx {
         clip: ClipId,
@@ -298,6 +318,8 @@ struct Import {
     thread: JoinHandle<()>,
     /// 옮겨진 원본을 다시 찾는 중이면 그 원본.
     relink: Option<AssetId>,
+    /// 그래픽 ▸ 새 레이어 ▸ 파일에서…: 가져오면 재생 헤드에 놓는다.
+    place: bool,
 }
 
 /// 진행 중인 새 버전 확인.
@@ -358,6 +380,10 @@ pub struct KatarinaApp {
     speed_dialog: Option<speed_dialog::SpeedDraft>,
     /// 중첩 시퀀스 이름 대화상자의 입력.
     nest_dialog: Option<String>,
+    /// 그래픽 ▸ 프로젝트 글꼴 바꾸기… 대화상자.
+    fonts_dialog: Option<fonts_dialog::FontsDialog>,
+    /// 그래픽 템플릿 라이브러리와 찾아보기·내보내기 상태.
+    templates: templates::Templates,
     /// 타임라인이 지금 그리는 시퀀스와, 시퀀스마다 기억한 확대·스크롤(탭을 오갈 때 되살린다).
     timeline_sequence: Option<AssetId>,
     timeline_views: HashMap<AssetId, crate::timeline::SavedView>,
@@ -453,6 +479,8 @@ impl KatarinaApp {
             sequence_dialog: None,
             speed_dialog: None,
             nest_dialog: None,
+            fonts_dialog: None,
+            templates: templates::Templates::default(),
             timeline_sequence: None,
             timeline_views: HashMap::new(),
             duration_dialog: None,
@@ -704,7 +732,14 @@ impl KatarinaApp {
             | Command::ResetGraphicDuration => {
                 target().is_some_and(|c| c.graphic.as_ref().is_some_and(|g| !g.layers.is_empty()))
             }
-            Command::AlignSelection(_) => chosen() >= 2,
+            Command::AlignSelection(_) | Command::AlignGroup(_) => chosen() >= 2,
+            Command::ExportTemplate(_) => {
+                target().is_some_and(|c| c.graphic.as_ref().is_some_and(|g| !g.layers.is_empty()))
+            }
+            Command::UpgradeCaptions => self
+                .project
+                .sequence()
+                .is_some_and(|s| s.caption_tracks().iter().any(|t| !t.captions().is_empty())),
             Command::Distribute(_) => chosen() >= 3,
             Command::SelectGraphic(_) => self
                 .project
@@ -840,10 +875,10 @@ impl KatarinaApp {
             self.new_version = result;
         }
 
-        if let Some((result, relink)) = self
+        if let Some((result, relink, place)) = self
             .importing
             .as_ref()
-            .and_then(|import| import.result.try_recv().ok().map(|r| (r, import.relink)))
+            .and_then(|import| import.result.try_recv().ok().map(|r| (r, import.relink, import.place)))
         {
             self.importing = None;
             match (result, relink) {
@@ -851,6 +886,7 @@ impl KatarinaApp {
                 // 실패하면 프로젝트는 그대로 둔다.
                 (Err(error), _) => self.say(MessageKind::Error, text::probe_error(&error)),
                 (Ok(info), Some(asset)) => self.relink(asset, info),
+                (Ok(info), None) if place => self.place_from_file(info),
                 (Ok(info), None) => self.add_media(info),
             }
         }
@@ -930,6 +966,50 @@ impl KatarinaApp {
             self.timeline.fit();
         }
         self.sync_player();
+    }
+
+    /// 그래픽 ▸ 새 레이어 ▸ 파일에서…: 가져온 원본을 재생 헤드에 그 길이만큼, 그 자리 클립들 위의 빈 비디오 트랙에
+    /// (없으면 새 트랙) 영상만 놓는다. 그림이 없는 파일은 프로젝트에만 더한다.
+    fn place_from_file(&mut self, info: MediaInfo) {
+        let has_picture = info.video.is_some();
+        self.pause();
+        if self.project.apply(EditCommand::Import(info)).is_err() {
+            return;
+        }
+        self.chosen_asset = self.project.assets().last().map(|a| a.id);
+        if !has_picture {
+            self.say(MessageKind::Error, "그림이 없는 파일입니다.");
+            self.sync_player();
+            return;
+        }
+        let (Some(seq), Some(asset)) = (self.project.sequence(), self.project.assets().last()) else {
+            return;
+        };
+        let rate = seq.frame_rate();
+        let frames = asset.info.placement_frames(rate);
+        let at = self.project.playhead();
+        let end = SeqFrame(at.0 + frames);
+        let tracks = seq.video_tracks();
+        let top = tracks
+            .iter()
+            .rposition(|t| t.clip_at(at).is_some())
+            .map_or(0, |i| i + 1);
+        let track = (top..tracks.len())
+            .find(|&i| !tracks[i].locked && tracks[i].is_free(at, end, &[]))
+            .map_or(katarina_core::PlaceTrack::New, |i| {
+                katarina_core::PlaceTrack::Track(tracks[i].id)
+            });
+        let asset = asset.id;
+        self.graphics.layers.clear();
+        self.edit(EditCommand::Place {
+            asset,
+            source_in: katarina_core::Tick(0),
+            frames,
+            at,
+            video: Some(track),
+            audio: None,
+            insert: false,
+        });
     }
 
     /// 다시 찾은 원본 파일을 프로젝트에 알린다.
@@ -1221,6 +1301,30 @@ impl KatarinaApp {
         }
     }
 
+    /// 그래픽 ▸ 자막을 그래픽으로 변환: 고른 자막들, 없으면 재생 헤드에 보이는 첫 자막. 놓인 마지막 클립과 그
+    /// 글자 레이어를 고른다.
+    fn upgrade_captions(&mut self) {
+        let Some(seq) = self.project.sequence() else { return };
+        let mut captions = self.project.selected_captions().to_vec();
+        if captions.is_empty() {
+            let at = self.project.playhead();
+            captions.extend(seq.caption_tracks().iter().find_map(|t| t.caption_at(at)).map(|c| c.id));
+        }
+        if captions.is_empty() {
+            self.say(MessageKind::Error, "변환할 자막을 고르세요.");
+            return;
+        }
+        let steps = self.project.history().len();
+        self.edit(EditCommand::UpgradeCaptions { captions });
+        if self.project.history().len() != steps
+            && let Some(&clip) = self.project.selection().last()
+        {
+            self.graphics.clip = Some(clip);
+            self.graphics.layers = vec![0];
+            self.graphics.edit = None;
+        }
+    }
+
     /// LUT 파일을 골라 색 보정에 넣는다. 읽을 수 없거나 .cube가 아니면 알린다.
     fn browse_lut(&mut self, clip: ClipId, index: usize, param: usize) {
         let Some(path) = (self.services.pick_lut)() else {
@@ -1296,6 +1400,7 @@ impl KatarinaApp {
             cancel,
             thread,
             relink,
+            place: false,
         });
     }
 
@@ -1363,14 +1468,21 @@ impl KatarinaApp {
             return;
         }
         match command {
+            Command::NewLayer(crate::menu::NewLayer::FromFile) => {
+                self.start_import(None);
+                if let Some(import) = &mut self.importing {
+                    import.place = true;
+                }
+            }
             Command::NewLayer(what) => {
                 if let Some(action) = graphics::menu_new(self, what) {
                     self.mode = Mode::Edit;
                     self.apply(action);
                 }
             }
-            Command::AlignFrame(edge) => self.apply_opt(graphics::align(self, edge, false)),
-            Command::AlignSelection(edge) => self.apply_opt(graphics::align(self, edge, true)),
+            Command::AlignFrame(edge) => self.apply_opt(graphics::align(self, edge, graphics::AlignTo::Frame)),
+            Command::AlignSelection(edge) => self.apply_opt(graphics::align(self, edge, graphics::AlignTo::Selection)),
+            Command::AlignGroup(edge) => self.apply_opt(graphics::align(self, edge, graphics::AlignTo::Group)),
             Command::Distribute(how) => self.apply_opt(graphics::distribute(self, how, false)),
             Command::Arrange(how) => {
                 if let Some(command) = graphics::arrange(self, how) {
@@ -1384,6 +1496,10 @@ impl KatarinaApp {
             }
             Command::SelectLayer(next) => graphics::select_layer(self, next),
             Command::ResetGraphic => self.apply_opt(graphics::reset_all(self)),
+            Command::UpgradeCaptions => self.upgrade_captions(),
+            Command::ReplaceFonts => self.open_fonts_dialog(),
+            Command::ExportTemplate(_) => self.open_template_export(),
+            Command::InstallTemplate => self.install_template(),
             Command::ResetGraphicDuration => {
                 if let Some(clip) = graphics::target_graphic(self) {
                     self.edit(EditCommand::ResetGraphicDuration { clip: clip.id });
@@ -1661,6 +1777,13 @@ impl KatarinaApp {
             Action::SelectTransition(id, add) => self.project.select_transition(id, add),
             Action::DragTransition(kind) => self.transition_drag = Some(kind),
             Action::DragFx(kind) => self.fx_drag = Some(kind),
+            Action::ApplyTemplate(id, at, track) => self.apply_template(&id, at, track),
+            Action::DropTemplate(at, track) => {
+                if let Some(id) = self.templates.drag.take() {
+                    self.apply_template(&id, Some(at), track);
+                }
+            }
+            Action::RemoveTemplate(id) => self.remove_template(&id),
             Action::SetFx {
                 clip,
                 index,
@@ -2396,6 +2519,9 @@ impl eframe::App for KatarinaApp {
         self.sequence_dialog(ui.ctx(), &mut actions);
         self.speed_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
+        self.text_properties_dialog(ui.ctx());
+        self.fonts_dialog(ui.ctx());
+        self.template_export_dialog(ui.ctx());
         self.transition_duration_dialog(ui.ctx(), &mut actions);
 
         for action in actions {
@@ -2403,6 +2529,7 @@ impl eframe::App for KatarinaApp {
         }
         project_panel::drag_ghost(self, ui.ctx());
         effects_panel::drag_ghost(self, ui.ctx());
+        templates::drag_ghost(self, ui.ctx());
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.native_menu.take() {
             let recent = self.recent_names();

@@ -62,6 +62,7 @@ pub enum Tool {
     Rectangle,
     Ellipse,
     Type,
+    VerticalType,
 }
 
 impl Tool {
@@ -74,12 +75,15 @@ impl Tool {
         &[Tool::Slip, Tool::Slide],
         &[Tool::Pen, Tool::Rectangle, Tool::Ellipse],
         &[Tool::Hand, Tool::Zoom],
-        &[Tool::Type],
+        &[Tool::Type, Tool::VerticalType],
     ];
 
     /// 프로그램 모니터에 그래픽을 그리는 도구인지.
     pub fn is_graphics(self) -> bool {
-        matches!(self, Tool::Pen | Tool::Rectangle | Tool::Ellipse | Tool::Type)
+        matches!(
+            self,
+            Tool::Pen | Tool::Rectangle | Tool::Ellipse | Tool::Type | Tool::VerticalType
+        )
     }
 
     /// 타임라인에서 쓰는 도구: 그래픽 도구는 선택 도구처럼 움직인다.
@@ -103,6 +107,7 @@ impl Tool {
             Tool::Rectangle => Icon::Rectangle,
             Tool::Ellipse => Icon::Ellipse,
             Tool::Type => Icon::Type,
+            Tool::VerticalType => Icon::VerticalType,
         }
     }
 
@@ -128,6 +133,7 @@ impl Tool {
             Tool::Rectangle => "사각형 도구",
             Tool::Ellipse => "타원 도구",
             Tool::Type => "문자 도구",
+            Tool::VerticalType => "세로 문자 도구",
         }
     }
 
@@ -153,6 +159,9 @@ impl Tool {
             Tool::Ellipse => "타원 도구: 프로그램 모니터에서 끌어 타원을 그립니다.",
             Tool::Type => {
                 "문자 도구: 프로그램 모니터를 누르면 포인트 텍스트, 끌면 단락 텍스트를 만듭니다. 글자를 누르면 고칩니다."
+            }
+            Tool::VerticalType => {
+                "세로 문자 도구: 프로그램 모니터를 누르면 세로 텍스트를 만듭니다. 글자를 누르면 고칩니다."
             }
         }
     }
@@ -180,6 +189,8 @@ pub enum TimelineEvent {
     Edit(Box<EditCommand>),
     /// 클립을 소스 모니터에 연다(선택 도구로 두 번 누름).
     Open(ClipId),
+    /// 끌어 온 그래픽 템플릿을 놓는다(트랙이 없으면 자동으로 고른다).
+    DropTemplate(SeqFrame, Option<TrackId>),
 }
 
 /// 타임라인에 그릴 내용.
@@ -196,6 +207,8 @@ pub struct TimelineInput<'a> {
     pub transition: Option<katarina_core::TransitionKind>,
     /// 효과 패널에서 끌어 오는 효과.
     pub effect: Option<katarina_core::FxKind>,
+    /// 기본 그래픽 ▸ 찾아보기에서 끌어 오는 템플릿이 있다.
+    pub template: bool,
 }
 
 /// 끌어 오는 원본: 놓을 원본 구간과 놓을 것(비디오, 오디오).
@@ -563,6 +576,9 @@ impl TimelineView {
         }
         if let Some(kind) = input.transition {
             interact::transition_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);
+        }
+        if input.template {
+            interact::template_drop(self, ui, &layout, sequence, &mut outcome, &mut events);
         }
         if let Some(dropping) = input.dropping {
             interact::drop_target(self, ui, &layout, sequence, dropping, &mut outcome, &mut events);

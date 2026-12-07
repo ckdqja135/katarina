@@ -36,7 +36,48 @@ const CONTROL_X: f32 = 130.0;
 const SELECTED_ROW: Color32 = Color32::from_rgb(0x2e, 0x3d, 0x55);
 const ACTIVE: Color32 = Color32::from_rgb(0x4b, 0x4b, 0x4b);
 
-/// 기본 그래픽 패널(속성 패널도 그래픽 클립이면 이것).
+/// 기본 그래픽 패널: 위에 찾아보기·편집 탭(76×30), 아래에 템플릿 라이브러리나 편집.
+pub(super) fn essential(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
+    use super::templates::Tab;
+    let tab = app
+        .graphics
+        .tab
+        .unwrap_or(if graphics::selected_graphic(app).is_some() {
+            Tab::Edit
+        } else {
+            Tab::Browse
+        });
+    let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    ui.painter()
+        .hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::SEPARATOR));
+    for (i, (which, name)) in [(Tab::Browse, "찾아보기"), (Tab::Edit, "편집")].into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(head.left() + 8.0 + 80.0 * i as f32, head.top()), vec2(76.0, 30.0));
+        let response = ui.interact(r, egui::Id::unique(("gfx-tab", name)), Sense::click());
+        let active = tab == which;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, name));
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            name,
+            theme::semibold(12.0),
+            if active { theme::TEXT } else { theme::TEXT_DIM },
+        );
+        if active {
+            let y = r.bottom() - 1.5;
+            ui.painter()
+                .hline((r.left() + 6.0)..=(r.right() - 6.0), y, Stroke::new(2.0, theme::ACCENT));
+        }
+        if response.clicked() {
+            app.graphics.tab = Some(which);
+        }
+    }
+    match tab {
+        Tab::Browse => super::templates::browse(app, ui, actions),
+        Tab::Edit => show(app, ui, actions),
+    }
+}
+
+/// 기본 그래픽의 편집 탭(속성 패널도 그래픽 클립이면 이것).
 pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     graphics::settle(app);
     let Some((clip, locked)) = graphics::selected_graphic(app) else {
@@ -83,6 +124,9 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     ui.add_enabled_ui(!locked, |ui| {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             layers(app, ui, &clip, &graphic, &selected, actions);
+            if let Some(link) = &graphic.template {
+                super::templates::properties(app, ui, &clip, link, actions);
+            }
             let Some(&index) = selected.first() else {
                 time_section(app, ui, &clip, &graphic, actions);
                 ui.add_space(6.0);
@@ -101,14 +145,32 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
                 editor.shape(ui);
             }
             editor.appearance(ui);
+            let wants = editor.wants_text_properties.then(|| {
+                let t = editor.before.as_text().cloned().unwrap_or_default();
+                graphics::TextProperties {
+                    clip: clip.id,
+                    index,
+                    paragraph: t.box_width > 0 && !t.vertical,
+                    vertical: t.vertical,
+                    ligatures: t.ligatures,
+                }
+            });
             editor.finish();
+            if wants.is_some() {
+                app.graphics.text_properties = wants;
+            }
             ui.add_space(20.0);
         });
     });
 }
 
 /// 섹션 머리(30점, 누르면 펼치거나 접는다). 펼쳐져 있으면 참.
-fn section(ui: &mut Ui, key: &str, name: &str) -> bool {
+pub(super) fn section(ui: &mut Ui, key: &str, name: &str) -> bool {
+    section_head(ui, key, name).0
+}
+
+/// 섹션 머리와 그 자리.
+fn section_head(ui: &mut Ui, key: &str, name: &str) -> (bool, Rect) {
     let key = egui::Id::unique(("gfx-section", key));
     let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(true);
     ui.add_space(4.0);
@@ -135,11 +197,11 @@ fn section(ui: &mut Ui, key: &str, name: &str) -> bool {
         open = !open;
         ui.data_mut(|d| d.insert_temp(key, open));
     }
-    open
+    (open, r)
 }
 
 /// 속성 한 줄: 왼쪽에 이름, 130점부터 입력.
-fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub(super) fn row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     let r = row_rect(ui, label);
     add(&mut controls(ui, r))
 }
@@ -649,6 +711,8 @@ struct Editor<'a> {
     chars: Option<(usize, usize)>,
     /// 문자 모드에서 고른 글자에 줄 스타일.
     char_edit: CharStyle,
+    /// 텍스트 섹션 머리의 렌치를 눌렀다(텍스트 속성).
+    wants_text_properties: bool,
     /// 끄는 중인 값이 있다(앞 변경에 합친다).
     dragging: bool,
     actions: &'a mut Vec<Action>,
@@ -694,6 +758,7 @@ impl<'a> Editor<'a> {
             }),
             chars,
             char_edit: CharStyle::default(),
+            wants_text_properties: false,
             dragging: false,
             actions,
         })
@@ -857,7 +922,7 @@ impl<'a> Editor<'a> {
                 (Edge::Bottom, "아래쪽 정렬"),
             ] {
                 if tool_button(ui, Glyph::Align(edge), tip, false, vec2(24.0, 22.0)).clicked()
-                    && let Some(action) = graphics::align(app, edge, false)
+                    && let Some(action) = graphics::align(app, edge, graphics::AlignTo::Frame)
                 {
                     self.actions.push(action);
                 }
@@ -920,7 +985,28 @@ impl<'a> Editor<'a> {
     }
 
     fn text(&mut self, ui: &mut Ui) {
-        if !section(ui, &format!("{}-text", self.key), "텍스트") {
+        let (open, head) = section_head(ui, &format!("{}-text", self.key), "텍스트");
+        // 기본 그래픽(효과 컨트롤은 아니다): 머리 오른쪽의 렌치가 텍스트 속성을 연다.
+        if self.nav.is_none() {
+            let rect = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(22.0, 22.0));
+            let response = ui.interact(
+                rect,
+                egui::Id::unique(("gfx-text-props", self.key.as_str())),
+                Sense::click(),
+            );
+            let enabled = ui.is_enabled();
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "텍스트 속성"));
+            let colour = if response.hovered() {
+                theme::TEXT
+            } else {
+                theme::TEXT_DIM
+            };
+            crate::icons::paint(ui.painter(), rect.shrink(4.0), crate::icons::Icon::Wrench, colour);
+            if response.on_hover_text("텍스트 속성").clicked() {
+                self.wants_text_properties = true;
+            }
+        }
+        if !open {
             return;
         }
         let Content::Text(mut text) = self.layer.content.clone() else {
@@ -1043,6 +1129,9 @@ impl<'a> Editor<'a> {
                 )
             },
         );
+        row(ui, "방향", |ui| {
+            ui.checkbox(&mut text.vertical, "세로 텍스트");
+        });
         self.keyed(
             ui,
             "텍스트 상자 너비",

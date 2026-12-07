@@ -6,6 +6,10 @@
 //! 정렬은 줄의 왼쪽 끝, 가운데는 가운데, 오른쪽은 오른쪽 끝. **영역 텍스트**(`width == Some(w)`)는 상자의
 //! 왼쪽 위가 원점이고 `w`에서 줄을 바꾼다. 첫 기준선은 상자 위에서 글꼴의 위 높이(ascent)만큼 아래다.
 //!
+//! **세로 텍스트**(`vertical`)는 언제나 점 텍스트다. 줄바꿈마다 한 단(column)이고 단은 오른쪽에서 왼쪽으로
+//! 간다. 글자소 묶음 하나가 한 칸으로, 위에서 아래로 쌓이고 단 가운데에 놓인다(돌리지 않는다). 칸마다 한 줄이라
+//! 커서와 누른 자리 찾기는 가로 텍스트와 같다.
+//!
 //! ```text
 //!   점 텍스트(가운데)         영역 텍스트
 //!   ───── Hello ─────        ┌────────────┐ ← 원점(0, 0)
@@ -21,6 +25,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use harfrust::{Direction, Feature, Tag};
 use unicode_bidi::{BidiInfo, Level};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::fonts::{self, FaceId};
 
@@ -95,6 +100,8 @@ pub struct ParagraphStyle {
     pub height: Option<f32>,
     /// 기본 방향. `None`이면 처음 나오는 강한 방향 글자로.
     pub rtl: Option<bool>,
+    /// 세로 텍스트(상자는 쓰지 않는다).
+    pub vertical: bool,
 }
 
 fn hash_f32(h: &mut impl Hasher, v: f32) {
@@ -128,6 +135,7 @@ impl Hash for ParagraphStyle {
         self.width.map(f32::to_bits).hash(h);
         self.height.map(f32::to_bits).hash(h);
         self.rtl.hash(h);
+        self.vertical.hash(h);
     }
 }
 
@@ -276,7 +284,11 @@ pub fn layout_rich(
             return entry.0.clone();
         }
     }
-    let result = Arc::new(compute(text, style, runs, para));
+    let result = Arc::new(if para.vertical {
+        compute_vertical(text, style, runs, para)
+    } else {
+        compute(text, style, runs, para)
+    });
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     if c.0.len() >= 512 {
         let mut stamps: Vec<u64> = c.0.values().map(|e| e.1).collect();
@@ -344,7 +356,14 @@ impl Resolved {
     }
 }
 
-/// 글자들을 한 번에 모양 잡는다. `mapped`는 대문자로 바꾼 글, `back`은 그 바이트 위치 → 원문 위치.
+/// 세로 텍스트에서 세로 글리프(`vert`, `vrt2`)를 쓰는 글자: 한중일 글자와 문장 부호, 전각 글자. 한글 음절과
+/// ASCII 문장 부호는 아니다(FilmCraft와 같다).
+fn uses_vertical_form(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE10..=0xFE1F | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
+}
+
+/// 글자들을 한 번에 모양 잡는다. `mapped`는 대문자로 바꾼 글, `back`은 그 바이트 위치 → 원문 위치. `vertical`이면
+/// 첫 글자가 세로 글리프를 쓰는 글자일 때 세로 글리프를 고른다.
 #[allow(clippy::too_many_arguments)]
 fn shape(
     face: FaceId,
@@ -354,6 +373,7 @@ fn shape(
     rtl: bool,
     style: &TextStyle,
     index: usize,
+    vertical: bool,
 ) -> Vec<Shaped> {
     let f = fonts::face(face);
     let Some(loaded) = f.loaded() else {
@@ -371,6 +391,10 @@ fn shape(
     });
     buffer.guess_segment_properties();
     let mut features = Vec::new();
+    if vertical && mapped.chars().next().is_some_and(uses_vertical_form) {
+        features.push(Feature::new(Tag::new(b"vert"), 1, ..));
+        features.push(Feature::new(Tag::new(b"vrt2"), 1, ..));
+    }
     if !style.kerning {
         features.push(Feature::new(Tag::new(b"kern"), 0, ..));
     }
@@ -439,7 +463,7 @@ fn compute(text: &str, style: &TextStyle, runs: &[(Range<usize>, TextStyle)], pa
         let default_level = para.rtl.map(|r| if r { Level::rtl() } else { Level::ltr() });
         let bidi = BidiInfo::new(piece, default_level);
         let para_rtl = bidi.paragraphs.first().is_some_and(|p| p.level.is_rtl());
-        let shaped = shape_paragraph(piece, &bidi, &styles, |i| style_of(start + i));
+        let shaped = shape_paragraph(piece, &bidi, &styles, |i| style_of(start + i), para.vertical);
         // 줄 나누기(영역 텍스트만).
         let ranges = match width {
             Some(w) if !piece.is_empty() => break_lines(piece, &shaped, w),
@@ -655,8 +679,151 @@ fn compute(text: &str, style: &TextStyle, runs: &[(Range<usize>, TextStyle)], pa
     out
 }
 
+/// 세로 배치: 줄바꿈마다 한 단(오른쪽에서 왼쪽으로, 단 `c`의 가운데가 `x = −c · 단 너비`), 글자소 묶음마다 한
+/// 칸(혼자 한 줄로 배치해 위에서 아래로 쌓고 단 가운데에 놓는다). 칸 간격은 글꼴의 위·아래 높이와 자간(줄 간격과
+/// 행간은 빼고), 단 너비는 가로 텍스트의 줄 높이다. 정렬은 단 안의 위아래: 왼쪽·양쪽은 위, 가운데는 가운데,
+/// 오른쪽은 아래. 밑줄은 칸 오른쪽에, 취소선은 칸 가운데에 세로로 긋는다.
+fn compute_vertical(
+    text: &str,
+    style: &TextStyle,
+    runs: &[(Range<usize>, TextStyle)],
+    para: &ParagraphStyle,
+) -> Layout {
+    let styles: Vec<Resolved> = std::iter::once(style)
+        .chain(runs.iter().map(|(_, s)| s))
+        .map(Resolved::of)
+        .collect();
+    let base = &styles[0];
+    let m = base.metrics;
+    let row = (m.ascent + m.descent).max(0.5 * base.size) + base.tracking;
+    let col_w = (m.ascent + m.descent + m.line_gap).max(0.5 * base.size) + para.leading;
+    let flat = ParagraphStyle {
+        vertical: true,
+        ..ParagraphStyle::default()
+    };
+    // 칸은 밑줄·취소선 없이 배치하고 세로 줄은 여기서 긋는다.
+    let plain = |s: &TextStyle| TextStyle {
+        underline: false,
+        strikethrough: false,
+        ..s.clone()
+    };
+    let style_of = |pos: usize| {
+        runs.iter()
+            .rposition(|(r, _)| r.start <= pos && pos < r.end)
+            .map_or(0, |i| i + 1)
+    };
+    let rich = !runs.is_empty();
+    let mut out = Layout {
+        missing_font: styles.iter().any(|s| s.primary.missing),
+        ..Layout::default()
+    };
+    let mut offset = 0usize;
+    let mut columns = 0usize;
+    for (c, raw) in text.split('\n').enumerate() {
+        columns = c + 1;
+        let piece = raw.strip_suffix('\r').unwrap_or(raw);
+        let mut cells: Vec<(usize, &str)> = piece.grapheme_indices(true).collect();
+        if cells.is_empty() {
+            cells.push((0, ""));
+        }
+        let h = row * cells.len() as f32;
+        let y0 = match para.align {
+            Align::Center => -h / 2.0,
+            Align::Right => -h,
+            Align::Left | Align::Justify => 0.0,
+        };
+        let cx = -(c as f32) * col_w;
+        for (k, (at, cell)) in cells.into_iter().enumerate() {
+            let start = offset + at;
+            let end = start + cell.len();
+            // 글자별 스타일은 번호가 같게 모두 넘기고 범위만 이 칸으로 자른다.
+            let cell_runs: Vec<(Range<usize>, TextStyle)> = runs
+                .iter()
+                .map(|(r, s)| {
+                    let a = r.start.clamp(start, end) - start;
+                    let b = r.end.clamp(start, end) - start;
+                    (a..b.max(a), plain(s))
+                })
+                .collect();
+            let lay = compute(cell, &plain(style), &cell_runs, &flat);
+            let Some(line) = lay.lines.first() else { continue };
+            let baseline = y0 + row * k as f32;
+            let dx = cx - line.width / 2.0 - line.x;
+            for g in &lay.glyphs {
+                let mut g = *g;
+                g.x += dx;
+                g.cluster += start;
+                // 세로 글리프는 세로 원점에 매단다(가로 위 높이는 세로 문장 부호의 위 여백이 아니다).
+                let origin = text
+                    .get(g.cluster..)
+                    .and_then(|s| s.chars().next())
+                    .filter(|&ch| uses_vertical_form(ch))
+                    .and_then(|_| fonts::vertical_origin(g.face, g.id, g.size));
+                g.y += match origin {
+                    Some(o) => baseline - line.ascent + o,
+                    None => baseline,
+                };
+                out.glyphs.push(g);
+            }
+            if line.width > 0.0 {
+                let st = style_of(start).min(styles.len() - 1);
+                let r = &styles[st];
+                let top = baseline - line.ascent;
+                // 글자별 스타일이 있을 때만 기준선 이동이 줄을 옆으로 옮긴다(FilmCraft와 같다).
+                let shift = if rich { r.style.baseline_shift } else { 0.0 };
+                let left = line.x + dx - shift;
+                if r.style.underline {
+                    let x = left + line.width + r.metrics.underline_pos;
+                    out.decorations
+                        .push([x, top, x + r.metrics.underline_thickness, top + row]);
+                    out.decoration_runs.push(st);
+                }
+                if r.style.strikethrough {
+                    let t = r.metrics.strikethrough_thickness;
+                    let x = left + (line.width - t) / 2.0;
+                    out.decorations.push([x, top, x + t, top + row]);
+                    out.decoration_runs.push(st);
+                }
+            }
+            out.lines.push(Line {
+                range: start..end,
+                x: line.x + dx,
+                width: line.width,
+                baseline,
+                ascent: line.ascent,
+                descent: line.descent,
+                carets: line.carets.iter().map(|&(b, x)| (b + start, x + dx)).collect(),
+            });
+        }
+        offset += raw.len() + 1;
+    }
+    let top = out
+        .lines
+        .iter()
+        .map(|l| l.baseline - l.ascent)
+        .fold(f32::INFINITY, f32::min);
+    let bottom = out
+        .lines
+        .iter()
+        .map(|l| l.baseline + l.descent)
+        .fold(f32::NEG_INFINITY, f32::max);
+    out.bounds = [
+        -(columns.max(1) as f32 - 0.5) * col_w,
+        top,
+        col_w / 2.0,
+        bottom.max(top),
+    ];
+    out
+}
+
 /// 문단의 글자들을 모양 잡는다: 대문자, 대체 글꼴, 면·크기·방향·스타일이 같은 글자끼리 묶어 한 번에.
-fn shape_paragraph(piece: &str, bidi: &BidiInfo, styles: &[Resolved], style_of: impl Fn(usize) -> usize) -> Paragraph {
+fn shape_paragraph(
+    piece: &str,
+    bidi: &BidiInfo,
+    styles: &[Resolved],
+    style_of: impl Fn(usize) -> usize,
+    vertical: bool,
+) -> Paragraph {
     // 글자마다 (원문 위치, 바꾼 글자, 면, 작은 대문자인지, 오른쪽→왼쪽인지, 스타일).
     let chars: Vec<(usize, char, FaceId, bool, bool, usize)> = piece
         .char_indices()
@@ -698,7 +865,7 @@ fn shape_paragraph(piece: &str, bidi: &BidiInfo, styles: &[Resolved], style_of: 
         } else {
             style.size
         };
-        let mut glyphs = shape(face, &mapped, &back, item_size, rtl, &style.style, st);
+        let mut glyphs = shape(face, &mapped, &back, item_size, rtl, &style.style, st, vertical);
         // 자간: 글자 묶음마다 마지막 글리프 뒤에(그 스타일의 크기로).
         for i in 0..glyphs.len() {
             let last = glyphs.get(i + 1).is_none_or(|n| n.cluster != glyphs[i].cluster);
@@ -898,6 +1065,59 @@ mod tests {
         assert!(x_end > x0 + 100.0);
         assert_eq!(l.hit(x_end + 50.0, -20.0), "가나 abc".len());
         assert_eq!(l.hit(-50.0, -20.0), 0);
+    }
+
+    #[test]
+    fn vertical_text_stacks_cells_in_columns_right_to_left() {
+        let style = TextStyle::default();
+        let vertical = |text: &str, align: Align| {
+            layout(
+                text,
+                &style,
+                &ParagraphStyle {
+                    vertical: true,
+                    align,
+                    width: Some(50.0),
+                    ..ParagraphStyle::default()
+                },
+            )
+        };
+        let m = fonts::metrics(fonts::resolve("Inter", "Regular").face, 100.0);
+        let row = m.ascent + m.descent;
+        let col = m.ascent + m.descent + m.line_gap;
+        let l = vertical("AB\n가", Align::Left);
+        // 칸마다 한 줄, 상자는 쓰지 않는다.
+        assert_eq!(l.lines.len(), 3);
+        assert!(!l.overflow);
+        let centre = |line: &Line| line.x + line.width / 2.0;
+        assert!(centre(&l.lines[0]).abs() < 0.01 && centre(&l.lines[1]).abs() < 0.01);
+        assert!((centre(&l.lines[2]) + col).abs() < 0.01, "second column on the left");
+        assert_eq!((l.lines[0].baseline, l.lines[2].baseline), (0.0, 0.0));
+        assert!((l.lines[1].baseline - row).abs() < 0.01);
+        assert_eq!((l.lines[1].range.clone(), l.lines[2].range.clone()), (1..2, 3..6));
+        assert!((l.bounds[0] + 1.5 * col).abs() < 0.01 && (l.bounds[2] - col / 2.0).abs() < 0.01);
+        // 커서는 칸의 줄에서: 'B' 칸의 오른쪽 반을 누르면 B 뒤.
+        let b = &l.lines[1];
+        assert_eq!(l.hit(b.x + b.width * 0.8, b.baseline - 10.0), 2);
+        assert_eq!(l.caret(1).1, 1);
+        // 가운데·오른쪽 정렬은 단의 가운데·아래에.
+        assert!((vertical("AB", Align::Center).lines[0].baseline + row).abs() < 0.01);
+        assert!((vertical("AB", Align::Right).lines[0].baseline + 2.0 * row).abs() < 0.01);
+        // 밑줄은 칸 오른쪽에 칸 높이만큼 세로로.
+        let under = layout(
+            "AB",
+            &TextStyle {
+                underline: true,
+                ..TextStyle::default()
+            },
+            &ParagraphStyle {
+                vertical: true,
+                ..ParagraphStyle::default()
+            },
+        );
+        assert_eq!(under.decorations.len(), 2);
+        let d = under.decorations[0];
+        assert!(d[0] > under.lines[0].x + under.lines[0].width - 1.0 && (d[3] - d[1] - row).abs() < 0.01);
     }
 
     #[test]

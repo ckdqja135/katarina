@@ -52,6 +52,10 @@ pub enum Icon {
     Rectangle,
     Ellipse,
     Type,
+    /// 텍스트 속성: 렌치.
+    Wrench,
+    /// 세로 문자 도구: T와 아래 화살표.
+    VerticalType,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -138,6 +142,24 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Ellipse => {
             painter.add(Shape::ellipse_stroke(p(12.0, 12.0), vec2(8.0 * k, 6.0 * k), stroke));
+        }
+        Icon::Wrench => {
+            // 손잡이와 입이 벌어진 머리(오른쪽 위가 트인 고리).
+            line(&[(4.5, 19.5), (12.5, 11.5)]);
+            let ring: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let a = (110.0 + 220.0 * i as f32 / 12.0).to_radians();
+                    (15.5 + 4.8 * a.cos(), 8.5 + 4.8 * a.sin())
+                })
+                .collect();
+            line(&ring);
+        }
+        Icon::VerticalType => {
+            line(&[(4.0, 6.0), (4.0, 4.0), (14.0, 4.0), (14.0, 6.0)]);
+            line(&[(9.0, 4.0), (9.0, 17.0)]);
+            line(&[(7.0, 17.0), (11.0, 17.0)]);
+            line(&[(18.5, 6.0), (18.5, 20.0)]);
+            line(&[(16.0, 17.5), (18.5, 20.0), (21.0, 17.5)]);
         }
         Icon::Type => {
             line(&[(5.0, 7.0), (5.0, 4.0), (19.0, 4.0), (19.0, 7.0)]);

@@ -138,7 +138,10 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
         .edit
         .as_ref()
         .and_then(|e| views.iter().find(|v| v.clip == e.clip && v.layer.uid == e.uid).cloned());
-    let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| area.contains(*p));
+    // 위에 다른 것(메뉴, 팝업)이 떠 있으면 모니터를 가리키지 않는다.
+    let hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .filter(|p| area.contains(*p) && ui.rect_contains_pointer(area));
     let over_layer = hover.is_some_and(|p| views.iter().any(|v| v.hit(p)));
     let over_handle = hover.is_some_and(|p| {
         chosen
@@ -247,7 +250,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
     // 포인터 모양.
     if let Some(p) = hover {
         let icon = match tool {
-            Tool::Type => CursorIcon::Text,
+            Tool::Type | Tool::VerticalType => CursorIcon::Text,
             Tool::Rectangle | Tool::Ellipse | Tool::Pen => CursorIcon::Crosshair,
             _ if editing_view.as_ref().is_some_and(|v| v.hit(p)) => CursorIcon::Text,
             _ if chosen
@@ -337,7 +340,7 @@ fn press(
         return Some(Drag::TextSelect);
     }
     // 2. 고른 레이어의 기준점·손잡이·둥글기 원.
-    if matches!(tool, Tool::Selection | Tool::Type) {
+    if matches!(tool, Tool::Selection | Tool::Type | Tool::VerticalType) {
         for v in chosen {
             if tool == Tool::Selection && anchor_point(v).distance(start) <= GRAB {
                 return Some(Drag::Anchor {
@@ -795,7 +798,7 @@ fn click(
         return;
     }
     match tool {
-        Tool::Type => {
+        Tool::Type | Tool::VerticalType => {
             if let Some(v) = views.iter().find(|v| v.hit(p) && v.is_text()) {
                 app.project.select(Some(v.clip));
                 app.graphics.clip = Some(v.clip);
@@ -812,7 +815,12 @@ fn click(
             }
             app.graphics.edit = None;
             let (into, to_canvas) = target(app, picture);
-            let layer = graphics::new_text("", graphics::type_tool_size(app), to_canvas(p));
+            // 세로 문자 도구는 세로 텍스트(끌어도 상자를 만들지 않는다).
+            let layer = if tool == Tool::VerticalType {
+                graphics::new_vertical_text("", graphics::type_tool_size(app), to_canvas(p))
+            } else {
+                graphics::new_text("", graphics::type_tool_size(app), to_canvas(p))
+            };
             actions.push(Action::Graphic(GraphicAction::Add {
                 layer: Box::new(layer),
                 into,

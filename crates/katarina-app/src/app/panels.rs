@@ -50,7 +50,7 @@ impl PanelBody for Body<'_> {
             Panel::Text => super::text_panel::show(self.app, ui, self.actions),
             Panel::ColorGrading => super::color_panel::show(self.app, ui, self.actions),
             Panel::VideoScopes => super::scopes_panel::show(self.app, ui),
-            Panel::EssentialGraphics => super::graphics_panel::show(self.app, ui, self.actions),
+            Panel::EssentialGraphics => super::graphics_panel::essential(self.app, ui, self.actions),
         }
     }
 }
@@ -310,6 +310,7 @@ impl Body<'_> {
                 dropping,
                 transition: self.app.transition_drag,
                 effect: self.app.fx_drag,
+                template: self.app.templates.drag.is_some(),
             },
         );
         self.actions.extend(events.into_iter().map(|event| match event {
@@ -323,6 +324,7 @@ impl Body<'_> {
             TimelineEvent::EditCaption(id) => Action::EditCaption(id),
             TimelineEvent::Edit(command) => Action::Edit(command),
             TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
+            TimelineEvent::DropTemplate(at, track) => Action::DropTemplate(at, track),
         }));
     }
 

@@ -14,3 +14,5 @@ harfrust = { version = "0.15", default-features = false, features = ["std"] }
 # 양방향 글자(UAX #9)와 줄바꿈 자리(UAX #14). FilmCraft와 같다.
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"
+# 세로 텍스트의 칸(확장 글자소 묶음, UAX #29). egui가 이미 쓰는 판.
+unicode-segmentation = "1"

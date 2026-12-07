@@ -16,6 +16,7 @@ mod nest;
 mod project;
 mod render;
 mod speed;
+pub mod template;
 mod time;
 mod timeline;
 mod transition;

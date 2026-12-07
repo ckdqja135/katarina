@@ -172,6 +172,18 @@ impl Editor {
         self.steps(3);
     }
 
+    /// 기본 그래픽 ▸ 찾아보기의 검색 칸을 이 글로 바꾼다(작은 창이라 카드를 찾아 누른다).
+    fn search_templates(&mut self, text: &str) {
+        self.press(Role::SearchInput, "템플릿 검색");
+        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        self.harness.key_press(Key::Backspace);
+        self.steps(1);
+        self.harness
+            .get_by_role_and_label(Role::SearchInput, "템플릿 검색")
+            .type_text(text);
+        self.steps(3);
+    }
+
     fn press(&mut self, role: Role, label: &str) {
         self.harness.get_by_role_and_label(role, label).click();
         self.steps(2);
@@ -420,4 +432,365 @@ fn titles_get_keyframes_character_styles_pins_and_a_roll() {
     e.press(Role::CheckBox, "화면 밖에서 시작");
     assert!(e.graphic().roll.start_off);
     common::check_names(&e.harness);
+}
+
+/// 그래픽을 그린 그림의 알파가 많이 다른 픽셀 수와 보이는 픽셀 수.
+fn picture_change(a: &Graphic, b: &Graphic) -> (usize, usize) {
+    let (x, y) = (katarina_media::graphic::render(a), katarina_media::graphic::render(b));
+    let shown = x.chunks(4).filter(|p| p[3] > 40).count();
+    let changed = x
+        .chunks(4)
+        .zip(y.chunks(4))
+        .filter(|(p, q)| p[3].abs_diff(q[3]) > 60)
+        .count();
+    (changed, shown)
+}
+
+#[test]
+fn text_properties_switch_text_types_in_place_and_groups_align() {
+    let mut e = editor();
+    e.menu(&["그래픽", "새 레이어", "텍스트"]);
+    e.tab("기본 그래픽");
+    for section in ["레이어", "반응형 디자인 - 위치", "정렬 및 변형", "텍스트"] {
+        e.press(Role::Button, section);
+    }
+    let start = e.graphic();
+
+    // 렌치 ▸ 단락 텍스트, 합자 끄기 ▸ 확인: 상자가 생기고 글자는 제자리.
+    e.press(Role::Button, "텍스트 속성");
+    e.press(Role::ComboBox, "텍스트 레이어 유형");
+    e.harness.get_by_label("단락 텍스트").click();
+    e.steps(2);
+    e.press(Role::CheckBox, "합자");
+    e.press(Role::Button, "확인");
+    let boxed = e.graphic();
+    let t = boxed.layers[0].as_text().unwrap().clone();
+    assert!(
+        t.box_width > 0 && t.box_height > 0,
+        "{} × {}",
+        t.box_width,
+        t.box_height
+    );
+    assert!(!t.ligatures);
+    let labels = e.labels();
+    assert_eq!(labels[labels.len() - 2..], ["텍스트 레이어 유형", "그래픽 속성 변경"]);
+    let (changed, shown) = picture_change(&start, &boxed);
+    assert!(shown > 100 && changed * 50 < shown, "moved: {changed} of {shown}");
+
+    // 다시 포인트 텍스트로.
+    e.press(Role::Button, "텍스트 속성");
+    e.press(Role::ComboBox, "텍스트 레이어 유형");
+    e.harness.get_by_label("포인트 텍스트").click();
+    e.steps(2);
+    e.press(Role::Button, "확인");
+    let point = e.graphic();
+    let t = point.layers[0].as_text().unwrap();
+    assert_eq!((t.box_width, t.box_height, t.text.as_str()), (0, 0, "새 텍스트"));
+    let (changed, shown) = picture_change(&start, &point);
+    assert!(changed * 50 < shown, "moved: {changed} of {shown}");
+
+    // 문자 도구로 둘째 레이어를 더하고, 둘을 골라 그룹으로 왼쪽 정렬: 둘이 함께 옮겨진다.
+    e.harness.key_press(Key::T);
+    e.steps(2);
+    let p = e.at(0.15, 0.2);
+    e.click(p);
+    e.type_text("AB");
+    e.harness.key_press(Key::Escape);
+    e.steps(2);
+    e.harness.key_press(Key::V);
+    e.steps(2);
+    let first = e.at(0.6, 0.47);
+    e.click(first);
+    let second = e.at(0.17, 0.17);
+    // Shift를 누른 채 누르면 더해 고른다.
+    e.harness.event(eframe::egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    e.harness.hover_at(second);
+    e.steps(1);
+    e.harness.event(eframe::egui::Event::PointerButton {
+        pos: second,
+        button: eframe::egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::SHIFT,
+    });
+    e.steps(1);
+    e.harness.event(eframe::egui::Event::PointerButton {
+        pos: second,
+        button: eframe::egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::SHIFT,
+    });
+    e.steps(2);
+    e.harness.event(eframe::egui::Event::ModifiersChanged(Modifiers::NONE));
+    e.steps(1);
+    assert_eq!(e.app().selected_graphic_layers().len(), 2);
+    let before = e.graphic();
+    let canvas = (before.width, before.height);
+    let bounds = |g: &Graphic, i: usize| katarina_media::graphic::canvas_bounds(&g.layers[i], canvas);
+    e.menu(&["그래픽", "그룹으로 비디오 프레임에 정렬", "왼쪽"]);
+    let after = e.graphic();
+    let left = bounds(&after, 0)[0].min(bounds(&after, 1)[0]);
+    assert!(left.abs() < 0.2, "the group touches the left edge: {left}");
+    let gap = |g: &Graphic| bounds(g, 0)[0] - bounds(g, 1)[0];
+    assert!((gap(&before) - gap(&after)).abs() < 0.2, "kept apart");
+    assert_eq!(e.labels().last(), Some(&"레이어 정렬"));
+}
+
+/// 레이어 내용의 배치 상자 (너비, 높이).
+fn content_size(layer: &katarina_core::GraphicLayer) -> (f32, f32) {
+    let b = katarina_text::draw::bounds(&katarina_media::graphic::content(layer));
+    (b[2] - b[0], b[3] - b[1])
+}
+
+#[test]
+fn vertical_text_from_the_menu_the_tool_and_the_panel() {
+    let mut e = editor();
+    // 그래픽 ▸ 새 레이어 ▸ 세로 텍스트: 글자가 위에서 아래로 쌓인다.
+    e.menu(&["그래픽", "새 레이어", "세로 텍스트"]);
+    let g = e.graphic();
+    let t = g.layers[0].as_text().unwrap();
+    assert!(t.vertical);
+    let (w, h) = content_size(&g.layers[0]);
+    assert!(h > 3.0 * w, "tall: {w} × {h}");
+
+    // 세로 문자 도구(문자 도구 묶음)로 모니터를 누르면 세로 글자를 바로 쓴다.
+    let type_tool = e
+        .harness
+        .get_by_role_and_label(Role::Button, "문자 도구 (T)")
+        .rect()
+        .center();
+    e.right_click(type_tool);
+    e.harness
+        .get_all_by_role(Role::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.ends_with("세로 문자 도구"))
+        })
+        .expect("the vertical type tool in the flyout")
+        .click();
+    e.steps(2);
+    let p = e.at(0.15, 0.15);
+    e.click(p);
+    assert!(e.app().editing_graphic_text());
+    e.type_text("AB");
+    let g = e.graphic();
+    let t = g.layers[1].as_text().unwrap();
+    assert!(t.vertical && t.text == "AB", "{t:?}");
+    e.harness.key_press(Key::Escape);
+    e.steps(2);
+
+    // 기본 그래픽 ▸ 방향 ▸ 세로 텍스트를 끄면 가로로 눕는다.
+    e.tab("기본 그래픽");
+    for section in ["레이어", "반응형 디자인 - 위치", "정렬 및 변형"] {
+        e.press(Role::Button, section);
+    }
+    let panel = e
+        .harness
+        .get_by_role_and_label(Role::SpinButton, "글꼴 크기")
+        .rect()
+        .center();
+    e.wheel(panel, -200.0);
+    e.press(Role::CheckBox, "세로 텍스트");
+    let g = e.graphic();
+    let index = e.app().selected_graphic_layers()[0];
+    assert!(!g.layers[index].as_text().unwrap().vertical);
+    assert_eq!(e.labels().last(), Some(&"그래픽 속성 변경"));
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn captions_upgrade_to_graphics_and_fonts_are_replaced_from_the_menu() {
+    let mut e = editor();
+    // 자막을 더하고(재생 헤드의 자막), 그래픽 ▸ 자막을 그래픽으로 변환.
+    e.harness
+        .key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::C);
+    e.steps(3);
+    e.menu(&["그래픽", "자막을 그래픽으로 변환"]);
+    assert_eq!(e.labels().last(), Some(&"자막을 그래픽으로 변환"));
+    let seq = e.app().project().sequence().unwrap();
+    assert!(seq.caption_tracks()[0].captions().is_empty());
+    let g = e.graphic();
+    assert_eq!(text_of(&g, 0), "새 자막");
+    assert!(g.layers[0].look.background, "the caption box");
+    assert_eq!(e.app().selected_graphic_layers(), [0]);
+
+    // 그래픽 ▸ 프로젝트 글꼴 바꾸기…: 쓴 글꼴이 보이고, 확인하면 한 단계로 바꾼다.
+    e.menu(&["그래픽", "프로젝트 글꼴 바꾸기…"]);
+    e.steps(2);
+    assert!(e.harness.query_by_label("프로젝트에 사용된 글꼴:").is_some());
+    assert!(e.harness.query_by_label("SemiBold").is_some());
+    common::check_names(&e.harness);
+    e.press(Role::Button, "확인");
+    assert_eq!(e.labels().last(), Some(&"글꼴 바꾸기"));
+    assert!(e.harness.query_by_label("프로젝트에 사용된 글꼴:").is_none(), "closed");
+}
+
+/// 사용자 템플릿 폴더와 설치할 파일을 주는 편집기.
+fn editor_with_templates(install: std::path::PathBuf) -> (Editor, tempfile::TempDir) {
+    let folder = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("원본.mp4");
+    kit::make_clip(&kit::tools(), &source, &ClipSpec::standard());
+    let mut queue = Some(source);
+    let mut install = Some(install);
+    let services = Services {
+        pick_import: Box::new(move || queue.take()),
+        pick_template: Box::new(move || install.take()),
+        templates: Some(folder.path().to_path_buf()),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    let started = Instant::now();
+    while harness.state().project().duration() != 360 {
+        harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the clip did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut e = Editor { harness, _dir: dir };
+    e.steps(3);
+    (e, folder)
+}
+
+#[test]
+fn templates_are_browsed_placed_edited_exported_installed_and_removed() {
+    use katarina_core::template::{GraphicTemplate, builtins};
+    let scratch = tempfile::tempdir().unwrap();
+    let to_install = scratch.path().join("받은 템플릿.kgt");
+    let mut gift = builtins().remove(3);
+    gift.name = "받은 템플릿".into();
+    std::fs::write(&to_install, gift.to_bytes()).unwrap();
+    let (mut e, folder) = editor_with_templates(to_install);
+
+    // 그래픽을 고르지 않았으면 기본 그래픽은 찾아보기 탭: 내장 템플릿 카드.
+    e.tab("기본 그래픽");
+    assert!(e.harness.query_by_label("하단 자막 – 판").is_some());
+    common::check_names(&e.harness);
+    e.search_templates("크롤");
+    assert!(e.harness.query_by_label("티커 – 크롤").is_some());
+    assert!(e.harness.query_by_label("제목 – 가운데").is_none());
+    e.search_templates("가운데");
+
+    // 두 번 누르면 재생 헤드에 놓고 편집 탭의 템플릿 속성으로.
+    let card = e.harness.get_by_label("제목 – 가운데").rect().center();
+    common::double_click(&mut e.harness, card);
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"그래픽 템플릿 적용"));
+    let g = e.graphic();
+    assert_eq!(g.template.as_ref().unwrap().name, "제목 – 가운데");
+    assert!(e.app().selected_graphic_layers().is_empty());
+    assert!(e.harness.query_by_label("템플릿 속성").is_some(), "the edit tab");
+    e.harness.get_by_role_and_label(Role::TextInput, "제목").click();
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "제목")
+        .type_text("새 제목");
+    e.steps(3);
+    assert_eq!(text_of(&e.graphic(), 0), "새 제목");
+    assert_eq!(e.labels().last(), Some(&"템플릿 속성 변경"));
+    common::check_names(&e.harness);
+
+    // 내보내기: 사용자 폴더에 이름표 이름으로.
+    e.harness.key_press(Key::Escape);
+    e.steps(1);
+    e.menu(&["그래픽", "모션 그래픽 템플릿으로 내보내기…"]);
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::TextInput, "이름:").click();
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "이름:")
+        .type_text("내 제목");
+    e.steps(2);
+    e.press(Role::Button, "내보내기");
+    let file = folder.path().join("내-제목.kgt");
+    let saved = GraphicTemplate::from_bytes(&std::fs::read(&file).expect("exported")).unwrap();
+    assert_eq!(
+        (saved.id.as_str(), saved.controls.len()),
+        ("user:내-제목", 2),
+        "the two texts"
+    );
+    assert_eq!(saved.layers.len(), 3);
+
+    // 설치: 고른 파일을 사용자 폴더에.
+    e.menu(&["그래픽", "모션 그래픽 템플릿 설치…"]);
+    let installed = folder.path().join("받은-템플릿.kgt");
+    let read = GraphicTemplate::from_bytes(&std::fs::read(&installed).expect("installed")).unwrap();
+    assert_eq!(read.id, "user:받은-템플릿");
+
+    // 찾아보기에 사용자 템플릿이 보이고, 고르면 지울 수 있다.
+    e.press(Role::Tab, "찾아보기");
+    e.steps(2);
+    e.search_templates("내 제목");
+    e.press(Role::Button, "내 제목");
+    e.press(Role::Button, "제거");
+    assert!(!file.exists(), "removed");
+    assert!(installed.exists());
+
+    // 카드를 끌어 타임라인에 놓는다(빈 줄이면 트랙은 자동).
+    e.search_templates("티커");
+    let card = e.harness.get_by_label("티커 – 크롤").rect().center();
+    let target = e.app().timeline().ruler_point(200).unwrap() + vec2(0.0, 30.0);
+    let before = e
+        .app()
+        .project()
+        .sequence()
+        .unwrap()
+        .clips()
+        .filter(|c| c.graphic.is_some())
+        .count();
+    e.drag(card, target);
+    e.steps(2);
+    let seq = e.app().project().sequence().unwrap();
+    let graphics: Vec<_> = seq.clips().filter(|c| c.graphic.is_some()).collect();
+    assert_eq!(graphics.len(), before + 1, "dropped");
+    let dropped = graphics
+        .iter()
+        .find(|c| c.graphic.as_ref().unwrap().template.as_ref().unwrap().name == "티커 – 크롤")
+        .expect("the ticker");
+    assert!((dropped.start.0 - 200).abs() <= 2, "at the drop: {:?}", dropped.start);
+}
+
+#[test]
+fn a_file_is_placed_above_the_clips_from_the_new_layer_menu() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("원본.mp4");
+    let second = dir.path().join("로고.mp4");
+    kit::make_clip(&kit::tools(), &first, &ClipSpec::standard());
+    kit::make_clip(&kit::tools(), &second, &ClipSpec::standard());
+    let mut queue = vec![second, first];
+    let services = Services {
+        pick_import: Box::new(move || queue.pop()),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    let started = Instant::now();
+    while harness.state().project().duration() != 360 {
+        harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the clip did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut e = Editor { harness, _dir: dir };
+    e.steps(3);
+    e.menu(&["그래픽", "새 레이어", "파일에서…"]);
+    let started = Instant::now();
+    while e.app().project().sequence().unwrap().video_tracks().len() < 2
+        || e.app().project().sequence().unwrap().video_tracks()[1]
+            .clips()
+            .is_empty()
+    {
+        e.harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the file was not placed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let seq = e.app().project().sequence().unwrap();
+    let clip = &seq.video_tracks()[1].clips()[0];
+    assert_eq!(clip.start, SeqFrame(0));
+    assert_eq!(clip.asset, e.app().project().assets().last().unwrap().id);
+    assert!(clip.link.is_none(), "the picture only");
+    assert!(seq.audio_tracks().iter().all(|t| t.clips().len() <= 1));
 }

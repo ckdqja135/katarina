@@ -141,6 +141,8 @@ pub(super) struct Outcome {
     pub transition_drop: Option<(Rect, f32, &'static str, Pos2)>,
     /// 끌어 온 효과가 놓일 클립.
     pub fx_drop: Option<Rect>,
+    /// 끌어 온 템플릿이 놓일 자리.
+    pub template_drop: Option<Rect>,
 }
 
 /// 누르기·끌기·놓기를 해석해 사건을 만들고, 그릴 것을 돌려준다.
@@ -407,6 +409,36 @@ pub(super) fn fx_drop(
         if !project.selection().contains(&clip.id) {
             events.push(TimelineEvent::Select(sequence.linked(clip.id)));
         }
+    }
+}
+
+/// 끌어 온 그래픽 템플릿: 포인터 자리의 프레임(스냅)에, 비디오 트랙 줄 위면 그 트랙에(흰 칸 60점을 그린다),
+/// 아니면 트랙을 자동으로 골라 놓는다.
+pub(super) fn template_drop(
+    view: &TimelineView,
+    ui: &Ui,
+    layout: &Layout,
+    sequence: &Sequence,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    if !layout.content.contains(p) {
+        return;
+    }
+    let at = SeqFrame(snapped_playhead(view, layout, sequence, p.x).0.max(0));
+    let row = layout.row_at(p).filter(|r| r.kind == TrackKind::Video);
+    if let Some(row) = row {
+        let x = layout.x_of(at.0 as f64);
+        out.template_drop = Some(Rect::from_min_max(
+            pos2(x, row.rect.top() + 1.0),
+            pos2(x + 60.0, row.rect.bottom() - 1.0),
+        ));
+    }
+    if ui.input(|i| i.pointer.any_released()) {
+        events.push(TimelineEvent::DropTemplate(at, row.map(|r| r.track)));
     }
 }
 
@@ -763,7 +795,8 @@ fn click(
         | Tool::Pen
         | Tool::Rectangle
         | Tool::Ellipse
-        | Tool::Type => {
+        | Tool::Type
+        | Tool::VerticalType => {
             if let Hit::Empty { track } = target
                 && !modifiers.shift
                 && !modifiers.command

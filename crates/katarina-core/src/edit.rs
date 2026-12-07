@@ -98,6 +98,10 @@ pub enum EditError {
     NoGraphic,
     /// 인트로와 아웃트로를 더하면 그래픽보다 길다.
     IntroOutroTooLong,
+    /// 글꼴 이름이 비어 있다.
+    EmptyFontName,
+    /// 고른 트랙의 그 자리에 클립이 있다.
+    TrackOccupied,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른

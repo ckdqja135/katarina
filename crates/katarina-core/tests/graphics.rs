@@ -142,3 +142,151 @@ fn layers_are_added_changed_reordered_removed_and_undone() {
     p.redo();
     assert_ne!(p.render_plan().unwrap().graphics[0].0, before);
 }
+
+#[test]
+fn caption_tags_become_character_styles() {
+    use katarina_core::graphic::caption_runs;
+    let (text, runs) = caption_runs("<i>안녕</i> <B>세상</b> &amp; <font color=red>끝</font> 1 <2");
+    assert_eq!(text, "안녕 세상 & 끝 1 <2");
+    assert_eq!(runs.len(), 2);
+    assert_eq!(
+        (runs[0].start, runs[0].end, runs[0].style.faux_italic),
+        (0, 2, Some(true))
+    );
+    assert_eq!(
+        (runs[1].start, runs[1].end, runs[1].style.faux_bold),
+        (3, 5, Some(true))
+    );
+}
+
+#[test]
+fn captions_are_upgraded_to_graphic_clips_in_one_step() {
+    use katarina_core::{CaptionAlign, CaptionAnchor, CaptionStyle};
+    let mut p = loaded();
+    p.apply(EditCommand::AddCaption { at: SeqFrame(30) }).unwrap();
+    let id = p.selected_captions()[0];
+    p.apply(EditCommand::SetCaptionText {
+        caption: id,
+        text: "첫 줄\n<u>둘째</u> 줄".into(),
+    })
+    .unwrap();
+    let track = p.sequence().unwrap().caption_tracks()[0].id;
+    p.apply(EditCommand::SetCaptionStyle {
+        track,
+        style: Box::new(CaptionStyle {
+            align: CaptionAlign::Left,
+            anchor: CaptionAnchor::Top,
+            outline: 20,
+            ..CaptionStyle::default()
+        }),
+    })
+    .unwrap();
+    let steps = p.history().len();
+    p.apply(EditCommand::UpgradeCaptions { captions: vec![id] }).unwrap();
+    assert_eq!(p.history().len(), steps + 1);
+    assert_eq!(p.history().last().unwrap().label, "자막을 그래픽으로 변환");
+    let seq = p.sequence().unwrap();
+    assert!(seq.caption_tracks()[0].captions().is_empty(), "the caption is gone");
+    assert!(p.selected_captions().is_empty());
+    let clip = seq.clips().find(|c| c.graphic.is_some()).expect("a graphic clip");
+    assert_eq!(p.selection(), [clip.id]);
+    // 자막 자리와 길이(3초), 영상 위 트랙.
+    assert_eq!((clip.start, clip.frames), (SeqFrame(30), 90));
+    assert_eq!(seq.video_tracks()[1].clips()[0].id, clip.id);
+    let layer = &clip.graphic.as_ref().unwrap().layers[0];
+    let t = layer.as_text().unwrap();
+    assert_eq!(t.text, "첫 줄\n둘째 줄");
+    // 720줄: 54px × 2/3 = 36px. 왼쪽 정렬은 너비의 10 %, 위는 여백(8 %) + 크기.
+    assert_eq!(t.size, 360);
+    assert_eq!(layer.transform.position, Some((1280, 936)));
+    assert_eq!((t.runs.len(), t.runs[0].start, t.runs[0].end), (1, 4, 6));
+    assert_eq!(t.runs[0].style.underline, Some(true));
+    assert!(layer.look.background && layer.look.stroke.on);
+    assert_eq!(layer.look.background_opacity, 749);
+    // 되돌리면 자막이 돌아온다.
+    p.undo();
+    assert_eq!(p.sequence().unwrap().caption_tracks()[0].captions().len(), 1);
+}
+
+#[test]
+fn fonts_are_listed_and_replaced_across_layers_runs_and_captions() {
+    use katarina_core::graphic_design::{CharStyle, StyleRun};
+    let mut p = loaded();
+    let mut layer = GraphicLayer::text(TextLayer {
+        text: "제목".into(),
+        font: "Noto Serif".into(),
+        font_style: "Bold".into(),
+        runs: vec![StyleRun {
+            start: 0,
+            end: 1,
+            style: CharStyle {
+                font: Some("noto serif".into()),
+                ..CharStyle::default()
+            },
+        }],
+        ..TextLayer::default()
+    });
+    layer.uid = 1;
+    p.apply(EditCommand::NewGraphic {
+        layer: Box::new(layer),
+        at: SeqFrame(0),
+    })
+    .unwrap();
+    p.apply(EditCommand::AddCaption { at: SeqFrame(0) }).unwrap();
+    let used = p.fonts_used();
+    let pairs: Vec<(&str, &str, usize)> = used.iter().map(|u| (&*u.family, &*u.style, u.uses)).collect();
+    assert_eq!(pairs, [("Inter", "SemiBold", 1), ("Noto Serif", "Bold", 2)]);
+    assert_eq!(p.font_replacements("NOTO SERIF", "Inter"), 2);
+    p.apply(EditCommand::ReplaceFonts {
+        from: "noto serif".into(),
+        to: "Inter".into(),
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "글꼴 바꾸기");
+    let used = p.fonts_used();
+    let pairs: Vec<(&str, &str, usize)> = used.iter().map(|u| (&*u.family, &*u.style, u.uses)).collect();
+    // 스타일은 그대로다.
+    assert_eq!(pairs, [("Inter", "Bold", 2), ("Inter", "SemiBold", 1)]);
+    assert!(
+        p.apply(EditCommand::ReplaceFonts {
+            from: " ".into(),
+            to: "Inter".into(),
+        })
+        .is_err()
+    );
+}
+
+#[test]
+fn templates_are_placed_fitted_in_one_step() {
+    use katarina_core::template::builtins;
+    let mut p = loaded();
+    let credits = builtins().remove(4);
+    p.apply(EditCommand::ApplyTemplate {
+        template: Box::new(credits.clone()),
+        at: SeqFrame(15),
+        track: None,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "그래픽 템플릿 적용");
+    let seq = p.sequence().unwrap();
+    let clip = seq.clips().find(|c| c.graphic.is_some()).unwrap();
+    assert_eq!(p.selection(), [clip.id]);
+    // 12초, 1280×720(2/3배)에 맞춰.
+    assert_eq!((clip.start, clip.frames), (SeqFrame(15), 360));
+    let g = clip.graphic.as_ref().unwrap();
+    assert_eq!((g.width, g.height), (1280, 720));
+    assert_eq!(g.layers[0].transform.scale, 667);
+    assert_eq!(g.roll, credits.roll);
+    assert_eq!(g.template.as_ref().unwrap().name, "엔딩 크레딧 – 롤");
+    assert_eq!(g.layers.iter().map(|l| l.uid).collect::<Vec<_>>(), [1, 2]);
+    // 고른 트랙이 차 있으면 거부한다.
+    let v1 = seq.video_tracks()[0].id;
+    assert!(
+        p.apply(EditCommand::ApplyTemplate {
+            template: Box::new(credits),
+            at: SeqFrame(0),
+            track: Some(v1),
+        })
+        .is_err()
+    );
+}

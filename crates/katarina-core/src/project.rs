@@ -388,6 +388,22 @@ pub enum EditCommand {
     ResetGraphicDuration {
         clip: ClipId,
     },
+    /// 그래픽 ▸ 프로젝트 글꼴 바꾸기: 모든 시퀀스의 글자 레이어·글자별 스타일·자막 트랙에서 글꼴 `from`(대소문자
+    /// 무시)을 `to`로.
+    ReplaceFonts {
+        from: String,
+        to: String,
+    },
+    /// 그래픽 템플릿을 `at`에 놓는다(`track`이 없으면 새 그래픽처럼 트랙을 고른다). 새 클립을 고른다.
+    ApplyTemplate {
+        template: Box<crate::template::GraphicTemplate>,
+        at: SeqFrame,
+        track: Option<TrackId>,
+    },
+    /// 그래픽 ▸ 자막을 그래픽으로 변환.
+    UpgradeCaptions {
+        captions: Vec<CaptionId>,
+    },
     /// 롤·크롤 설정.
     SetRoll {
         clip: ClipId,
@@ -513,6 +529,9 @@ impl EditCommand {
             EditCommand::MoveGraphicLayer { .. } => "그래픽 레이어 배치",
             EditCommand::ResetGraphicDuration { .. } => "지속 시간 재설정",
             EditCommand::SetRoll { .. } => "롤/크롤 옵션",
+            EditCommand::UpgradeCaptions { .. } => "자막을 그래픽으로 변환",
+            EditCommand::ApplyTemplate { .. } => "그래픽 템플릿 적용",
+            EditCommand::ReplaceFonts { .. } => "글꼴 바꾸기",
             EditCommand::SetResponsiveTime { .. } => "반응형 디자인 - 시간",
             EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => "효과 매개변수 변경",
             EditCommand::SetFx { reset: true, .. } => "효과 재설정",
@@ -1057,6 +1076,16 @@ impl Project {
             self.transitions.clear();
             self.captions = captions;
         }
+        // 지운 자막은 선택에서 뺀다.
+        if let Some(seq) = self.sequence() {
+            let alive = |id: &CaptionId| {
+                seq.caption_tracks()
+                    .iter()
+                    .any(|t| t.captions().iter().any(|c| c.id == *id))
+            };
+            let kept: Vec<CaptionId> = self.captions.iter().copied().filter(alive).collect();
+            self.captions = kept;
+        }
         self.settle(playhead);
     }
 
@@ -1369,6 +1398,17 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         source_marks: doc_marks,
         ..
     } = doc;
+    if let EditCommand::ReplaceFonts { from, to } = &command {
+        if from.trim().is_empty() || to.trim().is_empty() {
+            return Err(EditError::EmptyFontName);
+        }
+        for seq in sequences.iter_mut() {
+            if (**seq).clone().replace_font(from, to) > 0 {
+                Arc::make_mut(seq).replace_font(from, to);
+            }
+        }
+        return Ok(Effect::default());
+    }
     if let EditCommand::Import(info) = command {
         let asset = AssetId(ids.fresh());
         assets.push(MediaAsset { id: asset, info });
@@ -1453,7 +1493,10 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     }
     let seq = Arc::make_mut(&mut sequences[index]);
     match command {
-        EditCommand::Import(_) | EditCommand::NewSequence { .. } | EditCommand::Nest { .. } => {
+        EditCommand::Import(_)
+        | EditCommand::NewSequence { .. }
+        | EditCommand::Nest { .. }
+        | EditCommand::ReplaceFonts { .. } => {
             unreachable!("handled above")
         }
         EditCommand::AddEdit { at } => {
@@ -1548,6 +1591,14 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::MoveGraphicLayer { clip, from, to } => seq.move_graphic_layer(clip, from, to)?,
         EditCommand::ResetGraphicDuration { clip } => seq.reset_graphic_duration(clip)?,
         EditCommand::SetRoll { clip, roll } => seq.set_roll(clip, roll)?,
+        EditCommand::ApplyTemplate { template, at, track } => {
+            let clip = seq.apply_template(&template, at, track, ids)?;
+            effect.select = Some(vec![clip]);
+        }
+        EditCommand::UpgradeCaptions { captions } => {
+            let placed = seq.upgrade_captions(&captions, ids)?;
+            effect.select = placed.last().map(|c| vec![*c]);
+        }
         EditCommand::SetResponsiveTime { clip, intro, outro } => seq.set_responsive_time(clip, intro, outro)?,
         EditCommand::SetFx {
             clip, index, values, ..

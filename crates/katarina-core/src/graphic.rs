@@ -50,6 +50,9 @@ pub struct Graphic {
     /// 렌더 계획에서 이 그래픽이 놓인 클립(움직이는 그래픽만): 시간을 맞추는 데 쓴다.
     #[serde(skip)]
     pub placement: Option<Placement>,
+    /// 템플릿에서 놓았으면 그 템플릿과 고칠 수 있는 속성.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<crate::template::TemplateLink>,
 }
 
 fn is_default<T: Default + PartialEq>(v: &T) -> bool {
@@ -459,6 +462,7 @@ impl Graphic {
             roll: Roll::default(),
             time: ResponsiveTime::default(),
             placement: None,
+            template: None,
         }
     }
 
@@ -617,6 +621,10 @@ pub enum GraphicEdit {
     Keyframe,
     /// 키프레임 추가·제거(◆).
     AddKeyframe,
+    /// 포인트 텍스트 ↔ 단락 텍스트.
+    TextType,
+    /// 템플릿 속성.
+    TemplateProperty,
 }
 
 impl GraphicEdit {
@@ -634,6 +642,8 @@ impl GraphicEdit {
             GraphicEdit::CharStyle => "문자 스타일",
             GraphicEdit::Keyframe => "애니메이션 전환",
             GraphicEdit::AddKeyframe => "키프레임 추가/제거",
+            GraphicEdit::TextType => "텍스트 레이어 유형",
+            GraphicEdit::TemplateProperty => "템플릿 속성 변경",
         }
     }
 }
@@ -648,24 +658,73 @@ impl crate::timeline::Sequence {
         at: crate::time::SeqFrame,
         ids: &mut crate::timeline::Ids,
     ) -> Result<crate::model::ClipId, crate::edit::EditError> {
+        layer.uid = 1;
+        let output = self.output();
+        let graphic = Graphic::new(output.width, output.height, vec![layer]);
+        self.place_graphic(graphic, at, None, None, ids)
+    }
+
+    /// 그래픽 템플릿을 시퀀스 화면에 맞춰 `at`에 템플릿 길이로 놓는다. `track`이 있으면 그 비디오 트랙(비어 있어야
+    /// 한다), 없으면 새 그래픽처럼 고른다. 레이어 번호는 템플릿의 것이다.
+    pub fn apply_template(
+        &mut self,
+        template: &crate::template::GraphicTemplate,
+        at: crate::time::SeqFrame,
+        track: Option<crate::model::TrackId>,
+        ids: &mut crate::timeline::Ids,
+    ) -> Result<crate::model::ClipId, crate::edit::EditError> {
+        let output = self.output();
+        let graphic = template.instantiate(output.width, output.height);
+        let frames = template.frames(self.frame_rate());
+        self.place_graphic(graphic, at, Some(frames), track, ids)
+    }
+
+    /// 그래픽 클립을 `at`에 `frames`(없으면 5초) 길이로 놓는다. 트랙은 `track`(비고 잠기지 않아야 한다), 없으면
+    /// 재생 헤드에 클립이 있는 가장 위 비디오 트랙의 바로 위부터 그 구간이 빈 트랙, 그것도 없으면 새 트랙.
+    fn place_graphic(
+        &mut self,
+        graphic: Graphic,
+        at: crate::time::SeqFrame,
+        frames: Option<i64>,
+        track: Option<crate::model::TrackId>,
+        ids: &mut crate::timeline::Ids,
+    ) -> Result<crate::model::ClipId, crate::edit::EditError> {
         use crate::time::{SeqFrame, Tick};
         use crate::timeline::{Clip, TrackKind};
         let rate = self.frame_rate();
         let output = self.output();
-        let frames = canvas(output.width, output.height, rate).info.placement_frames(rate);
+        let frames = frames
+            .unwrap_or_else(|| canvas(output.width, output.height, rate).info.placement_frames(rate))
+            .max(1);
         let at = SeqFrame(at.0.max(0));
         let end = SeqFrame(at.0 + frames);
         let tracks = self.video_tracks();
-        let top = tracks
-            .iter()
-            .rposition(|t| t.clip_at(at).is_some())
-            .map_or(0, |i| i + 1);
-        let found = (top..tracks.len()).find(|&i| !tracks[i].locked && tracks[i].is_free(at, end, &[]));
-        let track = match found {
-            Some(i) => tracks[i].id,
-            None => self.add_track(TrackKind::Video, ids),
+        let track = match track {
+            Some(id) => {
+                let t = tracks
+                    .iter()
+                    .find(|t| t.id == id)
+                    .ok_or(crate::edit::EditError::NoSuchTrack)?;
+                if t.locked {
+                    return Err(crate::edit::EditError::TrackLocked(id));
+                }
+                if !t.is_free(at, end, &[]) {
+                    return Err(crate::edit::EditError::TrackOccupied);
+                }
+                id
+            }
+            None => {
+                let top = tracks
+                    .iter()
+                    .rposition(|t| t.clip_at(at).is_some())
+                    .map_or(0, |i| i + 1);
+                let found = (top..tracks.len()).find(|&i| !tracks[i].locked && tracks[i].is_free(at, end, &[]));
+                match found {
+                    Some(i) => tracks[i].id,
+                    None => self.add_track(TrackKind::Video, ids),
+                }
+            }
         };
-        layer.uid = 1;
         let id = crate::model::ClipId(ids.fresh());
         let clip = Clip {
             id,
@@ -679,14 +738,94 @@ impl crate::timeline::Sequence {
             keyframes: Default::default(),
             pace: Default::default(),
             fx: Vec::new(),
-            graphic: Some(std::sync::Arc::new(Graphic::new(
-                output.width,
-                output.height,
-                vec![layer],
-            ))),
+            graphic: Some(std::sync::Arc::new(graphic)),
         };
         self.track_mut(track).expect("found or made").place(clip);
         Ok(id)
+    }
+
+    /// 그래픽 ▸ 자막을 그래픽으로 변환: 자막마다 그 트랙의 스타일로 만든 글자 레이어 하나의 그래픽 클립을 자막
+    /// 자리에 놓고(같은 길이, 트랙은 새 그래픽처럼 고른다) 자막을 지운다. `<i>`·`<b>`·`<u>`는 가짜 기울임꼴·
+    /// 가짜 굵게·밑줄 글자 스타일이 되고 다른 태그는 빠진다. 놓은 클립들을 돌려준다(마지막 것을 고른다).
+    pub fn upgrade_captions(
+        &mut self,
+        captions: &[crate::model::CaptionId],
+        ids: &mut crate::timeline::Ids,
+    ) -> Result<Vec<crate::model::ClipId>, crate::edit::EditError> {
+        use crate::captions::{CaptionAlign, CaptionAnchor};
+        let jobs: Vec<(crate::timeline::Caption, crate::captions::CaptionStyle)> = self
+            .caption_tracks()
+            .iter()
+            .flat_map(|t| {
+                t.captions()
+                    .iter()
+                    .filter(|c| captions.contains(&c.id))
+                    .map(move |c| (c.clone(), t.style.clone()))
+            })
+            .collect();
+        if jobs.is_empty() {
+            return Err(crate::edit::EditError::NoCaption);
+        }
+        // 잠긴 자막 트랙이면 아무것도 바꾸지 않는다.
+        self.delete_captions(captions)?;
+        let output = self.output();
+        let (w, h) = (output.width as f64, output.height as f64);
+        let k = h / 1080.0;
+        let mut placed = Vec::new();
+        for (caption, style) in &jobs {
+            let size = style.size as f64 / 10.0 * k;
+            let (text, runs) = caption_runs(&caption.text);
+            let lines = text.lines().count().max(1) as f64;
+            let line_h = size * style.line_spacing as f64 / 100.0;
+            let x = match style.align {
+                CaptionAlign::Left => w * 0.1,
+                CaptionAlign::Center => w / 2.0,
+                CaptionAlign::Right => w * 0.9,
+            };
+            let margin = style.margin as f64 / 1000.0 * h;
+            let baseline = match style.anchor {
+                CaptionAnchor::Bottom => h - margin - (lines - 1.0) * line_h - size * 0.25,
+                CaptionAnchor::Top => margin + size,
+                CaptionAnchor::Middle => h / 2.0 - (lines - 1.0) * line_h / 2.0 + size * 0.35,
+            };
+            let tenths = |v: f64| (v * 10.0).round() as i32;
+            let opaque = |c: Rgba| [c[0], c[1], c[2], 255];
+            let font_style = style.font_style.trim();
+            let mut layer = GraphicLayer::text(TextLayer {
+                text,
+                font: style.font.clone(),
+                font_style: if font_style.is_empty() { "SemiBold" } else { font_style }.into(),
+                size: tenths(size),
+                align: match style.align {
+                    CaptionAlign::Left => TextAlign::Left,
+                    CaptionAlign::Center => TextAlign::Center,
+                    CaptionAlign::Right => TextAlign::Right,
+                },
+                // 줄 간격은 Inter의 줄 높이(1.21 em)를 바탕으로 맞춘다(FilmCraft와 같다).
+                leading: tenths(line_h - size * 1.21),
+                runs,
+                ..TextLayer::default()
+            });
+            layer.transform.position = Some((tenths(x), tenths(baseline)));
+            layer.look.fill_color = opaque(style.color);
+            if style.background {
+                layer.look.background = true;
+                layer.look.background_color = opaque(style.background_color);
+                layer.look.background_opacity = tenths(f64::from(style.background_color[3]) / 2.55);
+                layer.look.background_size = tenths(size * 0.2);
+                layer.look.background_radius = 0;
+            }
+            if style.outline > 0 {
+                layer.look.stroke.on = true;
+                layer.look.stroke.kind = StrokeKind::Outer;
+                layer.look.stroke.color = opaque(style.outline_color);
+                layer.look.stroke.width = tenths(style.outline as f64 / 10.0 * k);
+            }
+            layer.uid = 1;
+            let graphic = Graphic::new(output.width, output.height, vec![layer]);
+            placed.push(self.place_graphic(graphic, caption.start, Some(caption.frames), None, ids)?);
+        }
+        Ok(placed)
     }
 
     /// 그래픽 클립의 내용(잠긴 트랙은 거부).
@@ -875,5 +1014,161 @@ mod tests {
         assert_ne!(g.source_id(), GRAPHIC_ASSET);
         let json = serde_json::to_string(&g).unwrap();
         assert_eq!(serde_json::from_str::<Graphic>(&json).unwrap(), g);
+    }
+}
+
+/// 자막 글의 `<i>`·`<b>`·`<u>`(닫는 태그까지, 대소문자 무시)를 글자 스타일로 바꾸고 다른 태그는 뺀다. `>`가
+/// 뒤에 없는 `<`는 그대로 두고, `&amp;`·`&lt;`·`&gt;`는 글자로 푼다.
+pub fn caption_runs(text: &str) -> (String, Vec<StyleRun>) {
+    use crate::graphic_design::{CharStyle, apply_char_style};
+    let mut out = String::new();
+    let mut runs: Vec<StyleRun> = Vec::new();
+    let (mut italic, mut bold, mut underline) = (false, false, false);
+    let mut rest = text;
+    let mut n = 0usize;
+    while let Some(ch) = rest.chars().next() {
+        if ch == '<'
+            && let Some(end) = rest.find('>')
+        {
+            match rest[1..end].trim().to_ascii_lowercase().as_str() {
+                "i" => italic = true,
+                "/i" => italic = false,
+                "b" => bold = true,
+                "/b" => bold = false,
+                "u" => underline = true,
+                "/u" => underline = false,
+                _ => {}
+            }
+            rest = &rest[end + 1..];
+            continue;
+        }
+        let (c, len) = match ch {
+            '&' if rest.starts_with("&amp;") => ('&', 5),
+            '&' if rest.starts_with("&lt;") => ('<', 4),
+            '&' if rest.starts_with("&gt;") => ('>', 4),
+            c => (c, c.len_utf8()),
+        };
+        out.push(c);
+        if italic || bold || underline {
+            let style = CharStyle {
+                faux_italic: italic.then_some(true),
+                faux_bold: bold.then_some(true),
+                underline: underline.then_some(true),
+                ..CharStyle::default()
+            };
+            runs = apply_char_style(&runs, n + 1, n, n + 1, &style);
+        }
+        n += 1;
+        rest = &rest[len..];
+    }
+    (out, runs)
+}
+
+/// 프로젝트에 쓴 글꼴 하나: 글꼴, 스타일, 쓴 곳의 수.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontUse {
+    pub family: String,
+    pub style: String,
+    pub uses: usize,
+}
+
+impl crate::timeline::Sequence {
+    /// 이 시퀀스에 쓴 글꼴(글자 레이어, 글꼴을 정한 글자별 스타일, 자막 트랙). 빈 글꼴은 Inter, 빈 스타일은
+    /// Regular(자막은 SemiBold)로 센다.
+    fn font_uses(&self, out: &mut Vec<(String, String)>) {
+        let or = |v: &str, d: &str| {
+            if v.trim().is_empty() {
+                d.to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        for track in self.video_tracks() {
+            for clip in track.clips() {
+                let Some(g) = &clip.graphic else { continue };
+                for t in g.layers.iter().filter_map(GraphicLayer::as_text) {
+                    out.push((or(&t.font, "Inter"), or(&t.font_style, "Regular")));
+                    for run in &t.runs {
+                        if run.style.font.is_some() || run.style.font_style.is_some() {
+                            out.push((
+                                run.style.font.clone().unwrap_or_else(|| t.font.clone()),
+                                run.style.font_style.clone().unwrap_or_else(|| t.font_style.clone()),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        for track in self.caption_tracks() {
+            out.push((track.style.font.clone(), or(&track.style.font_style, "SemiBold")));
+        }
+    }
+
+    /// 글꼴 `from`(대소문자 무시)을 `to`로 바꾼다: 글자 레이어, 글꼴을 정한 글자별 스타일, 자막 트랙. 스타일은
+    /// 그대로 둔다. 바꾼 곳의 수.
+    pub(crate) fn replace_font(&mut self, from: &str, to: &str) -> usize {
+        let mut n = 0;
+        let same = |f: &str| f.eq_ignore_ascii_case(from);
+        for track in &mut self.video {
+            for clip in &mut track.clips {
+                let Some(g) = &mut clip.graphic else { continue };
+                let hits = g
+                    .layers
+                    .iter()
+                    .filter_map(GraphicLayer::as_text)
+                    .any(|t| same(&t.font) || t.runs.iter().any(|r| r.style.font.as_deref().is_some_and(same)));
+                if !hits {
+                    continue;
+                }
+                for layer in &mut std::sync::Arc::make_mut(g).layers {
+                    let Content::Text(t) = &mut layer.content else { continue };
+                    if same(&t.font) {
+                        t.font = to.into();
+                        n += 1;
+                    }
+                    for run in &mut t.runs {
+                        if run.style.font.as_deref().is_some_and(same) {
+                            run.style.font = Some(to.into());
+                            n += 1;
+                        }
+                    }
+                }
+            }
+        }
+        for track in &mut self.captions {
+            if same(&track.style.font) {
+                track.style.font = to.into();
+                n += 1;
+            }
+        }
+        n
+    }
+}
+
+impl crate::project::Project {
+    /// 프로젝트(모든 시퀀스)에 쓴 글꼴과 그 수. 같은 글꼴·스타일(대소문자 무시)은 하나로 세고, 글꼴·스타일·수
+    /// 순서로 늘어놓는다.
+    pub fn fonts_used(&self) -> Vec<FontUse> {
+        let mut all = Vec::new();
+        for seq in self.sequences() {
+            seq.font_uses(&mut all);
+        }
+        let mut out: Vec<FontUse> = Vec::new();
+        for (family, style) in all {
+            match out
+                .iter_mut()
+                .find(|u| u.family.eq_ignore_ascii_case(&family) && u.style.eq_ignore_ascii_case(&style))
+            {
+                Some(u) => u.uses += 1,
+                None => out.push(FontUse { family, style, uses: 1 }),
+            }
+        }
+        out.sort_by(|a, b| (&a.family, &a.style, a.uses).cmp(&(&b.family, &b.style, b.uses)));
+        out
+    }
+
+    /// 글꼴 `from`을 `to`로 바꾸면 바뀌는 곳의 수(바꾸지 않고 센다).
+    pub fn font_replacements(&self, from: &str, to: &str) -> usize {
+        self.sequences().map(|s| s.clone().replace_font(from, to)).sum()
     }
 }
