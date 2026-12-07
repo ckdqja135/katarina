@@ -1,5 +1,8 @@
-//! 시퀀스 ▸ 시퀀스 설정… 대화상자(FilmCraft `crates/ui-egui/src/panels/sequence_settings.rs`의 일반
-//! 탭, 프리미어와 같은 배치).
+//! 시퀀스 ▸ 시퀀스 설정…과 파일 ▸ 새로 만들기 ▸ 시퀀스… 대화상자(FilmCraft
+//! `crates/ui-egui/src/panels/sequence_settings.rs`의 일반 탭, 프리미어와 같은 배치).
+//!
+//! 새 시퀀스는 같은 화면에 시간 기준(프레임 레이트)을 고를 수 있고, 처음 값은 FilmCraft의 기본 시퀀스
+//! (1920×1080, 23.976프레임/초, 48kHz)다. 확인하면 빈 시퀀스가 타임라인에 열린다(한 번의 편집, 새 시퀀스).
 //!
 //! 바꿀 수 있는 것: 시퀀스 이름, 프레임 크기(가로·세로, 짝수), 오디오 샘플 레이트, "프레임 크기 변경 시
 //! 모션 효과 비율 맞춤"(기본 켬). 확인하면 한 번의 편집(시퀀스 설정)이다. Katarina가 아직 바꾸지 못하는
@@ -7,13 +10,31 @@
 //! 알린다.
 
 use eframe::egui::{self, ComboBox, DragValue, Key, RichText, Ui};
-use katarina_core::{EditCommand, FRAME_SIZE_RANGE, Sequence};
+use katarina_core::{EditCommand, FRAME_SIZE_RANGE, FrameRate, Sequence};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
 
 /// 샘플 레이트 목록(FilmCraft와 같다).
 const SAMPLE_RATES: [u32; 5] = [32_000, 44_100, 48_000, 88_200, 96_000];
+/// 새 시퀀스의 시간 기준 목록(FilmCraft와 같다).
+const TIMEBASES: [(u32, u32); 15] = [
+    (10, 1),
+    (12, 1),
+    (25, 2),
+    (15, 1),
+    (24_000, 1001),
+    (24, 1),
+    (25, 1),
+    (30_000, 1001),
+    (30, 1),
+    (48, 1),
+    (50, 1),
+    (60_000, 1001),
+    (60, 1),
+    (120_000, 1001),
+    (120, 1),
+];
 /// 바꿀 수 없는 항목의 안내.
 const NOT_YET: &str = "Katarina에서 아직 지원되지 않음";
 /// 이름 칸 너비.
@@ -22,7 +43,10 @@ const LABEL_W: f32 = 130.0;
 /// 대화상자의 입력.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SequenceDraft {
+    /// 새 시퀀스를 만드는 중이다(아니면 보는 시퀀스의 설정을 바꾼다).
+    new: bool,
     name: String,
+    frame_rate: FrameRate,
     width: u32,
     height: u32,
     sample_rate: u32,
@@ -33,10 +57,25 @@ impl SequenceDraft {
     fn of(seq: &Sequence) -> Self {
         let output = seq.output();
         Self {
+            new: false,
             name: seq.name.clone(),
+            frame_rate: output.frame_rate,
             width: output.width,
             height: output.height,
             sample_rate: seq.sample_rate(),
+            scale_motion: true,
+        }
+    }
+
+    /// 새 시퀀스의 처음 값(FilmCraft의 기본 시퀀스).
+    fn fresh(name: String) -> Self {
+        Self {
+            new: true,
+            name,
+            frame_rate: FrameRate::new(24_000, 1001).expect("valid"),
+            width: 1920,
+            height: 1080,
+            sample_rate: 48_000,
             scale_motion: true,
         }
     }
@@ -55,11 +94,18 @@ impl KatarinaApp {
         self.sequence_dialog = self.project.sequence().map(SequenceDraft::of);
     }
 
+    pub(super) fn open_new_sequence(&mut self) {
+        self.sequence_dialog = Some(SequenceDraft::fresh(self.project.next_sequence_name()));
+    }
+
     pub(super) fn sequence_dialog(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
-        let (Some(mut draft), Some(seq)) = (self.sequence_dialog.clone(), self.project.sequence()) else {
-            self.sequence_dialog = None;
+        let Some(mut draft) = self.sequence_dialog.clone() else {
             return;
         };
+        if !draft.new && self.project.sequence().is_none() {
+            self.sequence_dialog = None;
+            return;
+        }
         let mut done = None;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
         let modal = egui::Modal::new(egui::Id::unique("sequence-settings"))
@@ -67,12 +113,12 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(
-                    RichText::new("시퀀스 설정")
+                    RichText::new(if draft.new { "새 시퀀스" } else { "시퀀스 설정" })
                         .font(theme::semibold(14.0))
                         .color(theme::TEXT),
                 );
                 ui.add_space(8.0);
-                form(ui, seq, &mut draft);
+                form(ui, &mut draft);
                 done = super::tracks_dialog::buttons(ui, draft.valid());
             });
         if ctx.input(|i| i.key_pressed(Key::Enter)) && !ctx.egui_wants_keyboard_input() && draft.valid() {
@@ -83,12 +129,22 @@ impl KatarinaApp {
         }
         match done {
             Some(true) => {
-                actions.push(Action::Edit(Box::new(EditCommand::SequenceSettings {
-                    name: draft.name,
-                    width: draft.width,
-                    height: draft.height,
-                    sample_rate: draft.sample_rate,
-                    scale_motion: draft.scale_motion,
+                actions.push(Action::Edit(Box::new(if draft.new {
+                    EditCommand::NewSequence {
+                        name: draft.name,
+                        width: draft.width,
+                        height: draft.height,
+                        frame_rate: draft.frame_rate,
+                        sample_rate: draft.sample_rate,
+                    }
+                } else {
+                    EditCommand::SequenceSettings {
+                        name: draft.name,
+                        width: draft.width,
+                        height: draft.height,
+                        sample_rate: draft.sample_rate,
+                        scale_motion: draft.scale_motion,
+                    }
                 })));
                 self.sequence_dialog = None;
             }
@@ -126,7 +182,16 @@ fn aspect(width: u32, height: u32) -> String {
     format!("{}:{}", width / g, height / g)
 }
 
-fn form(ui: &mut Ui, seq: &Sequence, d: &mut SequenceDraft) {
+/// 시간 기준 표기: 정수면 그대로, 아니면 소수 둘째 자리까지(23.98프레임/초).
+fn timebase(rate: FrameRate) -> String {
+    if rate.den() == 1 {
+        format!("{}프레임/초", rate.num())
+    } else {
+        format!("{:.2}프레임/초", rate.as_f64())
+    }
+}
+
+fn form(ui: &mut Ui, d: &mut SequenceDraft) {
     row(ui, "시퀀스 이름:", true, |ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "시퀀스 이름"));
@@ -134,14 +199,24 @@ fn form(ui: &mut Ui, seq: &Sequence, d: &mut SequenceDraft) {
     row(ui, "편집 모드:", false, |ui| {
         ui.label("사용자 정의");
     });
-    row(ui, "시간 기준:", false, |ui| {
-        let rate = seq.frame_rate();
-        let shown = if rate.den() == 1 {
-            rate.num().to_string()
-        } else {
-            format!("{:.2}", rate.as_f64())
-        };
-        ui.label(format!("{shown}프레임/초"));
+    // 시간 기준은 만들 때만 고른다(만든 뒤에는 아직 바꾸지 못한다).
+    row(ui, "시간 기준:", d.new, |ui| {
+        if !d.new {
+            ui.label(timebase(d.frame_rate));
+            return;
+        }
+        // 목록 전체를 스크롤 없이 보인다(FilmCraft와 같다).
+        let r = ComboBox::from_id_salt("sequence-timebase")
+            .height(f32::INFINITY)
+            .selected_text(timebase(d.frame_rate))
+            .show_ui(ui, |ui| {
+                for (num, den) in TIMEBASES {
+                    let rate = FrameRate::new(num, den).expect("valid");
+                    ui.selectable_value(&mut d.frame_rate, rate, timebase(rate));
+                }
+            })
+            .response;
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "시간 기준"));
     });
 
     section(ui, "비디오");
@@ -191,8 +266,10 @@ fn form(ui: &mut Ui, seq: &Sequence, d: &mut SequenceDraft) {
             .response;
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "샘플 레이트"));
     });
-    ui.add_space(8.0);
-    ui.checkbox(&mut d.scale_motion, "프레임 크기 변경 시 모션 효과 비율 맞춤");
+    if !d.new {
+        ui.add_space(8.0);
+        ui.checkbox(&mut d.scale_motion, "프레임 크기 변경 시 모션 효과 비율 맞춤");
+    }
 }
 
 #[cfg(test)]

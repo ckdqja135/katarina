@@ -52,6 +52,69 @@ impl PanelBody for Body<'_> {
     }
 }
 
+/// 타임라인 위 시퀀스 탭 줄의 높이.
+const SEQUENCE_TABS_H: f32 = 24.0;
+
+/// 열린 시퀀스의 탭 줄(FilmCraft `crates/ui-egui/src/dock.rs`의 시퀀스 탭): 누르면 그 시퀀스로 가고, 보는
+/// 탭에는 이름 왼쪽에 닫는 ×가 있다. 가운데 단추로 눌러도 닫힌다.
+fn sequence_tabs(
+    ui: &mut Ui,
+    strip: Rect,
+    tabs: &[(katarina_core::AssetId, String)],
+    active: Option<katarina_core::AssetId>,
+    actions: &mut Vec<Action>,
+) {
+    if tabs.is_empty() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(strip.intersect(ui.clip_rect()));
+    let mut x = strip.left() + 6.0;
+    for (id, name) in tabs {
+        let shown = active == Some(*id);
+        let color = if shown { theme::TEXT } else { theme::TEXT_DIM };
+        let galley = painter.layout_no_wrap(name.clone(), theme::ui(11.5), color);
+        let close_w = if shown { 16.0 } else { 0.0 };
+        let tab = Rect::from_min_size(
+            pos2(x, strip.top()),
+            vec2(close_w + galley.size().x + 18.0, strip.height()),
+        );
+        let response = ui.interact(tab, egui::Id::unique(("sequence-tab", *id)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, shown, name));
+        if shown {
+            painter.rect_filled(tab, 3.0, theme::ROW_SELECTED);
+            painter.hline(tab.x_range(), tab.bottom() - 1.0, Stroke::new(2.0, theme::ACCENT));
+            let cross = Rect::from_center_size(pos2(tab.left() + 12.0, tab.center().y), vec2(14.0, 14.0));
+            let close = ui
+                .interact(cross, egui::Id::unique(("sequence-tab-close", *id)), Sense::click())
+                .on_hover_text("시퀀스 닫기");
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "시퀀스 닫기"));
+            let stroke = Stroke::new(1.2, if close.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+            let (c, d) = (cross.center(), 3.5);
+            painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
+            painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
+            if close.clicked() {
+                actions.push(Action::CloseSequence(*id));
+            }
+        } else if response.hovered() {
+            painter.rect_filled(tab, 3.0, theme::HOVER);
+        }
+        let at = pos2(tab.left() + close_w + 9.0, tab.center().y - galley.size().y / 2.0);
+        painter.galley(at, galley, color);
+        if response.clicked() && !shown {
+            actions.push(Action::OpenSequence(*id));
+        }
+        if response.middle_clicked() {
+            actions.push(Action::CloseSequence(*id));
+        }
+        x = tab.right() + 2.0;
+    }
+    painter.hline(
+        strip.x_range(),
+        strip.bottom() - 0.5,
+        Stroke::new(1.0, theme::SEPARATOR),
+    );
+}
+
 /// 패널 가운데의 흐린 안내 문구.
 fn empty(ui: &mut Ui, message: &str) {
     let rect = ui.max_rect();
@@ -195,6 +258,35 @@ impl Body<'_> {
     }
 
     fn timeline(&mut self, ui: &mut Ui) {
+        // 보는 시퀀스가 바뀌었으면 보던 시퀀스의 확대·스크롤을 기억하고 새 시퀀스의 것을 되살린다.
+        let active = self.app.project.active_sequence();
+        if self.app.timeline_sequence != active {
+            if let Some(old) = self.app.timeline_sequence {
+                self.app.timeline_views.insert(old, self.app.timeline.saved_view());
+            }
+            let saved = active.and_then(|id| self.app.timeline_views.get(&id).copied());
+            self.app.timeline.show_sequence(saved);
+            self.app.timeline_sequence = active;
+        }
+        // 열린 시퀀스마다 탭 하나. 그 아래가 타임라인이다.
+        let full = ui.max_rect();
+        let tabs: Vec<(katarina_core::AssetId, String)> = self
+            .app
+            .project
+            .open_sequences()
+            .iter()
+            .filter_map(|id| Some((*id, self.app.project.sequence_by_id(*id)?.name.clone())))
+            .collect();
+        let strip = Rect::from_min_size(
+            full.min,
+            vec2(full.width(), if tabs.is_empty() { 0.0 } else { SEQUENCE_TABS_H }),
+        );
+        sequence_tabs(ui, strip, &tabs, active, self.actions);
+        let body = Rect::from_min_max(pos2(full.left(), strip.bottom()), full.max);
+        let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("timeline-body"));
+        inner.set_clip_rect(body.intersect(ui.clip_rect()));
+        let ui = &mut inner;
+
         let playing = self.app.playing();
         let dropping = self.app.asset_drag.and_then(|drag| self.app.dropping(drag));
         let events = self.app.timeline.show(

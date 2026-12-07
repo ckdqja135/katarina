@@ -114,6 +114,9 @@ pub enum MediaKind {
     AudioOnly,
     /// 사진 한 장. 길이가 정해져 있지 않아 원하는 만큼 놓는다.
     Still,
+    /// 프로젝트의 다른 시퀀스(중첩). 파일이 아니라 그 시퀀스를 그린 결과가 원본이다. 프로젝트 파일에는
+    /// 남지 않고, 시퀀스에서 그때그때 만든다([`crate::Sequence::as_source`]).
+    Sequence,
 }
 
 /// 사진을 처음 놓을 때의 길이(초). FilmCraft의 Still Image Default Duration 기본값.
@@ -176,8 +179,11 @@ pub struct MediaAsset {
 }
 
 impl MediaAsset {
-    /// 파일 이름(폴더 제외).
+    /// 파일 이름(폴더 제외). 중첩 시퀀스는 그 시퀀스의 이름이다.
     pub fn name(&self) -> String {
+        if self.info.kind == MediaKind::Sequence {
+            return self.info.path.to_string_lossy().into_owned();
+        }
         self.info
             .path
             .file_name()

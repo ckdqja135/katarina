@@ -1283,7 +1283,7 @@ fn project_files_round_trip_and_bad_files_are_refused() {
         Project::from_json("{\"format\":\"other\"}").unwrap_err(),
         ProjectFileError::NotAProject
     );
-    let newer = json.replacen("\"version\": 1", "\"version\": 7", 1);
+    let newer = json.replacen("\"version\": 2", "\"version\": 7", 1);
     assert_eq!(
         Project::from_json(&newer).unwrap_err(),
         ProjectFileError::NewerVersion(7)

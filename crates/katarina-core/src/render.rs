@@ -20,12 +20,17 @@
 //! - **속도**: 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 구간은 원본 프레임 대신 클립
 //!   시간(클립 시작부터의 프레임)으로 세고 [`Timing`]을 갖는다. 페이드·섞기·키프레임의 자리도 그
 //!   클립 시간이다.
+//! - **중첩**: 원본이 다른 시퀀스인 클립은 그 시퀀스의 계획([`RenderPlan::nests`])을 그린 결과를 원본으로
+//!   읽는다. 그 시퀀스의 크기·프레임 레이트·길이를 가진 영상과 스테레오 소리가 든 파일처럼 다룬다. 안에
+//!   놓인 시퀀스는 클립이 없는 곳과 화면을 다 가리지 않는 곳이 검정이 아니라 투명해서
+//!   ([`RenderPlan::transparent`]) 바깥 시퀀스의 아래 트랙이 비친다.
 //! - **소스 위치**는 시퀀스의 프레임 격자로 센다: 소스 시각을 시퀀스의 한 프레임 길이로
 //!   나눈 번호다. 프레임 레이트가 시퀀스와 같은 원본은 이것이 곧 소스 프레임 번호이고,
 //!   다른 원본은 디코더가 시퀀스 프레임 레이트로 맞춘 뒤(fps 변환) 같은 번호로 고른다.
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::effects::{Effects, Property};
 use crate::model::{AssetId, ClipId, MediaAsset};
@@ -339,7 +344,13 @@ pub struct RenderPlan {
     pub stacks: Vec<Stack>,
     /// 클립들의 키프레임([`Segment::animation`]·[`Layer::animation`]이 가리킨다).
     pub animations: Vec<Animation>,
+    /// 원본들. 중첩된 시퀀스는 [`MediaKind::Sequence`](crate::MediaKind::Sequence)인 원본으로 들어 있다.
     pub assets: Vec<MediaAsset>,
+    /// 이 시퀀스에 클립으로 놓인 다른 시퀀스들의 계획(그 시퀀스를 가리키는 원본 번호와 함께).
+    pub nests: Vec<(AssetId, Arc<RenderPlan>)>,
+    /// 간격과 화면을 다 가리지 않는 곳을 검정 대신 투명하게 그린다(다른 시퀀스 안에 놓인 시퀀스 가운데
+    /// 그런 곳이 있는 것). 이 계획을 읽는 쪽은 투명한 부분이 있는 영상으로 다룬다.
+    pub transparent: bool,
 }
 
 /// 렌더 계획을 만들 수 없는 이유.
@@ -501,6 +512,7 @@ fn flatten_video(
     assets: &[MediaAsset],
     stacks: &mut Vec<Stack>,
     animations: &mut Animations,
+    transparent: bool,
 ) -> Result<Vec<Segment>, RenderError> {
     let rate = output.frame_rate;
     let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
@@ -529,9 +541,10 @@ fn flatten_video(
         let piece = match pieces.as_slice() {
             [] => Segment::gap(from, to.0 - from.0),
             // 하나만 보이고 모션·불투명도가 기본이며 바뀌지 않으면 지금처럼 그 클립만 그린다(남는 곳·
-            // 페이드·투명한 부분은 검정).
+            // 페이드·투명한 부분은 검정). 투명하게 그리는 계획에서는 화면을 다 가릴 때만 그렇게 한다.
             [only]
-                if only.effects.is_plain_picture()
+                if (covered || !transparent)
+                    && only.effects.is_plain_picture()
                     && only.animation.is_none()
                     && only
                         .mix
@@ -682,8 +695,9 @@ pub fn tail_of(segments: &[Segment], at: SeqFrame) -> Vec<Segment> {
 }
 
 impl RenderPlan {
-    /// 시퀀스를 펼쳐 계획을 만든다.
-    pub fn build(sequence: &Sequence, assets: &[MediaAsset]) -> Result<RenderPlan, RenderError> {
+    /// 시퀀스를 펼쳐 계획을 만든다. `nested`면 다른 시퀀스 안에 놓인 시퀀스다: 클립이 없는 곳과 화면을 다
+    /// 가리지 않는 곳을 투명하게 그린다.
+    pub fn build(sequence: &Sequence, assets: &[MediaAsset], nested: bool) -> Result<RenderPlan, RenderError> {
         let duration = sequence.duration();
         if duration <= 0 {
             return Err(RenderError::Empty);
@@ -703,7 +717,9 @@ impl RenderPlan {
             assets,
             &mut stacks,
             &mut animations,
+            nested,
         )?;
+        let transparent = nested && (segments.iter().any(Segment::is_gap) || stacks.iter().any(|s| !s.covered));
 
         // 솔로인 트랙이 있으면 솔로 트랙만, 없으면 음소거하지 않은 트랙이 들린다.
         let tracks = sequence.audio_tracks();
@@ -728,7 +744,25 @@ impl RenderPlan {
             stacks,
             animations: animations.list,
             assets: assets.to_vec(),
+            nests: Vec::new(),
+            transparent,
         })
+    }
+
+    /// 빈 시퀀스의 계획: 투명한 화면 한 프레임이고 소리가 없다(다른 시퀀스 안에 놓인 빈 시퀀스).
+    pub fn blank(sequence: &Sequence) -> RenderPlan {
+        RenderPlan {
+            output: sequence.output(),
+            sample_rate: sequence.sample_rate(),
+            total_frames: 1,
+            segments: vec![Segment::gap(SeqFrame(0), 1)],
+            audio: Vec::new(),
+            stacks: Vec::new(),
+            animations: Vec::new(),
+            assets: Vec::new(),
+            nests: Vec::new(),
+            transparent: true,
+        }
     }
 
     /// 원본 하나를 처음부터 끝까지 보여 주는 계획(소스 모니터). 원본을
@@ -772,11 +806,35 @@ impl RenderPlan {
             stacks: Vec::new(),
             animations: Vec::new(),
             assets: vec![asset.clone()],
+            nests: Vec::new(),
+            transparent: false,
         }
     }
 
     pub fn asset(&self, id: AssetId) -> Option<&MediaAsset> {
         self.assets.iter().find(|a| a.id == id)
+    }
+
+    /// 원본 `id`가 중첩된 시퀀스면 그 계획.
+    pub fn nest(&self, id: AssetId) -> Option<&RenderPlan> {
+        self.nests.iter().find(|(n, _)| *n == id).map(|(_, p)| &**p)
+    }
+
+    /// 이 계획과 그 안에 중첩된 계획들이 읽는 파일 원본 모두(중첩 시퀀스 자체는 뺀다).
+    pub fn media(&self) -> Vec<&MediaAsset> {
+        let mut all: Vec<&MediaAsset> = self
+            .assets
+            .iter()
+            .filter(|a| a.info.kind != crate::model::MediaKind::Sequence)
+            .collect();
+        for (_, nest) in &self.nests {
+            for asset in nest.media() {
+                if !all.iter().any(|a| a.id == asset.id) {
+                    all.push(asset);
+                }
+            }
+        }
+        all
     }
 
     /// 들리는 소리가 있는지.
@@ -843,6 +901,8 @@ impl RenderPlan {
             stacks: self.stacks.clone(),
             animations: self.animations.clone(),
             assets: self.assets.clone(),
+            nests: self.nests.clone(),
+            transparent: self.transparent,
         }
     }
 

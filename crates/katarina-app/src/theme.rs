@@ -45,6 +45,8 @@ pub const LABEL_VIDEO: Color32 = Color32::from_rgb(0x38, 0x0e, 0xa7);
 pub const LABEL_AUDIO: Color32 = Color32::from_rgb(0x35, 0x54, 0x18);
 pub const LABEL_MOVIE: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x64);
 pub const LABEL_STILL: Color32 = Color32::from_rgb(0x6b, 0x1c, 0x82);
+/// 시퀀스(중첩 클립): FilmCraft의 Forest.
+pub const LABEL_SEQUENCE: Color32 = Color32::from_rgb(0x40, 0x4a, 0x11);
 /// 트랙 헤더의 M(음소거)과 S(솔로)가 켜졌을 때.
 pub const MUTE_ON: Color32 = Color32::from_rgb(0x2d, 0x9d, 0x78);
 pub const SOLO_ON: Color32 = Color32::from_rgb(0xf0, 0xf0, 0x4f);

@@ -13,6 +13,7 @@ use crate::timeline::Tool;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Command {
     NewProject,
+    NewSequence,
     OpenProject,
     /// 최근 프로젝트 목록의 n번째(새것부터).
     OpenRecent(usize),
@@ -33,6 +34,8 @@ pub enum Command {
     Link,
     MatchFrame,
     SpeedDuration,
+    Nest,
+    RevealNested,
     AddFrameHold,
     InsertFrameHoldSegment,
     FitToFrame,
@@ -116,6 +119,7 @@ impl Command {
     pub fn label(self) -> String {
         match self {
             Command::NewProject => "프로젝트…".into(),
+            Command::NewSequence => "시퀀스…".into(),
             Command::OpenProject => "프로젝트 열기…".into(),
             Command::OpenRecent(n) => format!("최근 항목 {}", n + 1),
             Command::ClearRecent => "최근 파일 목록 지우기".into(),
@@ -140,6 +144,8 @@ impl Command {
             Command::Link => "연결".into(),
             Command::MatchFrame => "프레임 일치".into(),
             Command::SpeedDuration => "속도/지속 시간…".into(),
+            Command::Nest => "중첩…".into(),
+            Command::RevealNested => "중첩 시퀀스 표시".into(),
             Command::AddFrameHold => "프레임 고정 추가".into(),
             Command::InsertFrameHoldSegment => "프레임 고정 세그먼트 삽입".into(),
             Command::FitToFrame => "프레임에 맞춤".into(),
@@ -210,6 +216,7 @@ impl Command {
         let alt_shift = Modifiers::ALT | Modifiers::SHIFT;
         match self {
             Command::NewProject => key(Modifiers::COMMAND | Modifiers::ALT, Key::N),
+            Command::NewSequence => key(Modifiers::COMMAND, Key::N),
             Command::OpenProject => key(Modifiers::COMMAND, Key::O),
             Command::OpenRecent(_) | Command::ClearRecent => None,
             Command::Save => key(Modifiers::COMMAND, Key::S),
@@ -233,6 +240,8 @@ impl Command {
             Command::Link => key(Modifiers::COMMAND, Key::L),
             Command::MatchFrame => key(Modifiers::NONE, Key::F),
             Command::SpeedDuration => key(Modifiers::COMMAND, Key::R),
+            Command::Nest => key(Modifiers::ALT, Key::G),
+            Command::RevealNested => key(Modifiers::COMMAND | Modifiers::ALT, Key::F),
             Command::AddFrameHold | Command::InsertFrameHoldSegment | Command::FitToFrame | Command::FillFrame => None,
             Command::Clear => key(Modifiers::NONE, Key::Delete),
             Command::RippleDelete => key(Modifiers::SHIFT, Key::Delete),
@@ -340,7 +349,10 @@ pub const MENUS: &[Menu] = &[
     Menu {
         title: "파일",
         items: &[
-            Item::Submenu("새로 만들기", &[Item::Command(Command::NewProject)]),
+            Item::Submenu(
+                "새로 만들기",
+                &[Item::Command(Command::NewProject), Item::Command(Command::NewSequence)],
+            ),
             Item::Command(Command::OpenProject),
             Item::Submenu(
                 "최근 항목 열기",
@@ -388,6 +400,9 @@ pub const MENUS: &[Menu] = &[
             ),
             Item::Separator,
             Item::Command(Command::SpeedDuration),
+            Item::Separator,
+            Item::Command(Command::Nest),
+            Item::Command(Command::RevealNested),
             Item::Separator,
             Item::Command(Command::Insert),
             Item::Command(Command::Overwrite),

@@ -121,6 +121,7 @@ pub(super) fn label_color(asset: &MediaAsset) -> Color32 {
     let info = &asset.info;
     match info.kind {
         MediaKind::Still => theme::LABEL_STILL,
+        MediaKind::Sequence => theme::LABEL_SEQUENCE,
         _ if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
         _ if info.video.is_some() => theme::LABEL_VIDEO,
         _ => theme::LABEL_AUDIO,
@@ -131,10 +132,13 @@ impl KatarinaApp {
     fn project_items(&self) -> Vec<Item> {
         let search = self.project_view.search.trim().to_lowercase();
         let sequence_rate = self.project.sequence().map(|s| s.frame_rate());
+        // 원본 파일들, 그다음 시퀀스들(시퀀스는 그 크기·길이의 원본처럼 보인다).
+        let sequences: Vec<MediaAsset> = self.project.sequences().map(|s| s.as_source()).collect();
         let mut items: Vec<Item> = self
             .project
             .assets()
             .iter()
+            .chain(&sequences)
             .enumerate()
             .filter_map(|(order, asset)| {
                 let info = &asset.info;
@@ -150,12 +154,16 @@ impl KatarinaApp {
                 );
                 let video = info.video.as_ref().map_or_else(
                     || "없음".to_string(),
-                    |v| format!("{}×{} · {}", v.width, v.height, v.codec.to_uppercase()),
+                    |v| match info.kind {
+                        MediaKind::Sequence => format!("{} x {} (1.0)", v.width, v.height),
+                        _ => format!("{}×{} · {}", v.width, v.height, v.codec.to_uppercase()),
+                    },
                 );
-                let audio = info.audio.as_ref().map_or_else(
-                    || "없음".to_string(),
-                    |a| format!("{} Hz · {}채널", a.sample_rate, a.channels),
-                );
+                let audio = match (info.kind, &info.audio) {
+                    (MediaKind::Sequence, _) => String::new(),
+                    (_, None) => "없음".to_string(),
+                    (_, Some(a)) => format!("{} Hz · {}채널", a.sample_rate, a.channels),
+                };
                 let frame_rate = match info.kind {
                     MediaKind::AudioOnly => format!("{} Hz", info.frame_rate.num()),
                     _ => text::frame_rate(info.frame_rate),
@@ -195,6 +203,7 @@ impl KatarinaApp {
             MediaKind::Movie => 0,
             MediaKind::Still => 1,
             MediaKind::AudioOnly => 2,
+            MediaKind::Sequence => 3,
         };
         items.sort_by(|a, b| {
             let by = match self.project_view.sort {
@@ -223,7 +232,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     let full = ui.max_rect();
     let painter = ui.painter().clone();
     let items = app.project_items();
-    let total = app.project.assets().len();
+    let total = app.project.assets().len() + app.project.sequences().count();
 
     // 1줄: 프로젝트 이름.
     let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
@@ -252,7 +261,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
             .hint_text("검색")
             .desired_width(search_rect.width()),
     );
-    let chosen = app.chosen_asset().map(|a| a.id);
+    let chosen = app.chosen_item();
     let count = match chosen {
         Some(_) => format!("{total}개 중 1개 항목 선택됨"),
         None => format!("항목 {total}개"),
@@ -285,9 +294,10 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     );
 }
 
-/// 항목을 누르면 고르고, 두 번 누르면 소스 모니터에 연다. 끌면 타임라인에 놓을 수 있다.
-/// 오른쪽 단추는 메뉴.
+/// 항목을 누르면 고르고, 두 번 누르면 소스 모니터에(시퀀스는 타임라인에) 연다. 끌면 타임라인에 놓을 수
+/// 있다(시퀀스는 중첩 클립이 된다). 오른쪽 단추는 메뉴.
 fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path, actions: &mut Vec<Action>) {
+    let sequence = item.kind == MediaKind::Sequence;
     if response.clicked() || response.secondary_clicked() {
         actions.push(Action::ChooseAsset(item.asset));
     }
@@ -295,7 +305,11 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
         actions.push(Action::DragAsset(item.asset));
     }
     if response.double_clicked() {
-        actions.push(Action::OpenSource(item.asset));
+        actions.push(if sequence {
+            Action::OpenSequence(item.asset)
+        } else {
+            Action::OpenSource(item.asset)
+        });
     }
     let asset = item.asset;
     let path = path.to_path_buf();
@@ -305,7 +319,12 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
             actions.push(Action::OpenSource(asset));
             ui.close();
         }
-        if ui.button(reveal_label()).clicked() {
+        if sequence {
+            if ui.button("타임라인에서 열기").clicked() {
+                actions.push(Action::OpenSequence(asset));
+                ui.close();
+            }
+        } else if ui.button(reveal_label()).clicked() {
             reveal(&path);
             ui.close();
         }
@@ -487,7 +506,16 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
 /// 썸네일: 원본의 30% 지점 프레임(사진은 그 그림), 소리만 있으면 파형. 오른쪽 아래에 영상·소리 표시.
 fn thumbnail(app: &mut KatarinaApp, painter: &Painter, rect: Rect, asset: &MediaAsset, item: &Item) {
     painter.rect_filled(rect, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0c));
-    if let Some(video) = asset.info.video.as_ref() {
+    if asset.info.kind == MediaKind::Sequence {
+        // 시퀀스는 파일이 아니라 썸네일 대신 시퀀스 아이콘을 그린다.
+        let side = (rect.height() * 0.45).clamp(14.0, 48.0);
+        icons::paint(
+            painter,
+            icons::square(rect.center(), side),
+            Icon::Sequence,
+            theme::TEXT_DIM,
+        );
+    } else if let Some(video) = asset.info.video.as_ref() {
         let poster = match asset.info.kind {
             MediaKind::Still => 0,
             _ => (asset.info.frame_count as f64 * 0.3) as i64,

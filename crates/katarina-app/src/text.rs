@@ -162,6 +162,7 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
         EditError::NoSourcePatch => "소스를 놓을 트랙이 없습니다. 트랙 헤더 왼쪽에서 소스 패치를 켜세요.".into(),
         EditError::SourceRange(_) => "원본보다 긴 구간은 넣을 수 없습니다.".into(),
+        EditError::NestsItself => "시퀀스를 자기 자신 안에 중첩할 수 없습니다.".into(),
         EditError::NoTracks => "지울 트랙이 없습니다. 비디오와 오디오 트랙은 하나씩 남습니다.".into(),
         EditError::NoEditPoint => {
             "전환을 놓을 편집점이 없습니다. 재생 헤드를 대상 트랙의 클립 경계에 두거나 클립을 고르세요.".into()

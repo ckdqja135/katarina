@@ -1835,3 +1835,244 @@ fn speed_reverse_and_frame_holds_pick_the_right_frames_and_sounds() {
     assert_eq!(&numbers[..100], (0..100).collect::<Vec<u32>>().as_slice());
     assert!(numbers[100..].iter().all(|n| *n == 100), "{:?}", &numbers[100..110]);
 }
+
+#[test]
+fn a_nested_sequence_plays_its_own_edit_inside_another_sequence() {
+    let fx = Fixture::new();
+    let spec = ClipSpec::standard();
+    let rate = spec.frame_rate();
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip.mp4", &spec));
+    let first = project.active_sequence().unwrap();
+    // 첫 시퀀스: 원본의 100–160을 덜어 낸다(300프레임).
+    for at in [100, 160] {
+        project.apply(EditCommand::AddEdit { at: SeqFrame(at) }).unwrap();
+    }
+    let cut = project.sequence().unwrap().video_tracks()[0].clips()[1].id;
+    project.apply(EditCommand::RippleDelete { clips: vec![cut] }).unwrap();
+
+    let new_sequence = |project: &mut Project| {
+        project
+            .apply(EditCommand::NewSequence {
+                name: String::new(),
+                width: 320,
+                height: 180,
+                frame_rate: rate,
+                sample_rate: 48_000,
+            })
+            .unwrap();
+        project.active_sequence().unwrap()
+    };
+    // 원본(시퀀스)의 `[from, from + frames)`를 V1·A1의 처음에 놓는다.
+    let place = |project: &mut Project, asset, from: i64, frames: i64| {
+        let seq = project.sequence().unwrap();
+        let (video, audio) = (seq.video_tracks()[0].id, seq.audio_tracks()[0].id);
+        project
+            .apply(EditCommand::Place {
+                asset,
+                source_in: rate.frame_to_tick(from),
+                frames,
+                at: SeqFrame(0),
+                video: Some(katarina_core::PlaceTrack::Track(video)),
+                audio: Some(katarina_core::PlaceTrack::Track(audio)),
+                insert: false,
+            })
+            .unwrap();
+    };
+
+    // 새 시퀀스에 첫 시퀀스의 50–250을 놓으면 그 편집 결과가 보인다: 원본 50–100, 160–310.
+    let second = new_sequence(&mut project);
+    place(&mut project, first, 50, 200);
+    let plan = project.render_plan().unwrap();
+    let inside: Vec<u32> = (50..100).chain(160..310).collect();
+    assert_eq!(all_frame_numbers(&fx, &plan), inside);
+    // 가운데부터 읽거나 한 장만 읽어도 같은 자리다.
+    let from_middle = fx.frame_numbers(&plan, &plan.tail_from(SeqFrame(120)));
+    assert_eq!(from_middle, inside[120..]);
+    let still = plan.frame_at(SeqFrame(60)).unwrap();
+    assert_eq!(fx.frame_numbers(&plan, &[still]), [170]);
+    // 소리도 편집 결과다: 신호음 4–6(원본 60, 75, 90)과 11–20(원본 165…300).
+    let sound = fx.audio(&plan, SeqFrame(0), 48_000);
+    assert_eq!(sound.len(), 200 * 1600 * 2);
+    let bursts = kit::find_bursts(&kit::to_mono(&sound), 48_000);
+    let heard: Vec<i64> = bursts.iter().map(|b| b.index()).collect();
+    assert_eq!(heard, (4..7).chain(11..21).collect::<Vec<i64>>());
+    assert!((bursts[0].onset as i64 - 10 * 1600).abs() <= 8, "{:?}", bursts[0]);
+    assert!((bursts[3].onset as i64 - 55 * 1600).abs() <= 8, "{:?}", bursts[3]);
+
+    // 중첩 클립의 속도를 바꾸면 그 결과를 한 장 걸러 읽는다.
+    let nested = project.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let speed = |project: &mut Project, speed| {
+        project
+            .apply(EditCommand::SetSpeed {
+                clips: vec![nested],
+                speed,
+                reverse: false,
+                maintain_pitch: false,
+                ripple: false,
+                duration: None,
+            })
+            .unwrap()
+    };
+    speed(&mut project, 20_000);
+    let plan = project.render_plan().unwrap();
+    let every_other: Vec<u32> = inside.iter().copied().step_by(2).collect();
+    assert_eq!(all_frame_numbers(&fx, &plan), every_other);
+    speed(&mut project, 10_000);
+
+    // 시퀀스를 품은 시퀀스를 또 놓아도 같다(두 번째 시퀀스의 10–60).
+    new_sequence(&mut project);
+    place(&mut project, second, 10, 50);
+    let plan = project.render_plan().unwrap();
+    assert_eq!(all_frame_numbers(&fx, &plan), inside[10..60]);
+    let sound = fx.audio(&plan, SeqFrame(0), 48_000);
+    let bursts = kit::find_bursts(&kit::to_mono(&sound), 48_000);
+    let heard: Vec<i64> = bursts.iter().map(|b| b.index()).collect();
+    // 원본 60(신호음 4)이 바로 처음이다.
+    assert_eq!(heard, [4, 5, 6, 11], "{bursts:?}");
+    assert!((bursts[3].onset as i64 - 45 * 1600).abs() <= 8, "{:?}", bursts[3]);
+}
+
+#[test]
+fn a_nested_sequence_is_scaled_and_placed_like_any_clip() {
+    let fx = Fixture::new();
+    // 밝은 영상(V1, 0–120) 위 V2의 30–90에 어두운 영상. 어두운 클립을 중첩한다.
+    let (mut project, clip) = two_layers(&fx);
+    project
+        .apply(EditCommand::Nest {
+            clips: vec![clip],
+            name: String::new(),
+        })
+        .unwrap();
+    let nested = project.sequence().unwrap().video_tracks()[1].clips()[0].clone();
+    assert_eq!((nested.start, nested.frames), (SeqFrame(30), 60));
+    assert!(project.render_plan().unwrap().nest(nested.asset).is_some());
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+
+    // 그대로면 화면을 다 가린다.
+    let g = green_at(&fx, &project.render_plan().unwrap(), 60);
+    assert!(px(&g, 160, 90) < 70 && px(&g, 10, 10) < 70);
+    // 반 크기로 줄이면 가운데 상자(x 80–240, y 45–135)만 어둡고 둘레는 아래 트랙이 보인다.
+    project
+        .apply(EditCommand::SetEffects {
+            clip: nested.id,
+            effects: katarina_core::Effects {
+                scale: 500,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    let g = green_at(&fx, &plan, 60);
+    assert!(px(&g, 160, 90) < 70 && px(&g, 90, 55) < 70, "inside the box");
+    assert!(px(&g, 60, 90) > 180 && px(&g, 160, 30) > 180, "around the box");
+    // 중첩 클립 밖은 아래 트랙만 보인다.
+    let g = green_at(&fx, &plan, 10);
+    assert!(px(&g, 160, 90) > 180);
+}
+
+#[test]
+fn empty_parts_of_a_nested_sequence_show_the_track_below() {
+    let fx = Fixture::new();
+    // 밝은 영상(V1, 0–120) 위 V2의 30–90에 어두운 영상을 반 크기로 놓고, 그 클립을 중첩한다.
+    let (mut project, clip) = two_layers(&fx);
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: katarina_core::Effects {
+                scale: 500,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::Nest {
+            clips: vec![clip],
+            name: String::new(),
+        })
+        .unwrap();
+    let nested = project.sequence().unwrap().video_tracks()[1].clips()[0].clone();
+    assert_eq!(nested.effects, katarina_core::Effects::default());
+    let plan = project.render_plan().unwrap();
+    assert!(plan.nest(nested.asset).unwrap().transparent);
+    assert!(
+        plan.asset(nested.asset)
+            .unwrap()
+            .info
+            .video
+            .as_ref()
+            .unwrap()
+            .has_alpha()
+    );
+    let px = |g: &[u8], x: usize, y: usize| g[y * 320 + x];
+
+    // 안 시퀀스의 상자(x 80–240, y 45–135)만 어둡고, 그 둘레의 빈 곳으로 아래 트랙이 비친다.
+    let g = green_at(&fx, &plan, 60);
+    assert!(px(&g, 160, 90) < 70 && px(&g, 90, 55) < 70, "inside the box");
+    assert!(px(&g, 40, 90) > 180 && px(&g, 160, 20) > 180, "around the box");
+
+    // 중첩 클립을 반으로 줄이면 상자도 반이 된다(x 120–200, y 67–112).
+    project
+        .apply(EditCommand::SetEffects {
+            clip: nested.id,
+            effects: katarina_core::Effects {
+                scale: 500,
+                ..Default::default()
+            },
+            edit: katarina_core::EffectEdit::Motion,
+            at: SeqFrame(30),
+        })
+        .unwrap();
+    let g = green_at(&fx, &project.render_plan().unwrap(), 60);
+    assert!(px(&g, 160, 90) < 70, "inside the small box");
+    assert!(px(&g, 100, 90) > 180 && px(&g, 160, 55) > 180, "around the small box");
+
+    // 그 시퀀스를 직접 보면 빈 곳은 검정이다.
+    let alone = project.sequence_plan(nested.asset).unwrap();
+    assert!(!alone.transparent);
+    let g = green_at(&fx, &alone, 10);
+    assert!((35..70).contains(&px(&g, 160, 90)), "the box: {}", px(&g, 160, 90));
+    assert!(px(&g, 40, 90) < 30, "black around it: {}", px(&g, 40, 90));
+
+    // 안 시퀀스의 클립 사이가 비어 있으면 그 동안에도 아래 트랙이 보인다: V2의 30–90과 100–110을 함께 중첩.
+    let (mut project, clip) = two_layers(&fx);
+    let (dark, v2) = (project.assets()[1].id, project.sequence().unwrap().video_tracks()[1].id);
+    project
+        .apply(EditCommand::Place {
+            asset: dark,
+            source_in: katarina_core::Tick(0),
+            frames: 10,
+            at: SeqFrame(100),
+            video: Some(katarina_core::PlaceTrack::Track(v2)),
+            audio: None,
+            insert: false,
+        })
+        .unwrap();
+    let second = project.sequence().unwrap().video_tracks()[1].clips()[1].id;
+    project
+        .apply(EditCommand::Nest {
+            clips: vec![clip, second],
+            name: String::new(),
+        })
+        .unwrap();
+    let nested = project.sequence().unwrap().video_tracks()[1].clips()[0].clone();
+    assert_eq!((nested.start, nested.frames), (SeqFrame(30), 80));
+    let plan = project.render_plan().unwrap();
+    let shown = |at| px(&green_at(&fx, &plan, at), 160, 90);
+    assert!(shown(60) < 70 && shown(105) < 70, "the nested clips");
+    assert!(shown(95) > 180, "the gap between them: {}", shown(95));
+    // 처음부터 이어서 읽어도 장 수가 맞다.
+    let whole = katarina_media::graph::group_segments(&plan.segments, 30, usize::MAX);
+    let frames: usize = whole
+        .iter()
+        .map(|group| {
+            let raw = kit::run(&mut video_command(&fx.tools, &plan, group, (320, 180)).unwrap());
+            raw.len() / (320 * 180 * 4)
+        })
+        .sum();
+    assert_eq!(frames, 120);
+}

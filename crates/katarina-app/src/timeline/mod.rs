@@ -210,6 +210,18 @@ pub struct TimelineView {
     layout: Option<Layout>,
 }
 
+/// 시퀀스마다 기억하는 보기: 확대, 스크롤, 비디오·오디오 칸의 세로 스크롤과 나눔.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SavedView {
+    pps: f64,
+    scroll: f64,
+    v_scroll: f32,
+    a_scroll: f32,
+    split: f32,
+    /// 폭에 맞춘 채였다(되살릴 때 지금 폭에 다시 맞춘다).
+    fitted: bool,
+}
+
 impl Default for TimelineView {
     fn default() -> Self {
         Self {
@@ -234,6 +246,37 @@ impl Default for TimelineView {
 }
 
 impl TimelineView {
+    /// 지금 보기(다른 시퀀스로 갈 때 기억해 둔다).
+    pub fn saved_view(&self) -> SavedView {
+        SavedView {
+            pps: self.pps,
+            scroll: self.scroll,
+            v_scroll: self.v_scroll,
+            a_scroll: self.a_scroll,
+            split: self.split,
+            fitted: self.is_fit(),
+        }
+    }
+
+    /// 다른 시퀀스를 보기 시작한다: 기억해 둔 보기를 되살리고(처음 보는 시퀀스는 폭에 맞춘다), 하던 끌기와
+    /// 열린 메뉴는 버린다.
+    pub fn show_sequence(&mut self, saved: Option<SavedView>) {
+        match saved {
+            Some(v) => {
+                (self.pps, self.scroll) = (v.pps, v.scroll);
+                (self.v_scroll, self.a_scroll, self.split) = (v.v_scroll, v.a_scroll, v.split);
+                (self.fit_pending, self.fitted) = (v.fitted, false);
+            }
+            None => {
+                (self.scroll, self.v_scroll, self.a_scroll) = (0.0, 0.0, 0.0);
+                self.fit();
+            }
+        }
+        self.drag = None;
+        self.menu = None;
+        self.caption_drag = None;
+    }
+
     /// 재생 헤드를 중심으로 확대한다.
     pub fn zoom_in(&mut self, playhead: SeqFrame) {
         self.zoom_about_playhead(ZOOM_STEP, playhead);
@@ -359,10 +402,16 @@ impl TimelineView {
         let Some(sequence) = input.project.sequence() else {
             self.layout = None;
             self.drag = None;
+            // 시퀀스가 있는데 열린 것이 없으면 여는 법을 알린다(FilmCraft와 같다).
+            let hint = if input.project.sequences().next().is_some() {
+                "프로젝트 패널에서 시퀀스를 더블클릭해 여기에 여세요."
+            } else {
+                "미디어를 가져오면 시퀀스가 만들어집니다"
+            };
             painter.text(
                 panel.center(),
                 Align2::CENTER_CENTER,
-                "미디어를 가져오면 시퀀스가 만들어집니다",
+                hint,
                 theme::ui(12.0),
                 theme::TEXT_FAINT,
             );
@@ -388,8 +437,13 @@ impl TimelineView {
         if self.fit_pending {
             self.fit_pending = false;
             self.fitted = true;
-            let seconds = self.duration_seconds.max(1.0 / rate.as_f64());
-            self.pps = f64::from(content.width()) * FIT_FRACTION / seconds;
+            // 빈 시퀀스(새 시퀀스)는 맞출 길이가 없어 기본 배율로 보인다.
+            self.pps = if sequence.duration() == 0 {
+                DEFAULT_PPS
+            } else {
+                let seconds = self.duration_seconds.max(1.0 / rate.as_f64());
+                f64::from(content.width()) * FIT_FRACTION / seconds
+            };
             self.scroll = 0.0;
         }
         let (min, max) = layout::zoom_range(content.width(), self.duration_seconds);

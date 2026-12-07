@@ -8,6 +8,7 @@ mod captions;
 mod edit;
 mod effects;
 mod model;
+mod nest;
 mod project;
 mod render;
 mod speed;

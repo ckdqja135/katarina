@@ -347,6 +347,10 @@ impl<T> Marks<T> {
 /// 시퀀스. 트랙은 비디오 V1(맨 아래)부터, 오디오 A1(맨 위)부터 차례로 있다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sequence {
+    /// 프로젝트 안의 식별자. 원본과 같은 번호를 나눠 쓰므로, 다른 시퀀스의 클립이 이 시퀀스를 원본처럼
+    /// 가리킬 수 있다(중첩). 시퀀스가 하나뿐이던 옛 파일에는 없다(읽을 때 새로 준다).
+    #[serde(default = "no_id")]
+    pub(crate) id: AssetId,
     pub name: String,
     pub(crate) output: OutputSettings,
     /// 오디오 샘플 레이트. 첫 영상을 따른다.
@@ -362,6 +366,11 @@ pub struct Sequence {
     /// 자막 트랙(C1부터, 타임라인 맨 위부터).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) captions: Vec<CaptionTrack>,
+}
+
+/// 아직 번호를 받지 않은 시퀀스의 식별자.
+pub(crate) fn no_id() -> AssetId {
+    AssetId(0)
 }
 
 /// 자막 트랙: 겹치지 않는 자막이 시간순으로 놓인다. 동기화 잠금이면 리플 편집 때 영상과 함께
@@ -430,6 +439,7 @@ impl Sequence {
         let video = make(TrackKind::Video, 'V');
         let audio = make(TrackKind::Audio, 'A');
         Self {
+            id: no_id(),
             name: name.into(),
             output,
             sample_rate,
@@ -439,6 +449,10 @@ impl Sequence {
             markers: Vec::new(),
             captions: Vec::new(),
         }
+    }
+
+    pub fn id(&self) -> AssetId {
+        self.id
     }
 
     pub fn marks(&self) -> Marks<SeqFrame> {
@@ -519,6 +533,14 @@ impl Sequence {
         }
         renumber(tracks);
         made
+    }
+
+    /// 그 종류의 트랙들(비디오는 V1부터, 오디오는 A1부터).
+    pub(crate) fn tracks_of(&self, kind: TrackKind) -> &[Track] {
+        match kind {
+            TrackKind::Video => &self.video,
+            TrackKind::Audio => &self.audio,
+        }
     }
 
     pub(crate) fn tracks_of_mut(&mut self, kind: TrackKind) -> &mut Vec<Track> {

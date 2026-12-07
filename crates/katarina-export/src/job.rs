@@ -121,7 +121,8 @@ impl ExportJob {
             .filter(|p| p.is_dir())
             .map(Path::to_path_buf)
             .ok_or_else(|| ExportError::FolderMissing(destination.clone()))?;
-        for asset in &plan.assets {
+        // 중첩된 시퀀스 안에서 읽는 파일까지 본다.
+        for asset in plan.media() {
             if !asset.info.path.is_file() {
                 return Err(ExportError::SourceMissing(asset.info.path.clone()));
             }
@@ -133,7 +134,7 @@ impl ExportJob {
             return Err(ExportError::DestinationExists(destination));
         }
         // HDR 원본의 SDR 변환 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
-        let lut_dir = hdr::prepare(&plan.assets)
+        let lut_dir = hdr::prepare(plan.media())
             .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
 
         remove_stale_temps(&folder);

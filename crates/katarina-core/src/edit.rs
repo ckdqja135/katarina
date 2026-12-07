@@ -88,6 +88,8 @@ pub enum EditError {
     BadFrameSize,
     /// 오디오 샘플 레이트는 8–192kHz여야 한다.
     BadSampleRate,
+    /// 시퀀스를 자기 자신 안에(다른 시퀀스를 거쳐서라도) 넣을 수 없다.
+    NestsItself,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -423,7 +425,7 @@ impl Sequence {
 
     /// 소스 구간을 `tracks`(비디오, 오디오)에 놓을 클립들. 영상은 비디오 트랙에, 소리는 오디오
     /// 트랙에 놓고, 둘 다 놓으면 연결한다. 트랙이 없는 쪽은 놓지 않는다(FilmCraft와 같다).
-    fn new_clips(
+    pub(crate) fn new_clips(
         &self,
         source: &SourceRange<'_>,
         at: SeqFrame,

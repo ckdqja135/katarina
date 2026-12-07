@@ -546,7 +546,7 @@ fn context_menu(
     // FilmCraft와 같은 묶음과 순서(속도/지속 시간, 비디오 옵션).
     let groups: [&[Command]; 5] = [
         &[Command::Cut, Command::Copy, Command::Clear, Command::RippleDelete],
-        &[Command::Enable, Command::Link],
+        &[Command::Enable, Command::Link, Command::Nest, Command::RevealNested],
         &[Command::AddMarker],
         &[Command::SpeedDuration],
         &[
@@ -570,6 +570,7 @@ fn context_menu(
                 Command::AddMarker => true,
                 Command::Link => linked || picked.len() >= 2,
                 Command::SpeedDuration => picked.iter().any(|c| c.pace.hold.is_none()),
+                Command::RevealNested => project.nested_clip().is_some(),
                 Command::AddFrameHold | Command::InsertFrameHoldSegment => at_playhead,
                 Command::FitToFrame | Command::FillFrame => video,
                 _ => !picked.is_empty(),

@@ -56,6 +56,7 @@ pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
 fn label_color(project: &Project, asset: katarina_core::AssetId) -> Color32 {
     match project.asset(asset).map(|a| &a.info) {
         Some(info) if info.kind == MediaKind::Still => theme::LABEL_STILL,
+        Some(info) if info.kind == MediaKind::Sequence => theme::LABEL_SEQUENCE,
         Some(info) if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
         Some(info) if info.video.is_some() => theme::LABEL_VIDEO,
         _ => theme::LABEL_AUDIO,
@@ -117,7 +118,8 @@ pub(super) fn clips(
                 ],
                 Stroke::new(1.0, lighten(fill, 0.15)),
             );
-            if let Some(asset) = project.asset(clip.asset) {
+            // 중첩 클립(원본이 시퀀스)은 읽을 파일이 없어 썸네일과 파형을 그리지 않는다.
+            if let Some(asset) = project.asset(clip.asset).filter(|a| a.info.kind != MediaKind::Sequence) {
                 match row.kind {
                     TrackKind::Video if clip.disabled => {}
                     TrackKind::Video => thumbnail(&p, body, clip, asset, rate, overview),

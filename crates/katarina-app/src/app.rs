@@ -16,6 +16,7 @@ mod effect_controls;
 mod effects_panel;
 mod export_page;
 mod modes;
+mod nest_dialog;
 mod panels;
 mod project_panel;
 mod sequence_dialog;
@@ -25,6 +26,7 @@ mod text_panel;
 mod tracks_dialog;
 mod transition_dialog;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -190,6 +192,10 @@ enum Action {
     EditCaption(CaptionId),
     /// 원본을 소스 모니터에 연다.
     OpenSource(AssetId),
+    /// 시퀀스를 타임라인에 열어 앞에 내놓는다(프로젝트 패널에서 두 번 누름, 탭 누름).
+    OpenSequence(AssetId),
+    /// 시퀀스의 탭을 닫는다.
+    CloseSequence(AssetId),
     /// 타임라인 클립을 소스 모니터에 연다.
     OpenClipInSource(ClipId),
     /// 모니터에서 누르거나 끈 것.
@@ -311,6 +317,11 @@ pub struct KatarinaApp {
     sequence_dialog: Option<sequence_dialog::SequenceDraft>,
     /// 속도/지속 시간 대화상자의 입력.
     speed_dialog: Option<speed_dialog::SpeedDraft>,
+    /// 중첩 시퀀스 이름 대화상자의 입력.
+    nest_dialog: Option<String>,
+    /// 타임라인이 지금 그리는 시퀀스와, 시퀀스마다 기억한 확대·스크롤(탭을 오갈 때 되살린다).
+    timeline_sequence: Option<AssetId>,
+    timeline_views: HashMap<AssetId, crate::timeline::SavedView>,
     /// 전환 지속 시간 설정 대화상자.
     duration_dialog: Option<transition_dialog::DurationDialog>,
     /// 효과 패널에서 끄는 전환.
@@ -393,6 +404,9 @@ impl KatarinaApp {
             track_dialog: None,
             sequence_dialog: None,
             speed_dialog: None,
+            nest_dialog: None,
+            timeline_sequence: None,
+            timeline_views: HashMap::new(),
             duration_dialog: None,
             transition_drag: None,
             effects_search: String::new(),
@@ -503,6 +517,13 @@ impl KatarinaApp {
     }
 
     /// 프로젝트 패널에서 고른 원본, 없으면 하나뿐인 원본(속성 패널에 보인다).
+    /// 프로젝트 패널에서 고른 항목(원본이나 시퀀스).
+    fn chosen_item(&self) -> Option<AssetId> {
+        self.chosen_asset
+            .filter(|id| self.project.asset(*id).is_some())
+            .or(self.chosen_asset().map(|a| a.id))
+    }
+
     fn chosen_asset(&self) -> Option<&MediaAsset> {
         let assets = self.project.assets();
         self.chosen_asset
@@ -634,6 +655,8 @@ impl KatarinaApp {
             Command::ClearMarkers => self.project.sequence().is_some_and(|s| !s.markers().is_empty()),
             Command::Link => self.link_change().is_some(),
             Command::SpeedDuration => self.selected_clips().iter().any(|c| c.pace.hold.is_none()),
+            Command::Nest => has_sequence && !self.project.selection().is_empty(),
+            Command::RevealNested => self.project.nested_clip().is_some(),
             Command::AddFrameHold | Command::InsertFrameHoldSegment => !self.video_clips_at_playhead().is_empty(),
             Command::FitToFrame | Command::FillFrame => self.selected_clips().iter().any(|c| {
                 self.project
@@ -837,6 +860,8 @@ impl KatarinaApp {
         self.project_path = path;
         self.chosen_asset = None;
         self.source = None;
+        self.timeline_sequence = None;
+        self.timeline_views.clear();
         self.message = None;
         self.mode = Mode::Edit;
         self.timeline.fit();
@@ -950,10 +975,31 @@ impl KatarinaApp {
             .collect()
     }
 
-    /// 편집 결과를 플레이어에 알린다.
+    /// 편집 결과를 플레이어에 알린다. 소스 모니터에 연 시퀀스도 편집을 따라간다.
     fn sync_player(&mut self) {
         if let Some(player) = &self.player {
             player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
+        }
+        self.sync_source_sequence();
+    }
+
+    /// 보는 시퀀스가 바뀐 뒤: 모션 상자를 놓고 프로그램 모니터가 새 시퀀스를 보이게 한다.
+    fn shown_sequence_changed(&mut self) {
+        self.motion_box = None;
+        self.mode = Mode::Edit;
+        self.layout.show_panel(Panel::Timeline);
+        // 다른 시퀀스의 화면이 남아 보이지 않게 비우고 새로 그린다.
+        if let Some(player) = &self.player {
+            player.set_plan(None, SeqFrame(0));
+        }
+        self.sync_player();
+    }
+
+    /// 중첩 클립의 시퀀스를 타임라인에 연다(재생 헤드는 바깥에서 보던 자리).
+    fn reveal_nested(&mut self, clip: ClipId) {
+        self.pause();
+        if self.project.reveal_nested(clip).is_some() {
+            self.shown_sequence_changed();
         }
     }
 
@@ -993,7 +1039,13 @@ impl KatarinaApp {
             self.project.apply(command)
         };
         match applied {
-            Ok(()) => self.sync_player(),
+            Ok(()) => {
+                // 중첩으로 만든 시퀀스는 프로젝트 패널에서 고른 채로 둔다(FilmCraft와 같다).
+                if label == "중첩" {
+                    self.chosen_asset = self.project.sequences().last().map(|s| s.id());
+                }
+                self.sync_player();
+            }
             Err(error) => {
                 log::debug!("edit {label} failed: {error:?}");
                 if let Some(message) = text::edit_error(&error) {
@@ -1107,6 +1159,7 @@ impl KatarinaApp {
         }
         match command {
             Command::NewProject => self.after_saving(Then::NewProject),
+            Command::NewSequence => self.open_new_sequence(),
             Command::OpenProject => self.after_saving(Then::OpenProject),
             Command::OpenRecent(n) => {
                 if let Some(path) = self.prefs.recent_projects.get(n).cloned() {
@@ -1244,6 +1297,12 @@ impl KatarinaApp {
                 }
             }
             Command::SpeedDuration => self.open_speed_dialog(),
+            Command::Nest => self.nest_dialog = Some(self.project.next_nested_name()),
+            Command::RevealNested => {
+                if let Some(clip) = self.project.nested_clip() {
+                    self.reveal_nested(clip);
+                }
+            }
             Command::AddFrameHold => {
                 let (clips, at) = (self.video_clips_at_playhead(), self.project.playhead());
                 self.edit(EditCommand::AddFrameHold { clips, at });
@@ -1387,7 +1446,26 @@ impl KatarinaApp {
                 self.layout.show_panel(Panel::Text);
             }
             Action::OpenSource(asset) => self.open_source(asset, 0),
-            Action::OpenClipInSource(clip) => self.open_clip_in_source(clip),
+            Action::OpenSequence(id) => {
+                self.pause();
+                if self.project.open_sequence(id) {
+                    self.shown_sequence_changed();
+                }
+            }
+            Action::CloseSequence(id) => {
+                self.pause();
+                self.project.close_sequence(id);
+                self.shown_sequence_changed();
+            }
+            // 중첩 클립은 그 시퀀스를 타임라인에 연다(FilmCraft와 같다).
+            Action::OpenClipInSource(clip) => {
+                self.pause();
+                if self.project.reveal_nested(clip).is_some() {
+                    self.shown_sequence_changed();
+                } else {
+                    self.open_clip_in_source(clip);
+                }
+            }
             Action::Monitor(kind, event) => match event {
                 MonitorEvent::Seek(at) => match kind {
                     MonitorKind::Source => self.seek_source(at),
@@ -2026,6 +2104,7 @@ impl eframe::App for KatarinaApp {
         self.tracks_dialog(ui.ctx(), &mut actions);
         self.sequence_dialog(ui.ctx(), &mut actions);
         self.speed_dialog(ui.ctx(), &mut actions);
+        self.nest_dialog(ui.ctx(), &mut actions);
         self.transition_duration_dialog(ui.ctx(), &mut actions);
 
         for action in actions {

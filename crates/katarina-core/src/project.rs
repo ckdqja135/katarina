@@ -1,12 +1,16 @@
-//! 프로젝트: 문서(원본과 시퀀스), 되돌리기 기록, 재생 헤드와 선택.
+//! 프로젝트: 문서(원본과 시퀀스들), 되돌리기 기록, 열린 시퀀스, 재생 헤드와 선택.
 //!
 //! 모든 편집은 [`EditCommand`]로만 일어난다. 명령을 실행하기 전의 문서를 기록에 남겨
 //! 되돌리고(최대 200단계), 편집으로 타임라인이 바뀔 때 재생 헤드와 선택을 어떻게
-//! 옮길지도 여기서 정한다. 파일로 저장하는 내용은 문서와 재생 헤드다.
+//! 옮길지도 여기서 정한다. 파일로 저장하는 내용은 문서, 열린 시퀀스, 재생 헤드다.
+//!
+//! 시퀀스는 여러 개일 수 있고, 편집은 지금 보는 시퀀스(타임라인에 열려 앞에 나온 것)에 일어난다. 다른
+//! 시퀀스는 원본처럼 클립으로 놓을 수 있다(중첩, [`crate::nest`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -23,19 +27,31 @@ use crate::transition::Align;
 pub const HISTORY_LIMIT: usize = 200;
 /// 프로젝트 파일 형식 이름과 판.
 pub const FILE_FORMAT: &str = "katarina.project";
-pub const FILE_VERSION: u32 = 1;
+pub const FILE_VERSION: u32 = 2;
 /// 오디오가 없는 원본으로 만든 시퀀스의 샘플 레이트.
 const DEFAULT_SAMPLE_RATE: u32 = 48_000;
 
-/// 저장되는 내용: 원본, 시퀀스, ID 발급기.
+/// 저장되는 내용: 원본, 시퀀스들, ID 발급기.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Document {
     assets: Vec<MediaAsset>,
+    /// 시퀀스가 하나뿐이던 옛 파일(1판)의 시퀀스. 읽은 뒤 `sequences`로 옮긴다.
+    #[serde(default, skip_serializing)]
     sequence: Option<Sequence>,
+    /// 프로젝트의 시퀀스들(만든 순서). 되돌리기 기록의 문서들이 바뀌지 않은 시퀀스를 함께 쓰도록 `Arc`에
+    /// 담고, 바꿀 때 떼어 낸다(`Arc::make_mut`).
+    #[serde(default)]
+    sequences: Vec<Arc<Sequence>>,
     ids: Ids,
     /// 원본마다 소스 모니터에서 찍은 시작·끝 표시(원본 시각).
     #[serde(default)]
     source_marks: BTreeMap<AssetId, Marks<Tick>>,
+}
+
+impl Document {
+    fn sequence(&self, id: AssetId) -> Option<&Sequence> {
+        self.sequences.iter().find(|s| s.id == id).map(|s| &**s)
+    }
 }
 
 /// 트랙 헤더의 단추들.
@@ -337,6 +353,20 @@ pub enum EditCommand {
         asset: AssetId,
         marks: Marks<Tick>,
     },
+    /// 빈 시퀀스를 만들어 타임라인에 연다. 이름을 비우면 "시퀀스 02"처럼 다음 번호를 붙인다.
+    NewSequence {
+        name: String,
+        width: u32,
+        height: u32,
+        frame_rate: FrameRate,
+        sample_rate: u32,
+    },
+    /// 고른 클립들을 새 시퀀스로 옮기고, 그 자리에 새 시퀀스를 클립으로 놓는다(중첩). 이름을 비우면
+    /// "중첩 시퀀스 01"처럼 다음 번호를 붙인다.
+    Nest {
+        clips: Vec<ClipId>,
+        name: String,
+    },
 }
 
 impl EditCommand {
@@ -398,6 +428,8 @@ impl EditCommand {
             EditCommand::Slip { .. } => "밀어넣기",
             EditCommand::Slide { .. } => "슬라이드",
             EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
+            EditCommand::NewSequence { .. } => "새 시퀀스",
+            EditCommand::Nest { .. } => "중첩",
             EditCommand::AddTracks { .. } => "트랙 추가",
             EditCommand::DeleteTracks { .. } => "트랙 삭제",
             EditCommand::Link { .. } => "연결",
@@ -440,6 +472,16 @@ pub struct Project {
     state: u64,
     saved_state: u64,
     next_state: u64,
+    /// 지금 보는 시퀀스(편집·미리보기·내보내기의 대상). 열린 시퀀스가 없으면 `None`.
+    active: Option<AssetId>,
+    /// 타임라인에 열린 시퀀스들(탭 순서).
+    open: Vec<AssetId>,
+    /// 열려 있다가 되돌리기로 없어진 시퀀스들. 다시 실행으로 돌아오면 다시 연다.
+    lost: Vec<AssetId>,
+    /// 다른 시퀀스로 갔다 올 때 되돌릴 재생 헤드(시퀀스마다).
+    playheads: HashMap<AssetId, SeqFrame>,
+    /// 시퀀스들을 원본처럼 본 것([`Sequence::as_source`]). 문서가 바뀔 때마다 다시 만든다.
+    nested: Vec<MediaAsset>,
     /// 현재 시퀀스 위치. 유효 범위는 `[0, 시퀀스 길이]`.
     playhead: SeqFrame,
     /// 고른 클립(연결 클립 포함).
@@ -462,7 +504,7 @@ pub struct Gap {
 
 impl Default for Project {
     fn default() -> Self {
-        Self::from_document(Document::default(), SeqFrame(0))
+        Self::from_document(Document::default(), Vec::new(), None, SeqFrame(0))
     }
 }
 
@@ -471,6 +513,8 @@ impl Default for Project {
 struct Effect {
     playhead: Option<SeqFrame>,
     removed: Vec<Removed>,
+    /// 편집 뒤에 타임라인에 열 시퀀스(새로 만든 시퀀스).
+    open: Option<AssetId>,
     clear_selection: bool,
     /// 편집 뒤에 고를 클립(옮기거나 복사해 놓은 클립).
     select: Option<Vec<ClipId>>,
@@ -483,7 +527,9 @@ impl Project {
         Self::default()
     }
 
-    fn from_document(doc: Document, playhead: SeqFrame) -> Self {
+    /// 문서로 프로젝트를 만든다. `open`은 열린 시퀀스들, `active`는 그중 보는 것이다(없는 시퀀스는 뺀다).
+    /// 열린 것이 없으면 첫 시퀀스를 연다.
+    fn from_document(doc: Document, open: Vec<AssetId>, active: Option<AssetId>, playhead: SeqFrame) -> Self {
         let mut project = Self {
             doc,
             past: Vec::new(),
@@ -491,13 +537,32 @@ impl Project {
             state: 0,
             saved_state: 0,
             next_state: 1,
+            active,
+            open,
+            lost: Vec::new(),
+            playheads: HashMap::new(),
+            nested: Vec::new(),
             playhead: SeqFrame(0),
             selection: Vec::new(),
             gap: None,
             transitions: Vec::new(),
             captions: Vec::new(),
         };
-        project.set_playhead(playhead);
+        let mut seen = Vec::new();
+        project.open.retain(|id| {
+            !seen.contains(id) && {
+                seen.push(*id);
+                true
+            }
+        });
+        project.open.retain(|id| project.doc.sequence(*id).is_some());
+        if project.open.is_empty() {
+            project.open.extend(project.doc.sequences.first().map(|s| s.id));
+        }
+        project.active = active
+            .filter(|id| project.open.contains(id))
+            .or(project.open.last().copied());
+        project.settle(playhead);
         project
     }
 
@@ -512,17 +577,82 @@ impl Project {
         &self.doc.assets
     }
 
+    /// 원본. 시퀀스의 번호면 그 시퀀스를 원본처럼 본 것이다(중첩 클립의 원본).
     pub fn asset(&self, id: AssetId) -> Option<&MediaAsset> {
-        self.doc.assets.iter().find(|a| a.id == id)
+        self.doc.assets.iter().chain(&self.nested).find(|a| a.id == id)
     }
 
+    /// 지금 보는 시퀀스.
     pub fn sequence(&self) -> Option<&Sequence> {
-        self.doc.sequence.as_ref()
+        self.active.and_then(|id| self.doc.sequence(id))
+    }
+
+    /// 프로젝트의 모든 시퀀스(만든 순서).
+    pub fn sequences(&self) -> impl Iterator<Item = &Sequence> {
+        self.doc.sequences.iter().map(|s| &**s)
+    }
+
+    pub fn sequence_by_id(&self, id: AssetId) -> Option<&Sequence> {
+        self.doc.sequence(id)
+    }
+
+    /// 지금 보는 시퀀스의 번호.
+    pub fn active_sequence(&self) -> Option<AssetId> {
+        self.active
+    }
+
+    /// 타임라인에 열린 시퀀스들(탭 순서).
+    pub fn open_sequences(&self) -> &[AssetId] {
+        &self.open
+    }
+
+    /// 시퀀스를 타임라인에 열어 앞에 내놓는다(이미 열려 있으면 그 탭으로 간다). 재생 헤드는 그 시퀀스를
+    /// 마지막으로 보던 자리로 가고 선택은 풀린다. 없는 시퀀스면 `false`.
+    pub fn open_sequence(&mut self, id: AssetId) -> bool {
+        if self.doc.sequence(id).is_none() {
+            return false;
+        }
+        if !self.open.contains(&id) {
+            self.open.push(id);
+        }
+        self.show(Some(id));
+        true
+    }
+
+    /// 시퀀스의 탭을 닫는다(시퀀스는 프로젝트에 남는다). 보던 시퀀스면 옆 탭으로 간다.
+    pub fn close_sequence(&mut self, id: AssetId) {
+        let Some(i) = self.open.iter().position(|s| *s == id) else {
+            return;
+        };
+        self.open.remove(i);
+        // 보던 탭을 닫으면 남은 맨 오른쪽 탭으로 간다(FilmCraft와 같다).
+        if self.active == Some(id) {
+            self.show(self.open.last().copied());
+        }
+    }
+
+    /// 보는 시퀀스를 바꾼다: 보던 시퀀스의 재생 헤드를 기억하고, 새 시퀀스의 것을 되살린다.
+    fn show(&mut self, id: Option<AssetId>) {
+        if self.active == id {
+            return;
+        }
+        if let Some(old) = self.active {
+            self.playheads.insert(old, self.playhead);
+        }
+        self.active = id;
+        self.selection.clear();
+        self.gap = None;
+        self.transitions.clear();
+        self.captions.clear();
+        let at = id
+            .and_then(|id| self.playheads.get(&id).copied())
+            .unwrap_or(SeqFrame(0));
+        self.set_playhead(at);
     }
 
     /// 시퀀스 길이(프레임). 시퀀스가 없으면 0.
     pub fn duration(&self) -> i64 {
-        self.doc.sequence.as_ref().map_or(0, Sequence::duration)
+        self.sequence().map_or(0, Sequence::duration)
     }
 
     pub fn playhead(&self) -> SeqFrame {
@@ -544,7 +674,7 @@ impl Project {
         self.gap = None;
         self.transitions.clear();
         self.captions.clear();
-        self.selection = match (clip, self.doc.sequence.as_ref()) {
+        self.selection = match (clip, self.sequence()) {
             (Some(id), Some(seq)) => seq.linked(id),
             _ => Vec::new(),
         };
@@ -553,13 +683,16 @@ impl Project {
     /// 편집 명령을 실행했을 때의 시퀀스. 프로젝트는 바뀌지 않는다(끌기 중 미리 보기에 쓴다).
     pub fn preview(&self, command: EditCommand) -> Result<Sequence, EditError> {
         let mut doc = self.doc.clone();
-        execute(&mut doc, command)?;
-        doc.sequence.ok_or(EditError::NoSequence)
+        execute(&mut doc, self.active, command)?;
+        self.active
+            .and_then(|id| doc.sequence(id))
+            .cloned()
+            .ok_or(EditError::NoSequence)
     }
 
     /// 시퀀스의 시작·끝 표시.
     pub fn sequence_marks(&self) -> Marks<SeqFrame> {
-        self.doc.sequence.as_ref().map(Sequence::marks).unwrap_or_default()
+        self.sequence().map(Sequence::marks).unwrap_or_default()
     }
 
     /// 원본의 시작·끝 표시(소스 모니터).
@@ -573,7 +706,7 @@ impl Project {
         self.gap = None;
         self.transitions.clear();
         self.captions.clear();
-        let sequence = self.doc.sequence.as_ref();
+        let sequence = self.sequence();
         let mut selection: Vec<ClipId> = Vec::new();
         for id in clips {
             if sequence.is_some_and(|s| s.clip(id).is_some()) && !selection.contains(&id) {
@@ -586,7 +719,7 @@ impl Project {
     /// 대상 트랙에서 재생 헤드에 편집점을 추가할 수 있는지.
     pub fn can_add_edit(&self) -> bool {
         let at = self.playhead;
-        self.doc.sequence.as_ref().is_some_and(|s| {
+        self.sequence().is_some_and(|s| {
             s.tracks()
                 .any(|t| t.targeted && !t.locked && t.clips().iter().any(|c| c.start < at && at < c.end()))
         })
@@ -595,7 +728,7 @@ impl Project {
     /// 잠기지 않은 트랙 어디에서든 재생 헤드에 편집점을 추가할 수 있는지.
     pub fn can_add_edit_all_tracks(&self) -> bool {
         let at = self.playhead;
-        self.doc.sequence.as_ref().is_some_and(|s| {
+        self.sequence().is_some_and(|s| {
             s.tracks()
                 .any(|t| !t.locked && t.clips().iter().any(|c| c.start < at && at < c.end()))
         })
@@ -614,9 +747,7 @@ impl Project {
     /// 트랙이거나 빈 구간이 아니면(마지막 클립 뒤 포함) 고른 빈 구간도 풀고 `false`.
     pub fn select_gap(&mut self, track: TrackId, at: SeqFrame) -> bool {
         self.gap = self
-            .doc
-            .sequence
-            .as_ref()
+            .sequence()
             .and_then(|s| s.track(track))
             .filter(|t| !t.locked)
             .and_then(|t| t.gaps().into_iter().find(|&(s, e)| s <= at && at < e))
@@ -636,7 +767,7 @@ impl Project {
 
     /// 자막을 고른다(`add`면 더하거나 뺀다). 다른 선택은 풀린다.
     pub fn select_caption(&mut self, id: CaptionId, add: bool) {
-        if self.doc.sequence.as_ref().and_then(|s| s.caption(id)).is_none() {
+        if self.sequence().and_then(|s| s.caption(id)).is_none() {
             return;
         }
         self.selection.clear();
@@ -658,7 +789,7 @@ impl Project {
 
     /// 전환을 고른다(`add`면 더하거나 뺀다). 고른 클립과 빈 구간은 풀린다.
     pub fn select_transition(&mut self, id: TransitionId, add: bool) {
-        if self.doc.sequence.as_ref().and_then(|s| s.transition(id)).is_none() {
+        if self.sequence().and_then(|s| s.transition(id)).is_none() {
             return;
         }
         self.selection.clear();
@@ -676,7 +807,7 @@ impl Project {
     /// 고른 빈 구간을 닫을 수 있는지(동기화 잠금된 트랙의 클립이 막으면 닫을 수 없다).
     pub fn can_close_gap(&self) -> bool {
         self.gap
-            .zip(self.doc.sequence.as_ref())
+            .zip(self.sequence())
             .is_some_and(|(g, s)| s.closable_gap(g.track, g.start).is_ok())
     }
 
@@ -684,10 +815,70 @@ impl Project {
         self.render_plan().is_ok()
     }
 
-    /// 현재 시퀀스의 스냅샷.
+    /// 지금 보는 시퀀스의 스냅샷(그 안에 놓인 다른 시퀀스들의 계획 포함).
     pub fn render_plan(&self) -> Result<RenderPlan, RenderError> {
-        let sequence = self.doc.sequence.as_ref().ok_or(RenderError::Empty)?;
-        RenderPlan::build(sequence, &self.doc.assets)
+        let sequence = self.sequence().ok_or(RenderError::Empty)?;
+        crate::nest::plan(
+            sequence,
+            &self.doc.assets,
+            &self.doc.sequences,
+            &mut HashMap::new(),
+            false,
+        )
+    }
+
+    /// 시퀀스 `id`의 스냅샷(보는 시퀀스가 아니어도 된다: 소스 모니터에 연 시퀀스).
+    pub fn sequence_plan(&self, id: AssetId) -> Result<RenderPlan, RenderError> {
+        let sequence = self.doc.sequence(id).ok_or(RenderError::Empty)?;
+        crate::nest::plan(
+            sequence,
+            &self.doc.assets,
+            &self.doc.sequences,
+            &mut HashMap::new(),
+            false,
+        )
+    }
+
+    /// 새 시퀀스에 붙일 이름: "시퀀스 02"(시퀀스 수 + 1, FilmCraft와 같다).
+    pub fn next_sequence_name(&self) -> String {
+        format!("시퀀스 {:02}", self.doc.sequences.len() + 1)
+    }
+
+    /// 중첩으로 만들 시퀀스에 붙일 이름: 쓰지 않은 가장 작은 번호의 "중첩 시퀀스 01".
+    pub fn next_nested_name(&self) -> String {
+        crate::nest::next_name(&self.doc.sequences, "중첩 시퀀스")
+    }
+
+    /// 고른 중첩 클립, 없으면 재생 헤드 아래 대상 트랙의 맨 위 중첩 클립(중첩 시퀀스 표시의 대상).
+    pub fn nested_clip(&self) -> Option<ClipId> {
+        let seq = self.sequence()?;
+        let nested = |id: AssetId| self.doc.sequence(id).is_some();
+        let mut chosen = self.selection.iter().copied();
+        chosen
+            .find(|id| seq.clip(*id).is_some_and(|(_, c)| nested(c.asset)))
+            .or_else(|| {
+                let video = seq.video_tracks().iter().rev();
+                video
+                    .chain(seq.audio_tracks())
+                    .filter(|t| t.targeted)
+                    .filter_map(|t| t.clip_at(self.playhead))
+                    .find(|c| nested(c.asset))
+                    .map(|c| c.id)
+            })
+    }
+
+    /// 중첩 클립의 시퀀스를 타임라인에 열고, 그 재생 헤드를 바깥 재생 헤드가 보던 자리(클립 밖이면 클립의
+    /// 가장 가까운 끝)로 옮긴다. 연 시퀀스를 돌려준다. 중첩 클립이 아니면 `None`.
+    pub fn reveal_nested(&mut self, clip: ClipId) -> Option<AssetId> {
+        let seq = self.sequence()?;
+        let (_, clip) = seq.clip(clip)?;
+        let inner = self.doc.sequence(clip.asset)?;
+        let at = SeqFrame(self.playhead.0.clamp(clip.start.0, clip.end().0 - 1));
+        let frame = inner.frame_rate().tick_to_frame(clip.source_at(at, seq.frame_rate()));
+        let id = inner.id;
+        self.open_sequence(id);
+        self.set_playhead(SeqFrame(frame));
+        Some(id)
     }
 
     /// 편집 명령을 실행하고 되돌리기 기록에 남긴다. 실패하면 아무것도 바뀌지 않는다.
@@ -696,20 +887,32 @@ impl Project {
         if let EditCommand::Track { track, change } = command
             && change.is_targeting()
         {
-            let seq = self.doc.sequence.as_mut().ok_or(EditError::NoSequence)?;
-            seq.retarget(track, change)?;
-            // 기록 속 문서에도 적용한다. 그 트랙이 없는 문서(트랙을 더하기 전·지운 뒤)는 건너뛴다.
-            let history = self.past.iter_mut().chain(self.future.iter_mut());
-            for seq in history.filter_map(|s| s.doc.sequence.as_mut()) {
-                if seq.track(track).is_some() {
-                    seq.retarget(track, change)?;
+            let id = self.active.ok_or(EditError::NoSequence)?;
+            // 기록 속 문서에도 적용한다. 그 트랙이 없는 문서(트랙을 더하기 전·지운 뒤)는 건너뛴다. 문서들이
+            // 함께 쓰던 시퀀스는 바꾼 뒤에도 함께 쓴다.
+            let docs =
+                std::iter::once(&mut self.doc).chain(self.past.iter_mut().chain(&mut self.future).map(|s| &mut s.doc));
+            let mut changed: Vec<(Arc<Sequence>, Arc<Sequence>)> = Vec::new();
+            for (n, doc) in docs.enumerate() {
+                let Some(slot) = doc.sequences.iter_mut().find(|s| s.id == id) else {
+                    if n == 0 {
+                        return Err(EditError::NoSequence);
+                    }
+                    continue;
+                };
+                if let Some((_, after)) = changed.iter().find(|(before, _)| Arc::ptr_eq(before, slot)) {
+                    *slot = after.clone();
+                } else if n == 0 || slot.track(track).is_some() {
+                    let before = slot.clone();
+                    Arc::make_mut(slot).retarget(track, change)?;
+                    changed.push((before, slot.clone()));
                 }
             }
             return Ok(());
         }
         let label = command.label();
         let mut doc = self.doc.clone();
-        let effect = execute(&mut doc, command)?;
+        let effect = execute(&mut doc, self.active, command)?;
         let before = std::mem::replace(&mut self.doc, doc);
         self.past.push(Step {
             label,
@@ -732,7 +935,7 @@ impl Project {
             return self.apply(command);
         }
         let mut doc = self.doc.clone();
-        let effect = execute(&mut doc, command)?;
+        let effect = execute(&mut doc, self.active, command)?;
         self.doc = doc;
         self.after_edit(effect);
         Ok(())
@@ -743,6 +946,11 @@ impl Project {
         self.state = self.next_state;
         self.next_state += 1;
 
+        // 새로 만든 시퀀스는 타임라인에 열어 앞에 내놓는다.
+        if let Some(id) = effect.open {
+            self.open.push(id);
+            self.show(Some(id));
+        }
         let mut playhead = effect.playhead.unwrap_or(self.playhead);
         for removed in &effect.removed {
             playhead = playhead_after_removal(playhead, removed.start, removed.len);
@@ -763,9 +971,32 @@ impl Project {
     }
 
     /// 편집이나 되돌리기 뒤에 재생 헤드를 범위 안으로, 선택을 남아 있는 클립으로 맞춘다.
-    /// 고른 빈 구간이 더는 그 자리에 없으면 푼다.
+    /// 고른 빈 구간이 더는 그 자리에 없으면 푼다. 없어진 시퀀스(만들기를 되돌린 것)의 탭은 닫고, 다시
+    /// 생기면(다시 실행) 다시 연다.
     fn settle(&mut self, playhead: SeqFrame) {
-        let sequence = self.doc.sequence.as_ref();
+        self.nested = self.doc.sequences.iter().map(|s| s.as_source()).collect();
+        let (doc, lost) = (&self.doc, &mut self.lost);
+        self.open.retain(|id| {
+            doc.sequence(*id).is_some() || {
+                lost.push(*id);
+                false
+            }
+        });
+        let back: Vec<AssetId> = lost.iter().copied().filter(|id| doc.sequence(*id).is_some()).collect();
+        lost.retain(|id| !back.contains(id));
+        self.open.extend(&back);
+        let mut playhead = playhead;
+        if self.active.is_none_or(|id| !self.open.contains(&id)) && (self.active.is_some() || !back.is_empty()) {
+            if let Some(old) = self.active {
+                self.playheads.insert(old, playhead);
+            }
+            self.active = back.last().or(self.open.last()).copied();
+            playhead = self
+                .active
+                .and_then(|id| self.playheads.get(&id).copied())
+                .unwrap_or(SeqFrame(0));
+        }
+        let sequence = self.active.and_then(|id| self.doc.sequence(id));
         self.selection
             .retain(|id| sequence.is_some_and(|s| s.clip(*id).is_some()));
         self.gap = self.gap.filter(|g| {
@@ -855,7 +1086,7 @@ impl Project {
         if old.kind != info.kind || old.frame_rate != info.frame_rate || size(old) != size(&info) {
             return Err(RelinkError::DifferentMedia);
         }
-        if let Some(seq) = &self.doc.sequence {
+        for seq in &self.doc.sequences {
             let rate = seq.frame_rate();
             let used = seq
                 .clips()
@@ -885,6 +1116,8 @@ impl Project {
             version: FILE_VERSION,
             document: self.doc.clone(),
             playhead: self.playhead,
+            open: self.open.clone(),
+            active: self.active,
         };
         serde_json::to_string_pretty(&file).expect("a project always serializes")
     }
@@ -902,26 +1135,40 @@ impl Project {
         }
         let file: ProjectFile = serde_json::from_value(value).map_err(|e| ProjectFileError::Damaged(e.to_string()))?;
         let mut doc = file.document;
-        if let Some(seq) = &doc.sequence {
+        // 1판: 시퀀스가 하나였다.
+        doc.sequences.extend(doc.sequence.take().map(Arc::new));
+        let largest_asset = doc.assets.iter().map(|a| a.id.0).max().unwrap_or(0);
+        doc.ids.at_least(largest_asset);
+        for seq in &doc.sequences {
+            doc.ids.at_least(seq.largest_id().max(seq.id.0));
+        }
+        for seq in &mut doc.sequences {
+            let seq = Arc::make_mut(seq);
+            if seq.id == crate::timeline::no_id() {
+                seq.id = AssetId(doc.ids.fresh());
+            }
+            // 맞지 않는 전환(없는 클립, 떨어진 클립)은 버린다.
+            seq.settle_transitions();
+        }
+        for seq in &doc.sequences {
             if !seq.is_well_formed() {
                 return Err(ProjectFileError::Damaged("overlapping or unordered clips".into()));
             }
-            if let Some(clip) = seq.clips().find(|c| !doc.assets.iter().any(|a| a.id == c.asset)) {
+            let known = |id: AssetId| doc.assets.iter().any(|a| a.id == id) || doc.sequence(id).is_some();
+            if let Some(clip) = seq.clips().find(|c| !known(c.asset)) {
                 return Err(ProjectFileError::Damaged(format!(
                     "clip {} uses a missing asset",
                     clip.id.0
                 )));
             }
-            let used = seq.largest_id();
-            doc.ids.at_least(used);
+            if crate::nest::contains(&doc.sequences, seq.id, seq.id) {
+                return Err(ProjectFileError::Damaged(format!(
+                    "sequence {} contains itself",
+                    seq.id.0
+                )));
+            }
         }
-        // 맞지 않는 전환(없는 클립, 떨어진 클립)은 버린다.
-        if let Some(seq) = doc.sequence.as_mut() {
-            seq.settle_transitions();
-        }
-        let largest_asset = doc.assets.iter().map(|a| a.id.0).max().unwrap_or(0);
-        doc.ids.at_least(largest_asset);
-        Ok(Self::from_document(doc, file.playhead))
+        Ok(Self::from_document(doc, file.open, file.active, file.playhead))
     }
 
     /// 원본 파일 경로들(다시 찾기·확인용).
@@ -937,6 +1184,11 @@ struct ProjectFile {
     document: Document,
     #[serde(default)]
     playhead: SeqFrame,
+    /// 타임라인에 열린 시퀀스들(탭 순서)과 그중 보던 것.
+    #[serde(default)]
+    open: Vec<AssetId>,
+    #[serde(default)]
+    active: Option<AssetId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1008,18 +1260,20 @@ fn source_range<'a>(
     })
 }
 
-fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError> {
+/// `active`(지금 보는 시퀀스)에 명령을 실행한다.
+fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) -> Result<Effect, EditError> {
     let Document {
         assets,
-        sequence,
+        sequences,
         ids,
         source_marks: doc_marks,
+        ..
     } = doc;
     if let EditCommand::Import(info) = command {
         let asset = AssetId(ids.fresh());
         assets.push(MediaAsset { id: asset, info });
         let mut effect = Effect::default();
-        if sequence.is_none() {
+        if sequences.is_empty() {
             let info = &assets.last().expect("just pushed").info;
             let output = first_sequence_output(info);
             let mut seq = Sequence::new(
@@ -1035,18 +1289,70 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
                 frames: info.placement_frames(output.frame_rate),
             };
             seq.insert(&source, SeqFrame(0), ids)?;
-            *sequence = Some(seq);
+            seq.id = AssetId(ids.fresh());
+            effect.open = Some(seq.id);
+            sequences.push(Arc::new(seq));
             effect.playhead = Some(SeqFrame(0));
             effect.clear_selection = true;
         }
         return Ok(effect);
     }
+    if let EditCommand::NewSequence {
+        name,
+        width,
+        height,
+        frame_rate,
+        sample_rate,
+    } = command
+    {
+        let output = OutputSettings {
+            width,
+            height,
+            frame_rate,
+        };
+        let mut seq = Sequence::new(name.trim(), output, DEFAULT_SAMPLE_RATE, ids);
+        seq.id = AssetId(ids.fresh());
+        // 시퀀스 설정과 같은 검사(프레임 크기, 샘플 레이트).
+        seq.set_frame_size(width, height, false)?;
+        if !(8_000..=192_000).contains(&sample_rate) {
+            return Err(EditError::BadSampleRate);
+        }
+        seq.sample_rate = sample_rate;
+        if seq.name.is_empty() {
+            // FilmCraft와 같이 시퀀스 수 + 1([`Project::next_sequence_name`]).
+            seq.name = format!("시퀀스 {:02}", sequences.len() + 1);
+        }
+        let effect = Effect {
+            open: Some(seq.id),
+            ..Effect::default()
+        };
+        sequences.push(Arc::new(seq));
+        return Ok(effect);
+    }
 
-    let seq = sequence.as_mut().ok_or(EditError::NoSequence)?;
+    let active = active.ok_or(EditError::NoSequence)?;
+    let index = sequences
+        .iter()
+        .position(|s| s.id == active)
+        .ok_or(EditError::NoSequence)?;
+    // 시퀀스는 원본처럼 놓을 수 있다(중첩). 자기 자신을 품게 되는 편집은 끝에서 거부한다.
+    let mut sources = assets.clone();
+    sources.extend(sequences.iter().map(|s| s.as_source()));
+    let assets = &sources;
     let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(|a| a.info.duration());
     let mut effect = Effect::default();
+    if let EditCommand::Nest { clips, name } = command {
+        let inner = crate::nest::nest(sequences, index, &clips, &name, ids)?;
+        sequences.push(Arc::new(inner));
+        // 타임라인에서는 아무것도 고르지 않은 채로 남는다(FilmCraft와 같다).
+        effect.clear_selection = true;
+        return Ok(effect);
+    }
+    let seq = Arc::make_mut(&mut sequences[index]);
     match command {
-        EditCommand::Import(_) => unreachable!("handled above"),
+        EditCommand::Import(_) | EditCommand::NewSequence { .. } | EditCommand::Nest { .. } => {
+            unreachable!("handled above")
+        }
         EditCommand::AddEdit { at } => {
             seq.add_edit(at, false, ids)?;
         }
@@ -1316,6 +1622,10 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
     }
     // 전환은 클립을 따라간다(지워진 클립의 전환은 사라진다).
     seq.settle_transitions();
+    // 시퀀스가 자기 자신을 (다른 시퀀스를 거쳐서라도) 품을 수는 없다.
+    if crate::nest::contains(sequences, active, active) {
+        return Err(EditError::NestsItself);
+    }
     Ok(effect)
 }
 

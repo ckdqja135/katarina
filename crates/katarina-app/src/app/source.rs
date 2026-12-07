@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, TextureHandle, TextureOptions};
-use katarina_core::{AssetId, ClipId, EditCommand, FrameRate, Marks, RenderPlan, SeqFrame, Tick};
+use katarina_core::{AssetId, ClipId, EditCommand, FrameRate, Marks, MediaKind, RenderPlan, SeqFrame, Tick};
 use katarina_media::{Player, Snapshot, VideoFrame};
 
 use super::{AssetDrag, KatarinaApp, MessageKind};
@@ -82,7 +82,14 @@ impl KatarinaApp {
             .project
             .sequence()
             .map_or(FrameRate::new(30, 1).expect("valid"), |s| s.frame_rate());
-        let plan = RenderPlan::source(&found, fallback);
+        // 시퀀스는 그 시퀀스를 그린 것이 원본이다(빈 시퀀스는 보일 것이 없다).
+        let plan = match found.info.kind {
+            MediaKind::Sequence => match self.project.sequence_plan(asset) {
+                Ok(plan) => plan,
+                Err(_) => return,
+            },
+            _ => RenderPlan::source(&found, fallback),
+        };
         let (rate, total) = (plan.output.frame_rate, plan.total_frames);
         let player = self.tools.as_ref().ok().map(|tools| {
             let ctx = self.ctx.clone();
@@ -107,6 +114,34 @@ impl KatarinaApp {
         });
         self.source_view.reset_range();
         self.layout.show_panel(Panel::Source);
+    }
+
+    /// 소스 모니터에 연 시퀀스를 편집에 맞춰 다시 그린다. 그 시퀀스가 없어졌거나 비었으면 닫는다.
+    pub(super) fn sync_source_sequence(&mut self) {
+        let Some(asset) = self.source.as_ref().map(|s| s.asset) else {
+            return;
+        };
+        if self
+            .project
+            .asset(asset)
+            .is_none_or(|a| a.info.kind != MediaKind::Sequence)
+        {
+            if self.project.asset(asset).is_none() {
+                self.source = None;
+            }
+            return;
+        }
+        match self.project.sequence_plan(asset) {
+            Ok(plan) => {
+                let source = self.source.as_mut().expect("checked above");
+                source.total = plan.total_frames;
+                if let Some(player) = &source.player {
+                    let at = player.poll().position;
+                    player.set_plan(Some(Arc::new(plan)), at);
+                }
+            }
+            Err(_) => self.source = None,
+        }
     }
 
     /// 타임라인 클립을 소스 모니터에 연다. 재생 헤드가 클립 위에 있으면 그 프레임, 아니면 클립의

@@ -1370,3 +1370,58 @@ fn speed_changes_reverse_holds_and_their_dissolves_are_exported() {
     assert_eq!(&frames[..30], &want[..30]);
     assert_eq!(&frames[100..], &want[100..]);
 }
+
+#[test]
+fn a_nested_sequence_is_exported_as_its_own_edit() {
+    let fx = Fixture::new();
+    let spec = ClipSpec::standard();
+    let rate = spec.frame_rate();
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip.mp4", &spec));
+    let first = project.active_sequence().unwrap();
+    // 첫 시퀀스: 원본의 100–160을 덜어 낸다. 새 시퀀스에 그 50–250을 30부터 놓는다(앞 30프레임은 검정).
+    for at in [100, 160] {
+        project.apply(EditCommand::AddEdit { at: SeqFrame(at) }).unwrap();
+    }
+    let cut = project.sequence().unwrap().video_tracks()[0].clips()[1].id;
+    project.apply(EditCommand::RippleDelete { clips: vec![cut] }).unwrap();
+    project
+        .apply(EditCommand::NewSequence {
+            name: String::new(),
+            width: 320,
+            height: 180,
+            frame_rate: rate,
+            sample_rate: 48_000,
+        })
+        .unwrap();
+    let seq = project.sequence().unwrap();
+    let (video, audio) = (seq.video_tracks()[0].id, seq.audio_tracks()[0].id);
+    project
+        .apply(EditCommand::Place {
+            asset: first,
+            source_in: rate.frame_to_tick(50),
+            frames: 200,
+            at: SeqFrame(30),
+            video: Some(katarina_core::PlaceTrack::Track(video)),
+            audio: Some(katarina_core::PlaceTrack::Track(audio)),
+            insert: false,
+        })
+        .unwrap();
+
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 230);
+    let out = fx.path("nested.mp4");
+    let status = fx.start(plan, &out, &fast()).expect("export starts").wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_frame_numbers(&fx.tools, &out);
+    assert_eq!(frames.len(), 230);
+    let want: Vec<u32> = (50..100).chain(160..310).collect();
+    assert_eq!(&frames[30..], &want[..]);
+    // 소리: 길이가 영상과 같고, 신호음 4(원본 60)가 시퀀스의 40프레임 자리에서 난다.
+    let audio = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
+    assert_eq!(audio.len(), 230 * 1600);
+    let bursts = kit::find_bursts(&audio, 48_000);
+    let heard: Vec<i64> = bursts.iter().map(|b| b.index()).collect();
+    assert_eq!(heard, (4..7).chain(11..21).collect::<Vec<i64>>());
+    assert!((bursts[0].onset as i64 - 40 * 1600).abs() <= 64, "{:?}", bursts[0]);
+}

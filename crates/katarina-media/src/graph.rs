@@ -459,6 +459,15 @@ fn tempo(speed: f64, keep_pitch: bool, source_rate: u32, output_rate: u32) -> St
     out
 }
 
+/// 클립이 없는 곳의 바탕 `frames`장: 검은 화면, 투명하게 그리는 계획이면 투명한 화면.
+fn backdrop(plan: &RenderPlan, out: &str, frames: i64, size: (u32, u32), rate: FrameRate) -> String {
+    if plan.transparent {
+        transparent(out, frames, size, rate)
+    } else {
+        black(out, frames, size, rate)
+    }
+}
+
 /// 투명한 화면 `frames`장(`size`, 시퀀스 프레임 레이트).
 fn transparent(out: &str, frames: i64, size: (u32, u32), rate: FrameRate) -> String {
     format!(
@@ -468,20 +477,6 @@ fn transparent(out: &str, frames: i64, size: (u32, u32), rate: FrameRate) -> Str
         rate.num(),
         rate.den()
     )
-}
-
-/// 구간이 읽는 원본들(겹쳐 그리는 층과 섞는 클립 포함).
-pub fn segment_assets(plan: &RenderPlan, segment: &Segment) -> Vec<AssetId> {
-    let mut ids: Vec<AssetId> = segment.asset.into_iter().chain(segment.mix.map(|m| m.asset)).collect();
-    if let Some(stack) = segment.stack.and_then(|i| plan.stacks.get(i)) {
-        for layer in &stack.layers {
-            ids.push(layer.asset);
-            ids.extend(layer.mix.map(|m| m.asset));
-        }
-    }
-    ids.sort();
-    ids.dedup();
-    ids
 }
 
 /// 무음 `samples`개(`sample_rate`Hz 스테레오).
@@ -496,6 +491,11 @@ pub struct Graph {
     pub inputs: Vec<OsString>,
     pub statements: Vec<String>,
     count: usize,
+    /// 지금까지 그린 중첩 시퀀스의 수(라벨을 겹치지 않게 짓는다).
+    nests: usize,
+    /// 맨 바깥에서 받은 크기 변환 방식과 입력 묶기 한도(중첩된 시퀀스를 그릴 때 그대로 쓴다).
+    scaler: String,
+    limits: Option<(i64, usize)>,
 }
 
 impl Graph {
@@ -508,6 +508,63 @@ impl Graph {
         self.inputs.extend(args);
         self.count += 1;
         self.count - 1
+    }
+
+    /// 원본의 스트림 `index`를 `seek`부터 읽는 입력을 열고 그 라벨(대괄호 없이)을 돌려준다. `until`은 읽을
+    /// 마지막 자리(원본 쪽 프레임, 이 시퀀스의 프레임 격자)의 다음이다.
+    ///
+    /// 파일은 FFmpeg 입력 하나다. 중첩된 시퀀스는 그 시퀀스의 계획에서 필요한 구간을 그 시퀀스의 크기로
+    /// 그리고(소리는 트랙들을 섞고) 시퀀스 안의 시각을 그대로 매긴 것이다. 그래서 파일을 탐색해 읽은 것과
+    /// 똑같이 다룬다(크기·프레임 레이트·샘플 레이트가 달라도 파일처럼 맞춘다). 시퀀스의 끝을 지나면 검은
+    /// 화면과 무음이다.
+    fn open(
+        &mut self,
+        plan: &RenderPlan,
+        asset: &MediaAsset,
+        index: u32,
+        seek: InputSeek,
+        until: i64,
+        audio: bool,
+    ) -> String {
+        let Some(inner) = plan.nest(asset.id) else {
+            let input = self.add_input(seek.input_args(&asset.info.path));
+            return format!("{input}:{index}");
+        };
+        let out = format!("nest{}_", self.nests);
+        self.nests += 1;
+        let (outer, rate) = (plan.output.frame_rate, inner.output.frame_rate);
+        // 바깥 시퀀스의 프레임 자리를 안 시퀀스의 프레임으로. 프레임 레이트가 다르면 앞뒤로 한 프레임씩 넉넉히
+        // 그린다(읽는 쪽이 가까운 프레임을 고른다).
+        let inside = |frame: i64| rate.tick_to_frame(outer.frame_to_tick(frame));
+        let slack = i64::from(outer != rate);
+        let start = (inside(seek.first_frame) - slack).clamp(0, inner.total_frames);
+        let end = (inside(until) + 1 + slack).clamp(start, inner.total_frames);
+        let part = inner.slice(SeqFrame(start), SeqFrame(end));
+        let (max_gap, max_inputs) = self.limits.unwrap_or((0, usize::MAX));
+        if audio {
+            let stamp = format!("asetpts=(N+{})/SR/TB", rate.sample_at_frame(start, inner.sample_rate));
+            if !self.audio(&part, &part.audio, max_gap, max_inputs, &stamp, &out) {
+                // 소리가 없는 구간: 무음 한 샘플(그 뒤는 읽는 쪽이 무음으로 채운다).
+                self.statements.push(format!(
+                    "anullsrc=r={}:cl=stereo,atrim=end_sample=1,{stamp}[{out}]",
+                    inner.sample_rate
+                ));
+            }
+            return out;
+        }
+        let size = (inner.output.width, inner.output.height);
+        let stamp = format!("settb=expr={}/{},setpts=N+{start}", rate.den(), rate.num());
+        if part.total_frames <= 0 {
+            self.statements.push(backdrop(inner, &format!("{out}k"), 1, size, rate));
+            self.statements.push(format!("[{out}k]{stamp}[{out}]"));
+            return out;
+        }
+        // 끝에 빈(검거나 투명한) 프레임 하나를 붙여, 시퀀스의 끝 뒤를 읽으면 마지막 프레임 대신 그것이
+        // 되풀이되게 한다.
+        let empty = if inner.transparent { "black@0" } else { "black" };
+        let (flags, tail) = (self.scaler.clone(), format!("{stamp},tpad=stop=1:color={empty}"));
+        self.video(&part, &part.segments, size, &flags, max_gap, max_inputs, &tail, &out);
+        out
     }
 
     /// 영상 구간들(간격 포함)을 `size`로 맞춰 이어 붙이고 `tail`을 거쳐 `[out]`으로 낸다.
@@ -525,9 +582,21 @@ impl Graph {
         tail: &str,
         out: &str,
     ) {
+        if self.scaler.is_empty() {
+            self.scaler = flags.to_string();
+        }
+        self.limits.get_or_insert((max_gap, max_inputs));
         let mut labels = Vec::new();
         for (g, group) in group_segments(segments, max_gap, max_inputs).iter().enumerate() {
             labels.extend(self.video_group(plan, group, size, flags, &format!("{out}{g}")));
+        }
+        // 투명하게 그리는 계획은 조각마다 투명도가 있는 같은 형식으로 맞춰 잇는다.
+        if plan.transparent {
+            for label in &mut labels {
+                let clear = format!("{label}_a");
+                self.statements.push(format!("[{label}]format=yuva420p[{clear}]"));
+                *label = clear;
+            }
         }
         self.statements.push(join(&labels, false, tail, out));
     }
@@ -565,20 +634,14 @@ impl Graph {
         }
         let Some((asset, video)) = video_source(plan, &group[0]) else {
             let label = format!("{prefix}k");
-            self.statements
-                .push(black(&label, group.iter().map(Segment::frames).sum(), size, rate));
+            let frames = group.iter().map(Segment::frames).sum();
+            self.statements.push(backdrop(plan, &label, frames, size, rate));
             return vec![label];
         };
         let seek = video_seek(asset, group[0].src_in.0, rate);
-        let input = self.add_input(seek.input_args(&asset.info.path));
-        let part = video_part(
-            &format!("{input}:{}", video.index),
-            prefix,
-            group,
-            seek,
-            rate,
-            &fit(video, size, flags),
-        );
+        let until = group[group.len() - 1].src_out.0;
+        let input = self.open(plan, asset, video.index, seek, until, false);
+        let part = video_part(&input, prefix, group, seek, rate, &fit(video, size, flags));
         self.statements.extend(part.statements);
         part.outputs
     }
@@ -596,6 +659,7 @@ impl Graph {
     ) -> bool {
         let rate = plan.output.frame_rate;
         let output_rate = plan.sample_rate;
+        self.limits.get_or_insert((max_gap, max_inputs));
         let mut tracks = Vec::new();
         for (t, lane) in lanes.iter().enumerate() {
             let mut labels = Vec::new();
@@ -639,7 +703,8 @@ impl Graph {
                     continue;
                 };
                 let seek = InputSeek::with_audio_preroll(group[0].src_in.0, rate);
-                let input = self.add_input(seek.input_args(&asset.info.path));
+                let until = group[group.len() - 1].src_out.0;
+                let input = self.open(plan, asset, stream.index, seek, until, true);
                 let spans: Vec<AudioSpan> = group
                     .iter()
                     .map(|s| s.audio_span(rate, stream.sample_rate, output_rate))
@@ -651,14 +716,7 @@ impl Graph {
                         audio_fade(s.fade, rate, stream.sample_rate) + &animate::volume(&s.effects, animation, rate, 0)
                     })
                     .collect();
-                let part = audio_part(
-                    &format!("{input}:{}", stream.index),
-                    &prefix,
-                    &spans,
-                    &fades,
-                    stream.sample_rate,
-                    output_rate,
-                );
+                let part = audio_part(&input, &prefix, &spans, &fades, stream.sample_rate, output_rate);
                 self.statements.extend(part.statements);
                 labels.extend(part.outputs);
             }
@@ -720,11 +778,12 @@ impl Graph {
             None => timing.source_at(t0, rate),
         };
         let seek = video_seek(asset, rate.tick_to_frame(low).max(0), rate);
-        let input = self.add_input(seek.input_args(&asset.info.path));
+        let high = timing.source_at(t0, rate).max(timing.source_at(t0 + n - 1, rate));
+        let until = rate.tick_to_frame(high).max(0) + 2;
+        let input = self.open(plan, asset, video.index, seek, until, false);
         let out = format!("{prefix}p");
         self.statements.push(format!(
-            "[{input}:{}]{}[{out}]",
-            video.index,
+            "[{input}]{}[{out}]",
             paced_filter(timing, t0, n, rate, prepare, fade, layer, tail)
         ));
         out
@@ -764,13 +823,13 @@ impl Graph {
         let sample = |t: Tick| (i128::from(t.0) * i128::from(stream.sample_rate) / i128::from(TICKS_PER_SECOND)) as i64;
         let (first, last) = (sample(low).max(0), sample(high).max(sample(low).max(0) + 1));
         let seek = InputSeek::with_audio_preroll(rate.tick_to_frame(low).max(0), rate);
-        let input = self.add_input(seek.input_args(&asset.info.path));
+        let until = rate.tick_to_frame(high).max(0) + 2;
+        let input = self.open(plan, asset, stream.index, seek, until, true);
         let (fade, effects, animation) = sound;
         let animation = animation.and_then(|i| plan.animations.get(i));
         self.statements.push(format!(
-            "[{input}:{}]aresample=async=1:first_pts={first},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
+            "[{input}]aresample=async=1:first_pts={first},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
              apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
-            stream.index,
             last - first,
             if timing.pace.reverse { ",areverse" } else { "" },
             tempo(
@@ -820,11 +879,13 @@ impl Graph {
                 self.statements.push(join(&labels, false, "null", &below));
             }
             Some(_) => {
-                self.statements.push(black(&below, frames, size, rate));
+                self.statements.push(backdrop(plan, &below, frames, size, rate));
                 layers = stack.layers.iter();
             }
-            None => self.statements.push(black(&below, frames, size, rate)),
+            None => self.statements.push(backdrop(plan, &below, frames, size, rate)),
         }
+        // 투명한 바탕에 얹을 때는 바탕의 투명도를 지킨다.
+        let keep = if plan.transparent { ":format=auto" } else { "" };
         for (k, layer) in layers.enumerate() {
             let name = format!("{prefix}l{}", k + 1);
             let out = format!("{name}o");
@@ -859,7 +920,8 @@ impl Graph {
                     rate.frame_to_units(mix.frames, 1_000_000),
                     skip + frames,
                 ));
-                self.statements.push(format!("[{below}][{name}x]overlay[{out}]"));
+                self.statements
+                    .push(format!("[{below}][{name}x]overlay=x=0:y=0{keep}[{out}]"));
                 below = out;
                 continue;
             }
@@ -895,9 +957,9 @@ impl Graph {
                         &name,
                     ),
                     None => {
-                        let input = self.add_input(seek.input_args(&source.info.path));
+                        let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
                         let part = layer_part(
-                            &format!("{input}:{}", video.index),
+                            &input,
                             &name,
                             &[read],
                             seek,
@@ -921,7 +983,8 @@ impl Graph {
                         &format!("{name}f"),
                     );
                 }
-                self.statements.push(format!("[{below}][{picture}]overlay[{out}]"));
+                self.statements
+                    .push(format!("[{below}][{picture}]overlay=x=0:y=0{keep}[{out}]"));
                 below = out;
                 continue;
             }
@@ -940,23 +1003,14 @@ impl Graph {
                     &name,
                 ),
                 None => {
-                    let input = self.add_input(seek.input_args(&source.info.path));
-                    let part = layer_part(
-                        &format!("{input}:{}", video.index),
-                        &name,
-                        &[read],
-                        seek,
-                        rate,
-                        &place.prepare,
-                        true,
-                        "",
-                    );
+                    let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
+                    let part = layer_part(&input, &name, &[read], seek, rate, &place.prepare, true, "");
                     self.statements.extend(part.statements);
                     part.outputs[0].clone()
                 }
             };
             self.statements.push(format!(
-                "[{below}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2[{out}]",
+                "[{below}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2{keep}[{out}]",
                 place.center.0, place.center.1
             ));
             below = out;
@@ -1035,17 +1089,8 @@ impl Graph {
             ),
             None => {
                 let seek = video_seek(source, first, rate);
-                let input = self.add_input(seek.input_args(&source.info.path));
-                let part = layer_part(
-                    &format!("{input}:{}", video.index),
-                    prefix,
-                    &[read],
-                    seek,
-                    rate,
-                    prepare,
-                    true,
-                    tail,
-                );
+                let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
+                let part = layer_part(&input, prefix, &[read], seek, rate, prepare, true, tail);
                 self.statements.extend(part.statements);
                 (part.outputs[0].clone(), frames - (last - first))
             }
@@ -1179,15 +1224,8 @@ impl Graph {
             return label;
         };
         let seek = video_seek(source, first, rate);
-        let input = self.add_input(seek.input_args(&source.info.path));
-        let part = video_part(
-            &format!("{input}:{}", video.index),
-            prefix,
-            &[piece],
-            seek,
-            rate,
-            &fit(video, size, flags),
-        );
+        let input = self.open(plan, source, video.index, seek, piece.src_out.0, false);
+        let part = video_part(&input, prefix, &[piece], seek, rate, &fit(video, size, flags));
         self.statements.extend(part.statements);
         let label = part.outputs.last().expect("one piece").clone();
         let before = frames - (last - first);
@@ -1311,9 +1349,9 @@ impl Graph {
             timing: None,
         };
         let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
-        let input = self.add_input(seek.input_args(&source.info.path));
+        let input = self.open(plan, source, stream.index, seek, piece.src_out.0, true);
         let part = audio_part(
-            &format!("{input}:{}", stream.index),
+            &input,
             prefix,
             &[piece.audio_span(rate, stream.sample_rate, output_rate)],
             &[],
