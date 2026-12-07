@@ -18,6 +18,7 @@ mod export_page;
 mod modes;
 mod panels;
 mod project_panel;
+mod sequence_dialog;
 mod source;
 mod text_panel;
 mod tracks_dialog;
@@ -305,6 +306,8 @@ pub struct KatarinaApp {
     prompt: Option<Prompt>,
     /// 트랙 추가·삭제 대화상자.
     track_dialog: Option<tracks_dialog::TrackDialog>,
+    /// 시퀀스 설정 대화상자의 입력.
+    sequence_dialog: Option<sequence_dialog::SequenceDraft>,
     /// 전환 지속 시간 설정 대화상자.
     duration_dialog: Option<transition_dialog::DurationDialog>,
     /// 효과 패널에서 끄는 전환.
@@ -385,6 +388,7 @@ impl KatarinaApp {
             program_view: MonitorView::new(MonitorKind::Program),
             prompt: None,
             track_dialog: None,
+            sequence_dialog: None,
             duration_dialog: None,
             transition_drag: None,
             effects_search: String::new(),
@@ -628,7 +632,7 @@ impl KatarinaApp {
             Command::MatchFrame => self.clip_at_playhead().is_some(),
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
-            Command::AddTracks | Command::DeleteTracks => self.project.sequence().is_some(),
+            Command::AddTracks | Command::DeleteTracks | Command::SequenceSettings => self.project.sequence().is_some(),
             Command::ApplyVideoTransition | Command::ApplyAudioTransition => has_sequence,
             // 자막은 C1에 넣는다. 재생 헤드에 이미 자막이 있으면 쓸 수 없다(FilmCraft와 같다).
             Command::AddCaption => self.project.sequence().is_some_and(|s| {
@@ -1258,6 +1262,7 @@ impl KatarinaApp {
                 at: self.project.playhead(),
             }),
             Command::AddTracks => self.open_add_tracks(),
+            Command::SequenceSettings => self.open_sequence_settings(),
             Command::DeleteTracks => self.open_delete_tracks(),
             Command::ToggleSnap => self.timeline.toggle_snapping(),
             Command::ToggleLinkedSelection => self.timeline.toggle_linked_selection(),
@@ -1962,6 +1967,7 @@ impl eframe::App for KatarinaApp {
         self.status_bar(ui, status, &mut actions);
         self.prompt_dialog(ui.ctx(), &mut actions);
         self.tracks_dialog(ui.ctx(), &mut actions);
+        self.sequence_dialog(ui.ctx(), &mut actions);
         self.transition_duration_dialog(ui.ctx(), &mut actions);
 
         for action in actions {

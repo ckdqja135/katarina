@@ -364,3 +364,71 @@ impl Sequence {
         Ok(())
     }
 }
+
+/// 프레임 크기의 범위(짝수만).
+pub const FRAME_SIZE_RANGE: (u32, u32) = (16, 8192);
+
+impl Sequence {
+    /// 프레임 크기를 바꾼다. `scale_motion`이면 옛 화면 전체가 새 화면 안에 들어가는 배율로 위치(키프레임
+    /// 포함)를 화면 가운데 기준으로 옮겨, 화면 비율이 바뀌어도 구성이 그대로 가운데에 놓인다(FilmCraft
+    /// `crates/edit/src/frame_size.rs`). 비율은 화면에 맞춘 크기에 대한 값이라 그대로 둔다. 위치가
+    /// `None`(화면 가운데)인 클립은 새 가운데를 따른다.
+    pub(crate) fn set_frame_size(&mut self, width: u32, height: u32, scale_motion: bool) -> Result<(), EditError> {
+        let (lo, hi) = FRAME_SIZE_RANGE;
+        if !(lo..=hi).contains(&width) || !(lo..=hi).contains(&height) || width % 2 == 1 || height % 2 == 1 {
+            return Err(EditError::BadFrameSize);
+        }
+        let old = self.output();
+        if scale_motion {
+            let (w0, h0, w1, h1) = (
+                f64::from(old.width),
+                f64::from(old.height),
+                f64::from(width),
+                f64::from(height),
+            );
+            let k = (w1 / w0).min(h1 / h0);
+            let map = |(x, y): (i32, i32)| {
+                (
+                    (w1 * 5.0 + k * (f64::from(x) - w0 * 5.0)).round() as i32,
+                    (h1 * 5.0 + k * (f64::from(y) - h0 * 5.0)).round() as i32,
+                )
+            };
+            for clip in self.video.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+                clip.effects.position = clip.effects.position.map(map);
+                for key in &mut clip.keyframes.position {
+                    key.value = map(key.value);
+                }
+            }
+        }
+        self.output.width = width;
+        self.output.height = height;
+        Ok(())
+    }
+
+    /// 시퀀스 설정을 바꾼다: 이름(비우면 그대로), 프레임 크기, 오디오 샘플 레이트(8–192kHz). 바뀐 것이
+    /// 없으면 [`EditError::Unchanged`].
+    pub fn set_settings(
+        &mut self,
+        name: &str,
+        size: (u32, u32),
+        sample_rate: u32,
+        scale_motion: bool,
+    ) -> Result<(), EditError> {
+        if !(8_000..=192_000).contains(&sample_rate) {
+            return Err(EditError::BadSampleRate);
+        }
+        let name = name.trim();
+        let old = (self.name.clone(), self.output(), self.sample_rate());
+        if (old.1.width, old.1.height) != size {
+            self.set_frame_size(size.0, size.1, scale_motion)?;
+        }
+        if !name.is_empty() {
+            self.name = name.to_string();
+        }
+        self.sample_rate = sample_rate;
+        if (self.name.clone(), self.output(), self.sample_rate()) == old {
+            return Err(EditError::Unchanged);
+        }
+        Ok(())
+    }
+}

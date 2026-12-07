@@ -17,8 +17,8 @@ mod transition;
 pub use captions::{CAPTION_SECONDS, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt, write_srt_range};
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use effects::{
-    EffectEdit, Effects, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE,
-    VOLUME_RANGE,
+    EffectEdit, Effects, FRAME_SIZE_RANGE, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property,
+    ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE,
 };
 pub use model::{
     AssetId, AudioStreamInfo, CaptionId, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,

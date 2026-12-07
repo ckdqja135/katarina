@@ -197,6 +197,15 @@ pub enum EditCommand {
         property: Property,
         at: SeqFrame,
     },
+    /// 시퀀스 설정: 이름, 프레임 크기, 오디오 샘플 레이트. `scale_motion`이면 프레임 크기를 바꿀 때 위치를 새
+    /// 화면에 맞춰 옮긴다.
+    SequenceSettings {
+        name: String,
+        width: u32,
+        height: u32,
+        sample_rate: u32,
+        scale_motion: bool,
+    },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
         track: TrackId,
@@ -329,6 +338,7 @@ impl EditCommand {
             EditCommand::SetEffects { edit, .. } => edit.label(),
             EditCommand::ToggleAnimation { .. } => "애니메이션 전환",
             EditCommand::ToggleKeyframe { .. } => "키프레임 추가/제거",
+            EditCommand::SequenceSettings { .. } => "시퀀스 설정",
             EditCommand::SetTransitionKind { kind, .. } => match kind {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
@@ -1084,6 +1094,13 @@ fn execute(doc: &mut Document, command: EditCommand) -> Result<Effect, EditError
         EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
         EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
         EditCommand::ToggleKeyframe { clip, property, at } => seq.toggle_keyframe(clip, property, at)?,
+        EditCommand::SequenceSettings {
+            name,
+            width,
+            height,
+            sample_rate,
+            scale_motion,
+        } => seq.set_settings(&name, (width, height), sample_rate, scale_motion)?,
         EditCommand::SetTransitionKind { transitions, kind } => seq.set_transition_kind(&transitions, kind)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();

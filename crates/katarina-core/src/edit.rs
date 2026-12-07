@@ -79,6 +79,10 @@ pub enum EditError {
     Unchanged,
     /// 시계(애니메이션)가 꺼진 속성이라 키프레임을 넣을 수 없다.
     NotAnimated,
+    /// 프레임 크기는 16–8192의 짝수여야 한다.
+    BadFrameSize,
+    /// 오디오 샘플 레이트는 8–192kHz여야 한다.
+    BadSampleRate,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른

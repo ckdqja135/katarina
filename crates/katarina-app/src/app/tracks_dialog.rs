@@ -138,7 +138,7 @@ fn command(seq: &Sequence, dialog: TrackDialog) -> Option<EditCommand> {
 }
 
 /// 확인(파란 단추)과 취소. 누른 단추: 확인이면 `Some(true)`.
-fn buttons(ui: &mut Ui, ok_enabled: bool) -> Option<bool> {
+pub(super) fn buttons(ui: &mut Ui, ok_enabled: bool) -> Option<bool> {
     let mut done = None;
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

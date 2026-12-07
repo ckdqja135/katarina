@@ -72,6 +72,7 @@ pub enum Command {
     PreviousCaption,
     /// 트랙 추가·삭제 대화상자를 연다.
     AddTracks,
+    SequenceSettings,
     DeleteTracks,
     ZoomIn,
     ZoomOut,
@@ -163,6 +164,7 @@ impl Command {
             Command::NextCaption => "다음 자막 세그먼트로 이동".into(),
             Command::PreviousCaption => "이전 자막 세그먼트로 이동".into(),
             Command::AddTracks => "트랙 추가…".into(),
+            Command::SequenceSettings => "시퀀스 설정…".into(),
             Command::DeleteTracks => "트랙 삭제…".into(),
             Command::ZoomIn => "확대".into(),
             Command::ZoomOut => "축소".into(),
@@ -242,7 +244,9 @@ impl Command {
             Command::ClearOut => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O),
             Command::ClearInOut => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::X),
             Command::ToggleSnap => key(Modifiers::NONE, Key::S),
-            Command::ToggleLinkedSelection | Command::AddTracks | Command::DeleteTracks => None,
+            Command::ToggleLinkedSelection | Command::AddTracks | Command::DeleteTracks | Command::SequenceSettings => {
+                None
+            }
             Command::AddCaptionTrack => key(Modifiers::COMMAND | Modifiers::ALT, Key::A),
             Command::AddCaption => key(Modifiers::COMMAND | Modifiers::ALT, Key::C),
             Command::NextCaption => key(Modifiers::COMMAND | Modifiers::ALT, Key::ArrowDown),
@@ -370,6 +374,8 @@ pub const MENUS: &[Menu] = &[
     Menu {
         title: "시퀀스",
         items: &[
+            Item::Command(Command::SequenceSettings),
+            Item::Separator,
             Item::Command(Command::AddEdit),
             Item::Command(Command::AddEditAllTracks),
             Item::Separator,

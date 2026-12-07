@@ -417,3 +417,54 @@ fn sound_keyframes_only_touch_the_sound() {
     assert_eq!(animation.of(Property::Volume), [(0, (0, 0)), (300, (-200, 0))]);
     assert!(!animation.changes_picture());
 }
+
+#[test]
+fn the_frame_size_changes_and_positions_keep_their_place_in_the_picture() {
+    let mut p = loaded();
+    let v1 = clip_on(&p, "V1");
+    // 오른쪽 위의 작은 그림(가운데 960, 180)과 위치 키프레임.
+    let small = Effects {
+        scale: 500,
+        position: Some((9600, 1800)),
+        ..Effects::default()
+    };
+    set(&mut p, v1, small, EffectEdit::Motion).unwrap();
+    let frame_size = |width, height, scale_motion| EditCommand::SequenceSettings {
+        name: String::new(),
+        width,
+        height,
+        sample_rate: 48_000,
+        scale_motion,
+    };
+    // 홀수·너무 작은 크기는 거부하고, 같은 크기면 바꿀 것이 없다.
+    assert_eq!(p.apply(frame_size(721, 1280, true)), Err(EditError::BadFrameSize));
+    assert_eq!(p.apply(frame_size(8, 8, true)), Err(EditError::BadFrameSize));
+    assert_eq!(p.apply(frame_size(1280, 720, true)), Err(EditError::Unchanged));
+    // 1280×720 → 720×1280(세로). 옛 화면이 새 화면 안에 들어가는 배율(0.5625)로 가운데 기준으로 옮긴다.
+    p.apply(frame_size(720, 1280, true)).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "시퀀스 설정");
+    let output = p.sequence().unwrap().output();
+    assert_eq!((output.width, output.height), (720, 1280));
+    assert_eq!(effects_of(&p, v1).position, Some((5400, 5388)));
+    assert_eq!(effects_of(&p, v1).scale, 500, "scale is relative to the fitted size");
+    assert_eq!(p.render_plan().unwrap().output.width, 720);
+    // 옮기지 않으면 위치(픽셀)는 그대로다.
+    p.undo();
+    p.apply(frame_size(720, 1280, false)).unwrap();
+    assert_eq!(effects_of(&p, v1).position, Some((9600, 1800)));
+    p.undo();
+    assert_eq!(p.sequence().unwrap().output().width, 1280);
+    // 이름과 오디오 샘플 레이트도 바꾼다. 범위 밖의 샘플 레이트는 거부한다.
+    let settings = |name: &str, sample_rate| EditCommand::SequenceSettings {
+        name: name.into(),
+        width: 1280,
+        height: 720,
+        sample_rate,
+        scale_motion: true,
+    };
+    assert_eq!(p.apply(settings("", 4_000)), Err(EditError::BadSampleRate));
+    p.apply(settings("세로 쇼츠", 44_100)).unwrap();
+    let seq = p.sequence().unwrap();
+    assert_eq!((seq.name.as_str(), seq.sample_rate()), ("세로 쇼츠", 44_100));
+    assert_eq!(p.render_plan().unwrap().sample_rate, 44_100);
+}

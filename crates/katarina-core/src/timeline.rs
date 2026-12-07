@@ -351,9 +351,9 @@ impl<T> Marks<T> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sequence {
     pub name: String,
-    output: OutputSettings,
+    pub(crate) output: OutputSettings,
     /// 오디오 샘플 레이트. 첫 영상을 따른다.
-    sample_rate: u32,
+    pub(crate) sample_rate: u32,
     pub(crate) video: Vec<Track>,
     pub(crate) audio: Vec<Track>,
     /// 시퀀스의 시작·끝 표시(구간 삭제와 3점 편집에 쓴다).

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Key, Modifiers, Pos2, Role, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::{KatarinaApp, Services};
 use katarina_core::{Effects, SeqFrame};
 use katarina_testkit::{self as kit, ClipSpec};
@@ -79,6 +79,35 @@ impl Editor {
             self.steps(1);
         }
         self.harness.drop_at(to);
+        self.steps(2);
+    }
+
+    /// 창 안 메뉴 막대에서 메뉴를 열고 항목을 고른다(항목 이름 뒤에는 단축키가 붙을 수 있다).
+    fn menu(&mut self, path: &[&str]) {
+        for name in path {
+            let with_shortcut = format!("{name} ");
+            self.harness
+                .get_all_by_role(Role::Button)
+                .find(|node| {
+                    node.accesskit_node()
+                        .label()
+                        .is_some_and(|label| label == *name || label.starts_with(&with_shortcut))
+                })
+                .unwrap_or_else(|| panic!("no menu item {name:?}"))
+                .click();
+            self.steps(2);
+        }
+    }
+
+    /// 숫자 칸을 눌러 값을 새로 쓴다.
+    fn type_number(&mut self, label: &str, text: &str) {
+        self.harness.get_by_role_and_label(Role::SpinButton, label).click();
+        self.steps(2);
+        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        self.steps(1);
+        self.harness
+            .get_by_role_and_label(Role::SpinButton, label)
+            .type_text(text);
         self.steps(2);
     }
 
@@ -334,4 +363,44 @@ fn keyframes_are_set_navigated_and_removed_from_effect_controls() {
     button(&mut e, "비율 애니메이션 전환");
     assert!(keys(&e).is_empty());
     assert_eq!(scale_at(&e, 0), small);
+}
+
+#[test]
+fn sequence_settings_change_the_frame_size_name_and_sample_rate() {
+    let mut e = editor();
+    let picture = e.app().program_picture().unwrap();
+    assert!(picture.width() > picture.height());
+    // 시퀀스 ▸ 시퀀스 설정…: 지금 값으로 열리고, 못 바꾸는 항목은 흐리다.
+    e.menu(&["시퀀스", "시퀀스 설정…"]);
+    e.steps(2);
+    common::check_names(&e.harness);
+    e.harness.get_by_label("필드 없음 (프로그레시브 스캔)");
+    // 세로(180×320)로 바꾸고 이름을 고친다. 홀수는 확인할 수 없다.
+    e.type_number("프레임 크기 가로", "181");
+    e.type_number("프레임 크기 세로", "320");
+    e.harness.get_by_label("프레임 크기는 16–8192의 짝수여야 합니다.");
+    e.type_number("프레임 크기 가로", "180");
+    e.harness.get_by_role_and_label(Role::TextInput, "시퀀스 이름").click();
+    e.steps(2);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "시퀀스 이름")
+        .type_text("세로 편집");
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"시퀀스 설정"));
+    let seq = e.app().project().sequence().unwrap();
+    let output = seq.output();
+    assert_eq!(
+        (output.width, output.height, seq.name.as_str()),
+        (180, 320, "세로 편집")
+    );
+    // 프로그램 모니터가 세로가 된다.
+    let picture = e.app().program_picture().unwrap();
+    assert!(picture.height() > picture.width(), "{picture:?}");
+    // 실행 취소로 돌아간다.
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    e.steps(2);
+    assert_eq!(e.app().project().sequence().unwrap().output().width, 320);
 }
