@@ -45,13 +45,76 @@ pub(crate) fn video_chain(fx: &[Fx], size: (u32, u32), flags: &str) -> String {
     filters.join(",")
 }
 
-/// 켜져 있는 오디오 효과들의 필터(필터마다 앞에 쉼표). 아무것도 하지 않는 효과는 뺀다.
-pub(crate) fn audio_chain(fx: &[Fx]) -> String {
+/// 켜져 있는 오디오 효과들의 필터(필터마다 앞에 쉼표). `sample_rate`는 그 자리의 샘플 레이트다. 아무것도 하지
+/// 않는 효과는 뺀다.
+pub(crate) fn audio_chain(fx: &[Fx], sample_rate: u32) -> String {
     fx.iter()
         .filter(|f| f.enabled)
-        .filter_map(audio)
+        .filter_map(|f| audio(f, sample_rate))
         .map(|f| format!(",{f}"))
         .collect()
+}
+
+/// 소리 효과가 클립의 앞부분을 먼저 들어야 하는 길이(초): 지연의 메아리, 압축기의 릴리스, 필터가 자리 잡는
+/// 시간(FilmCraft `crates/render/src/audio_fx.rs`의 pre-roll과 같다). 재생을 클립 중간에서 시작하거나 클립이
+/// 여러 조각으로 나뉘어도 효과가 끊기지 않게 한다.
+pub(crate) fn preroll(fx: &[Fx]) -> f64 {
+    let echoes = |time: f64, feedback: f64| {
+        let feedback = feedback.clamp(0.0, 0.95);
+        let repeats = if feedback > 0.001 {
+            (-4.0 / feedback.log10()).clamp(1.0, 60.0)
+        } else {
+            1.0
+        };
+        time * repeats
+    };
+    let each = |f: &Fx| match f.kind {
+        FxKind::Delay => echoes(f.real(0).max(0.001), f.real(1) / 100.0).min(8.0),
+        FxKind::MultitapDelay => (0..4)
+            .map(|k| echoes(f.real(k * 3).max(1.0) / 1000.0, f.real(k * 3 + 1) / 100.0))
+            .fold(0.0, f64::max)
+            .clamp(0.12, 8.0),
+        FxKind::DynamicsProcessing => (f.real(3) / 1000.0 * 5.0).clamp(0.05, 3.0),
+        FxKind::HardLimiter => (f.real(3) / 1000.0 * 5.0).clamp(0.05, 2.0),
+        FxKind::DeNoise => 1.0,
+        FxKind::DeHummer | FxKind::Flanger => 0.2,
+        FxKind::PitchShifter => 0.1,
+        FxKind::Bandpass
+        | FxKind::Bass
+        | FxKind::Treble
+        | FxKind::Highpass
+        | FxKind::Lowpass
+        | FxKind::SimpleNotch
+        | FxKind::SimpleEq
+        | FxKind::GraphicEq10 => 0.1,
+        _ => 0.0,
+    };
+    fx.iter().filter(|f| f.enabled).map(each).fold(0.0, f64::max)
+}
+
+/// `pan` 필터의 한 출력: 계수와 입력 채널의 합(음수 계수는 빼기로 쓴다).
+fn mix_terms(terms: &[(f64, &str)]) -> String {
+    let mut out = String::new();
+    for (k, (gain, channel)) in terms.iter().enumerate() {
+        let sign = if *gain < 0.0 {
+            "-"
+        } else if k > 0 {
+            "+"
+        } else {
+            ""
+        };
+        out.push_str(&format!("{sign}{}*{channel}", num(gain.abs())));
+    }
+    out
+}
+
+/// 스테레오 두 출력을 입력 두 채널의 합으로: `[[왼쪽←왼쪽, 왼쪽←오른쪽], [오른쪽←왼쪽, 오른쪽←오른쪽]]`.
+fn stereo_matrix(m: [[f64; 2]; 2]) -> String {
+    format!(
+        "aformat=channel_layouts=stereo,pan=stereo|c0={}|c1={}",
+        mix_terms(&[(m[0][0], "c0"), (m[0][1], "c1")]),
+        mix_terms(&[(m[1][0], "c0"), (m[1][1], "c1")])
+    )
 }
 
 /// 효과를 건 그림(`effect`, 그림 하나를 받아 하나를 내는 필터들)을 원래 그림과 `amount`(0–1)만큼 섞는다. 투명도는
@@ -344,12 +407,105 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
             };
             Some(static_mask(&alpha, size))
         }
+        FxKind::DropShadow => {
+            // 그림의 투명도 모양을 방향·거리만큼 옮겨 그림자 색으로 칠하고(× 불투명도), 부드러움만큼 흐린 뒤
+            // 그 위에 원래 그림을 얹는다. 그림 밖으로 나간 그림자는 잘린다(FilmCraft와 같다).
+            let [r, g, b] = rgb(fx.value(0));
+            let (opacity, angle) = (fx.real(1) / 100.0, fx.real(2).to_radians());
+            let (dx, dy) = ((angle.sin() * fx.real(3)).round(), (-angle.cos() * fx.real(3)).round());
+            let m = dx.abs().max(dy.abs()) as i64 + 1;
+            let mut shadow = format!(
+                "lutrgb=r={r}:g={g}:b={b}:a='val*{}',pad=iw+{}:ih+{}:{}:{}:black@0,crop={}:{}:{m}:{m}",
+                num(opacity),
+                2 * m,
+                2 * m,
+                m + dx as i64,
+                m + dy as i64,
+                size.0,
+                size.1
+            );
+            let sigma = (fx.real(4) * 0.5).min(1024.0);
+            if sigma > 0.3 {
+                let e = (sigma * 3.0).ceil() as u32;
+                shadow.push_str(&format!(
+                    ",pad=iw+{0}:ih+{0}:{e}:{e}:black@0,premultiply=inplace=1,gblur=sigma={1},\
+                     unpremultiply=inplace=1,crop={2}:{3}:{e}:{e}",
+                    2 * e,
+                    num(sigma),
+                    size.0,
+                    size.1
+                ));
+            }
+            if fx.value(5) == 1 {
+                return Some(shadow);
+            }
+            let p = label();
+            Some(format!(
+                "split=2[{p}o][{p}s];[{p}s]{shadow}[{p}h];[{p}h][{p}o]overlay=format=auto"
+            ))
+        }
+        FxKind::LensDistortion => {
+            let k = fx.real(0) / 100.0;
+            let (v, h) = (fx.real(1) / 100.0, fx.real(2) / 100.0);
+            if k == 0.0 {
+                return None;
+            }
+            // 출력 픽셀은 가운데에서 δ·(1 − k·r²) 자리를 읽는다(r은 반대각선으로 나눈 거리). 그림 밖은 투명하다.
+            Some(format!(
+                "lenscorrection=k1={}:k2=0:cx={}:cy={}:i=bilinear:fc=black@0",
+                num(-k.clamp(-1.0, 1.0)),
+                num((0.5 + h / 2.0).clamp(0.0, 1.0)),
+                num((0.5 + v / 2.0).clamp(0.0, 1.0))
+            ))
+        }
+        FxKind::CameraBlur => {
+            // 흐림 비율 하나가 표준 편차 0.3픽셀이고, 가장자리 픽셀을 반복한다.
+            let sigma = (fx.real(0) * 0.3).min(1024.0);
+            (sigma > 0.3).then(|| format!("gblur=sigma={}", num(sigma)))
+        }
+        FxKind::EdgeFeather => {
+            // 그림 가장자리부터 짧은 변의 반 × 양만큼 안쪽으로 투명하게 번진다.
+            let feather = fx.real(0) / 100.0 * w.min(h) * 0.5;
+            if feather <= 0.0 {
+                return None;
+            }
+            let d = format!("min(min(X+0.5,{}-X-0.5),min(Y+0.5,{}-Y-0.5))", num(w), num(h));
+            Some(static_mask(&format!("clip({d}/{},0,1)", num(feather)), size))
+        }
+        FxKind::LinearWipe => {
+            let done = fx.real(0) / 100.0;
+            if done <= 0.0 {
+                return None;
+            }
+            // 와이프 방향으로 그림의 처음(0)부터 끝(1)까지 잰 자리가 완료보다 앞이면 투명하다. 페더는 그 폭이다.
+            let angle = fx.real(1).to_radians();
+            let (dx, dy) = (angle.sin(), -angle.cos());
+            let along = [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)].map(|(x, y)| x * dx + y * dy);
+            let lo = along.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let extent = (hi - lo).max(1.0);
+            let g = format!(
+                "(((X+0.5)*{}+(Y+0.5)*{}-({}))/{})",
+                num(dx),
+                num(dy),
+                num(lo),
+                num(extent)
+            );
+            let soft = fx.real(2) / extent;
+            let alpha = if soft <= 1e-4 {
+                format!("gte({g},{})", num(done))
+            } else {
+                let t = done * (1.0 + soft);
+                format!("clip(({g}-{}+{})/{},0,1)", num(t), num(soft), num(soft))
+            };
+            Some(static_mask(&alpha, size))
+        }
         _ => None,
     }
 }
 
 /// 오디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`. 채널을 다루는 효과는 먼저 스테레오로 맞춘다.
-fn audio(fx: &Fx) -> Option<String> {
+fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
     let stereo = |pan: &str| format!("aformat=channel_layouts=stereo,pan=stereo|{pan}");
     let db = |v: f64| num(10f64.powf(v / 20.0));
     match fx.kind {
@@ -430,8 +586,147 @@ fn audio(fx: &Fx) -> Option<String> {
                 return None;
             }
             // 가운데(M)는 그대로, 양옆(S)은 너비만큼: L' = (1+w)/2·L + (1−w)/2·R.
-            let (same, other) = (num((1.0 + width) / 2.0), num((1.0 - width) / 2.0));
-            Some(stereo(&format!("c0={same}*c0+{other}*c1|c1={other}*c0+{same}*c1")))
+            let (same, other) = ((1.0 + width) / 2.0, (1.0 - width) / 2.0);
+            Some(stereo_matrix([[same, other], [other, same]]))
+        }
+        FxKind::ChannelMixer => {
+            let (left, right) = (
+                if fx.value(2) == 1 { -1.0 } else { 1.0 },
+                if fx.value(5) == 1 { -1.0 } else { 1.0 },
+            );
+            let g = |i: usize| fx.real(i) / 100.0;
+            let m = [[left * g(0), left * g(1)], [right * g(3), right * g(4)]];
+            (m != [[1.0, 0.0], [0.0, 1.0]]).then(|| stereo_matrix(m))
+        }
+        FxKind::ChannelVolume => {
+            let gain = |i: usize| {
+                if fx.real(i) <= -96.0 {
+                    0.0
+                } else {
+                    10f64.powf(fx.real(i) / 20.0)
+                }
+            };
+            let (l, r) = (gain(0), gain(1));
+            ((l, r) != (1.0, 1.0)).then(|| stereo_matrix([[l, 0.0], [0.0, r]]))
+        }
+        FxKind::Balance => {
+            // 양수면 왼쪽을, 음수면 오른쪽을 일정 파워로 줄인다(FilmCraft와 같다).
+            let p = (fx.real(0) / 100.0).clamp(-1.0, 1.0);
+            let (l, r) = (
+                (p.max(0.0) * std::f64::consts::FRAC_PI_2).cos(),
+                ((-p).max(0.0) * std::f64::consts::FRAC_PI_2).cos(),
+            );
+            (p != 0.0).then(|| stereo_matrix([[l, 0.0], [0.0, r]]))
+        }
+        FxKind::StereoExpander => {
+            // 가운데를 팬하고 양옆을 넓힌다: L' = M·gl + S, R' = M·gr − S(M = (L+R)/2, S = (L−R)/2·확장).
+            let p = fx.real(0) / 100.0;
+            let (gl, gr, w) = ((1.0 - p).min(1.0), (1.0 + p).min(1.0), fx.real(1) / 100.0);
+            let m = [[(gl + w) / 2.0, (gl - w) / 2.0], [(gr - w) / 2.0, (gr + w) / 2.0]];
+            (m != [[1.0, 0.0], [0.0, 1.0]]).then(|| stereo_matrix(m))
+        }
+        FxKind::MultitapDelay => {
+            // 탭마다 지연 k번의 소리 × 피드백^(k−1) × 레벨을 더하고, 원래 소리와 믹스만큼 섞는다.
+            let mix = fx.real(12) / 100.0;
+            if mix <= 0.0 {
+                return None;
+            }
+            let mut echoes: Vec<(f64, f64)> = Vec::new();
+            for tap in 0..4 {
+                let (delay, feedback, level) = (fx.real(tap * 3), fx.real(tap * 3 + 1) / 100.0, fx.real(tap * 3 + 2));
+                let level = if level <= -96.0 { 0.0 } else { 10f64.powf(level / 20.0) };
+                echoes.extend(
+                    (1..=64)
+                        .map(|k| (delay * f64::from(k), mix * level * feedback.powi(k - 1)))
+                        .take_while(|(at, gain)| *gain > 0.001 && *at <= 90_000.0),
+                );
+            }
+            if echoes.is_empty() {
+                return Some(format!("volume={}", num(1.0 - mix)));
+            }
+            let delays: Vec<String> = echoes.iter().map(|e| num(e.0)).collect();
+            let decays: Vec<String> = echoes.iter().map(|e| num(e.1.min(1.0))).collect();
+            Some(format!(
+                "aecho=in_gain={}:out_gain=1:delays={}:decays={}",
+                num(1.0 - mix),
+                delays.join("|"),
+                decays.join("|")
+            ))
+        }
+        FxKind::GraphicEq10 => {
+            // 옥타브 폭의 피킹 밴드(Q = √2), 마지막은 마스터 게인.
+            const BANDS: [f64; 10] = [
+                31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16_000.0,
+            ];
+            let mut filters: Vec<String> = BANDS
+                .iter()
+                .enumerate()
+                .filter(|(i, f)| fx.real(*i) != 0.0 && **f < f64::from(sample_rate) * 0.45)
+                .map(|(i, f)| {
+                    format!(
+                        "equalizer=f={}:t=q:w={}:g={}",
+                        num(*f),
+                        num(2f64.sqrt()),
+                        num(fx.real(i))
+                    )
+                })
+                .collect();
+            if fx.real(10) != 0.0 {
+                filters.push(format!("volume={}dB", num(fx.real(10))));
+            }
+            (!filters.is_empty()).then(|| filters.join(","))
+        }
+        FxKind::Flanger => {
+            let (a, b) = (fx.real(0), fx.real(1));
+            let feedback = fx.real(3).clamp(-95.0, 95.0) * if fx.value(5) == 1 { -1.0 } else { 1.0 };
+            Some(format!(
+                "aformat=channel_layouts=stereo,flanger=delay={}:depth={}:regen={}:width={}:speed={}:shape={}:phase={}:interp=linear",
+                num(a.min(b).clamp(0.0, 30.0)),
+                num((a - b).abs().min(10.0)),
+                num(feedback),
+                num(fx.real(8).clamp(0.0, 100.0)),
+                num(fx.real(4).clamp(0.1, 10.0)),
+                if fx.value(7) == 1 { "sinusoidal" } else { "triangular" },
+                num(fx.real(2) / 360.0 * 100.0)
+            ))
+        }
+        FxKind::DeHummer => {
+            // 기본 주파수와 그 배음의 노치를 지나는 소리를, 험이 10^(게인/20)만 남도록 원래 소리와 섞는다.
+            let wet = 1.0 - 10f64.powf(fx.real(1).min(0.0) / 20.0);
+            if wet <= 0.0 {
+                return None;
+            }
+            let base = if fx.value(0) == 0 { 50.0 } else { 60.0 };
+            let notches: Vec<String> = (1..=fx.value(2).clamp(1, 10))
+                .map(|k| base * f64::from(k))
+                .filter(|f| *f < f64::from(sample_rate) * 0.45)
+                .map(|f| format!("bandreject=f={}:t=q:w={}", num(f), num(fx.real(3).max(1.0))))
+                .collect();
+            let p = label();
+            Some(format!(
+                "asplit=2[{p}d][{p}w];[{p}w]{}[{p}n];[{p}d][{p}n]amix=inputs=2:weights='{} {}':normalize=0",
+                notches.join(","),
+                num(1.0 - wet),
+                num(wet)
+            ))
+        }
+        FxKind::DeNoise => {
+            // 양 0–100%가 0–40dB 줄이기다.
+            let reduction = fx.real(0) * 0.4;
+            (reduction > 0.0).then(|| format!("afftdn=nr={}:tn=1", num(reduction.clamp(0.01, 97.0))))
+        }
+        FxKind::PitchShifter => {
+            // 길이는 그대로 두고 음높이만 바꾼다: 재생 속도를 바꾼 뒤 그만큼 늘리거나 줄인다.
+            let semitones = (fx.real(0) + fx.real(1) / 100.0).clamp(-12.0, 12.0);
+            if semitones == 0.0 {
+                return None;
+            }
+            let ratio = 2f64.powf(semitones / 12.0);
+            Some(format!(
+                "asetrate={},aresample={sample_rate},atempo={}",
+                (f64::from(sample_rate) * ratio).round(),
+                num(1.0 / ratio)
+            ))
         }
         FxKind::Mute => (fx.value(0) == 1).then(|| "volume=0".to_string()),
         _ => None,

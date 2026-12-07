@@ -122,6 +122,7 @@ pub fn source_frame_command(
         animation: None,
         timing: None,
         fx: None,
+        lead: 0,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }

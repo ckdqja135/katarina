@@ -150,11 +150,26 @@ pub enum FxKind {
     HorizontalFlip,
     VerticalFlip,
     Crop,
-    // 오디오 효과.
+    DropShadow,
+    LensDistortion,
+    CameraBlur,
+    EdgeFeather,
+    LinearWipe,
+    // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
     HardLimiter,
+    ChannelMixer,
+    ChannelVolume,
     Delay,
+    MultitapDelay,
+    GraphicEq10,
+    Flanger,
+    DeHummer,
+    DeNoise,
+    StereoExpander,
+    PitchShifter,
+    Balance,
     Bandpass,
     Bass,
     Highpass,
@@ -172,7 +187,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 33] = [
+    pub const ALL: [FxKind; 48] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -189,10 +204,25 @@ impl FxKind {
         FxKind::HorizontalFlip,
         FxKind::VerticalFlip,
         FxKind::Crop,
+        FxKind::DropShadow,
+        FxKind::LensDistortion,
+        FxKind::CameraBlur,
+        FxKind::EdgeFeather,
+        FxKind::LinearWipe,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
+        FxKind::ChannelMixer,
+        FxKind::ChannelVolume,
         FxKind::Delay,
+        FxKind::MultitapDelay,
+        FxKind::GraphicEq10,
+        FxKind::Flanger,
+        FxKind::DeHummer,
+        FxKind::DeNoise,
+        FxKind::StereoExpander,
+        FxKind::PitchShifter,
+        FxKind::Balance,
         FxKind::Bandpass,
         FxKind::Bass,
         FxKind::Highpass,
@@ -241,7 +271,22 @@ impl FxKind {
             FxKind::HorizontalFlip => "가로 뒤집기",
             FxKind::VerticalFlip => "세로 뒤집기",
             FxKind::Crop => "자르기",
+            FxKind::DropShadow => "그림자 효과",
+            FxKind::LensDistortion => "렌즈 왜곡",
+            FxKind::CameraBlur => "카메라 흐림",
+            FxKind::EdgeFeather => "가장자리 페더",
+            FxKind::LinearWipe => "선형 닦아내기(레거시)",
             FxKind::Amplify => "증폭",
+            FxKind::ChannelMixer => "채널 믹서",
+            FxKind::ChannelVolume => "채널 볼륨",
+            FxKind::MultitapDelay => "멀티탭 딜레이",
+            FxKind::GraphicEq10 => "그래픽 이퀄라이저(10밴드)",
+            FxKind::Flanger => "플랜저",
+            FxKind::DeHummer => "험 제거",
+            FxKind::DeNoise => "노이즈 제거",
+            FxKind::StereoExpander => "스테레오 확장기",
+            FxKind::PitchShifter => "피치 시프터",
+            FxKind::Balance => "밸런스",
             FxKind::DynamicsProcessing => "다이내믹 처리",
             FxKind::HardLimiter => "하드 리미터",
             FxKind::Delay => "지연",
@@ -279,7 +324,22 @@ impl FxKind {
             FxKind::HorizontalFlip => "Horizontal Flip",
             FxKind::VerticalFlip => "Vertical Flip",
             FxKind::Crop => "Crop",
+            FxKind::DropShadow => "Drop Shadow",
+            FxKind::LensDistortion => "Lens Distortion",
+            FxKind::CameraBlur => "Camera Blur",
+            FxKind::EdgeFeather => "Edge Feather",
+            FxKind::LinearWipe => "Linear Wipe (Legacy)",
             FxKind::Amplify => "Amplify",
+            FxKind::ChannelMixer => "Channel Mixer",
+            FxKind::ChannelVolume => "Channel Volume",
+            FxKind::MultitapDelay => "Multitap Delay",
+            FxKind::GraphicEq10 => "Graphic Equalizer (10 Bands)",
+            FxKind::Flanger => "Flanger",
+            FxKind::DeHummer => "DeHummer",
+            FxKind::DeNoise => "DeNoise",
+            FxKind::StereoExpander => "Stereo Expander",
+            FxKind::PitchShifter => "Pitch Shifter",
+            FxKind::Balance => "Balance",
             FxKind::DynamicsProcessing => "Dynamics Processing",
             FxKind::HardLimiter => "Hard Limiter",
             FxKind::Delay => "Delay",
@@ -311,13 +371,18 @@ impl FxKind {
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
             Mosaic | Posterize => ("스타일화", "Stylize"),
             HorizontalFlip | VerticalFlip => ("변형", "Transform"),
-            Crop => return ("레거시", "비디오 효과", "Video Effects"),
-            Amplify | DynamicsProcessing | HardLimiter => ("진폭 및 압축", "1"),
-            Delay => ("지연 및 에코", "2"),
-            Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble => ("필터 및 EQ", "3"),
+            LensDistortion => ("왜곡", "Distort"),
+            DropShadow => ("원근", "Perspective"),
+            Crop | CameraBlur | EdgeFeather | LinearWipe => return ("레거시", "비디오 효과", "Video Effects"),
+            Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume => ("진폭 및 압축", "1"),
+            Delay | MultitapDelay => ("지연 및 에코", "2"),
+            Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble | GraphicEq10 => ("필터 및 EQ", "3"),
+            Flanger => ("변조", "4"),
+            DeHummer | DeNoise => ("노이즈 감소/복원", "5"),
             FillLeft | FillRight | SwapChannels | InvertAudio => ("특수", "7"),
-            StereoWidth => ("스테레오 이미지", "8"),
-            Mute => ("", "9"),
+            StereoExpander | StereoWidth => ("스테레오 이미지", "8"),
+            PitchShifter => ("시간 및 피치", "9"),
+            Mute | Balance => ("", "z"),
         };
         // 오디오 효과의 폴더는 FilmCraft의 정의 순서로 놓는다(영어 이름 대신 그 순번으로 정렬한다).
         (
@@ -440,7 +505,7 @@ impl FxKind {
                 const {
                     &[
                         number("임계값", -200, -600, 0, 1, DB),
-                        number("비율", 40, 10, 300, 1, ""),
+                        number("비율", 40, 10, 300, 1, ":1"),
                         number("어택", 100, 1, 5000, 1, MS),
                         number("릴리스", 100, 1, 5000, 0, MS),
                     ]
@@ -459,13 +524,20 @@ impl FxKind {
             Delay => {
                 const {
                     &[
-                        number("지연", 1000, 0, 2000, 3, " 초"),
+                        number("지연", 100, 0, 200, 2, " 초"),
                         number("피드백", 0, 0, 1000, 1, PERCENT),
                         number("믹스", 500, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
-            Bandpass => const { &[number("중앙", 1000, 20, 20_000, 0, HZ), number("Q", 10, 1, 200, 1, "")] },
+            Bandpass => {
+                const {
+                    &[
+                        number("중앙", 1000, 20, 20_000, 0, HZ),
+                        number("Q", 100, 10, 2000, 2, ""),
+                    ]
+                }
+            }
             Bass | Treble => const { &[number("부스트", 0, -240, 240, 1, DB)] },
             Highpass => const { &[soft(number("차단", 80, 20, 20_000, 0, HZ), 20, 2000)] },
             Lowpass => const { &[soft(number("차단", 8000, 20, 20_000, 0, HZ), 500, 20_000)] },
@@ -481,13 +553,137 @@ impl FxKind {
                 const {
                     &[
                         number("중앙", 1000, 20, 20_000, 0, HZ),
-                        number("Q", 10, 1, 200, 1, ""),
+                        number("Q", 100, 10, 2000, 2, ""),
                         number("부스트", 0, -240, 240, 1, DB),
                     ]
                 }
             }
-            StereoWidth => const { &[number("너비", 1000, 0, 2000, 1, PERCENT)] },
-            Mute => const { &[check("음소거", true)] },
+            StereoWidth => const { &[number("너비", 100, 0, 200, 0, PERCENT)] },
+            Mute => const { &[check("음소거", false)] },
+            DropShadow => {
+                const {
+                    &[
+                        color("그림자 색상", 0x00_0000),
+                        number("불투명도", 500, 0, 1000, 1, PERCENT),
+                        soft(number("방향", 1350, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number("거리", 50, 0, 40_000, 1, ""), 0, 1200),
+                        soft(number("부드러움", 0, 0, 10_000, 1, ""), 0, 2500),
+                        check("그림자만", false),
+                    ]
+                }
+            }
+            LensDistortion => {
+                const {
+                    &[
+                        number("곡률", 0, -1000, 1000, 1, ""),
+                        number("세로 중심 이탈", 0, -1000, 1000, 1, ""),
+                        number("가로 편심", 0, -1000, 1000, 1, ""),
+                    ]
+                }
+            }
+            CameraBlur => const { &[number("흐림 비율", 0, 0, 1000, 1, "")] },
+            EdgeFeather => const { &[number("양", 0, 0, 100, 0, "")] },
+            LinearWipe => {
+                const {
+                    &[
+                        number("전환 완료", 0, 0, 1000, 1, PERCENT),
+                        soft(number("와이프 각도", 900, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number("페더", 0, 0, 40_000, 1, ""), 0, 4000),
+                    ]
+                }
+            }
+            ChannelMixer => {
+                const {
+                    &[
+                        number("왼쪽 - 왼쪽", 100, -100, 100, 0, PERCENT),
+                        number("왼쪽 - 오른쪽", 0, -100, 100, 0, PERCENT),
+                        check("왼쪽 반전", false),
+                        number("오른쪽 - 왼쪽", 0, -100, 100, 0, PERCENT),
+                        number("오른쪽 - 오른쪽", 100, -100, 100, 0, PERCENT),
+                        check("오른쪽 반전", false),
+                    ]
+                }
+            }
+            ChannelVolume => {
+                const {
+                    &[
+                        soft(number("왼쪽", 0, -960, 240, 1, DB), -600, 60),
+                        soft(number("오른쪽", 0, -960, 240, 1, DB), -600, 60),
+                    ]
+                }
+            }
+            MultitapDelay => {
+                const {
+                    &[
+                        number("지연 1", 2500, 10, 40_000, 1, MS),
+                        number("피드백 1", 0, 0, 95, 0, PERCENT),
+                        number("레벨 1", -60, -960, 0, 1, DB),
+                        number("지연 2", 5000, 10, 40_000, 1, MS),
+                        number("피드백 2", 0, 0, 95, 0, PERCENT),
+                        number("레벨 2", -90, -960, 0, 1, DB),
+                        number("지연 3", 7500, 10, 40_000, 1, MS),
+                        number("피드백 3", 0, 0, 95, 0, PERCENT),
+                        number("레벨 3", -120, -960, 0, 1, DB),
+                        number("지연 4", 10_000, 10, 40_000, 1, MS),
+                        number("피드백 4", 0, 0, 95, 0, PERCENT),
+                        number("레벨 4", -150, -960, 0, 1, DB),
+                        number("믹스", 50, 0, 100, 0, PERCENT),
+                    ]
+                }
+            }
+            GraphicEq10 => {
+                const {
+                    &[
+                        number("31.5 Hz", 0, -240, 240, 1, DB),
+                        number("63 Hz", 0, -240, 240, 1, DB),
+                        number("125 Hz", 0, -240, 240, 1, DB),
+                        number("250 Hz", 0, -240, 240, 1, DB),
+                        number("500 Hz", 0, -240, 240, 1, DB),
+                        number("1 kHz", 0, -240, 240, 1, DB),
+                        number("2 kHz", 0, -240, 240, 1, DB),
+                        number("4 kHz", 0, -240, 240, 1, DB),
+                        number("8 kHz", 0, -240, 240, 1, DB),
+                        number("16 kHz", 0, -240, 240, 1, DB),
+                        number("마스터 게인", 0, -240, 240, 1, DB),
+                    ]
+                }
+            }
+            Flanger => {
+                const {
+                    &[
+                        number("초기 지연", 10, 1, 200, 1, MS),
+                        number("최종 지연", 50, 1, 200, 1, MS),
+                        number("스테레오 위상", 90, 0, 180, 0, "°"),
+                        number("피드백", 50, -100, 100, 0, PERCENT),
+                        number("변조 속도", 50, 1, 1000, 2, HZ),
+                        check("반전됨", false),
+                        check("특수 효과", false),
+                        check("사인파", true),
+                        number("믹스", 50, 0, 100, 0, PERCENT),
+                    ]
+                }
+            }
+            DeHummer => {
+                const {
+                    &[
+                        choice("주파수", 1, &["50 Hz", "60 Hz"]),
+                        number("게인", -400, -800, 0, 1, DB),
+                        number("배음 수", 5, 1, 10, 0, ""),
+                        number("Q", 30, 1, 100, 0, ""),
+                    ]
+                }
+            }
+            DeNoise => const { &[number("양", 400, 0, 1000, 1, PERCENT)] },
+            StereoExpander => {
+                const {
+                    &[
+                        number("센터 채널 팬", 0, -100, 100, 0, ""),
+                        number("스테레오 확장", 100, 0, 300, 0, PERCENT),
+                    ]
+                }
+            }
+            PitchShifter => const { &[number("반음", 0, -12, 12, 0, ""), number("센트", 0, -100, 100, 0, "")] },
+            Balance => const { &[number("밸런스", 0, -1000, 1000, 1, "")] },
             BlackAndWhite | HorizontalFlip | VerticalFlip | FillLeft | FillRight | SwapChannels | InvertAudio => &[],
         }
     }
@@ -539,6 +735,11 @@ impl Fx {
             // 확대/축소면 남은 부분이 화면을 채운다.
             FxKind::Crop => (0..4).all(|i| self.value(i) == 0) || self.value(4) == 1,
             FxKind::LumaKey => false,
+            FxKind::DropShadow => self.value(5) == 0,
+            // 렌즈 왜곡은 그림 밖을 읽는 곳이 투명해진다.
+            FxKind::LensDistortion => (0..3).all(|i| self.value(i) == 0),
+            FxKind::EdgeFeather => self.value(0) == 0,
+            FxKind::LinearWipe => self.value(0) == 0,
             FxKind::Invert => self.value(0) != 4,
             // 가장자리 픽셀을 반복하지 않으면 가장자리가 투명하게 번진다.
             FxKind::GaussianBlur => self.value(0) == 0 || self.value(2) == 1,

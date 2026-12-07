@@ -68,6 +68,9 @@ pub struct Segment {
     pub timing: Option<Timing>,
     /// 클립에 켜져 있는 효과들([`RenderPlan::looks`]의 번호). 영상 구간은 비디오 효과, 소리 구간은 오디오 효과다.
     pub fx: Option<usize>,
+    /// 같은 클립에서 이 구간 앞에 있는 길이(`src_in`과 같은 단위). 소리 효과가 클립의 앞부분을 먼저 듣는 데
+    /// 쓴다(그보다 앞은 클립 밖이다).
+    pub lead: i64,
 }
 
 /// 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 시간: 클립 시간 `t`(클립 시작부터의 프레임)에
@@ -309,6 +312,7 @@ impl Segment {
             animation: None,
             timing: None,
             fx: None,
+            lead: 0,
         }
     }
 
@@ -449,6 +453,7 @@ fn clip_piece(
             animation: animations.index(a, picture),
             timing: Timing::of(a),
             fx: animations.fx(a),
+            lead: mix.from.0 + (from.0 - start.0) - clip_time(a, a.start, rate),
         },
         _ => {
             let src_in = SrcFrame(clip_time(clip, from, rate));
@@ -464,6 +469,7 @@ fn clip_piece(
                 animation: animations.index(clip, picture),
                 timing: Timing::of(clip),
                 fx: animations.fx(clip),
+                lead: src_in.0 - clip_time(clip, clip.start, rate),
             }
         }
     }
@@ -623,6 +629,7 @@ fn flatten_video(
                     animation: None,
                     timing: None,
                     fx: None,
+                    lead: 0,
                 }
             }
         };
@@ -727,6 +734,7 @@ pub fn tail_of(segments: &[Segment], at: SeqFrame) -> Vec<Segment> {
             Segment {
                 src_in: SrcFrame(s.src_in.0 + skip),
                 seq_start: SeqFrame(s.seq_start.0 + skip),
+                lead: s.lead + skip,
                 ..*s
             }
         })
@@ -827,6 +835,7 @@ impl RenderPlan {
             animation: None,
             timing: None,
             fx: None,
+            lead: 0,
         };
         RenderPlan {
             output: OutputSettings {
@@ -983,6 +992,7 @@ mod tests {
                     animation: None,
                     timing: None,
                     fx: None,
+                    lead: 0,
                 };
                 seq_start += b - a;
                 s
@@ -1016,6 +1026,7 @@ mod tests {
             animation: None,
             timing: None,
             fx: None,
+            lead: 0,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -1045,6 +1056,7 @@ mod tests {
                 animation: None,
                 timing: None,
                 fx: None,
+                lead: 0,
             },
         ];
         assert_eq!(
@@ -1062,6 +1074,7 @@ mod tests {
                     animation: None,
                     timing: None,
                     fx: None,
+                    lead: 4,
                 },
                 segments[1],
             ]

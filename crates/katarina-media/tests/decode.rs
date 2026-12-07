@@ -344,6 +344,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 animation: None,
                 timing: None,
                 fx: None,
+                lead: 0,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -2260,6 +2261,41 @@ fn video_effects_change_the_picture() {
         "zoomed into the dark half"
     );
 
+    // 그림자 효과: 왼쪽 반을 자르고 흰 그림자를 왼쪽으로 20픽셀: 잘린 가장자리 바로 왼쪽이 반쯤 밝다.
+    let mut p = fresh();
+    with_fx(&mut p, FxKind::Crop, &[500, 0, 0, 0, 0, 0]);
+    let g = green_at(
+        &fx,
+        &with_fx(&mut p, FxKind::DropShadow, &[0xFFFFFF, 500, 2700, 200, 0, 0]),
+        10,
+    );
+    assert!((100..160).contains(&px(&g, 150, 90)), "shadow {}", px(&g, 150, 90));
+    assert!(px(&g, 120, 90) < 10 && dark(px(&g, 280, 90)), "beside the shadow");
+
+    // 렌즈 왜곡(곡률 −50): 모서리가 그림 밖을 읽어 투명해진다(검은 바탕).
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::LensDistortion, &[-500, 0, 0]), 10);
+    assert!(px(&g, 1, 1) < 10 && light(px(&g, 100, 90)), "lens {}", px(&g, 1, 1));
+
+    // 카메라 흐림: 경계가 번진다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::CameraBlur, &[500]), 10);
+    assert!((80..170).contains(&px(&g, 158, 90)), "camera blur {}", px(&g, 158, 90));
+
+    // 가장자리 페더 50: 가장자리는 투명하고 가운데는 그대로다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::EdgeFeather, &[50]), 10);
+    assert!(
+        px(&g, 0, 90) < 10 && light(px(&g, 100, 90)),
+        "edge feather {}",
+        px(&g, 0, 90)
+    );
+
+    // 선형 닦아내기 50%(90°): 왼쪽 반이 사라진다.
+    let mut p = fresh();
+    let g = green_at(&fx, &with_fx(&mut p, FxKind::LinearWipe, &[500, 900, 0]), 10);
+    assert!(px(&g, 40, 90) < 10 && dark(px(&g, 280, 90)), "wiped {}", px(&g, 40, 90));
+
     // 효과는 겹쳐 그리는 층(반 크기)에도 듣는다: 반으로 줄인 그림의 왼쪽(x 80–160)이 어둡다.
     let mut p = fresh();
     with_fx(&mut p, FxKind::HorizontalFlip, &[]);
@@ -2305,9 +2341,24 @@ fn audio_effects_change_the_sound() {
     let mut p = fresh();
     let half = level(&with_fx(&mut p, FxKind::Amplify, &[-60]));
     assert!((half - 0.25).abs() < 0.01, "amplified {half}");
-    // 음소거.
+    // 음소거(처음에는 꺼져 있다).
     let mut p = fresh();
-    assert!(level(&with_fx(&mut p, FxKind::Mute, &[])) < 0.001);
+    assert!((level(&with_fx(&mut p, FxKind::Mute, &[])) - 0.5).abs() < 0.01);
+    let mut p = fresh();
+    assert!(level(&with_fx(&mut p, FxKind::Mute, &[1])) < 0.001);
+    // 채널 볼륨 왼쪽 −96dB, 밸런스 +100: 왼쪽만 조용하다.
+    let sides = |plan: &RenderPlan| {
+        let sound = fx.audio(plan, SeqFrame(0), 48_000);
+        let middle = &sound[48_000 * 2..48_000 * 6];
+        let side =
+            |c: usize| middle.iter().skip(c).step_by(2).map(|v| v.abs()).sum::<f32>() / (middle.len() / 2) as f32;
+        (side(0), side(1))
+    };
+    for (kind, values) in [(FxKind::ChannelVolume, vec![-960, 0]), (FxKind::Balance, vec![1000])] {
+        let mut p = fresh();
+        let (left, right) = sides(&with_fx(&mut p, kind, &values));
+        assert!(left < 0.01 && (right - 0.5).abs() < 0.01, "{kind:?}: {left} {right}");
+    }
     // 다른 효과들도 소리를 낸다(필터가 받아들여지는지).
     for kind in [
         FxKind::DynamicsProcessing,
@@ -2323,6 +2374,14 @@ fn audio_effects_change_the_sound() {
         FxKind::SwapChannels,
         FxKind::InvertAudio,
         FxKind::StereoWidth,
+        FxKind::ChannelMixer,
+        FxKind::StereoExpander,
+        FxKind::MultitapDelay,
+        FxKind::GraphicEq10,
+        FxKind::Flanger,
+        FxKind::DeHummer,
+        FxKind::DeNoise,
+        FxKind::PitchShifter,
     ] {
         let mut p = fresh();
         let plan = with_fx(&mut p, kind, &[]);
@@ -2336,4 +2395,90 @@ fn audio_effects_change_the_sound() {
     let clip = p.sequence().unwrap().audio_tracks()[0].clips()[0].id;
     p.apply(EditCommand::RemoveFx { clip, index: 0 }).unwrap();
     assert!((level(&p.render_plan().unwrap()) - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn sound_effects_hear_the_clip_before_where_playback_starts() {
+    use katarina_core::FxKind;
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip.mp4", &ClipSpec::standard()));
+    let clip = project.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::ApplyFx {
+            clips: vec![clip],
+            kind: FxKind::Delay,
+        })
+        .unwrap();
+    // 지연 0.25초, 피드백 50%, 믹스 50%.
+    project
+        .apply(EditCommand::SetFx {
+            clip,
+            index: 0,
+            values: vec![25, 500, 500],
+            reset: false,
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    // 100에서 재생을 시작해도 처음부터 들은 것과 같다(앞의 신호음이 메아리로 남는다).
+    let whole = fx.audio(&plan, SeqFrame(0), 48_000);
+    let late = fx.audio(&plan, SeqFrame(100), 48_000);
+    let from = 100 * 1600 * 2;
+    let worst = late
+        .iter()
+        .zip(&whole[from..])
+        .take(48_000 * 2)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.02, "late start differs by {worst}");
+
+    // 컷의 크로스페이드 안에서 시작해도 같다(나가는 클립의 효과가 앞부분을 듣는다).
+    project.apply(EditCommand::AddEdit { at: SeqFrame(180) }).unwrap();
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: TransitionKind::ConstantPower,
+            at: SeqFrame(180),
+            clips: Vec::new(),
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    assert!(plan.audio[0].iter().any(|s| s.mix.is_some()));
+    let whole = fx.audio(&plan, SeqFrame(0), 48_000);
+    let late = fx.audio(&plan, SeqFrame(185), 48_000);
+    let from = 185 * 1600 * 2;
+    let worst = late
+        .iter()
+        .zip(&whole[from..])
+        .take(1600 * 2 * 20)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.02, "start inside the crossfade differs by {worst}");
+
+    // 피치 시프터 +12: 길이와 자리는 그대로 높이만 두 배다.
+    let mut project = Project::new();
+    project.load_media(fx.clip("clip2.mp4", &ClipSpec::standard()));
+    let clip = project.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::ApplyFx {
+            clips: vec![clip],
+            kind: FxKind::PitchShifter,
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetFx {
+            clip,
+            index: 0,
+            values: vec![12, 0],
+            reset: false,
+        })
+        .unwrap();
+    let sound = fx.audio(&project.render_plan().unwrap(), SeqFrame(0), 48_000);
+    assert_eq!(sound.len(), 12 * 48_000 * 2);
+    // (음높이를 바꾸며 신호음 앞뒤가 조금 흐트러지므로 온전한 신호음만 본다.)
+    let bursts: Vec<_> = kit::find_bursts(&kit::to_mono(&sound), 48_000)
+        .into_iter()
+        .filter(|b| b.len > 2000)
+        .collect();
+    assert_eq!(bursts[3].index(), 4 + 2 * 3, "{bursts:?}");
+    assert!((bursts[3].onset as i64 - 3 * 24_000).abs() < 2_400, "{:?}", bursts[3]);
 }

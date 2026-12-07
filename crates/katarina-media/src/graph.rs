@@ -568,16 +568,31 @@ impl Graph {
         fx.and_then(|i| plan.looks.get(i)).map_or(&[], Vec::as_slice)
     }
 
-    /// 계획의 `fx`번 효과 목록을 소리에 적용하는 필터들(앞에 쉼표, 없으면 비어 있다). 효과가 소리를 늘려도(지연의
-    /// 메아리) 조각은 그 길이(`samples`개)를 지킨다.
-    fn sound(plan: &RenderPlan, fx: Option<usize>, samples: i64) -> String {
+    /// 계획의 `fx`번 효과 목록을 소리에 적용하는 필터들(앞에 쉼표, 없으면 비어 있다). 효과에 들어가는 소리는
+    /// 시각 `from`(표본 단위)에서 시작하고, 효과 뒤에는 `keep`(`[start, end)`)만 남긴다: 효과를 위해 앞당겨 읽은
+    /// 부분과 효과가 늘린 꼬리(지연의 메아리)를 버리고, 모자라면(피치 시프터) 무음으로 채운다. 효과가 시각을
+    /// 바꾸더라도 들어간 표본 순서대로 다시 매긴다.
+    fn sound(plan: &RenderPlan, fx: Option<usize>, sample_rate: u32, from: i64, keep: (i64, i64)) -> String {
         let chain = fx
             .and_then(|i| plan.looks.get(i))
-            .map_or_else(String::new, |fx| crate::fx::audio_chain(fx));
+            .map_or_else(String::new, |fx| crate::fx::audio_chain(fx, sample_rate));
         if chain.is_empty() {
             return chain;
         }
-        format!("{chain},atrim=end_sample={samples}")
+        format!(
+            "{chain},asetpts=(N+({from}))/SR/TB,apad,atrim=start_pts={}:end_pts={}",
+            keep.0, keep.1
+        )
+    }
+
+    /// 구간의 소리 효과가 앞당겨 들어야 하는 프레임 수: 효과가 바라는 길이와, 같은 클립에서 구간 앞에 있는 길이
+    /// 가운데 짧은 것(클립 앞은 읽지 않는다).
+    fn preroll(plan: &RenderPlan, fx: Option<usize>, lead: i64) -> i64 {
+        let seconds = fx
+            .and_then(|i| plan.looks.get(i))
+            .map_or(0.0, |fx| crate::fx::preroll(fx));
+        let frames = (seconds * plan.output.frame_rate.as_f64()).ceil() as i64;
+        frames.min(lead).max(0)
     }
 
     /// 원본의 스트림 `index`를 `seek`부터 읽는 입력을 열고 그 라벨(대괄호 없이)을 돌려준다. `until`은 읽을
@@ -751,8 +766,7 @@ impl Graph {
                         plan,
                         (asset, stream),
                         &timing,
-                        s.src_in.0,
-                        s.frames(),
+                        (s.src_in.0, s.frames(), Self::preroll(plan, s.fx, s.lead)),
                         out_len,
                         (s.fade, &s.effects, s.animation, s.fx),
                         &prefix,
@@ -773,20 +787,37 @@ impl Graph {
                     labels.push(label);
                     continue;
                 };
-                let seek = InputSeek::with_audio_preroll(group[0].src_in.0, rate);
+                // 효과가 있는 구간은 같은 클립의 앞부분을 앞당겨 읽어 효과에 먼저 들려준다(효과가 있는 구간은
+                // 혼자 한 묶음이다).
+                let pre: Vec<i64> = group.iter().map(|s| Self::preroll(plan, s.fx, s.lead)).collect();
+                let seek = InputSeek::with_audio_preroll(group[0].src_in.0 - pre[0], rate);
                 let until = group[group.len() - 1].src_out.0;
                 let input = self.open(plan, asset, stream.index, seek, until, true);
-                let spans: Vec<AudioSpan> = group
+                let kept: Vec<AudioSpan> = group
                     .iter()
                     .map(|s| s.audio_span(rate, stream.sample_rate, output_rate))
                     .collect();
+                let spans: Vec<AudioSpan> = group
+                    .iter()
+                    .zip(&kept)
+                    .zip(&pre)
+                    .map(|((s, span), pre)| {
+                        let start = rate.sample_at_frame(s.src_in.0 - pre, stream.sample_rate);
+                        AudioSpan {
+                            src_start: start,
+                            src_len: span.src_len + (span.src_start - start),
+                            ..*span
+                        }
+                    })
+                    .collect();
                 let fades: Vec<String> = group
                     .iter()
-                    .map(|s| {
+                    .zip(kept.iter().zip(&spans))
+                    .map(|(s, (span, early))| {
                         let animation = s.animation.and_then(|i| plan.animations.get(i));
                         // 효과 뒤에 페이드와 볼륨이 듣는다.
-                        let samples = s.audio_span(rate, stream.sample_rate, output_rate).src_len;
-                        Self::sound(plan, s.fx, samples)
+                        let keep = (span.src_start, span.src_start + span.src_len);
+                        Self::sound(plan, s.fx, stream.sample_rate, early.src_start, keep)
                             + &audio_fade(s.fade, rate, stream.sample_rate)
                             + &animate::volume(&s.effects, animation, rate, 0)
                     })
@@ -875,8 +906,7 @@ impl Graph {
         plan: &RenderPlan,
         source: (&MediaAsset, &AudioStreamInfo),
         timing: &Timing,
-        t0: i64,
-        n: i64,
+        range: (i64, i64, i64),
         out_len: i64,
         sound: (Option<Fade>, &Effects, Option<usize>, Option<usize>),
         prefix: &str,
@@ -889,6 +919,15 @@ impl Graph {
             self.statements.push(silence(&out, out_len, output_rate));
             return out;
         }
+        // 효과를 위해 `pre`프레임 앞당겨 읽고, 효과 뒤에 `[t0, t0 + n)`만 남긴다.
+        let (t0, n, pre) = range;
+        let start = rate.sample_at_frame(t0, output_rate);
+        let keep = (start, start + out_len);
+        let (t0, n, out_len) = (
+            t0 - pre,
+            n + pre,
+            out_len + start - rate.sample_at_frame(t0 - pre, output_rate),
+        );
         let step = rate.frame_to_tick(1);
         let (low, high) = if timing.pace.reverse {
             (
@@ -917,7 +956,7 @@ impl Graph {
                 output_rate
             ),
             rate.sample_at_frame(t0, output_rate),
-            Self::sound(plan, fx, out_len),
+            Self::sound(plan, fx, output_rate, rate.sample_at_frame(t0, output_rate), keep),
             audio_fade(fade, rate, output_rate),
             animate::volume(effects, animation, rate, 0),
         ));
@@ -950,6 +989,7 @@ impl Graph {
             animation: None,
             timing: layer.timing,
             fx: layer.fx,
+            lead: 0,
         };
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
@@ -1153,6 +1193,7 @@ impl Graph {
             animation: None,
             timing: None,
             fx: None,
+            lead: 0,
         };
         let animated = animation.map(|a| {
             animate::animated_layer(video, &effects, a, first, output, size, |scale, end| {
@@ -1311,6 +1352,7 @@ impl Graph {
             animation: None,
             timing: None,
             fx: None,
+            lead: 0,
         };
         let Some((source, video)) = video_source(plan, &piece) else {
             let label = format!("{prefix}k");
@@ -1369,12 +1411,26 @@ impl Graph {
             } else {
                 mix.incoming_timing
             };
-            let read = self.audio_frames(plan, (asset, timing), start + skip, segment, &label);
+            // 효과를 위해 앞당겨 읽는다: 나가는 클립은 같은 클립의 앞부분까지, 들어오는 클립은 전환의 처음까지(전환
+            // 처음부터 들은 것과 같아야 한다).
+            let lead = if name == "a" { segment.lead } else { skip };
+            let pre = Self::preroll(plan, fx, lead);
+            let early = Segment {
+                src_in: SrcFrame(segment.src_in.0 - pre),
+                seq_start: SeqFrame(segment.seq_start.0 - pre),
+                ..*segment
+            };
+            let read = self.audio_frames(plan, (asset, timing), start + skip - pre, &early, &label);
             let faded = format!("{label}f");
+            let ahead = shift - (sample(segment.seq_start.0) - sample(segment.seq_start.0 - pre));
+            let keep = (
+                shift,
+                shift + segment.audio_span(rate, output_rate, output_rate).out_len,
+            );
             self.statements.push(format!(
-                "[{read}]asetpts=(N+{shift})/SR/TB{},afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
+                "[{read}]asetpts=(N+{ahead})/SR/TB{},afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
                  asetpts=PTS-STARTPTS[{faded}]",
-                Self::sound(plan, fx, segment.audio_span(rate, output_rate, output_rate).out_len),
+                Self::sound(plan, fx, output_rate, ahead, keep),
                 // 전환 시작부터의 시각(초)에 원본 프레임을 맞춘다.
                 animate::volume(&effects, animation.and_then(|i| plan.animations.get(i)), rate, start)
             ));
@@ -1413,8 +1469,7 @@ impl Graph {
                 plan,
                 source,
                 &timing,
-                start,
-                len,
+                (start, len, 0),
                 out_len,
                 (None, &Effects::default(), None, None),
                 prefix,
@@ -1445,6 +1500,7 @@ impl Graph {
             animation: None,
             timing: None,
             fx: None,
+            lead: 0,
         };
         let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
         let input = self.open(plan, source, stream.index, seek, piece.src_out.0, true);
@@ -1482,7 +1538,7 @@ pub fn audio_part(
     output_rate: u32,
 ) -> Part {
     // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
-    let first = spans.first().map_or(0, |s| s.src_start);
+    let first = spans.iter().map(|s| s.src_start).min().unwrap_or(0);
     let head = format!("[{input}]aresample=async=1:first_pts={first},apad");
     let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.src_len)).collect();
     let tails: Vec<String> = spans
@@ -1631,6 +1687,7 @@ mod tests {
                     animation: None,
                     timing: None,
                     fx: None,
+                    lead: 0,
                 };
                 at += b - a;
                 s
