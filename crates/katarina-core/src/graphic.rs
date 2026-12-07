@@ -500,6 +500,35 @@ impl Graphic {
         format!("graphic-{:016x}.qoi", self.content_hash())
     }
 
+    /// 글자 레이어나 글자별 스타일에 글꼴 `from`(대소문자 무시)을 쓰는지.
+    pub fn uses_font(&self, from: &str) -> bool {
+        let same = |f: &str| f.eq_ignore_ascii_case(from);
+        self.layers
+            .iter()
+            .filter_map(GraphicLayer::as_text)
+            .any(|t| same(&t.font) || t.runs.iter().any(|r| r.style.font.as_deref().is_some_and(same)))
+    }
+
+    /// 글꼴 `from`을 `to`로 바꾼다(스타일은 그대로). 바꾼 곳의 수.
+    pub fn replace_font(&mut self, from: &str, to: &str) -> usize {
+        let same = |f: &str| f.eq_ignore_ascii_case(from);
+        let mut n = 0;
+        for layer in &mut self.layers {
+            let Content::Text(t) = &mut layer.content else { continue };
+            if same(&t.font) {
+                t.font = to.into();
+                n += 1;
+            }
+            for run in &mut t.runs {
+                if run.style.font.as_deref().is_some_and(same) {
+                    run.style.font = Some(to.into());
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     /// 시간에 따라 바뀌는지(레이어 키프레임, 롤·크롤). 바뀌면 프레임마다 그린다([`Graphic::at`]).
     pub fn animated(&self) -> bool {
         self.roll.mode != RollMode::Off || self.layers.iter().any(|l| !l.keys.is_empty())
@@ -595,6 +624,28 @@ pub fn canvas(width: u32, height: u32, rate: FrameRate) -> MediaAsset {
             audio: None,
             notices: Vec::new(),
         },
+    }
+}
+
+/// 소스 그래픽(FilmCraft "Upgrade to Source Graphic"): 프로젝트 패널의 항목 하나를 여러 그래픽 클립이 함께 쓴다.
+/// 어느 클립에서 그래픽을 고치면 그것이 원본이 되고 같은 항목의 모든 클립이 그와 같아진다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceGraphic {
+    pub id: AssetId,
+    pub name: String,
+    /// 만들 때 시퀀스의 프레임 레이트.
+    pub rate: FrameRate,
+    /// 원본 그래픽(레이어, 롤, 반응형 디자인 - 시간, 템플릿 연결).
+    pub graphic: Graphic,
+}
+
+impl SourceGraphic {
+    /// 프로젝트 패널과 편집 명령이 보는 원본(그래픽 크기의 사진처럼).
+    pub fn as_source(&self) -> MediaAsset {
+        let mut asset = canvas(self.graphic.width, self.graphic.height, self.rate);
+        asset.id = self.id;
+        asset.info.path = PathBuf::from(&self.name);
+        asset
     }
 }
 
@@ -1112,26 +1163,8 @@ impl crate::timeline::Sequence {
         for track in &mut self.video {
             for clip in &mut track.clips {
                 let Some(g) = &mut clip.graphic else { continue };
-                let hits = g
-                    .layers
-                    .iter()
-                    .filter_map(GraphicLayer::as_text)
-                    .any(|t| same(&t.font) || t.runs.iter().any(|r| r.style.font.as_deref().is_some_and(same)));
-                if !hits {
-                    continue;
-                }
-                for layer in &mut std::sync::Arc::make_mut(g).layers {
-                    let Content::Text(t) = &mut layer.content else { continue };
-                    if same(&t.font) {
-                        t.font = to.into();
-                        n += 1;
-                    }
-                    for run in &mut t.runs {
-                        if run.style.font.as_deref().is_some_and(same) {
-                            run.style.font = Some(to.into());
-                            n += 1;
-                        }
-                    }
+                if g.uses_font(from) {
+                    n += std::sync::Arc::make_mut(g).replace_font(from, to);
                 }
             }
         }

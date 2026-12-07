@@ -32,6 +32,8 @@ pub enum Command {
     ResetGraphicDuration,
     /// 그래픽 ▸ 자막을 그래픽으로 변환.
     UpgradeCaptions,
+    /// 그래픽 ▸ 소스 그래픽으로 변환.
+    UpgradeToSourceGraphic,
     /// 그래픽 ▸ 프로젝트 글꼴 바꾸기….
     ReplaceFonts,
     /// 그래픽 ▸ 모션 그래픽 템플릿으로 내보내기…(참이면 파일 ▸ 내보내기 ▸ 모션 그래픽 템플릿…).
@@ -265,6 +267,7 @@ impl Command {
             Command::ResetGraphic => "모든 매개변수 재설정".into(),
             Command::ResetGraphicDuration => "지속 시간 재설정".into(),
             Command::UpgradeCaptions => "자막을 그래픽으로 변환".into(),
+            Command::UpgradeToSourceGraphic => "소스 그래픽으로 변환".into(),
             Command::ReplaceFonts => "프로젝트 글꼴 바꾸기…".into(),
             Command::ExportTemplate(false) => "모션 그래픽 템플릿으로 내보내기…".into(),
             Command::ExportTemplate(true) => "모션 그래픽 템플릿…".into(),
@@ -377,6 +380,7 @@ impl Command {
             | Command::ResetGraphic
             | Command::ResetGraphicDuration
             | Command::UpgradeCaptions
+            | Command::UpgradeToSourceGraphic
             | Command::ReplaceFonts
             | Command::ExportTemplate(_)
             | Command::InstallTemplate => None,
@@ -743,6 +747,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ExportTemplate(false)),
             Item::Command(Command::InstallTemplate),
             Item::Command(Command::UpgradeCaptions),
+            Item::Command(Command::UpgradeToSourceGraphic),
             Item::Command(Command::ReplaceFonts),
         ],
     },

@@ -162,6 +162,7 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::IntroOutroTooLong => "인트로와 아웃트로가 그래픽보다 깁니다.".into(),
         EditError::EmptyFontName => "글꼴 이름이 비어 있습니다.".into(),
         EditError::TrackOccupied => "그 트랙의 그 자리는 비어 있지 않습니다.".into(),
+        EditError::AlreadySourceGraphic => "이미 소스 그래픽입니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
         EditError::NoSourcePatch => "소스를 놓을 트랙이 없습니다. 트랙 헤더 왼쪽에서 소스 패치를 켜세요.".into(),
         EditError::SourceRange(_) => "원본보다 긴 구간은 넣을 수 없습니다.".into(),

@@ -47,6 +47,9 @@ pub struct Document {
     /// 원본마다 소스 모니터에서 찍은 시작·끝 표시(원본 시각).
     #[serde(default)]
     source_marks: BTreeMap<AssetId, Marks<Tick>>,
+    /// 소스 그래픽: 여러 그래픽 클립이 함께 쓰는 그래픽(프로젝트 패널의 항목).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    source_graphics: Vec<crate::graphic::SourceGraphic>,
 }
 
 impl Document {
@@ -400,6 +403,10 @@ pub enum EditCommand {
         at: SeqFrame,
         track: Option<TrackId>,
     },
+    /// 그래픽 ▸ 소스 그래픽으로 변환: 클립의 그래픽을 프로젝트 패널 항목으로 만들어 함께 쓰게 한다.
+    UpgradeToSourceGraphic {
+        clip: ClipId,
+    },
     /// 그래픽 ▸ 자막을 그래픽으로 변환.
     UpgradeCaptions {
         captions: Vec<CaptionId>,
@@ -462,6 +469,19 @@ pub enum EditCommand {
 }
 
 impl EditCommand {
+    /// 그래픽 클립 하나의 그래픽을 고치는 명령이면 그 클립.
+    fn graphic_clip(&self) -> Option<ClipId> {
+        match self {
+            EditCommand::AddGraphicLayer { clip, .. }
+            | EditCommand::SetGraphicLayers { clip, .. }
+            | EditCommand::RemoveGraphicLayer { clip, .. }
+            | EditCommand::MoveGraphicLayer { clip, .. }
+            | EditCommand::SetRoll { clip, .. }
+            | EditCommand::SetResponsiveTime { clip, .. } => Some(*clip),
+            _ => None,
+        }
+    }
+
     /// 작업 내역 패널에 보이는 이름(FilmCraft 한국어 용어).
     pub fn label(&self) -> &'static str {
         match self {
@@ -531,6 +551,7 @@ impl EditCommand {
             EditCommand::SetRoll { .. } => "롤/크롤 옵션",
             EditCommand::UpgradeCaptions { .. } => "자막을 그래픽으로 변환",
             EditCommand::ApplyTemplate { .. } => "그래픽 템플릿 적용",
+            EditCommand::UpgradeToSourceGraphic { .. } => "소스 그래픽으로 변환",
             EditCommand::ReplaceFonts { .. } => "글꼴 바꾸기",
             EditCommand::SetResponsiveTime { .. } => "반응형 디자인 - 시간",
             EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => "효과 매개변수 변경",
@@ -684,6 +705,11 @@ impl Project {
 
     pub fn assets(&self) -> &[MediaAsset] {
         &self.doc.assets
+    }
+
+    /// 소스 그래픽들(프로젝트 패널에 그래픽 크기의 원본처럼 보인다).
+    pub fn source_graphics(&self) -> Vec<MediaAsset> {
+        self.doc.source_graphics.iter().map(|s| s.as_source()).collect()
     }
 
     /// 원본. 시퀀스의 번호면 그 시퀀스를 원본처럼 본 것이다(중첩 클립의 원본).
@@ -1094,6 +1120,8 @@ impl Project {
     /// 생기면(다시 실행) 다시 연다.
     fn settle(&mut self, playhead: SeqFrame) {
         self.nested = self.doc.sequences.iter().map(|s| s.as_source()).collect();
+        self.nested
+            .extend(self.doc.source_graphics.iter().map(|s| s.as_source()));
         // 그래픽 클립의 캔버스: 보는 시퀀스의 프레임 크기.
         let output = self
             .active
@@ -1266,7 +1294,14 @@ impl Project {
         let mut doc = file.document;
         // 1판: 시퀀스가 하나였다.
         doc.sequences.extend(doc.sequence.take().map(Arc::new));
-        let largest_asset = doc.assets.iter().map(|a| a.id.0).max().unwrap_or(0);
+        let largest_asset = doc
+            .assets
+            .iter()
+            .map(|a| a.id)
+            .chain(doc.source_graphics.iter().map(|s| s.id))
+            .map(|id| id.0)
+            .max()
+            .unwrap_or(0);
         doc.ids.at_least(largest_asset);
         for seq in &doc.sequences {
             doc.ids.at_least(seq.largest_id().max(seq.id.0));
@@ -1283,8 +1318,15 @@ impl Project {
             if !seq.is_well_formed() {
                 return Err(ProjectFileError::Damaged("overlapping or unordered clips".into()));
             }
-            let known = |id: AssetId| doc.assets.iter().any(|a| a.id == id) || doc.sequence(id).is_some();
-            if let Some(clip) = seq.clips().find(|c| !known(c.asset)) {
+            // 원본 파일, 시퀀스(중첩), 소스 그래픽. 그래픽 클립은 내용을 가지고 있다.
+            let known = |c: &crate::timeline::Clip| {
+                let id = c.asset;
+                doc.assets.iter().any(|a| a.id == id)
+                    || doc.sequence(id).is_some()
+                    || doc.source_graphics.iter().any(|s| s.id == id)
+                    || (id == crate::graphic::GRAPHIC_ASSET && c.graphic.is_some())
+            };
+            if let Some(clip) = seq.clips().find(|c| !known(c)) {
                 return Err(ProjectFileError::Damaged(format!(
                     "clip {} uses a missing asset",
                     clip.id.0
@@ -1396,6 +1438,7 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         sequences,
         ids,
         source_marks: doc_marks,
+        source_graphics,
         ..
     } = doc;
     if let EditCommand::ReplaceFonts { from, to } = &command {
@@ -1406,6 +1449,9 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             if (**seq).clone().replace_font(from, to) > 0 {
                 Arc::make_mut(seq).replace_font(from, to);
             }
+        }
+        for source in source_graphics.iter_mut() {
+            source.graphic.replace_font(from, to);
         }
         return Ok(Effect::default());
     }
@@ -1478,6 +1524,9 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     // 시퀀스는 원본처럼 놓을 수 있다(중첩). 자기 자신을 품게 되는 편집은 끝에서 거부한다.
     let mut sources = assets.clone();
     sources.extend(sequences.iter().map(|s| s.as_source()));
+    sources.extend(source_graphics.iter().map(|s| s.as_source()));
+    // 그래픽을 고치는 명령이면 그 클립(소스 그래픽이면 원본이 된다).
+    let edited = command.graphic_clip();
     // 그래픽 클립의 캔버스(사진처럼 길이가 정해져 있지 않다).
     let output = sequences[index].output();
     sources.push(crate::graphic::canvas(output.width, output.height, output.frame_rate));
@@ -1594,6 +1643,23 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::ApplyTemplate { template, at, track } => {
             let clip = seq.apply_template(&template, at, track, ids)?;
             effect.select = Some(vec![clip]);
+        }
+        EditCommand::UpgradeToSourceGraphic { clip } => {
+            let (_, c) = seq.clip(clip).ok_or(EditError::ClipNotFound(clip))?;
+            let graphic = c.graphic.as_ref().ok_or(EditError::NoGraphic)?;
+            if source_graphics.iter().any(|s| s.id == c.asset) {
+                return Err(EditError::AlreadySourceGraphic);
+            }
+            let mut master = (**graphic).clone();
+            master.placement = None;
+            let id = AssetId(ids.fresh());
+            source_graphics.push(crate::graphic::SourceGraphic {
+                id,
+                name: master.clip_name(),
+                rate: seq.frame_rate(),
+                graphic: master,
+            });
+            seq.fx_target(clip)?.asset = id;
         }
         EditCommand::UpgradeCaptions { captions } => {
             let placed = seq.upgrade_captions(&captions, ids)?;
@@ -1806,7 +1872,49 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     if crate::nest::contains(sequences, active, active) {
         return Err(EditError::NestsItself);
     }
+    sync_source_graphics(sequences, source_graphics, edited.map(|c| (index, c)));
     Ok(effect)
+}
+
+/// 소스 그래픽 맞추기: 고친 클립(`edited`, 시퀀스 자리와 클립)이 소스 그래픽의 것이면 그 그래픽이 원본이 되고,
+/// 모든 시퀀스에서 소스 그래픽을 쓰는 클립은 원본과 같아진다(새로 놓은 클립은 원본을 받는다).
+fn sync_source_graphics(
+    sequences: &mut [Arc<Sequence>],
+    masters: &mut [crate::graphic::SourceGraphic],
+    edited: Option<(usize, ClipId)>,
+) {
+    if masters.is_empty() {
+        return;
+    }
+    if let Some((index, clip)) = edited
+        && let Some((_, c)) = sequences[index].clip(clip)
+        && let Some(g) = &c.graphic
+        && let Some(master) = masters.iter_mut().find(|m| m.id == c.asset)
+    {
+        master.graphic = crate::graphic::Graphic {
+            placement: None,
+            ..(**g).clone()
+        };
+    }
+    let stale = |c: &crate::timeline::Clip| {
+        masters
+            .iter()
+            .find(|m| m.id == c.asset)
+            .filter(|m| c.graphic.as_deref() != Some(&m.graphic))
+    };
+    for seq in sequences.iter_mut() {
+        if !seq.clips().any(|c| stale(c).is_some()) {
+            continue;
+        }
+        let seq = Arc::make_mut(seq);
+        for track in &mut seq.video {
+            for c in &mut track.clips {
+                if let Some(m) = stale(c) {
+                    c.graphic = Some(Arc::new(m.graphic.clone()));
+                }
+            }
+        }
+    }
 }
 
 /// `[start, start + len)`이 리플 삭제된 뒤의 재생 헤드 위치.

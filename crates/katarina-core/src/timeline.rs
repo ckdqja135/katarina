@@ -56,7 +56,7 @@ pub struct Clip {
     /// 적용한 효과들(효과 패널에서 놓은 것, 적용 순서).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx: Vec<Fx>,
-    /// 그래픽 클립의 레이어들. 있으면 `asset`은 [`crate::GRAPHIC_ASSET`]이다.
+    /// 그래픽 클립의 레이어들. 있으면 `asset`은 [`crate::GRAPHIC_ASSET`]이거나 소스 그래픽의 번호다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphic: Option<Arc<crate::graphic::Graphic>>,
 }
@@ -693,7 +693,15 @@ impl Sequence {
                     .chain(
                         t.clips
                             .iter()
-                            .flat_map(|c| [c.id.0, c.asset.0, c.link.map_or(0, |l| l.0)]),
+                            // 그래픽 클립의 캔버스 번호(가장 큰 수)는 번호를 매긴 것이 아니다.
+                            .flat_map(|c| {
+                                let asset = if c.asset == crate::graphic::GRAPHIC_ASSET {
+                                    0
+                                } else {
+                                    c.asset.0
+                                };
+                                [c.id.0, asset, c.link.map_or(0, |l| l.0)]
+                            }),
                     )
                     .chain(t.transitions.iter().map(|x| x.id.0))
             })

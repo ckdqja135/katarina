@@ -794,3 +794,30 @@ fn a_file_is_placed_above_the_clips_from_the_new_layer_menu() {
     assert!(clip.link.is_none(), "the picture only");
     assert!(seq.audio_tracks().iter().all(|t| t.clips().len() <= 1));
 }
+
+#[test]
+fn a_graphic_becomes_a_source_graphic_in_the_project_panel() {
+    let mut e = editor();
+    e.menu(&["그래픽", "새 레이어", "텍스트"]);
+    e.tab("프로젝트");
+    let rows = |e: &Editor| {
+        e.harness
+            .get_all_by_role(Role::ListItem)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some("새 텍스트"))
+            .count()
+    };
+    let before = rows(&e);
+    e.menu(&["그래픽", "소스 그래픽으로 변환"]);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"소스 그래픽으로 변환"));
+    let items = e.app().project().source_graphics();
+    assert_eq!(items.len(), 1);
+    let seq = e.app().project().sequence().unwrap();
+    assert!(seq.clips().any(|c| c.asset == items[0].id && c.graphic.is_some()));
+    // 프로젝트 패널에 항목이 하나 생긴다.
+    assert_eq!(rows(&e), before + 1, "listed in the project panel");
+    common::check_names(&e.harness);
+    // 다시 바꾸면 거부한다(항목은 그대로 하나).
+    e.menu(&["그래픽", "소스 그래픽으로 변환"]);
+    assert_eq!(e.app().project().source_graphics().len(), 1);
+}

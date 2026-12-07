@@ -102,6 +102,8 @@ pub enum EditError {
     EmptyFontName,
     /// 고른 트랙의 그 자리에 클립이 있다.
     TrackOccupied,
+    /// 이미 소스 그래픽이다.
+    AlreadySourceGraphic,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른

@@ -75,7 +75,12 @@ pub(super) fn show_frame(
 impl KatarinaApp {
     /// 원본을 소스 모니터에 열고 `at`(원본 프레임 격자) 프레임을 보여 준다.
     pub(super) fn open_source(&mut self, asset: AssetId, at: i64) {
-        let Some(found) = self.project.asset(asset).cloned() else {
+        let Some(found) = self
+            .project
+            .asset(asset)
+            .cloned()
+            .filter(|a| a.info.kind != MediaKind::Graphic)
+        else {
             return;
         };
         let fallback = self

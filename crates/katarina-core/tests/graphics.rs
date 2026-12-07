@@ -290,3 +290,114 @@ fn templates_are_placed_fitted_in_one_step() {
         .is_err()
     );
 }
+
+#[test]
+fn source_graphics_are_shared_by_every_clip_that_uses_them() {
+    let mut p = loaded();
+    p.apply(EditCommand::NewGraphic {
+        layer: text("공유 제목"),
+        at: SeqFrame(0),
+    })
+    .unwrap();
+    let first = p.selection()[0];
+    p.apply(EditCommand::UpgradeToSourceGraphic { clip: first }).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "소스 그래픽으로 변환");
+    let items = p.source_graphics();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name(), "공유 제목");
+    let item = items[0].id;
+    let seq = p.sequence().unwrap();
+    assert_eq!(seq.clip(first).unwrap().1.asset, item);
+    // 다시 바꾸면 거부한다.
+    assert!(p.apply(EditCommand::UpgradeToSourceGraphic { clip: first }).is_err());
+
+    // 프로젝트 패널의 항목을 다른 자리에 놓으면 같은 그래픽을 받는다.
+    p.apply(EditCommand::Overwrite {
+        asset: item,
+        source_in: katarina_core::Tick(0),
+        frames: 60,
+        at: SeqFrame(200),
+    })
+    .unwrap();
+    let seq = p.sequence().unwrap();
+    let second = seq
+        .clips()
+        .find(|c| c.asset == item && c.id != first)
+        .expect("a second instance");
+    assert_eq!(second.graphic, seq.clip(first).unwrap().1.graphic);
+    let second = second.id;
+
+    // 한 클립을 고치면 다른 클립도 같아진다.
+    let mut layer = p
+        .sequence()
+        .unwrap()
+        .clip(second)
+        .unwrap()
+        .1
+        .graphic
+        .as_ref()
+        .unwrap()
+        .layers[0]
+        .clone();
+    if let katarina_core::graphic::Content::Text(t) = &mut layer.content {
+        t.text = "바꾼 제목".into();
+    }
+    p.apply(EditCommand::SetGraphicLayers {
+        clip: second,
+        layers: vec![(0, layer)],
+        edit: GraphicEdit::Text,
+    })
+    .unwrap();
+    let text_of = |p: &Project, clip| match &p
+        .sequence()
+        .unwrap()
+        .clip(clip)
+        .unwrap()
+        .1
+        .graphic
+        .as_ref()
+        .unwrap()
+        .layers[0]
+        .content
+    {
+        katarina_core::graphic::Content::Text(t) => t.text.clone(),
+        _ => unreachable!(),
+    };
+    assert_eq!(text_of(&p, first), "바꾼 제목");
+    // 프로젝트 파일에 남는다.
+    let reopened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(reopened.source_graphics().len(), 1);
+    assert_eq!(text_of(&reopened, second), "바꾼 제목");
+    // 되돌리면 둘 다 돌아간다.
+    p.undo();
+    assert_eq!(text_of(&p, first), "공유 제목");
+    assert_eq!(text_of(&p, second), "공유 제목");
+}
+
+#[test]
+fn projects_with_graphic_clips_reopen() {
+    let mut p = loaded();
+    p.apply(EditCommand::NewGraphic {
+        layer: text("제목"),
+        at: SeqFrame(0),
+    })
+    .unwrap();
+    let mut reopened = Project::from_json(&p.to_json()).unwrap();
+    assert!(reopened.sequence().unwrap().clips().any(|c| c.graphic.is_some()));
+    // 다시 연 프로젝트에서도 편집할 수 있다(새 번호가 넘치지 않는다).
+    reopened
+        .apply(EditCommand::NewGraphic {
+            layer: text("둘째"),
+            at: SeqFrame(200),
+        })
+        .unwrap();
+    assert_eq!(
+        reopened
+            .sequence()
+            .unwrap()
+            .clips()
+            .filter(|c| c.graphic.is_some())
+            .count(),
+        2
+    );
+}

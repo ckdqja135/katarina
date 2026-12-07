@@ -122,6 +122,7 @@ pub(super) fn label_color(asset: &MediaAsset) -> Color32 {
     match info.kind {
         MediaKind::Still => theme::LABEL_STILL,
         MediaKind::Sequence => theme::LABEL_SEQUENCE,
+        MediaKind::Graphic => theme::LABEL_GRAPHIC,
         _ if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
         _ if info.video.is_some() => theme::LABEL_VIDEO,
         _ => theme::LABEL_AUDIO,
@@ -132,8 +133,9 @@ impl KatarinaApp {
     fn project_items(&self) -> Vec<Item> {
         let search = self.project_view.search.trim().to_lowercase();
         let sequence_rate = self.project.sequence().map(|s| s.frame_rate());
-        // 원본 파일들, 그다음 시퀀스들(시퀀스는 그 크기·길이의 원본처럼 보인다).
-        let sequences: Vec<MediaAsset> = self.project.sequences().map(|s| s.as_source()).collect();
+        // 원본 파일들, 그다음 시퀀스들(시퀀스는 그 크기·길이의 원본처럼 보인다), 그다음 소스 그래픽들.
+        let mut sequences: Vec<MediaAsset> = self.project.sequences().map(|s| s.as_source()).collect();
+        sequences.extend(self.project.source_graphics());
         let mut items: Vec<Item> = self
             .project
             .assets()
@@ -305,7 +307,8 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(Action::DragAsset(item.asset));
     }
-    if response.double_clicked() {
+    // 소스 그래픽은 파일이 아니라 소스 모니터에 열지 않는다(타임라인에 끌어 놓아 쓴다).
+    if response.double_clicked() && item.kind != MediaKind::Graphic {
         actions.push(if sequence {
             Action::OpenSequence(item.asset)
         } else {
@@ -507,15 +510,15 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
 /// 썸네일: 원본의 30% 지점 프레임(사진은 그 그림), 소리만 있으면 파형. 오른쪽 아래에 영상·소리 표시.
 fn thumbnail(app: &mut KatarinaApp, painter: &Painter, rect: Rect, asset: &MediaAsset, item: &Item) {
     painter.rect_filled(rect, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0c));
-    if asset.info.kind == MediaKind::Sequence {
-        // 시퀀스는 파일이 아니라 썸네일 대신 시퀀스 아이콘을 그린다.
+    if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
+        // 시퀀스와 소스 그래픽은 파일이 아니라 썸네일 대신 아이콘을 그린다.
         let side = (rect.height() * 0.45).clamp(14.0, 48.0);
-        icons::paint(
-            painter,
-            icons::square(rect.center(), side),
-            Icon::Sequence,
-            theme::TEXT_DIM,
-        );
+        let icon = if asset.info.kind == MediaKind::Sequence {
+            Icon::Sequence
+        } else {
+            Icon::Type
+        };
+        icons::paint(painter, icons::square(rect.center(), side), icon, theme::TEXT_DIM);
     } else if let Some(video) = asset.info.video.as_ref() {
         let poster = match asset.info.kind {
             MediaKind::Still => 0,

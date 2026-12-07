@@ -733,6 +733,7 @@ impl KatarinaApp {
                 target().is_some_and(|c| c.graphic.as_ref().is_some_and(|g| !g.layers.is_empty()))
             }
             Command::AlignSelection(_) | Command::AlignGroup(_) => chosen() >= 2,
+            Command::UpgradeToSourceGraphic => target().is_some(),
             Command::ExportTemplate(_) => {
                 target().is_some_and(|c| c.graphic.as_ref().is_some_and(|g| !g.layers.is_empty()))
             }
@@ -1497,6 +1498,16 @@ impl KatarinaApp {
             Command::SelectLayer(next) => graphics::select_layer(self, next),
             Command::ResetGraphic => self.apply_opt(graphics::reset_all(self)),
             Command::UpgradeCaptions => self.upgrade_captions(),
+            Command::UpgradeToSourceGraphic => {
+                if let Some(clip) = graphics::target_graphic(self) {
+                    let steps = self.project.history().len();
+                    self.edit(EditCommand::UpgradeToSourceGraphic { clip: clip.id });
+                    // 프로젝트 패널에서 새 항목을 고른다.
+                    if self.project.history().len() != steps {
+                        self.chosen_asset = self.project.source_graphics().last().map(|a| a.id);
+                    }
+                }
+            }
             Command::ReplaceFonts => self.open_fonts_dialog(),
             Command::ExportTemplate(_) => self.open_template_export(),
             Command::InstallTemplate => self.install_template(),
