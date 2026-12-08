@@ -438,3 +438,45 @@ fn equaliser_channel_gains_and_dynamics_follow_their_keyframes() {
         .unwrap();
     sounds_like(&fixture, &info, &project, clip, &[0.5, 2.5], 0.5);
 }
+
+#[test]
+fn invert_gamma_and_equalisers_follow_their_keyframes() {
+    let fixture = Fixture::new();
+    let info = fixture.clip();
+    // 반전: 원래 그림과 섞기 0 %에서 100 %로.
+    let (mut project, clip) = project_with(&info, FxKind::Invert);
+    keys(&mut project, clip, 1, &[(0, 0), (30, 1000)]);
+    follows(&fixture, &info, &project, clip, &[0, 10, 29], 1);
+    // 감마 보정.
+    let (mut project, clip) = project_with(&info, FxKind::GammaCorrection);
+    keys(&mut project, clip, 0, &[(0, 50), (30, 200)]);
+    follows(&fixture, &info, &project, clip, &[0, 10, 30], 0);
+
+    let info = fixture.tone();
+    // 그래픽 EQ(20밴드)의 1 kHz 밴드.
+    let (mut project, clip) = project_with(&info, FxKind::GraphicEq20);
+    let band = band_1k(FxKind::GraphicEq20);
+    keys(&mut project, clip, band, &[(0, 120), (60, -120)]);
+    sounds_like(&fixture, &info, &project, clip, &[0.5, 1.0, 1.5, 2.5], 0.3);
+    // 파라메트릭 EQ: 피킹 밴드 하나의 주파수를 1 kHz로 옮기며 게인을 키운다, 하이 패스 주파수도 움직인다.
+    let (mut project, clip) = project_with(&info, FxKind::ParametricEq);
+    set(&mut project, clip, 1, 1);
+    keys(&mut project, clip, 2, &[(0, 30), (60, 600)]);
+    keys(&mut project, clip, 9, &[(0, 300), (60, 1000)]);
+    keys(&mut project, clip, 10, &[(0, 0), (60, 120)]);
+    sounds_like(&fixture, &info, &project, clip, &[0.5, 1.0, 1.5, 2.5], 0.3);
+}
+
+/// 그래픽 EQ에서 1 kHz 밴드의 자리.
+fn band_1k(kind: FxKind) -> usize {
+    kind.params()
+        .iter()
+        .position(|p| p.name.starts_with("1 kHz") || p.name.starts_with("1000"))
+        .unwrap_or_else(|| {
+            panic!(
+                "no 1 kHz band in {:?}: {:?}",
+                kind,
+                kind.params().iter().map(|p| p.name).collect::<Vec<_>>()
+            )
+        })
+}

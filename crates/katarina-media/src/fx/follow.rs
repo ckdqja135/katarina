@@ -257,6 +257,32 @@ pub(super) fn video(fx: &Fx, size: (u32, u32)) -> Option<String> {
             let expr = format!("round(round(val/255*{steps})/{steps}*255)");
             vec![("r", expr.clone()), ("g", expr.clone()), ("b", expr)]
         }),
+        FxKind::Invert => {
+            // 반전한 그림을 원래 그림과 섞는다(정지 효과와 같다). 알파 반전이면 투명도도 섞는다.
+            let inverted = match fx.value(0) {
+                1 => "lutrgb=r=negval",
+                2 => "lutrgb=g=negval",
+                3 => "lutrgb=b=negval",
+                4 => "lutrgb=a=negval",
+                _ => "lutrgb=r=negval:g=negval:b=negval",
+            };
+            let alpha = fx.value(0) == 4;
+            let blend = f.filter("blend", move |fx: &Fx| {
+                let o = num(1.0 - (fx.real(1) / 100.0).clamp(0.0, 1.0));
+                vec![
+                    ("c0_opacity", o.clone()),
+                    ("c1_opacity", o.clone()),
+                    ("c2_opacity", o.clone()),
+                    ("c3_opacity", if alpha { o } else { "0".to_string() }),
+                ]
+            });
+            let p = label();
+            format!("split=2[{p}o][{p}e];[{p}e]{inverted}[{p}d];[{p}d][{p}o]{blend}")
+        }
+        FxKind::GammaCorrection => f.filter("lutrgb", |fx: &Fx| {
+            let expr = format!("255*pow(val/255,{})", num(fx.real(0) / 10.0));
+            vec![("r", expr.clone()), ("g", expr.clone()), ("b", expr)]
+        }),
         FxKind::Mosaic | FxKind::MosaicLegacy => {
             // 블록 수만큼 줄였다가 그림 크기로 늘린다(정지 효과와 같다). 줄이는 크기를 바꾼다.
             let (width, height) = (size.0 as i32, size.1 as i32);
@@ -420,6 +446,54 @@ pub(super) fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
             }
             filters.join(",")
         }
+        FxKind::GraphicEq20 => graphic(&mut f, fx, sample_rate, &super::sound::GEQ20, 0.5),
+        FxKind::GraphicEq30 => graphic(&mut f, fx, sample_rate, &super::sound::GEQ30, 1.0 / 3.0),
+        FxKind::ParametricEq => {
+            // 하이 패스, 로우 셸프, 피킹 다섯, 하이 셸프, 로우 패스, 마스터 게인(정지 효과와 같은 순서). 켜진 밴드는
+            // 키프레임이 있으면 늘 두고 주파수·게인·Q를 바꾼다. 켜기·기울기는 키프레임이 없다.
+            let mut filters = Vec::new();
+            pass(&mut f, fx, sample_rate, 1, "highpass", &mut filters);
+            for (band, kind) in [
+                "lowshelf",
+                "equalizer",
+                "equalizer",
+                "equalizer",
+                "equalizer",
+                "equalizer",
+                "highshelf",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let at = 4 + 4 * band;
+                if fx.value(at) != 1 {
+                    continue;
+                }
+                let keyed = (at + 1..at + 4).any(|i| fx.is_animated(i));
+                if !keyed && fx.value(at + 2) == 0 {
+                    continue;
+                }
+                let band = f.filter(kind, move |fx: &Fx| {
+                    vec![
+                        ("f", num(nyquist(fx.real(at + 1), sample_rate))),
+                        ("w", num(fx.real(at + 3))),
+                        ("g", num(fx.real(at + 2))),
+                    ]
+                });
+                filters.push(format!("{band}:t=q"));
+            }
+            pass(&mut f, fx, sample_rate, 32, "lowpass", &mut filters);
+            if fx.is_animated(0) {
+                filters.push(f.filter("volume", move |fx: &Fx| vec![("volume", level(fx.real(0)))]));
+            } else if fx.value(0) != 0 {
+                filters.push(format!("volume={}dB", num(fx.real(0))));
+            }
+            if filters.is_empty() {
+                "anull".to_string()
+            } else {
+                filters.join(",")
+            }
+        }
         FxKind::SingleBandCompressor => {
             // 피크 감지, 채널 연결, 무릎 없음(정지 효과와 같다). 비율 1이면 줄이지 않는다.
             let compressor = f.filter("acompressor", move |fx: &Fx| {
@@ -502,4 +576,55 @@ fn sides<'a>(f: &mut Follow<'a>, gains: impl Fn(&Fx) -> (f64, f64) + Copy + 'a) 
         "aformat=channel_layouts=stereo,channelsplit=channel_layout=stereo[{p}l][{p}r];[{p}l]{left}[{p}a];\
          [{p}r]{right}[{p}b];[{p}a][{p}b]join=inputs=2:channel_layout=stereo"
     )
+}
+
+/// 그래픽 이퀄라이저(20·30밴드): 밴드마다 `octaves` 옥타브 폭의 피킹(정지 효과와 같은 Q), 그 뒤 마스터 게인.
+/// 키프레임이 있는 밴드는 늘 두고 게인을 바꾼다.
+fn graphic<'a>(f: &mut Follow<'a>, fx: &Fx, sample_rate: u32, freqs: &[f64], octaves: f64) -> String {
+    let p = 2f64.powf(octaves);
+    let q = f64::from((p.sqrt() / (p - 1.0)) as f32);
+    let mut filters = Vec::new();
+    for (i, band) in freqs.iter().enumerate() {
+        let head = if fx.is_animated(i) {
+            f.filter("equalizer", move |fx: &Fx| vec![("g", num(fx.real(i)))])
+        } else if fx.value(i) != 0 {
+            format!("equalizer=g={}", num(fx.real(i)))
+        } else {
+            continue;
+        };
+        filters.push(format!("{head}:f={}:t=q:w={q:.9}", num(nyquist(*band, sample_rate))));
+    }
+    let master = freqs.len();
+    if fx.is_animated(master) {
+        filters.push(f.filter("volume", move |fx: &Fx| {
+            vec![("volume", format!("{}dB", num(fx.real(master))))]
+        }));
+    } else if fx.value(master) != 0 {
+        filters.push(format!("volume={}dB", num(fx.real(master))));
+    }
+    if filters.is_empty() {
+        "anull".to_string()
+    } else {
+        filters.join(",")
+    }
+}
+
+/// 파라메트릭 이퀄라이저의 패스 필터(켜짐 자리 `on`, 그다음 주파수, 기울기): 2m차 버터워스를 2차 구간으로 잇는다.
+/// 주파수에 키프레임이 있으면 구간마다 따른다.
+fn pass<'a>(f: &mut Follow<'a>, fx: &Fx, sample_rate: u32, on: usize, kind: &str, filters: &mut Vec<String>) {
+    if fx.value(on) != 1 {
+        return;
+    }
+    let m = f64::from(fx.value(on + 2) + 1);
+    for k in 0..m as i32 {
+        let q = 1.0 / (2.0 * (std::f64::consts::PI * f64::from(2 * k + 1) / (4.0 * m)).cos());
+        let head = if fx.is_animated(on + 1) {
+            f.filter(kind, move |fx: &Fx| {
+                vec![("f", num(nyquist(fx.real(on + 1), sample_rate)))]
+            })
+        } else {
+            format!("{kind}=f={}", num(nyquist(fx.real(on + 1), sample_rate)))
+        };
+        filters.push(format!("{head}:p=2:t=q:w={}", num(q)));
+    }
 }

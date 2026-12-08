@@ -879,6 +879,12 @@ impl FxKind {
             // 바이패스(확인란)는 빼고.
             Volume => param == 1,
             GraphicEq10 => param < 11,
+            GraphicEq20 => param < 21,
+            GraphicEq30 => param < 31,
+            // 마스터 게인, 패스 주파수, 밴드의 주파수·게인·Q(켜기와 기울기는 빼고).
+            ParametricEq => matches!(param, 0 | 2 | 33) || ((4..32).contains(&param) && !(param - 4).is_multiple_of(4)),
+            Invert => param == 1,
+            GammaCorrection => param == 0,
             SingleBandCompressor => param < 5,
             // 예측 시간은 고정이다.
             HardLimiter => matches!(param, 0 | 1 | 3),
