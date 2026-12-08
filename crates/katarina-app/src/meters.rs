@@ -4,7 +4,8 @@
 //! `panels/mixer.rs`의 `poll_meters`)와 같다.
 //!
 //! - 막대는 −60~0dB이고 −12dB까지 초록(아래에서 위로 밝아짐), −3dB까지 노랑, 그 위는 빨강이다.
-//! - 오를 때는 바로 오르고, 내릴 때는 초당 20dB(최고점 표시는 6dB) 내려온다. 멈추면 빨리 내린다.
+//! - 막대는 새 레벨로 짧게(시간 상수 [`ATTACK`]) 따라 오르고, 초당 20dB 내려온다. 최고점 표시는 바로 오르고 초당
+//!   6dB 내려온다. 멈추면 빨리 내린다. FilmCraft는 막대도 바로 오르지만, 화면마다 튀어 보여 부드럽게 했다.
 //! - 오른쪽에 0~−57dB 눈금, 막대 아래에 "S"와 "dB", 패널이 충분히 길면 맨 아래에 M·S·I·TP 수치.
 
 use eframe::egui::{Align2, Color32, FontId, Painter, Rect, Stroke, Ui, Vec2, pos2, vec2};
@@ -14,6 +15,8 @@ use katarina_media::loudness::Loudness;
 use crate::theme;
 
 const FLOOR: f32 = -90.0;
+/// 막대가 더 큰 소리로 오르는 시간 상수(초): 이만큼 지나면 차이의 63 %를 따라간다.
+const ATTACK: f32 = 0.03;
 const SCALE_FONT: f32 = 8.5;
 const READOUT_FONT: f32 = 9.5;
 
@@ -65,7 +68,7 @@ impl AudioMeters {
                     .step_by(2)
                     .fold(0f32, |p, x| p.max(x.abs()));
                 let db = 20.0 * peak.max(1e-6).log10();
-                m[0] = m[0].max(db);
+                m[0] = rise(m[0], db, dt);
                 m[1] = m[1].max(db);
             }
             if self.loudness.as_ref().is_none_or(|(_, r)| *r != rate) {
@@ -180,6 +183,14 @@ impl AudioMeters {
             );
         }
     }
+}
+
+/// 막대 레벨 `level`이 `dt`초 동안 더 큰 레벨 `db`를 따라 오른 값(작으면 그대로).
+fn rise(level: f32, db: f32, dt: f32) -> f32 {
+    if db <= level {
+        return level;
+    }
+    level + (db - level) * (1.0 - (-dt / ATTACK).exp())
 }
 
 /// 패널 안의 자리: 막대, 눈금 숫자, "dB", 막대 아래 이름, 수치 칸(단위를 붙이는지).
@@ -336,4 +347,25 @@ fn meter_bar(painter: &Painter, rect: Rect, db: f32, peak_db: f32) {
         Color32::from_rgb(0xf0, 0xf0, 0x4f)
     };
     painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, color));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bars_rise_over_a_few_frames_without_overshooting() {
+        let frame = 1.0 / 60.0;
+        // 한 화면에는 일부만 오른다.
+        let first = rise(-60.0, -10.0, frame);
+        assert!(first > -60.0 && first < -30.0, "{first}");
+        // 0.1초(6화면) 안에 거의 다 오르고 넘치지 않는다.
+        let mut level = -60.0;
+        for _ in 0..6 {
+            level = rise(level, -10.0, frame);
+        }
+        assert!(level > -12.0 && level <= -10.0, "{level}");
+        // 더 작은 소리는 막대를 내리지 않는다(내리는 것은 초당 20dB).
+        assert_eq!(rise(-10.0, -20.0, frame), -10.0);
+    }
 }
