@@ -2463,12 +2463,22 @@ impl KatarinaApp {
                 if command == Command::Deselect && dragging {
                     continue;
                 }
+                // 재생·셔틀은 누르고 있어도 한 번만 한다.
+                let once = matches!(
+                    command,
+                    Command::PlayStop
+                        | Command::ShuttleForward
+                        | Command::ShuttleReverse
+                        | Command::ShuttleStop
+                        | Command::SlowForward
+                        | Command::SlowReverse
+                );
                 for (modifiers, key) in keys {
                     let plain = !(modifiers.command || modifiers.ctrl || modifiers.alt);
                     if typing && plain {
                         continue;
                     }
-                    if consume(&mut input.events, modifiers, key) {
+                    if consume(&mut input.events, modifiers, key, once) {
                         actions.push(Action::Command(command));
                         break;
                     }
@@ -2703,22 +2713,28 @@ fn to_text_field(ctx: &egui::Context, command: Command) -> bool {
     true
 }
 
-fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key) -> bool {
+fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key, once: bool) -> bool {
     let symbol = matches!(key, Key::Equals | Key::Minus | Key::Plus | Key::Backslash);
-    let mut found = false;
+    let mut found = None;
     events.retain(|event| {
-        let hit = !found
+        let hit = found.is_none()
             && matches!(
                 event,
                 Event::Key { key: k, physical_key, modifiers: m, pressed: true, .. }
                     if (*k == key || *physical_key == Some(key))
                         && m.matches_logically(modifiers)
+                        // egui는 ⌘ 단축키에 ⌃가 더 눌려도 맞다고 본다(⌃⌘N이 ⌘N을 부른다). macOS에서 ⌘와 함께 누른
+                        // ⌃는 단축키에 있을 때만 맞는다(FilmCraft와 같다).
+                        && !(m.mac_cmd && m.ctrl && !modifiers.ctrl)
                         && (symbol || (m.shift == modifiers.shift && m.alt == modifiers.alt))
             );
-        found |= hit;
+        if hit {
+            found = Some(matches!(event, Event::Key { repeat: true, .. }));
+        }
         !hit
     });
-    found
+    // 누르고 있어 되풀이된 입력은 `once`면 삼키기만 한다(재생·셔틀은 한 번 누르면 한 번, FilmCraft와 같다).
+    found.is_some_and(|repeat| !(once && repeat))
 }
 
 impl eframe::App for KatarinaApp {
@@ -2862,10 +2878,57 @@ mod tests {
             modifiers: Modifiers::SHIFT,
         }];
         assert!(
-            !consume(&mut events, Modifiers::NONE, Key::ArrowLeft),
+            !consume(&mut events, Modifiers::NONE, Key::ArrowLeft, false),
             "← does not take Shift+←"
         );
-        assert!(consume(&mut events, Modifiers::SHIFT, Key::ArrowLeft));
+        assert!(consume(&mut events, Modifiers::SHIFT, Key::ArrowLeft, false));
         assert!(events.is_empty());
+    }
+
+    fn press(key: Key, modifiers: Modifiers, repeat: bool) -> Event {
+        Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat,
+            modifiers,
+        }
+    }
+
+    #[test]
+    fn an_extra_control_key_does_not_run_a_command_shortcut() {
+        // macOS에서 ⌃⌘N은 ⌘N(새 시퀀스)이 아니다.
+        let mac_cmd = Modifiers {
+            mac_cmd: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let mac_ctrl_cmd = Modifiers { ctrl: true, ..mac_cmd };
+        let mut events = vec![press(Key::N, mac_ctrl_cmd, false)];
+        assert!(!consume(&mut events, Modifiers::COMMAND, Key::N, false));
+        assert_eq!(events.len(), 1, "the key is left for other shortcuts");
+        let mut events = vec![press(Key::N, mac_cmd, false)];
+        assert!(consume(&mut events, Modifiers::COMMAND, Key::N, false));
+        // Windows·Linux의 Ctrl은 ⌘와 같다.
+        let ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let mut events = vec![press(Key::N, ctrl, false)];
+        assert!(consume(&mut events, Modifiers::COMMAND, Key::N, false));
+    }
+
+    #[test]
+    fn held_transport_keys_act_once_and_other_keys_repeat() {
+        // 누르고 있는 Space: 처음 한 번만 재생/정지, 되풀이는 삼킨다.
+        let mut events = vec![press(Key::Space, Modifiers::NONE, false)];
+        assert!(consume(&mut events, Modifiers::NONE, Key::Space, true));
+        let mut events = vec![press(Key::Space, Modifiers::NONE, true)];
+        assert!(!consume(&mut events, Modifiers::NONE, Key::Space, true));
+        assert!(events.is_empty(), "the repeat is swallowed");
+        // 누르고 있는 →는 계속 한 프레임씩 간다.
+        let mut events = vec![press(Key::ArrowRight, Modifiers::NONE, true)];
+        assert!(consume(&mut events, Modifiers::NONE, Key::ArrowRight, false));
     }
 }
