@@ -56,6 +56,29 @@ use katarina_core::{
     VideoStreamInfo,
 };
 
+/// 필터 그래프가 이보다 길면 파일로 넘긴다. Windows는 명령줄 전체가 32,767자까지라 입력 경로들이 들어갈 자리를
+/// 넉넉히 남긴다.
+const INLINE_GRAPH_MAX: usize = 8 * 1024;
+
+/// 필터 그래프 `statements`를 FFmpeg에 넘기는 인자 두 개. 짧으면 `-filter_complex <그래프>`, 길면(키프레임이 많을
+/// 때) LUT 폴더에 쓴 파일을 `-/filter_complex <경로>`로 가리킨다. 파일을 쓰지 못하면 그대로 넘긴다.
+pub fn filter_complex(statements: &[String]) -> [OsString; 2] {
+    let text = statements.join(";");
+    if text.len() > INLINE_GRAPH_MAX {
+        let name = format!("{}graph-{:016x}.txt", crate::hdr::FX_PREFIX, {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            text.hash(&mut hasher);
+            hasher.finish()
+        });
+        match crate::hdr::write_lut(&name, || text.as_bytes()) {
+            Ok(()) => return ["-/filter_complex".into(), crate::hdr::lut_dir().join(name).into()],
+            Err(e) => log::warn!("could not write the filter graph file: {e}"),
+        }
+    }
+    ["-filter_complex".into(), text.into()]
+}
+
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
 pub const GLOBAL_ARGS: [&str; 6] = [
     "-hide_banner",
@@ -2055,6 +2078,21 @@ pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> 
 mod tests {
     use super::*;
     use katarina_core::{AssetId, SeqFrame, SrcFrame};
+
+    #[test]
+    fn long_graphs_go_to_ffmpeg_in_a_file() {
+        let short = ["color=c=red[out]".to_string()];
+        assert_eq!(
+            filter_complex(&short),
+            ["-filter_complex", "color=c=red[out]"].map(OsString::from)
+        );
+        // 키프레임이 많은 식: Windows 명령줄(32,767자)에 들어가지 않는다.
+        let long = vec![format!("[0]rotate='{}'[out]", "if(lt(t,1),0,".repeat(3000))];
+        let [flag, path] = filter_complex(&long);
+        assert_eq!(flag, "-/filter_complex");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), long[0]);
+        std::fs::remove_file(path).unwrap();
+    }
 
     fn fps30() -> FrameRate {
         FrameRate::new(30, 1).unwrap()

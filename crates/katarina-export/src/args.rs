@@ -456,7 +456,7 @@ fn assemble(
         args.push(o.list.clone().into());
     }
     let text = |s: String| OsString::from(s);
-    args.extend(["-filter_complex".into(), text(graph.statements.join(";"))]);
+    args.extend(katarina_media::graph::filter_complex(&graph.statements));
     if video {
         args.extend(["-map", "[v]"].map(OsString::from));
     }

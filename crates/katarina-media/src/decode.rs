@@ -89,7 +89,8 @@ fn raw_frames(
     let mut cmd = command(&tools.ffmpeg);
     cmd.args(GLOBAL_ARGS)
         .args(inputs)
-        .args(["-filter_complex", &statements.join(";"), "-map", "[out]"])
+        .args(graph::filter_complex(statements))
+        .args(["-map", "[out]"])
         .args([
             "-f",
             "rawvideo",
@@ -169,7 +170,8 @@ pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, from: SeqFrame, sam
     let mut cmd = command(&tools.ffmpeg);
     cmd.args(GLOBAL_ARGS)
         .args(&graph.inputs)
-        .args(["-filter_complex", &graph.statements.join(";"), "-map", "[out]"])
+        .args(graph::filter_complex(&graph.statements))
+        .args(["-map", "[out]"])
         .args(["-ar", &sample_rate.to_string(), "-ac", "2", "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
