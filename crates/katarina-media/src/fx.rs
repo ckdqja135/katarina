@@ -22,7 +22,10 @@ use katarina_core::{Fx, FxKind};
 mod follow;
 mod geometry;
 mod image;
+mod motion;
 mod sound;
+
+pub(crate) use motion::Clock;
 
 /// 효과를 적용하는 그림의 픽셀 형식.
 pub(crate) const WORKING: &str = "format=gbrap";
@@ -64,6 +67,7 @@ pub(crate) fn bakes_files(kind: FxKind) -> bool {
             | FxKind::ColorBalance
             | FxKind::ThreeWayColorCorrector
     ) || geometry::bakes_files(kind)
+        || motion::bakes_files(kind)
 }
 
 /// 효과 파일 이름에 넣는 값들의 해시.
@@ -83,13 +87,17 @@ fn baked_lut(name: &str, size: usize, f: impl Fn([f32; 3]) -> [f32; 3]) -> Strin
 }
 
 /// 켜져 있는 비디오 효과들의 필터(쉼표로 이은 것). `size`는 그림의 크기, `flags`는 크기를 바꿀 때의 방식이다.
-/// 아무것도 하지 않는 효과는 뺀다.
-pub(crate) fn video_chain(fx: &[Fx], size: (u32, u32), flags: &str) -> String {
-    let filters: Vec<String> = fx
+/// 아무것도 하지 않는 효과는 뺀다. `clock`은 이 그림을 읽는 클립 시계다(효과 목록에 클립 시간으로 움직이는 효과가
+/// 있을 때, [`katarina_core::RenderPlan::clocks`]): 효과들 맨 앞에 그 격자를 둔다([`Clock::grid`]).
+pub(crate) fn video_chain(fx: &[Fx], size: (u32, u32), flags: &str, clock: Option<&Clock>) -> String {
+    let mut filters: Vec<String> = fx
         .iter()
         .filter(|f| f.enabled)
-        .filter_map(|f| video(f, size, flags))
+        .filter_map(|f| video(f, size, flags, clock))
         .collect();
+    if let Some(clock) = clock.filter(|_| !filters.is_empty()) {
+        filters.insert(0, clock.grid());
+    }
     filters.join(",")
 }
 
@@ -212,8 +220,8 @@ fn per_channel(expr: &str) -> String {
 const LUMA: &str = "colorchannelmixer=rr=0.2126:rg=0.7152:rb=0.0722:gr=0.2126:gg=0.7152:gb=0.0722:\
                     br=0.2126:bg=0.7152:bb=0.0722";
 
-/// 비디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`.
-fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
+/// 비디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`. `clock`은 클립 시간으로 움직이는 효과가 쓴다.
+fn video(fx: &Fx, size: (u32, u32), flags: &str, clock: Option<&Clock>) -> Option<String> {
     if fx.has_keys()
         && let Some(filter) = follow::video(fx, size)
     {
@@ -671,7 +679,9 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
             }))
         }
         FxKind::RoundedCrop => rounded_crop(fx, size),
-        _ => image::video(fx, size).or_else(|| geometry::video(fx, size)),
+        _ => image::video(fx, size)
+            .or_else(|| geometry::video(fx, size))
+            .or_else(|| motion::video(fx, size, clock)),
     }
 }
 
@@ -1543,7 +1553,7 @@ mod tests {
     }
 
     fn video_of(kind: FxKind, changes: &[(usize, i32)]) -> Option<String> {
-        video(&effect(kind, changes), (320, 180), "bilinear")
+        video(&effect(kind, changes), (320, 180), "bilinear", None)
     }
 
     /// 라벨 번호를 지운 필터 문자열(같은 효과를 두 번 만든 것을 비교한다).

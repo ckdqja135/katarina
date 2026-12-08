@@ -276,6 +276,107 @@ fn point_geometry_and_generators_follow_filmcraft() {
 }
 
 #[test]
+fn animated_presets_and_short_form_looks_follow_filmcraft() {
+    // 자리(FilmCraft의 폴더), 한국어 이름, 매개변수 수.
+    for (kind, folder, english, name, count) in [
+        (FxKind::CameraShake, "변형", "Transform", "카메라 흔들림", 7),
+        (FxKind::Wiggle, "변형", "Transform", "흔들기", 6),
+        (FxKind::Grow, "변형", "Transform", "확대", 5),
+        (FxKind::Shrink, "변형", "Transform", "축소", 5),
+        (FxKind::Move, "변형", "Transform", "이동", 6),
+        (FxKind::Spin, "변형", "Transform", "회전", 5),
+        (FxKind::WaveWarp, "왜곡", "Distort", "파동 왜곡", 4),
+        (FxKind::StrobeLight, "스타일화", "Stylize", "스트로브 조명", 4),
+        (FxKind::PosterizeTime, "시간", "Time", "시간 포스터화", 1),
+        (FxKind::RgbSplit, "조명 및 글로우", "Lights & Glows", "RGB 분할", 6),
+    ] {
+        assert_eq!(kind.folder(), ("비디오 효과", folder, english), "{kind:?}");
+        assert_eq!(kind.name(), name);
+        assert_eq!(kind.params().len(), count, "{kind:?}");
+        assert!(!kind.is_audio());
+    }
+    // 기본값(실제 값): FilmCraft의 기본값과 같다.
+    let real = |kind: FxKind| {
+        let fx = Fx::new(kind);
+        (0..kind.params().len()).map(|i| fx.real(i)).collect::<Vec<_>>()
+    };
+    assert_eq!(real(FxKind::CameraShake), [20.0, 1.0, 5.0, 4.0, 3.0, 0.0, 0.0]);
+    assert_eq!(real(FxKind::Wiggle), [2.0, 20.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(real(FxKind::Grow), [100.0, 120.0, 50.0, 50.0, 0.0]);
+    assert_eq!(real(FxKind::Shrink), [120.0, 100.0, 50.0, 50.0, 0.0]);
+    assert_eq!(real(FxKind::Move), [-100.0, 0.0, 0.0, 0.0, 3.0, 0.0]);
+    assert_eq!(real(FxKind::Spin), [360.0, 50.0, 50.0, 3.0, 100.0]);
+    assert_eq!(real(FxKind::WaveWarp), [10.0, 40.0, 90.0, 1.0]);
+    assert_eq!(real(FxKind::StrobeLight)[1..], [0.0, 0.05, 0.5]);
+    assert_eq!(Fx::new(FxKind::StrobeLight).value(0), 0xFF_FFFF);
+    assert_eq!(real(FxKind::PosterizeTime), [12.0]);
+    assert_eq!(real(FxKind::RgbSplit), [0.0, 10.0, 0.0, 50.0, 50.0, 0.0]);
+    assert_eq!(
+        FxKind::Grow.params()[4].form,
+        Form::Choice(&["선형", "천천히 들어가기", "천천히 나오기", "천천히 시작 및 끝"])
+    );
+    assert_eq!(FxKind::Wiggle.params()[4].name, "크기");
+    assert_eq!(FxKind::Move.params()[0].name, "오프셋 시작 X");
+
+    let with = |kind: FxKind, changes: &[(usize, i32)]| {
+        let mut fx = Fx::new(kind);
+        for (i, v) in changes {
+            fx.values[*i] = *v;
+        }
+        fx.keeps_cover()
+    };
+    // 흔들면 가장자리가 드러난다. 키우기만 하면(중앙이 화면 안) 덮고, 줄이거나 옮기거나 돌리면 아니다.
+    assert!(!with(FxKind::CameraShake, &[]) && with(FxKind::CameraShake, &[(0, 0), (1, 0), (2, 0)]));
+    assert!(!with(FxKind::Wiggle, &[]) && with(FxKind::Wiggle, &[(1, 0)]));
+    assert!(with(FxKind::Grow, &[]) && with(FxKind::Shrink, &[]));
+    assert!(!with(FxKind::Grow, &[(0, 900)]) && !with(FxKind::Grow, &[(2, -100)]));
+    assert!(!with(FxKind::Move, &[]) && with(FxKind::Move, &[(0, 0)]));
+    assert!(!with(FxKind::Spin, &[]) && with(FxKind::Spin, &[(0, 0), (4, 1500)]));
+    assert!(!with(FxKind::Spin, &[(0, 0), (4, 900)]));
+    assert!(!with(FxKind::WaveWarp, &[]) && with(FxKind::WaveWarp, &[(0, 0)]));
+    for kind in [FxKind::StrobeLight, FxKind::PosterizeTime, FxKind::RgbSplit] {
+        assert!(with(kind, &[]), "{kind:?}");
+    }
+}
+
+#[test]
+fn clip_time_effects_give_each_clip_its_own_clock() {
+    // 같은 원본에서 이어지는 두 클립(0–99, 100–299).
+    let two = |kind: FxKind| {
+        let (mut p, _) = loaded();
+        p.apply(EditCommand::AddEdit {
+            at: katarina_core::SeqFrame(100),
+        })
+        .unwrap();
+        let clips: Vec<ClipId> = p.sequence().unwrap().video_tracks()[0]
+            .clips()
+            .iter()
+            .map(|c| c.id)
+            .collect();
+        p.apply(EditCommand::ApplyFx { clips, kind }).unwrap();
+        p.render_plan().unwrap()
+    };
+    // 시간과 상관없는 효과는 한 목록이고 구간이 합쳐진다(전과 같다).
+    let plan = two(FxKind::Invert);
+    assert_eq!((plan.looks.len(), plan.segments.len()), (1, 1));
+    assert_eq!(plan.clocks, [None]);
+    // 클립 시간으로 움직이는 효과는 클립마다 그 시계(원본 시작, 길이)와 함께 따로 담긴다.
+    let plan = two(FxKind::Grow);
+    assert_eq!((plan.looks.len(), plan.segments.len()), (2, 2));
+    let clocks: Vec<(i64, i64)> = plan
+        .clocks
+        .iter()
+        .map(|c| {
+            let c = c.unwrap();
+            (c.source_in.0, c.frames)
+        })
+        .collect();
+    let rate = katarina_core::FrameRate::new(30, 1).unwrap();
+    assert_eq!(clocks, [(0, 100), (rate.frame_to_tick(100).0, 200)]);
+    assert_ne!(plan.segments[0].fx, plan.segments[1].fx);
+}
+
+#[test]
 fn point_geometry_knows_when_it_keeps_the_screen_covered() {
     let with = |kind: FxKind, changes: &[(usize, i32)]| {
         let mut fx = Fx::new(kind);

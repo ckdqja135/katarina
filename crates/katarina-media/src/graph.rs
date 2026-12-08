@@ -49,6 +49,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::animate;
+use crate::fx::Clock;
 use katarina_core::{
     AssetId, AudioCurve, AudioLane, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset,
     MediaKind, Mix, RenderPlan, Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, TrackStrip,
@@ -115,6 +116,12 @@ impl InputSeek {
         args
     }
 }
+
+/// 그림에 거는 효과들과, 그 그림을 읽는 클립 시계(클립 시간으로 움직이는 효과가 있을 때).
+pub(crate) type Look<'a> = (&'a [Fx], Option<&'a Clock>);
+
+/// 읽는 조각의 클립 시계로 프레임 격자 앞의 필터(`prepare`)를 짓는 것.
+type Prepare<'a> = dyn Fn(Option<&Clock>) -> String + 'a;
 
 /// 필터 그래프 조각: 문장들과, 순서대로 이어 붙일 출력 라벨.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -221,13 +228,13 @@ fn fade_filter(out: bool, curve: AudioCurve, start: i64, n: i64, sample_rate: u3
 /// HDR 원본은 줄인 뒤 RGB로 바꿔 SDR 변환 LUT([`crate::hdr`])를 적용하고 BT.709 SDR로 되돌린다.
 /// 이 필터를 쓰는 FFmpeg는 [`crate::hdr::prepare`]가 돌려준 폴더에서 실행해야 한다.
 ///
-/// `fx`는 클립에 켜져 있는 효과들이다(없으면 비어 있다).
-pub fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str, fx: &[Fx]) -> String {
+/// `look`은 클립에 켜져 있는 효과들(없으면 비어 있다)과 그 그림을 읽는 클립 시계다.
+pub(crate) fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str, look: Look) -> String {
     let (w, h) = size;
     convert(
         video,
         true,
-        fx,
+        look,
         "",
         &format!("scale={w}:{h}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags={flags}"),
         flags,
@@ -239,13 +246,13 @@ pub fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str, fx: &[Fx]) ->
 /// 아닌 픽셀 늘리기), `crop`(끝에 쉼표)을 거쳐 `scale` 필터로 크기를 바꾸며 색을 BT.709 SDR로 맞춘 뒤
 /// `end`를 붙인다.
 ///
-/// 효과(`fx`, 쉼표로 이은 필터들)가 있으면 자르고 줄이기 전에 원본 전체에 원본 크기로 적용한다(뒤집기나
+/// 효과(`look`의 효과들과 클립 시계)가 있으면 자르고 줄이기 전에 원본 전체에 원본 크기로 적용한다(뒤집기나
 /// 흐림이 화면 밖의 부분까지 다뤄야 한다). 그 전에 그림을 BT.709 SDR의 투명도 있는 4:4:4로 맞춰, 원본의 색
 /// 행렬·HDR·픽셀 형식과 상관없이 효과가 같은 결과를 내게 한다.
 fn convert(
     video: &VideoStreamInfo,
     flatten: bool,
-    fx: &[Fx],
+    (fx, clock): Look,
     crop: &str,
     scale: &str,
     flags: &str,
@@ -269,7 +276,7 @@ fn convert(
         None if video.height.min(video.width) >= 720 => ":in_color_matrix=bt709",
         None => ":in_color_matrix=bt601",
     };
-    let chain = crate::fx::video_chain(fx, (video.width, video.height), flags);
+    let chain = crate::fx::video_chain(fx, (video.width, video.height), flags, clock);
     if !chain.is_empty() {
         // 효과는 RGB로 계산하고, 끝나면 효과가 없을 때와 같은 색 행렬·표시로 되돌린다(구간마다 색이 같다).
         let working = crate::fx::WORKING;
@@ -333,10 +340,10 @@ pub struct Placement {
 /// 맞춘 크기에 (가로, 세로) 비율을 곱하고, 기준점을 위치에 놓고 그 둘레로 키우고 돌린다(FilmCraft의
 /// `T(위치)·R(회전)·S(가로, 세로)·T(−기준점)`). 화면 밖으로 나가는 부분은 원본에서 미리 잘라 큰 비율에서도 화면
 /// 크기만큼만 다룬다. 보이지 않으면(비율·불투명도 0, 화면 밖) `None`.
-pub fn placement(
+pub(crate) fn placement(
     video: &VideoStreamInfo,
     effects: Effects,
-    fx: &[Fx],
+    look: Look,
     output: (u32, u32),
     size: (u32, u32),
     flags: &str,
@@ -401,7 +408,7 @@ pub fn placement(
         prepare: convert(
             video,
             false,
-            fx,
+            look,
             &crop,
             &format!("scale={tw}:{th}:flags={flags}"),
             flags,
@@ -463,17 +470,74 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
     a.max(1)
 }
 
+/// 속도가 바뀐 클립 시간 `[t0, t0 + n)`을 원본에서 뽑는 격자: 원본 쪽 프레임 레이트(분수)와 첫 장의 원본 시각.
+/// 정방향은 "시퀀스 프레임 레이트 ÷ 속도"로 클립 시간 `t0`부터, 역방향은 같은 격자로 `t0 + n − 1`부터 뽑는다. 프레임
+/// 고정은 시퀀스 프레임 레이트로 고정한 시각부터다.
+fn paced_grid(timing: &Timing, t0: i64, n: i64, rate: FrameRate) -> ((u64, u64), Tick) {
+    if let Some(hold) = timing.pace.hold {
+        return ((u64::from(rate.num()), u64::from(rate.den())), hold);
+    }
+    let low = if timing.pace.reverse {
+        timing.source_at(t0 + n - 1, rate)
+    } else {
+        timing.source_at(t0, rate)
+    };
+    let (num, den) = (
+        u64::from(rate.num()) * u64::from(katarina_core::FULL_SPEED),
+        u64::from(rate.den()) * u64::from(timing.pace.speed),
+    );
+    let g = gcd(num, den);
+    ((num / g, den / g), low)
+}
+
+/// 원본을 1:1로 읽는 조각(원본 프레임 `first`부터 `frames`장, 시퀀스 프레임 격자)의 효과 시계. `fx`번 효과 목록에
+/// 클립 시간으로 움직이는 효과가 없으면 `None`.
+fn plain_clock(plan: &RenderPlan, fx: Option<usize>, first: i64, frames: i64) -> Option<Clock> {
+    let timing = fx.and_then(|i| plan.clocks.get(i).copied().flatten())?;
+    let rate = plan.output.frame_rate;
+    let nanos = rate.frame_to_units(first, 1_000_000_000);
+    Some(Clock {
+        fps: (u64::from(rate.num()), u64::from(rate.den())),
+        start: format!("{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000),
+        first: first - rate.tick_to_frame(timing.source_in),
+        reverse: false,
+        hold: false,
+        frames,
+        length: timing.frames,
+        rate,
+    })
+}
+
+/// 속도가 바뀐 조각(클립 시간 `t0`부터 `n`장, [`paced_grid`])의 효과 시계.
+fn paced_clock(plan: &RenderPlan, fx: Option<usize>, timing: &Timing, t0: i64, n: i64) -> Option<Clock> {
+    let clip = fx.and_then(|i| plan.clocks.get(i).copied().flatten())?;
+    let rate = plan.output.frame_rate;
+    let (fps, low) = paced_grid(timing, t0, n, rate);
+    let reverse = timing.pace.reverse && timing.pace.hold.is_none();
+    Some(Clock {
+        fps,
+        start: seconds(low),
+        first: if reverse { t0 + n - 1 } else { t0 },
+        reverse,
+        hold: timing.pace.hold.is_some(),
+        frames: n,
+        length: clip.frames,
+        rate,
+    })
+}
+
 /// `timing`으로 클립 시간 `[t0, t0 + n)`을 원본에서 골라 시퀀스 프레임 격자의 `n`장으로 만드는 필터(입력
 /// 라벨 뒤, `prepare`와 `tail`은 앞뒤에 붙인다). 정방향은 원본을 "시퀀스 프레임 레이트 ÷ 속도"로 뽑고(빠르면
-/// 건너뛰고 느리면 되풀이한다), 역방향은 같은 장들을 거꾸로 세운다. 프레임 고정은 한 장을 되풀이한다.
-/// 시각은 클립 시간으로 매겨 `fade`(클립 시간)를 붙인 뒤 0부터 다시 매긴다.
+/// 건너뛰고 느리면 되풀이한다), 역방향은 같은 장들을 거꾸로 세운다. 프레임 고정은 한 장을 되풀이한다(`frozen`이면
+/// `prepare`가 이미 그 장을 되풀이하며 효과를 움직인다). 시각은 클립 시간으로 매겨 `fade`(클립 시간)를 붙인 뒤 0부터
+/// 다시 매긴다.
 #[allow(clippy::too_many_arguments)]
 fn paced_filter(
     timing: &Timing,
     t0: i64,
     n: i64,
     rate: FrameRate,
-    prepare: &str,
+    (prepare, frozen): (&str, bool),
     fade: Option<Fade>,
     layer: bool,
     tail: &str,
@@ -483,33 +547,19 @@ fn paced_filter(
     } else {
         format!("{prepare},")
     };
-    let pick = match timing.pace.hold {
-        Some(hold) => format!(
-            "fps=fps={}/{}:start_time={}:round=near,trim=end_frame=1,tpad=stop={}:stop_mode=clone",
-            rate.num(),
-            rate.den(),
-            seconds(hold),
-            (n - 1).max(0)
-        ),
-        None => {
-            let low = if timing.pace.reverse {
-                timing.source_at(t0 + n - 1, rate)
+    let ((num, den), low) = paced_grid(timing, t0, n, rate);
+    let grid = format!("fps=fps={num}/{den}:start_time={}:round=near", seconds(low));
+    let pick = if timing.pace.hold.is_some() && !frozen {
+        format!("{grid},trim=end_frame=1,tpad=stop={}:stop_mode=clone", (n - 1).max(0))
+    } else {
+        format!(
+            "{grid},tpad=stop=-1:stop_mode=clone,trim=end_frame={n}{}",
+            if timing.pace.reverse && timing.pace.hold.is_none() {
+                ",reverse"
             } else {
-                timing.source_at(t0, rate)
-            };
-            let (num, den) = (
-                u64::from(rate.num()) * u64::from(katarina_core::FULL_SPEED),
-                u64::from(rate.den()) * u64::from(timing.pace.speed),
-            );
-            let g = gcd(num, den);
-            format!(
-                "fps=fps={}/{}:start_time={}:round=near,tpad=stop=-1:stop_mode=clone,trim=end_frame={n}{}",
-                num / g,
-                den / g,
-                seconds(low),
-                if timing.pace.reverse { ",reverse" } else { "" }
-            )
-        }
+                ""
+            }
+        )
     };
     // 뽑은 장은 "프레임 레이트 ÷ 속도"의 시간 단위와 길이를 지닌다. 시간 단위를 시퀀스 한 프레임으로 바꿔
     // 장 번호(클립 시간)를 그대로 매기고(분수 시각이 잘려 겹치지 않게), 시퀀스 프레임 레이트로 한 번 더 맞춰
@@ -768,13 +818,12 @@ impl Graph {
         let fx = Self::look(plan, group[0].fx);
         if let (Some(timing), Some(source)) = (group[0].timing, video_source(plan, &group[0])) {
             let segment = &group[0];
-            let prepare = fit(source.1, size, flags, fx);
+            let prepare = |clock: Option<&Clock>| fit(source.1, size, flags, (fx, clock));
             return vec![self.paced_video(
                 plan,
                 source,
                 &timing,
-                segment.src_in.0,
-                segment.frames(),
+                (segment.src_in.0, segment.frames(), segment.fx),
                 segment.fade,
                 (&prepare, false, ""),
                 prefix,
@@ -789,7 +838,16 @@ impl Graph {
         let seek = video_seek(asset, group[0].src_in.0, rate);
         let until = group[group.len() - 1].src_out.0;
         let input = self.open(plan, asset, video.index, seek, until, false);
-        let part = video_part(&input, prefix, group, seek, rate, &fit(video, size, flags, fx));
+        // 효과가 있는 구간은 혼자 한 묶음이다.
+        let clock = plain_clock(plan, group[0].fx, group[0].src_in.0, group[0].frames());
+        let part = video_part(
+            &input,
+            prefix,
+            group,
+            seek,
+            rate,
+            &fit(video, size, flags, (fx, clock.as_ref())),
+        );
         self.statements.extend(part.statements);
         part.outputs
     }
@@ -929,6 +987,7 @@ impl Graph {
 
 impl Graph {
     /// 속도가 바뀐 클립 시간 `[t0, t0 + n)`을 원본에서 읽는다(`paced_filter`). 긴 역방향은 나눠 읽어 잇는다.
+    /// `look`의 첫째는 읽는 조각의 클립 시계(`fx`번 효과 목록이 클립 시간으로 움직일 때)를 받아 `prepare`를 짓는다.
     /// 출력 라벨을 돌려준다.
     #[allow(clippy::too_many_arguments)]
     fn paced_video(
@@ -936,23 +995,28 @@ impl Graph {
         plan: &RenderPlan,
         source: (&MediaAsset, &VideoStreamInfo),
         timing: &Timing,
-        t0: i64,
-        n: i64,
+        (t0, n, fx): (i64, i64, Option<usize>),
         fade: Option<Fade>,
-        look: (&str, bool, &str),
+        look: (&Prepare, bool, &str),
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
-        let (prepare, layer, tail) = look;
+        let (_, layer, tail) = look;
         if timing.pace.reverse && timing.pace.hold.is_none() && n > REVERSE_CHUNK {
             let mut labels = Vec::new();
             let mut at = t0;
             while at < t0 + n {
                 let len = REVERSE_CHUNK.min(t0 + n - at);
-                // 효과의 라벨은 조각마다 달라야 한다.
-                let prepare = look.0.replace("[fx", &format!("[fx{at}c"));
-                let look = (prepare.as_str(), look.1, look.2);
-                labels.push(self.paced_video(plan, source, timing, at, len, fade, look, &format!("{prefix}r{at}")));
+                // 조각마다 `prepare`를 새로 지어 효과의 라벨과 시계가 조각마다 다르다.
+                labels.push(self.paced_video(
+                    plan,
+                    source,
+                    timing,
+                    (at, len, fx),
+                    fade,
+                    look,
+                    &format!("{prefix}r{at}"),
+                ));
                 at += len;
             }
             let out = format!("{prefix}j");
@@ -970,9 +1034,14 @@ impl Graph {
         let until = rate.tick_to_frame(high).max(0) + 2;
         let input = self.open(plan, asset, video.index, seek, until, false);
         let out = format!("{prefix}p");
+        let clock = paced_clock(plan, fx, timing, t0, n);
+        let prepare = (look.0)(clock.as_ref());
+        // 프레임 고정 클립에 클립 시간으로 움직이는 효과가 있으면 효과 앞의 격자가 그 장을 되풀이한다(효과가 모두
+        // 아무것도 하지 않으면 격자도 없다).
+        let frozen = clock.is_some_and(|c| c.hold && prepare.contains(&c.grid()));
         self.statements.push(format!(
             "[{input}]{}[{out}]",
-            paced_filter(timing, t0, n, rate, prepare, fade, layer, tail)
+            paced_filter(timing, t0, n, rate, (&prepare, frozen), fade, layer, tail)
         ));
         out
     }
@@ -1156,21 +1225,40 @@ impl Graph {
             let fx = Self::look(plan, layer.fx);
             let seek = video_seek(source, read.src_in.0, rate);
             let masks = masks_of(layer.masks);
+            // 원본을 1:1로 읽는 층의 클립 시계(속도가 바뀐 층은 읽는 조각마다 짓는다).
+            let clock = layer
+                .timing
+                .is_none()
+                .then(|| plain_clock(plan, layer.fx, read.src_in.0, frames))
+                .flatten();
             // 키프레임으로 모양이나 불투명도가 바뀌는 층은 출력 크기의 투명한 화면으로 그려 (0, 0)에 얹는다.
             if let Some(animation) = layer
                 .animation
                 .and_then(|i| plan.animations.get(i))
                 .filter(|a| a.changes_picture())
             {
-                let animated = animate::animated_layer(
-                    video,
-                    &layer.effects,
-                    animation,
-                    read.src_in.0,
-                    output,
-                    size,
-                    |scale, end| convert(video, false, fx, "", &format!("{scale}:flags={flags}"), flags, end),
-                );
+                let picture_of = |clock: Option<&Clock>| {
+                    animate::animated_layer(
+                        video,
+                        &layer.effects,
+                        animation,
+                        read.src_in.0,
+                        output,
+                        size,
+                        |scale, end| {
+                            convert(
+                                video,
+                                false,
+                                (fx, clock),
+                                "",
+                                &format!("{scale}:flags={flags}"),
+                                flags,
+                                end,
+                            )
+                        },
+                    )
+                };
+                let animated = picture_of(clock.as_ref());
                 // 마스크는 모서리를 옮기기 전에 곱한다.
                 let tail = if masks.is_some() { "" } else { animated.tail.as_str() };
                 let mut picture = match layer.timing {
@@ -1178,10 +1266,9 @@ impl Graph {
                         plan,
                         (source, video),
                         &timing,
-                        read.src_in.0,
-                        frames,
+                        (read.src_in.0, frames, layer.fx),
                         read.fade,
-                        (&animated.prepare, true, tail),
+                        (&|clock: Option<&Clock>| picture_of(clock).prepare, true, tail),
                         &name,
                     ),
                     None => {
@@ -1217,19 +1304,22 @@ impl Graph {
                 );
                 continue;
             }
-            let Some(place) = placement(video, layer.effects, fx, output, size, flags) else {
+            let Some(place) = placement(video, layer.effects, (fx, clock.as_ref()), output, size, flags) else {
                 continue;
             };
             let tail = if masks.is_some() { "" } else { place.finish.as_str() };
+            let prepare = |clock: Option<&Clock>| {
+                placement(video, layer.effects, (fx, clock), output, size, flags)
+                    .map_or_else(String::new, |p| p.prepare)
+            };
             let mut picture = match layer.timing {
                 Some(timing) => self.paced_video(
                     plan,
                     (source, video),
                     &timing,
-                    read.src_in.0,
-                    frames,
+                    (read.src_in.0, frames, layer.fx),
                     read.fade,
-                    (&place.prepare, true, tail),
+                    (&prepare, true, tail),
                     &name,
                 ),
                 None => {
@@ -1388,22 +1478,27 @@ impl Graph {
     ) -> String {
         let rate = plan.output.frame_rate;
         let output = (plan.output.width, plan.output.height);
-        let (effects, animation, timing, fx) = look;
-        let fx = Self::look(plan, fx);
+        let (effects, animation, timing, index) = look;
+        let fx = Self::look(plan, index);
         let animation = animation
             .and_then(|i| plan.animations.get(i))
             .filter(|a| a.changes_picture());
         let canvas = format!("{prefix}c");
         let out = format!("{prefix}m");
+        let first = start.max(0);
+        let last = (start + frames).max(first + 1);
+        // 원본을 1:1로 읽는 층의 클립 시계(속도가 바뀐 층은 읽는 조각마다 짓는다).
+        let clock = timing
+            .is_none()
+            .then(|| plain_clock(plan, index, first, last - first))
+            .flatten();
         let video = plan.asset(asset).and_then(|a| Some((a, a.info.video.as_ref()?)));
-        let place = video.and_then(|(_, v)| placement(v, effects, fx, output, size, flags));
+        let place = video.and_then(|(_, v)| placement(v, effects, (fx, clock.as_ref()), output, size, flags));
         let Some((source, video)) = video.filter(|_| animation.is_some() || place.is_some()) else {
             self.statements.push(transparent(&canvas, frames, size, rate));
             self.statements.push(format!("[{canvas}]null[{out}]"));
             return out;
         };
-        let first = start.max(0);
-        let last = (start + frames).max(first + 1);
         let read = Segment {
             asset: Some(asset),
             src_in: SrcFrame(first),
@@ -1418,11 +1513,26 @@ impl Graph {
             fx: None,
             lead: 0,
         };
-        let animated = animation.map(|a| {
-            animate::animated_layer(video, &effects, a, first, output, size, |scale, end| {
-                convert(video, false, fx, "", &format!("{scale}:flags={flags}"), flags, end)
+        let animated_with = |clock: Option<&Clock>| {
+            animation.map(|a| {
+                animate::animated_layer(video, &effects, a, first, output, size, |scale, end| {
+                    convert(
+                        video,
+                        false,
+                        (fx, clock),
+                        "",
+                        &format!("{scale}:flags={flags}"),
+                        flags,
+                        end,
+                    )
+                })
             })
-        });
+        };
+        let animated = animated_with(clock.as_ref());
+        let prepare_with = |clock: Option<&Clock>| match animated_with(clock) {
+            Some(a) => a.prepare,
+            None => placement(video, effects, (fx, clock), output, size, flags).map_or_else(String::new, |p| p.prepare),
+        };
         let (prepare, tail, raster) = match (&animated, &place) {
             (Some(a), _) => (a.prepare.as_str(), a.tail.as_str(), a.raster),
             (None, Some(p)) => (p.prepare.as_str(), p.finish.as_str(), p.raster),
@@ -1437,10 +1547,9 @@ impl Graph {
                     plan,
                     (source, video),
                     &timing,
-                    start,
-                    frames,
+                    (start, frames, index),
                     None,
-                    (prepare, true, read_tail),
+                    (&prepare_with, true, read_tail),
                     prefix,
                 ),
                 0,
@@ -1552,21 +1661,20 @@ impl Graph {
         prefix: &str,
     ) -> String {
         let rate = plan.output.frame_rate;
-        let (asset, timing, fx) = clip;
-        let fx = Self::look(plan, fx);
+        let (asset, timing, index) = clip;
+        let fx = Self::look(plan, index);
         // 속도가 바뀐 클립은 클립 시간을 그대로 읽는다(앞뒤 여분도 같은 식으로 잇는다).
         if let Some(timing) = timing
             && let Some(source) = asset
                 .and_then(|id| plan.asset(id))
                 .and_then(|a| Some((a, a.info.video.as_ref()?)))
         {
-            let prepare = fit(source.1, size, flags, fx);
+            let prepare = |clock: Option<&Clock>| fit(source.1, size, flags, (fx, clock));
             return self.paced_video(
                 plan,
                 source,
                 &timing,
-                start,
-                frames,
+                (start, frames, index),
                 None,
                 (&prepare, false, ""),
                 prefix,
@@ -1595,7 +1703,15 @@ impl Graph {
         };
         let seek = video_seek(source, first, rate);
         let input = self.open(plan, source, video.index, seek, piece.src_out.0, false);
-        let part = video_part(&input, prefix, &[piece], seek, rate, &fit(video, size, flags, fx));
+        let clock = plain_clock(plan, index, first, last - first);
+        let part = video_part(
+            &input,
+            prefix,
+            &[piece],
+            seek,
+            rate,
+            &fit(video, size, flags, (fx, clock.as_ref())),
+        );
         self.statements.extend(part.statements);
         let label = part.outputs.last().expect("one piece").clone();
         let before = frames - (last - first);

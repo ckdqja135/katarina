@@ -39,7 +39,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::effects::{Effects, Property};
-use crate::fx::Fx;
+use crate::fx::{Fx, FxKind};
 use crate::mask::{Mask, MaskMode};
 use crate::model::{AssetId, ClipId, MediaAsset};
 use crate::speed::{FULL_SPEED, Pace};
@@ -172,10 +172,20 @@ struct Animations {
     list: Vec<Animation>,
     by_clip: HashMap<(ClipId, bool), usize>,
     rate: FrameRate,
-    /// 클립들에 켜져 있는 효과 목록(같은 목록은 한 번만 담는다).
+    /// 클립들에 켜져 있는 효과 목록(같은 목록은 한 번만 담는다)과 그 시계([`RenderPlan::clocks`]).
     looks: Vec<Vec<Fx>>,
+    clocks: Vec<Option<Timing>>,
     /// 원본 채널을 골라 읽는 소리 클립의 원본: (원본, 고른 채널) → 계획 안에서만 쓰는 번호([`PICKED_SOURCE`]부터).
     picks: Vec<(AssetId, Vec<u16>)>,
+}
+
+/// 클립 시간(클립 시작부터의 초, FilmCraft의 `cx.seconds`)으로 움직이는 효과인지.
+fn clocked(kind: FxKind) -> bool {
+    use FxKind::*;
+    matches!(
+        kind,
+        CameraShake | Wiggle | Grow | Shrink | Move | Spin | WaveWarp | StrobeLight | PosterizeTime
+    )
 }
 
 /// 원본 채널을 골라 읽는 소리([`Clip::channels`])의 원본 번호가 시작하는 곳. 계획은 그 원본을 이 번호의 원본으로
@@ -221,14 +231,22 @@ impl Animations {
             .collect()
     }
 
-    /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`.
+    /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`. 클립 시간으로 움직이는 효과가 있으면 클립마다 따로 담아(그
+    /// 클립의 시계와 함께) 다른 클립의 구간과 합쳐지지 않게 한다.
     fn fx(&mut self, clip: &Clip) -> Option<usize> {
         let active = clip.active_fx();
         if active.is_empty() {
             return None;
         }
-        Some(self.looks.iter().position(|l| *l == active).unwrap_or_else(|| {
+        let clock = active.iter().any(|f| clocked(f.kind)).then_some(Timing {
+            source_in: clip.source_in,
+            frames: clip.frames,
+            pace: clip.pace,
+        });
+        let found = (self.looks.iter().zip(&self.clocks)).position(|(l, c)| *l == active && *c == clock);
+        Some(found.unwrap_or_else(|| {
             self.looks.push(active);
+            self.clocks.push(clock);
             self.looks.len() - 1
         }))
     }
@@ -559,6 +577,9 @@ pub struct RenderPlan {
     pub animations: Vec<Animation>,
     /// 클립들에 켜져 있는 효과 목록([`Segment::fx`]·[`Layer::fx`]·[`Mix::incoming_fx`]가 가리킨다).
     pub looks: Vec<Vec<Fx>>,
+    /// 효과 목록마다(같은 번호) 클립 시간으로 움직이는 효과가 있으면 그 클립의 시간(원본 시작, 길이, 속도). 효과가
+    /// 보는 원본 시각을 클립 시작부터의 시간으로 바꾸는 데 쓴다.
+    pub clocks: Vec<Option<Timing>>,
     /// 원본들. 중첩된 시퀀스는 [`MediaKind::Sequence`](crate::MediaKind::Sequence)인 원본으로 들어 있다.
     pub assets: Vec<MediaAsset>,
     /// 이 시퀀스에 클립으로 놓인 다른 시퀀스들의 계획(그 시퀀스를 가리키는 원본 번호와 함께).
@@ -989,6 +1010,7 @@ impl RenderPlan {
             by_clip: HashMap::new(),
             rate,
             looks: Vec::new(),
+            clocks: Vec::new(),
             picks: Vec::new(),
         };
         let segments = flatten_video(
@@ -1040,6 +1062,7 @@ impl RenderPlan {
             stacks,
             animations: animations.list,
             looks: animations.looks,
+            clocks: animations.clocks,
             assets: sources,
             nests: Vec::new(),
             graphics: Vec::new(),
@@ -1059,6 +1082,7 @@ impl RenderPlan {
             stacks: Vec::new(),
             animations: Vec::new(),
             looks: Vec::new(),
+            clocks: Vec::new(),
             assets: Vec::new(),
             nests: Vec::new(),
             graphics: Vec::new(),
@@ -1113,6 +1137,7 @@ impl RenderPlan {
             stacks: Vec::new(),
             animations: Vec::new(),
             looks: Vec::new(),
+            clocks: Vec::new(),
             assets: vec![asset.clone()],
             nests: Vec::new(),
             graphics: Vec::new(),
@@ -1225,6 +1250,7 @@ impl RenderPlan {
             stacks: self.stacks.clone(),
             animations: self.animations.clone(),
             looks: self.looks.clone(),
+            clocks: self.clocks.clone(),
             assets: self.assets.clone(),
             nests: self.nests.clone(),
             graphics: self.graphics.clone(),

@@ -119,7 +119,12 @@ fn tap(p: f64, n: u32) -> (u16, u8) {
 /// X, Y; 그림 밖이면 65535)과 쌍선형 무게(8비트 회색 둘). `remap`이 이웃 넷을 읽고(번호가 그림 밖이면 투명),
 /// `maskedmerge` 셋이 무게로 섞는다. 곱한 투명도는 `lut2`로 만든다(`premultiply`는 그림에 표시를 붙여 FFmpeg가
 /// 가림판까지 곱한다).
-fn remap(what: &str, values: impl Hash, size: (u32, u32), f: impl Fn(f64, f64) -> Option<(f64, f64)> + Sync) -> String {
+pub(super) fn remap(
+    what: &str,
+    values: impl Hash,
+    size: (u32, u32),
+    f: impl Fn(f64, f64) -> Option<(f64, f64)> + Sync,
+) -> String {
     let (w, h) = size;
     let stem = format!(
         "{}warp-{what}-{:016x}",
@@ -188,7 +193,7 @@ fn remap(what: &str, values: impl Hash, size: (u32, u32), f: impl Fn(f64, f64) -
 }
 
 /// 세 색 평면을 알파와 함께 `expr`(`x`는 색, `y`는 알파)로 바꾸는 `lut2`.
-fn alpha_lut(expr: &str) -> String {
+pub(super) fn alpha_lut(expr: &str) -> String {
     let p = label();
     format!(
         "split=2[{p}i][{p}a];[{p}a]colorchannelmixer=rr=0:gg=0:bb=0:ra=1:ga=1:ba=1[{p}m];\

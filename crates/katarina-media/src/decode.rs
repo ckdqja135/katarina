@@ -148,7 +148,7 @@ fn frames_command(
         group,
         seek,
         rate,
-        &graph::fit(video, size, "bilinear", &[]),
+        &graph::fit(video, size, "bilinear", (&[], None)),
     );
     let mut statements = part.statements;
     statements.push(graph::join(&part.outputs, false, "null", "out"));

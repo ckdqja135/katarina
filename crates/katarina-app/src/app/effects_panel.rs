@@ -271,7 +271,8 @@ mod tests {
                 FxKind::Magnify,
                 FxKind::Mirror,
                 FxKind::Spherize,
-                FxKind::Twirl
+                FxKind::Twirl,
+                FxKind::WaveWarp
             ])
         );
         assert_eq!(
@@ -284,5 +285,45 @@ mod tests {
         let legacy = folder("레거시", "비디오 효과");
         let at = |k: FxKind| legacy.iter().position(|e| *e == Entry::Effect(k)).unwrap();
         assert!(at(FxKind::MagnifyLegacy) < at(FxKind::Ramp) && at(FxKind::Ramp) < at(FxKind::TwirlLegacy));
+    }
+
+    #[test]
+    fn animated_presets_sit_in_filmcrafts_folders_and_order() {
+        use FxKind::*;
+        let tree = tree();
+        let video = &tree.iter().find(|(top, _)| *top == "비디오 효과").unwrap().1;
+        let folder = |name: &str| video.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+        let effects = |kinds: &[FxKind]| kinds.iter().map(|k| Entry::Effect(*k)).collect::<Vec<_>>();
+        // 새 폴더 시간(Time)과 조명 및 글로우(Lights & Glows)도 영어 이름 순서다.
+        let names: Vec<&str> = video.iter().map(|(name, _)| *name).collect();
+        let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(
+            at("키잉") < at("조명 및 글로우") && at("조명 및 글로우") < at("노이즈 및 그레인"),
+            "{names:?}"
+        );
+        assert!(at("스타일화") < at("시간") && at("시간") < at("변형"), "{names:?}");
+        assert_eq!(folder("시간"), effects(&[PosterizeTime]));
+        assert_eq!(folder("조명 및 글로우"), effects(&[RgbSplit]));
+        assert!(folder("스타일화").contains(&Entry::Effect(StrobeLight)));
+        // 변형은 3D 회전, 카메라 흔들림, 확대, 가로 뒤집기, 이동, 오프셋, 축소, 스페이서, 회전, 변형, 세로 뒤집기, 흔들기.
+        assert_eq!(
+            folder("변형"),
+            effects(&[
+                Rotate3d,
+                CameraShake,
+                Grow,
+                HorizontalFlip,
+                Move,
+                Offset,
+                Shrink,
+                Spacer,
+                Spin,
+                Transform,
+                VerticalFlip,
+                Wiggle
+            ])
+        );
+        // 검색은 영어 이름으로도 찾는다(회전은 FilmCraft처럼 한국어 이름이 모션의 회전과 같다).
+        assert!(Entry::Effect(Spin).matches("spin") && Entry::Effect(Spin).matches("회전"));
     }
 }

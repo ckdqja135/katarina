@@ -695,7 +695,7 @@ mod tests {
         for (i, v) in changes {
             fx.values[*i] = *v;
         }
-        super::super::video(&fx, (64, 36), "bilinear")
+        super::super::video(&fx, (64, 36), "bilinear", None)
     }
 
     /// 색 막대 한 장(64×36, 반투명한 곳이 있다)에 `chain`을 건 RGBA(LUT 폴더에서 FFmpeg를 돌린다).

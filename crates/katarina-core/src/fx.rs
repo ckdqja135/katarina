@@ -295,6 +295,8 @@ const PERCENT: &str = " %";
 const DB: &str = " dB";
 const HZ: &str = " Hz";
 const MS: &str = " ms";
+/// 확대·축소·이동·회전 효과의 이징 메뉴(FilmCraft `EASINGS`).
+const EASINGS: &[&str] = &["선형", "천천히 들어가기", "천천히 나오기", "천천히 시작 및 끝"];
 
 /// 효과의 종류(FilmCraft `crates/project/src/effect.rs`·`effect/audio.rs`의 효과 가운데 Katarina에 있는 것).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -369,6 +371,16 @@ pub enum FxKind {
     Stroke,
     MagnifyLegacy,
     TwirlLegacy,
+    CameraShake,
+    Wiggle,
+    Grow,
+    Shrink,
+    Move,
+    Spin,
+    WaveWarp,
+    StrobeLight,
+    PosterizeTime,
+    RgbSplit,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -420,7 +432,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 115] = [
+    pub const ALL: [FxKind; 125] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -490,6 +502,16 @@ impl FxKind {
         FxKind::Stroke,
         FxKind::MagnifyLegacy,
         FxKind::TwirlLegacy,
+        FxKind::CameraShake,
+        FxKind::Wiggle,
+        FxKind::Grow,
+        FxKind::Shrink,
+        FxKind::Move,
+        FxKind::Spin,
+        FxKind::WaveWarp,
+        FxKind::StrobeLight,
+        FxKind::PosterizeTime,
+        FxKind::RgbSplit,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -625,6 +647,17 @@ impl FxKind {
             FxKind::Stroke => "선",
             FxKind::MagnifyLegacy => "돋보기(레거시)",
             FxKind::TwirlLegacy => "소용돌이(레거시)",
+            FxKind::CameraShake => "카메라 흔들림",
+            FxKind::Wiggle => "흔들기",
+            FxKind::Grow => "확대",
+            FxKind::Shrink => "축소",
+            FxKind::Move => "이동",
+            // FilmCraft의 이름이다(모션의 회전과 같은 말).
+            FxKind::Spin => "회전",
+            FxKind::WaveWarp => "파동 왜곡",
+            FxKind::StrobeLight => "스트로브 조명",
+            FxKind::PosterizeTime => "시간 포스터화",
+            FxKind::RgbSplit => "RGB 분할",
             FxKind::NotchFilter => "노치 필터",
             FxKind::Distortion => "왜곡",
             FxKind::VocalEnhancer => "보컬 향상",
@@ -745,6 +778,16 @@ impl FxKind {
             FxKind::Stroke => "Stroke",
             FxKind::MagnifyLegacy => "Magnify (Legacy)",
             FxKind::TwirlLegacy => "Twirl (Legacy)",
+            FxKind::CameraShake => "Camera Shake",
+            FxKind::Wiggle => "Wiggle",
+            FxKind::Grow => "Grow",
+            FxKind::Shrink => "Shrink",
+            FxKind::Move => "Move",
+            FxKind::Spin => "Spin",
+            FxKind::WaveWarp => "Wave Warp",
+            FxKind::StrobeLight => "Strobe Light",
+            FxKind::PosterizeTime => "Posterize Time",
+            FxKind::RgbSplit => "RGB Split",
             FxKind::NotchFilter => "Notch Filter",
             FxKind::Distortion => "Distortion",
             FxKind::VocalEnhancer => "Vocal Enhancer",
@@ -815,9 +858,12 @@ impl FxKind {
             }
             LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout => ("키잉", "Keying"),
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
-            Mosaic | Posterize | FindEdges | ColorEmboss => ("스타일화", "Stylize"),
-            HorizontalFlip | VerticalFlip | Transform | Offset | Rotate3d | Spacer => ("변형", "Transform"),
-            LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize => ("왜곡", "Distort"),
+            Mosaic | Posterize | FindEdges | ColorEmboss | StrobeLight => ("스타일화", "Stylize"),
+            HorizontalFlip | VerticalFlip | Transform | Offset | Rotate3d | Spacer | CameraShake | Wiggle | Grow
+            | Shrink | Move | Spin => ("변형", "Transform"),
+            LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize | WaveWarp => ("왜곡", "Distort"),
+            PosterizeTime => ("시간", "Time"),
+            RgbSplit => ("조명 및 글로우", "Lights & Glows"),
             DropShadow | Basic3d => ("원근", "Perspective"),
             Gradient | FourColorGradient => ("생성", "Generate"),
             CineonConverter | Clone | Stroke => ("유틸리티", "Utility"),
@@ -1854,6 +1900,116 @@ impl FxKind {
                     ]
                 }
             }
+            CameraShake => {
+                const {
+                    &[
+                        soft(number("위치 양", 200, 0, 10_000, 1, ""), 0, 2000),
+                        soft(number("회전량", 100, 0, 4500, 2, "°"), 0, 1000),
+                        number("확대/축소 양", 50, 0, 1000, 1, PERCENT),
+                        soft(number("주파수", 400, 10, 6000, 2, HZ), 10, 2000),
+                        number("복잡도", 3, 1, 6, 0, ""),
+                        number("모션 흐림", 0, 0, 1000, 1, PERCENT),
+                        soft(number("무작위 시드", 0, 0, 10_000, 0, ""), 0, 1000),
+                    ]
+                }
+            }
+            // FilmCraft는 크기(Dimensions)라 부른다.
+            Wiggle => {
+                const {
+                    &[
+                        soft(number("주파수", 200, 0, 6000, 2, HZ), 0, 1000),
+                        soft(number("위치 양", 200, 0, 20_000, 1, ""), 0, 2000),
+                        soft(number("회전량", 0, 0, 1800, 1, "°"), 0, 450),
+                        number("비율 양", 0, 0, 1000, 1, PERCENT),
+                        choice("크기", 0, &["가로 및 세로", "가로", "세로"]),
+                        soft(number("무작위 시드", 0, 0, 10_000, 0, ""), 0, 1000),
+                    ]
+                }
+            }
+            Grow => {
+                const {
+                    &[
+                        soft(number("비율 시작", 1000, 10, 10_000, 1, PERCENT), 500, 2000),
+                        soft(number("비율 끝", 1200, 10, 10_000, 1, PERCENT), 500, 2000),
+                        point("중앙 X", 5000),
+                        point("중앙 Y", 5000),
+                        choice("이징", 0, EASINGS),
+                    ]
+                }
+            }
+            Shrink => {
+                const {
+                    &[
+                        soft(number("비율 시작", 1200, 10, 10_000, 1, PERCENT), 500, 2000),
+                        soft(number("비율 끝", 1000, 10, 10_000, 1, PERCENT), 500, 2000),
+                        point("중앙 X", 5000),
+                        point("중앙 Y", 5000),
+                        choice("이징", 0, EASINGS),
+                    ]
+                }
+            }
+            // 오프셋은 원본 픽셀의 거리다.
+            Move => {
+                const {
+                    &[
+                        soft(
+                            number("오프셋 시작 X", -1000, -400_000, 400_000, 1, ""),
+                            -20_000,
+                            20_000,
+                        ),
+                        soft(number("오프셋 시작 Y", 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
+                        soft(number("오프셋 끝 X", 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
+                        soft(number("오프셋 끝 Y", 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
+                        choice("이징", 3, EASINGS),
+                        number("모션 흐림", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            Spin => {
+                const {
+                    &[
+                        soft(number("회전량", 3600, -360_000, 360_000, 1, "°"), -7200, 7200),
+                        point("중앙 X", 5000),
+                        point("중앙 Y", 5000),
+                        choice("이징", 3, EASINGS),
+                        soft(number("배율", 1000, 10, 10_000, 1, PERCENT), 500, 2000),
+                    ]
+                }
+            }
+            // 방향은 0°가 위, 시계 방향이다.
+            WaveWarp => {
+                const {
+                    &[
+                        soft(number("파동 높이", 10, -4000, 4000, 0, ""), -100, 100),
+                        soft(number("파동 너비", 40, 1, 4000, 0, ""), 1, 400),
+                        soft(number("방향", 900, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number("파동 속도", 10, -1000, 1000, 1, ""), -100, 100),
+                    ]
+                }
+            }
+            StrobeLight => {
+                const {
+                    &[
+                        color("스트로브 색상", 0xFF_FFFF),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        soft(number("스트로브 지속 시간(초)", 5, 0, 3000, 2, ""), 0, 100),
+                        soft(number("스트로브 주기(초)", 50, 0, 3000, 2, ""), 0, 200),
+                    ]
+                }
+            }
+            PosterizeTime => const { &[soft(number("프레임 속도", 1200, 10, 9900, 2, ""), 100, 6000)] },
+            RgbSplit => {
+                const {
+                    &[
+                        choice("모드", 0, &["선형", "방사형"]),
+                        soft(number("수량", 100, 0, 10_000, 1, ""), 0, 1000),
+                        angle("각도"),
+                        point("중앙 X", 5000),
+                        point("중앙 Y", 5000),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
             NotchFilter => {
                 // 노치마다 켬, 주파수(60 × 번호 Hz), 게인.
                 macro_rules! notches {
@@ -2310,6 +2466,23 @@ impl Fx {
             // 간격 없이 정사각형으로 나눌 때만 칸이 화면을 채운다.
             FxKind::Clone => self.value(0) == self.value(1) && (self.value(2) == 0 || self.value(0) == 1),
             FxKind::Stroke => self.value(4) == 0 || self.value(1) == 0,
+            // 흔들면 가장자리가 드러난다(아무것도 흔들지 않을 때만 덮는다).
+            FxKind::CameraShake => (0..3).all(|i| self.value(i) == 0),
+            FxKind::Wiggle => (1..4).all(|i| self.value(i) == 0),
+            // 화면 안의 점을 중심으로 키우기만 하면 덮는다.
+            FxKind::Grow | FxKind::Shrink => {
+                self.value(0).min(self.value(1)) >= 1000
+                    && (0.0..=100.0).contains(&self.real(2))
+                    && (0.0..=100.0).contains(&self.real(3))
+            }
+            FxKind::Move => (0..4).all(|i| self.value(i) == 0),
+            FxKind::Spin => {
+                self.value(0) == 0
+                    && self.value(4) >= 1000
+                    && (0.0..=100.0).contains(&self.real(1))
+                    && (0.0..=100.0).contains(&self.real(2))
+            }
+            FxKind::WaveWarp => self.value(0) == 0,
             _ => true,
         }
     }
