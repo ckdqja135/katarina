@@ -243,4 +243,46 @@ mod tests {
         let obsolete = &video.last().unwrap().1;
         assert_eq!(obsolete.first(), Some(&Entry::Effect(FxKind::ChangeToColor)));
     }
+
+    #[test]
+    fn point_effects_sit_in_filmcrafts_folders_and_order() {
+        let tree = tree();
+        let folder = |top: &str, name: &str| -> Vec<Entry> {
+            let sub = &tree.iter().find(|(t, _)| *t == top).unwrap().1;
+            sub.iter().find(|(n, _)| *n == name).unwrap().1.clone()
+        };
+        let effects = |kinds: &[FxKind]| kinds.iter().map(|k| Entry::Effect(*k)).collect::<Vec<_>>();
+        // 생성 폴더는 왜곡 뒤, 이미지 컨트롤 앞(영어 이름 순서)이고 4색 그라디언트가 먼저다.
+        let video = &tree.iter().find(|(top, _)| *top == "비디오 효과").unwrap().1;
+        let names: Vec<&str> = video.iter().map(|(name, _)| *name).collect();
+        let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(at("왜곡") < at("생성") && at("생성") < at("이미지 컨트롤"), "{names:?}");
+        assert_eq!(
+            folder("비디오 효과", "생성"),
+            effects(&[FxKind::FourColorGradient, FxKind::Gradient])
+        );
+        // 변형은 3D 회전부터, 왜곡과 유틸리티는 영어 이름 순서.
+        assert_eq!(folder("비디오 효과", "변형")[0], Entry::Effect(FxKind::Rotate3d));
+        assert_eq!(
+            folder("비디오 효과", "왜곡"),
+            effects(&[
+                FxKind::CornerPin,
+                FxKind::LensDistortion,
+                FxKind::Magnify,
+                FxKind::Mirror,
+                FxKind::Spherize,
+                FxKind::Twirl
+            ])
+        );
+        assert_eq!(
+            folder("비디오 효과", "유틸리티"),
+            effects(&[FxKind::CineonConverter, FxKind::Clone, FxKind::Stroke])
+        );
+        assert!(folder("비디오 효과", "흐림 및 선명").contains(&Entry::Effect(FxKind::FocusBlur)));
+        assert!(folder("비디오 효과", "원근").contains(&Entry::Effect(FxKind::Basic3d)));
+        // 레거시: 돋보기(레거시), 램프, 소용돌이(레거시).
+        let legacy = folder("레거시", "비디오 효과");
+        let at = |k: FxKind| legacy.iter().position(|e| *e == Entry::Effect(k)).unwrap();
+        assert!(at(FxKind::MagnifyLegacy) < at(FxKind::Ramp) && at(FxKind::Ramp) < at(FxKind::TwirlLegacy));
+    }
 }

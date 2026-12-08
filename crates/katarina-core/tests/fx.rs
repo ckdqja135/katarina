@@ -218,3 +218,104 @@ fn new_effects_know_when_they_keep_the_screen_covered() {
         assert!(with(kind, &[(0, 1)]), "{kind:?}");
     }
 }
+
+#[test]
+fn point_geometry_and_generators_follow_filmcraft() {
+    // 자리(FilmCraft의 폴더), 한국어 이름, 매개변수 수.
+    for (kind, folder, name, count) in [
+        (FxKind::CornerPin, "왜곡", "모서리 고정", 8),
+        (FxKind::Magnify, "왜곡", "돋보기", 8),
+        (FxKind::Twirl, "왜곡", "소용돌이", 4),
+        (FxKind::Spherize, "왜곡", "구형화", 3),
+        (FxKind::Offset, "변형", "오프셋", 3),
+        (FxKind::Rotate3d, "변형", "3D 회전", 6),
+        (FxKind::Spacer, "변형", "스페이서", 8),
+        (FxKind::Basic3d, "원근", "기본 3D", 3),
+        (FxKind::Gradient, "생성", "그레이디언트", 10),
+        (FxKind::FourColorGradient, "생성", "4색 그라디언트", 14),
+        (FxKind::FocusBlur, "흐림 및 선명", "초점 흐림", 8),
+        (FxKind::Clone, "유틸리티", "복제", 4),
+        (FxKind::Stroke, "유틸리티", "선", 5),
+    ] {
+        assert_eq!(kind.folder().0, "비디오 효과", "{kind:?}");
+        assert_eq!(kind.folder().1, folder, "{kind:?}");
+        assert_eq!(kind.name(), name);
+        assert_eq!(kind.params().len(), count, "{kind:?}");
+    }
+    assert_eq!(FxKind::Gradient.folder().2, "Generate");
+    for kind in [FxKind::MagnifyLegacy, FxKind::TwirlLegacy, FxKind::Ramp] {
+        assert_eq!(kind.folder(), ("레거시", "비디오 효과", "Video Effects"), "{kind:?}");
+    }
+    // 레거시 돋보기·소용돌이는 같은 매개변수다.
+    assert_eq!(FxKind::MagnifyLegacy.params(), FxKind::Magnify.params());
+    assert_eq!(FxKind::TwirlLegacy.params(), FxKind::Twirl.params());
+    // 점은 원본의 %(소수 두 자리)이고 기본값은 FilmCraft의 자동 위치다: 모서리 고정은 화면의 네 모서리, 4색
+    // 그라디언트는 모서리에서 ¼ 안쪽, 그레이디언트는 위·아래 가운데, 램프 끝은 화면 가운데.
+    let real = |kind: FxKind| {
+        let fx = Fx::new(kind);
+        (0..kind.params().len()).map(|i| fx.real(i)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        real(FxKind::CornerPin),
+        [0.0, 0.0, 100.0, 0.0, 0.0, 100.0, 100.0, 100.0]
+    );
+    assert_eq!(real(FxKind::FourColorGradient)[..2], [25.0, 25.0]);
+    assert_eq!(real(FxKind::FourColorGradient)[9..11], [75.0, 75.0]);
+    assert_eq!(real(FxKind::Gradient)[..2], [50.0, 0.0]);
+    assert_eq!(real(FxKind::Gradient)[3..5], [50.0, 100.0]);
+    assert_eq!(real(FxKind::Ramp)[3..5], [50.0, 50.0]);
+    assert_eq!(FxKind::CornerPin.params()[0].name, "왼쪽 위 X");
+    // 각도와 크기: 소용돌이 50°·30, 돋보기 200 %·100, 선 너비 4, 스페이서 여백 40, 초점 흐림 크기·페더 200, 흐림 양 20.
+    assert_eq!(real(FxKind::Twirl)[..2], [50.0, 30.0]);
+    assert_eq!(real(FxKind::Magnify)[3..5], [200.0, 100.0]);
+    assert_eq!(real(FxKind::Stroke)[1], 4.0);
+    assert_eq!(real(FxKind::Spacer)[..4], [40.0; 4]);
+    assert_eq!(real(FxKind::FocusBlur)[4..7], [200.0, 200.0, 20.0]);
+    assert_eq!(real(FxKind::Rotate3d)[3], 50.0);
+    assert_eq!(Fx::new(FxKind::FourColorGradient).value(5), 0x00_FF00);
+}
+
+#[test]
+fn point_geometry_knows_when_it_keeps_the_screen_covered() {
+    let with = |kind: FxKind, changes: &[(usize, i32)]| {
+        let mut fx = Fx::new(kind);
+        for (i, v) in changes {
+            fx.values[*i] = *v;
+        }
+        fx.keeps_cover()
+    };
+    // 모서리 고정: 볼록하고 화면의 네 모서리를 품을 때만. 안으로 당기거나 엇갈리면(나비 모양) 아니다. 180° 뒤집은
+    // 사각형은 볼록하고 화면을 덮는다.
+    assert!(with(FxKind::CornerPin, &[]));
+    assert!(with(FxKind::CornerPin, &[(0, -1000), (7, 11_000)]));
+    assert!(!with(FxKind::CornerPin, &[(0, 1000)]));
+    assert!(!with(FxKind::CornerPin, &[(0, 10_000), (2, 0)]));
+    assert!(with(
+        FxKind::CornerPin,
+        &[(0, 12_000), (1, 12_000), (6, -2000), (7, -2000)]
+    ));
+    // 소용돌이: 원(반경은 짧은 변의 %)이 화면 안일 때만. 구형화: 중심이 화면 안일 때만.
+    assert!(
+        with(FxKind::Twirl, &[]) && !with(FxKind::Twirl, &[(2, 1000)]) && with(FxKind::Twirl, &[(0, 0), (2, 1000)])
+    );
+    assert!(with(FxKind::TwirlLegacy, &[(1, 500)]) && !with(FxKind::TwirlLegacy, &[(1, 600)]));
+    assert!(with(FxKind::Spherize, &[(0, 500)]) && !with(FxKind::Spherize, &[(0, 500), (1, -100)]));
+    // 돋보기·기본 3D·3D 회전은 그대로일 때만(그림 밖을 읽을 수 있다).
+    assert!(!with(FxKind::Magnify, &[]) && with(FxKind::Magnify, &[(6, 0)]));
+    assert!(with(FxKind::Basic3d, &[]) && !with(FxKind::Basic3d, &[(2, 10)]));
+    assert!(with(FxKind::Rotate3d, &[(3, 100)]) && !with(FxKind::Rotate3d, &[(2, 10)]));
+    // 스페이서는 배경을 채우거나 여백이 없을 때만, 복제는 간격 없이 정사각형으로 나눌 때만, 선은 선만이 아닐 때.
+    assert!(!with(FxKind::Spacer, &[]) && with(FxKind::Spacer, &[(6, 1)]) && with(FxKind::Spacer, &[(0, 0)]));
+    assert!(!with(FxKind::Spacer, &[(0, 0), (4, 0)]));
+    assert!(!with(FxKind::Clone, &[]) && with(FxKind::Clone, &[(1, 2)]) && !with(FxKind::Clone, &[(1, 2), (2, 10)]));
+    assert!(with(FxKind::Stroke, &[]) && !with(FxKind::Stroke, &[(4, 1)]));
+    for kind in [
+        FxKind::Offset,
+        FxKind::Gradient,
+        FxKind::FourColorGradient,
+        FxKind::Ramp,
+        FxKind::FocusBlur,
+    ] {
+        assert!(with(kind, &[]), "{kind:?}");
+    }
+}

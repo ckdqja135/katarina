@@ -353,6 +353,22 @@ pub enum FxKind {
     GaussianBlurLegacy,
     MosaicLegacy,
     NoiseLegacy,
+    CornerPin,
+    Offset,
+    Magnify,
+    Twirl,
+    Spherize,
+    Basic3d,
+    Rotate3d,
+    Gradient,
+    FourColorGradient,
+    Ramp,
+    FocusBlur,
+    Spacer,
+    Clone,
+    Stroke,
+    MagnifyLegacy,
+    TwirlLegacy,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -404,7 +420,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 99] = [
+    pub const ALL: [FxKind; 115] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -458,6 +474,22 @@ impl FxKind {
         FxKind::GaussianBlurLegacy,
         FxKind::MosaicLegacy,
         FxKind::NoiseLegacy,
+        FxKind::CornerPin,
+        FxKind::Offset,
+        FxKind::Magnify,
+        FxKind::Twirl,
+        FxKind::Spherize,
+        FxKind::Basic3d,
+        FxKind::Rotate3d,
+        FxKind::Gradient,
+        FxKind::FourColorGradient,
+        FxKind::Ramp,
+        FxKind::FocusBlur,
+        FxKind::Spacer,
+        FxKind::Clone,
+        FxKind::Stroke,
+        FxKind::MagnifyLegacy,
+        FxKind::TwirlLegacy,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -577,6 +609,22 @@ impl FxKind {
             FxKind::GaussianBlurLegacy => "가우시안 흐림(레거시)",
             FxKind::MosaicLegacy => "모자이크(레거시)",
             FxKind::NoiseLegacy => "노이즈(레거시)",
+            FxKind::CornerPin => "모서리 고정",
+            FxKind::Offset => "오프셋",
+            FxKind::Magnify => "돋보기",
+            FxKind::Twirl => "소용돌이",
+            FxKind::Spherize => "구형화",
+            FxKind::Basic3d => "기본 3D",
+            FxKind::Rotate3d => "3D 회전",
+            FxKind::Gradient => "그레이디언트",
+            FxKind::FourColorGradient => "4색 그라디언트",
+            FxKind::Ramp => "램프",
+            FxKind::FocusBlur => "초점 흐림",
+            FxKind::Spacer => "스페이서",
+            FxKind::Clone => "복제",
+            FxKind::Stroke => "선",
+            FxKind::MagnifyLegacy => "돋보기(레거시)",
+            FxKind::TwirlLegacy => "소용돌이(레거시)",
             FxKind::NotchFilter => "노치 필터",
             FxKind::Distortion => "왜곡",
             FxKind::VocalEnhancer => "보컬 향상",
@@ -681,6 +729,22 @@ impl FxKind {
             FxKind::GaussianBlurLegacy => "Gaussian Blur (Legacy)",
             FxKind::MosaicLegacy => "Mosaic (Legacy)",
             FxKind::NoiseLegacy => "Noise (Legacy)",
+            FxKind::CornerPin => "Corner Pin",
+            FxKind::Offset => "Offset",
+            FxKind::Magnify => "Magnify",
+            FxKind::Twirl => "Twirl",
+            FxKind::Spherize => "Spherize",
+            FxKind::Basic3d => "Basic 3D",
+            FxKind::Rotate3d => "3D Rotate",
+            FxKind::Gradient => "Gradient",
+            FxKind::FourColorGradient => "4-Color Gradient",
+            FxKind::Ramp => "Ramp",
+            FxKind::FocusBlur => "Focus Blur",
+            FxKind::Spacer => "Spacer",
+            FxKind::Clone => "Clone",
+            FxKind::Stroke => "Stroke",
+            FxKind::MagnifyLegacy => "Magnify (Legacy)",
+            FxKind::TwirlLegacy => "Twirl (Legacy)",
             FxKind::NotchFilter => "Notch Filter",
             FxKind::Distortion => "Distortion",
             FxKind::VocalEnhancer => "Vocal Enhancer",
@@ -736,9 +800,13 @@ impl FxKind {
         use FxKind::*;
         let (ko, en) = match self {
             Levels | ProcAmp | Extract => ("조정", "Adjust"),
-            GaussianBlur | Sharpen | DirectionalBlur | UnsharpMask | ChannelBlur | ReduceInterlaceFlicker => {
-                ("흐림 및 선명", "Blur & Sharpen")
-            }
+            GaussianBlur
+            | Sharpen
+            | DirectionalBlur
+            | UnsharpMask
+            | ChannelBlur
+            | ReduceInterlaceFlicker
+            | FocusBlur => ("흐림 및 선명", "Blur & Sharpen"),
             BrightnessContrast | Tint | Vignette | ColorGrading | AscCdl | VideoLimiter => {
                 ("색상 보정", "Color Correction")
             }
@@ -748,10 +816,11 @@ impl FxKind {
             LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout => ("키잉", "Keying"),
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
             Mosaic | Posterize | FindEdges | ColorEmboss => ("스타일화", "Stylize"),
-            HorizontalFlip | VerticalFlip | Transform => ("변형", "Transform"),
-            LensDistortion | Mirror => ("왜곡", "Distort"),
-            DropShadow => ("원근", "Perspective"),
-            CineonConverter => ("유틸리티", "Utility"),
+            HorizontalFlip | VerticalFlip | Transform | Offset | Rotate3d | Spacer => ("변형", "Transform"),
+            LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize => ("왜곡", "Distort"),
+            DropShadow | Basic3d => ("원근", "Perspective"),
+            Gradient | FourColorGradient => ("생성", "Generate"),
+            CineonConverter | Clone | Stroke => ("유틸리티", "Utility"),
             LeaveColor | ChangeToColor | ColorBalance | ThreeWayColorCorrector | Median | Emboss => {
                 ("사용 안 함", "Obsolete")
             }
@@ -762,7 +831,10 @@ impl FxKind {
             | DirectionalBlurLegacy
             | GaussianBlurLegacy
             | MosaicLegacy
-            | NoiseLegacy => return ("레거시", "비디오 효과", "Video Effects"),
+            | NoiseLegacy
+            | MagnifyLegacy
+            | TwirlLegacy
+            | Ramp => return ("레거시", "비디오 효과", "Video Effects"),
             Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
             | DeEsser | TubeCompressor | Dynamics | MultibandCompressor => ("진폭 및 압축", "1"),
             Delay | MultitapDelay => ("지연 및 에코", "2"),
@@ -1585,6 +1657,186 @@ impl FxKind {
                     ]
                 }
             }
+            // 점은 원본의 %(X, Y 두 숫자)이고, 기본값은 FilmCraft의 자동 위치다.
+            CornerPin => {
+                const {
+                    &[
+                        point("왼쪽 위 X", 0),
+                        point("왼쪽 위 Y", 0),
+                        point("오른쪽 위 X", 10_000),
+                        point("오른쪽 위 Y", 0),
+                        point("왼쪽 아래 X", 0),
+                        point("왼쪽 아래 Y", 10_000),
+                        point("오른쪽 아래 X", 10_000),
+                        point("오른쪽 아래 Y", 10_000),
+                    ]
+                }
+            }
+            Offset => {
+                const {
+                    &[
+                        point("중심 이동 위치 X", 5000),
+                        point("중심 이동 위치 Y", 5000),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            Magnify | MagnifyLegacy => {
+                const {
+                    &[
+                        choice("모양", 0, &["원", "정사각형"]),
+                        point("중앙 X", 5000),
+                        point("중앙 Y", 5000),
+                        number("확대/축소 비율", 2000, 1000, 6000, 1, ""),
+                        soft(number("크기", 1000, 0, 40_000, 1, ""), 0, 6000),
+                        soft(number("페더", 0, 0, 10_000, 1, ""), 0, 2000),
+                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                        choice("혼합 모드", 0, &["표준", "추가", "스크린", "곱하기", "오버레이"]),
+                    ]
+                }
+            }
+            // 소용돌이 반경은 짧은 변의 %다.
+            Twirl | TwirlLegacy => {
+                const {
+                    &[
+                        soft(number("각도", 500, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        number("소용돌이 반경", 300, 0, 1000, 1, ""),
+                        point("소용돌이 중심 X", 5000),
+                        point("소용돌이 중심 Y", 5000),
+                    ]
+                }
+            }
+            Spherize => {
+                const {
+                    &[
+                        soft(number("반경", 0, 0, 25_000, 1, ""), 0, 6000),
+                        point("구의 중심 X", 5000),
+                        point("구의 중심 Y", 5000),
+                    ]
+                }
+            }
+            Basic3d => {
+                const {
+                    &[
+                        angle("회전축"),
+                        angle("기울이기"),
+                        soft(number("이미지까지 거리", 0, -100_000, 100_000, 1, ""), -1000, 1000),
+                    ]
+                }
+            }
+            Rotate3d => {
+                const {
+                    &[
+                        angle("X 회전"),
+                        angle("Y 회전"),
+                        angle("Z 회전"),
+                        number("원근", 50, 0, 100, 0, ""),
+                        soft(number("Z 위치", 0, -10_000, 10_000, 0, ""), -2000, 2000),
+                        check("뒷면 숨기기", false),
+                    ]
+                }
+            }
+            Gradient => {
+                const {
+                    &[
+                        point("그레이디언트 시작 X", 5000),
+                        point("그레이디언트 시작 Y", 0),
+                        color("시작 색상", 0x00_0000),
+                        point("그레이디언트 끝 X", 5000),
+                        point("그레이디언트 끝 Y", 10_000),
+                        color("끝 색상", 0xFF_FFFF),
+                        choice("그레이디언트 모양", 0, &["선형", "방사형", "반사", "다이아몬드"]),
+                        number("그레이디언트 분산", 0, 0, 1000, 1, PERCENT),
+                        number("중간점", 500, 0, 1000, 1, PERCENT),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            FourColorGradient => {
+                const {
+                    &[
+                        point("점 1 X", 2500),
+                        point("점 1 Y", 2500),
+                        color("색상 1", 0xFF_FF00),
+                        point("점 2 X", 7500),
+                        point("점 2 Y", 2500),
+                        color("색상 2", 0x00_FF00),
+                        point("점 3 X", 2500),
+                        point("점 3 Y", 7500),
+                        color("색상 3", 0xFF_00FF),
+                        point("점 4 X", 7500),
+                        point("점 4 Y", 7500),
+                        color("색상 4", 0x00_00FF),
+                        number("혼합", 1000, 10, 10_000, 1, ""),
+                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            // 램프 끝의 기본값은 화면 가운데다(FilmCraft와 같다).
+            Ramp => {
+                const {
+                    &[
+                        point("램프 시작 X", 5000),
+                        point("램프 시작 Y", 0),
+                        color("시작 색상", 0x00_0000),
+                        point("램프 끝 X", 5000),
+                        point("램프 끝 Y", 5000),
+                        color("끝 색상", 0xFF_FFFF),
+                        choice("램프 모양", 0, &["선형 램프", "방사형 램프"]),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            FocusBlur => {
+                const {
+                    &[
+                        choice("초점 모양", 0, &["방사형", "선형"]),
+                        point("초점 X", 5000),
+                        point("초점 Y", 5000),
+                        angle("각도"),
+                        soft(number("초점 크기", 2000, 0, 40_000, 1, ""), 0, 10_000),
+                        soft(number("페더", 2000, 0, 40_000, 1, ""), 0, 10_000),
+                        soft(number("흐림 양", 200, 0, 5000, 1, ""), 0, 1000),
+                        check("초점 영역 표시", false),
+                    ]
+                }
+            }
+            // 균일 간격이면 네 변 모두 왼쪽 값이다(FilmCraft와 같다).
+            Spacer => {
+                const {
+                    &[
+                        soft(number("왼쪽", 400, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number("위쪽", 400, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number("오른쪽", 400, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number("아래쪽", 400, 0, 40_000, 1, ""), 0, 4000),
+                        check("균일 간격", true),
+                        soft(number("모서리 반경", 0, 0, 20_000, 1, ""), 0, 2000),
+                        check("배경 채우기", false),
+                        color("배경 색상", 0x00_0000),
+                    ]
+                }
+            }
+            Clone => {
+                const {
+                    &[
+                        number("열", 2, 1, 16, 0, ""),
+                        number("행", 1, 1, 16, 0, ""),
+                        soft(number("간격", 0, 0, 10_000, 1, ""), 0, 1000),
+                        check("교대 미러", false),
+                    ]
+                }
+            }
+            Stroke => {
+                const {
+                    &[
+                        color("색상", 0xFF_FFFF),
+                        soft(number("너비", 40, 0, 5000, 1, ""), 0, 1000),
+                        choice("위치", 0, &["외부", "중앙", "내부"]),
+                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                        check("선만", false),
+                    ]
+                }
+            }
             NotchFilter => {
                 // 노치마다 켬, 주파수(60 × 번호 Hz), 게인.
                 macro_rules! notches {
@@ -2006,6 +2258,37 @@ impl Fx {
                 2700 => self.value(1) <= 5000,
                 _ => false,
             },
+            // 네 점(왼쪽 위, 오른쪽 위, 오른쪽 아래, 왼쪽 아래 차례, %)이 볼록하고 화면의 네 모서리를 다 품을 때만.
+            FxKind::CornerPin => {
+                let q = [(0, 1), (2, 3), (6, 7), (4, 5)].map(|(x, y)| (self.real(x), self.real(y)));
+                let cross =
+                    |o: (f64, f64), a: (f64, f64), b: (f64, f64)| (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0);
+                let sign = cross(q[0], q[1], q[2]).signum();
+                (0..4).all(|i| cross(q[i], q[(i + 1) % 4], q[(i + 2) % 4]) * sign > 0.0)
+                    && [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
+                        .iter()
+                        .all(|p| (0..4).all(|i| cross(q[i], q[(i + 1) % 4], *p) * sign >= 0.0))
+            }
+            FxKind::Magnify | FxKind::MagnifyLegacy => self.value(6) == 0,
+            // 원이 화면 안이면 원 안의 표본도 원 안이다(반경은 짧은 변의 %라 어느 변의 %로 재도 그보다 작다).
+            FxKind::Twirl | FxKind::TwirlLegacy => {
+                let (r, x, y) = (self.real(1), self.real(2), self.real(3));
+                self.value(0) == 0 || self.value(1) == 0 || (r <= x && x <= 100.0 - r && r <= y && y <= 100.0 - r)
+            }
+            // 중심이 화면 안이면 읽는 곳이 중심과 픽셀 사이라 화면 안이다.
+            FxKind::Spherize => {
+                self.value(0) < 5 || ((0.0..=100.0).contains(&self.real(1)) && (0.0..=100.0).contains(&self.real(2)))
+            }
+            FxKind::Basic3d => (0..3).all(|i| self.value(i) == 0),
+            FxKind::Rotate3d => [0, 1, 2, 4].iter().all(|i| self.value(*i) == 0),
+            // 배경을 채우거나, 여백·둥근 모서리가 없을 때만.
+            FxKind::Spacer => {
+                let margins = if self.value(4) == 1 { 1 } else { 4 };
+                self.value(6) == 1 || ((0..margins).all(|i| self.value(i) == 0) && self.value(5) == 0)
+            }
+            // 간격 없이 정사각형으로 나눌 때만 칸이 화면을 채운다.
+            FxKind::Clone => self.value(0) == self.value(1) && (self.value(2) == 0 || self.value(0) == 1),
+            FxKind::Stroke => self.value(4) == 0 || self.value(1) == 0,
             _ => true,
         }
     }

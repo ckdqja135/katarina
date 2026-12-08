@@ -20,6 +20,7 @@ use katarina_core::grade::{self, GRADE_LUT_SIZE, GradeStep};
 use katarina_core::{Fx, FxKind};
 
 mod follow;
+mod geometry;
 mod image;
 mod sound;
 
@@ -62,7 +63,7 @@ pub(crate) fn bakes_files(kind: FxKind) -> bool {
             | FxKind::ChangeToColor
             | FxKind::ColorBalance
             | FxKind::ThreeWayColorCorrector
-    )
+    ) || geometry::bakes_files(kind)
 }
 
 /// 효과 파일 이름에 넣는 값들의 해시.
@@ -670,7 +671,7 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
             }))
         }
         FxKind::RoundedCrop => rounded_crop(fx, size),
-        _ => image::video(fx, size),
+        _ => image::video(fx, size).or_else(|| geometry::video(fx, size)),
     }
 }
 
