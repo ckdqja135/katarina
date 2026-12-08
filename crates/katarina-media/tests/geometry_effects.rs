@@ -822,11 +822,11 @@ fn stroke_draws_a_band_along_the_alpha_edge() {
     );
     // 너비 4.5: 거리 5인 75는 반(FilmCraft clamp(4.5 + 1 − 5)).
     let g = stroked(&[(1, 45)]);
-    assert!((at(&g, 75)[1] - 127.5).abs() <= 1.0, "{:?}", at(&g, 75));
+    assert!((at(&g, 75)[1] - 127.5).abs() <= 1.0 + X86_SLACK.0, "{:?}", at(&g, 75));
     // 선만, 빨강, 불투명도 50 %: 띠만 반투명한 빨강이다.
     let g = stroked(&[(0, 0xFF0000), (3, 500), (4, 1)]);
     assert!(
-        (at(&g, 78)[0] - 127.5).abs() <= 1.0 && at(&g, 78)[1] == 0.0,
+        (at(&g, 78)[0] - 127.5).abs() <= 1.0 + X86_SLACK.0 && at(&g, 78)[1] == 0.0,
         "{:?}",
         at(&g, 78)
     );

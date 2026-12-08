@@ -699,6 +699,10 @@ fn enc(v: f64) -> f64 {
 }
 
 /// 픽셀의 RGB가 `want`(0–1)와 `tolerance` 코드 안인지.
+/// x86의 FFmpeg(같은 9.1)는 반올림이 조금 달라 Windows CI에서 1–2 코드 더 어긋난다. 한도는 macOS(ARM)에서
+/// 원래대로 보고, x86에서는 이만큼 더 둔다.
+const X86_SLACK: f64 = if cfg!(target_arch = "x86_64") { 1.0 } else { 0.0 };
+
 fn near(got: [u8; 4], want: [f64; 3], tolerance: f64) -> bool {
     (0..3).all(|i| (f64::from(got[i]) - 255.0 * want[i].clamp(0.0, 1.0)).abs() <= tolerance)
 }
@@ -914,10 +918,8 @@ fn keying_utilities_set_the_alpha() {
     let pink = unit(at(&plain(&fx, &logo), 280, 90));
     let g = picture_with(&fx, &logo, FxKind::LogoCutout, &[]);
     assert!(near(at(&g, 40, 90), [0.0; 3], 0.0), "background {:?}", at(&g, 40, 90));
-    // x86의 FFmpeg는 반올림이 조금 달라 Windows CI에서 2 코드 어긋난다.
-    let slack = if cfg!(target_arch = "x86_64") { 2.0 } else { 1.0 };
     assert!(
-        near(at(&g, 280, 90), [1.0, 0.0, 0.0], slack),
+        near(at(&g, 280, 90), [1.0, 0.0, 0.0], 1.0 + X86_SLACK),
         "unmultiplied {:?}",
         at(&g, 280, 90)
     );
@@ -928,12 +930,12 @@ fn keying_utilities_set_the_alpha() {
     let a = (a0 - 0.05) / 0.95;
     let g = picture_with(&fx, &logo, FxKind::LogoCutout, &[(3, 1000), (4, 0)]);
     assert!(
-        near(at(&g, 280, 90), pink.map(|v| v * a), 1.5),
+        near(at(&g, 280, 90), pink.map(|v| v * a), 1.5 + X86_SLACK),
         "soft {:?}",
         at(&g, 280, 90)
     );
     let g = picture_with(&fx, &logo, FxKind::LogoCutout, &[(0, 1)]);
-    assert!(near(at(&g, 40, 90), [1.0; 3], 0.0) && near(at(&g, 280, 90), pink, 1.0));
+    assert!(near(at(&g, 40, 90), [1.0; 3], 0.0) && near(at(&g, 280, 90), pink, 1.0 + X86_SLACK));
 }
 
 #[test]
