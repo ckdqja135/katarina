@@ -6,14 +6,20 @@
 //! 적용된다(효과를 건 그림을 옮기고 키우고 투명하게 한다. 소리는 효과 뒤에 볼륨이 듣는다).
 //!
 //! 매개변수는 정수로 둔다([`Form::Number`]는 소수 자릿수만큼 10을 곱한 값). 정확히 같은지 비교할 수 있어
-//! 렌더 계획이 같은 효과의 구간을 합치고, 저장한 값이 그대로 돌아온다. 매개변수의 키프레임은 아직 없다.
+//! 렌더 계획이 같은 효과의 구간을 합치고, 저장한 값이 그대로 돌아온다.
+//!
+//! 숫자·색 매개변수(오디오의 음소거는 확인란도)는 키프레임을 가질 수 있다([`Fx::keys`], FilmCraft와 같은 규칙).
+//! 시계는 렌더가 프레임마다 따르는 매개변수에만 보인다([`FxKind::animates`]).
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
+use crate::effects::Keyframe;
+use crate::keyframe::Interp;
 use crate::model::ClipId;
+use crate::time::{SeqFrame, Tick};
 use crate::timeline::{Clip, Sequence, TrackKind};
 
 /// 매개변수의 모양.
@@ -783,6 +789,20 @@ impl FxKind {
     }
 
     /// 매개변수들(효과 컨트롤에 보이는 순서, [`Fx::values`]의 순서). 이름·기본값·범위는 FilmCraft와 같다.
+    /// `param`번째 매개변수에 시계(키프레임)를 켤 수 있는지: FilmCraft가 움직이는 매개변수(숫자·색, 음소거의
+    /// 확인란) 가운데 렌더가 프레임마다 따르는 것(`katarina-media`의 `fx/follow.rs`). 나머지는 늘려 간다.
+    pub fn animates(self, param: usize) -> bool {
+        use FxKind::*;
+        let count = match self {
+            GaussianBlur | GaussianBlurLegacy | Noise | NoiseLegacy | Posterize => 1,
+            Amplify | Mute | Bass | Treble | Highpass | Lowpass => 1,
+            BrightnessContrast | Bandpass | SimpleNotch => 2,
+            Tint | SimpleEq => 3,
+            _ => 0,
+        };
+        param < count
+    }
+
     pub fn params(self) -> &'static [Param] {
         use FxKind::*;
         match self {
@@ -1822,6 +1842,10 @@ pub struct Fx {
     /// 숫자가 아닌 매개변수 값(곡선, 휠, LUT): 매개변수 자리마다. 없으면 기본값이다.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extras: BTreeMap<usize, Extra>,
+    /// 매개변수의 키프레임: 매개변수 자리마다 원본 시각 순서, 값은 (저장 단위의 값, 0)(색은 0xRRGGBB). 키프레임이
+    /// 있는 매개변수는 고정 값 대신 이것을 따른다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<usize, Vec<Keyframe>>,
 }
 
 fn on() -> bool {
@@ -1840,7 +1864,58 @@ impl Fx {
             enabled: true,
             values: kind.params().iter().map(|p| p.default).collect(),
             extras: BTreeMap::new(),
+            keys: BTreeMap::new(),
         }
+    }
+
+    /// `index`번째 매개변수에 키프레임이 있는지(시계가 켜져 있는지).
+    pub fn is_animated(&self, index: usize) -> bool {
+        self.keys.get(&index).is_some_and(|k| !k.is_empty())
+    }
+
+    /// 키프레임이 있는 매개변수가 하나라도 있는지.
+    pub fn has_keys(&self) -> bool {
+        self.keys.values().any(|k| !k.is_empty())
+    }
+
+    /// 원본 시각 `at`의 `index`번째 값: 키프레임이 없으면 고정 값. 앞뒤 키프레임 사이를 그 구간의 보간으로(홀드와
+    /// 확인란·선택은 앞 값, 색은 채널마다) 잇고 반올림해 범위 안으로 맞춘다.
+    pub fn value_at(&self, index: usize, at: Tick) -> i32 {
+        let param = &self.kind.params()[index];
+        let Some(keys) = self.keys.get(&index).filter(|k| !k.is_empty()) else {
+            return self.value(index);
+        };
+        let (first, last) = (keys[0], keys[keys.len() - 1]);
+        if at <= first.at {
+            return param.clamp(first.value.0);
+        }
+        if at >= last.at {
+            return param.clamp(last.value.0);
+        }
+        let next = keys.iter().position(|k| k.at > at).unwrap_or(keys.len() - 1);
+        let (a, b) = (keys[next - 1], keys[next]);
+        if a.at == at || a.interp == Interp::Hold || matches!(param.form, Form::Check | Form::Choice(_)) {
+            return param.clamp(a.value.0);
+        }
+        let u = (at.0 - a.at.0) as f64 / (b.at.0 - a.at.0) as f64;
+        let e = crate::keyframe::ease((a.interp, a.out_influence), (b.interp, b.in_influence), u);
+        let mix = |x: i32, y: i32| (f64::from(x) + (f64::from(y) - f64::from(x)) * e).round() as i32;
+        let value = match param.form {
+            Form::Color => [16, 8, 0]
+                .iter()
+                .map(|s| mix((a.value.0 >> s) & 0xFF, (b.value.0 >> s) & 0xFF).clamp(0, 255) << s)
+                .sum(),
+            _ => mix(a.value.0, b.value.0),
+        };
+        param.clamp(value)
+    }
+
+    /// 원본 시각 `at`의 값들로 고정한 효과(키프레임이 없다): 그 시각을 그리는 렌더와 효과 컨트롤의 표시.
+    pub fn at(&self, at: Tick) -> Fx {
+        let mut fx = self.clone();
+        fx.values = (0..self.kind.params().len()).map(|i| self.value_at(i, at)).collect();
+        fx.keys.clear();
+        fx
     }
 
     /// `index`번째 곡선 매개변수의 점들(0–[`CURVE_ONE`]). 값이 없으면 0–1 곡선은 대각선, 색조 곡선은 비어 있다.
@@ -1879,8 +1954,14 @@ impl Fx {
         self.kind.params()[index].real(self.value(index))
     }
 
-    /// 화면을 다 가리던 그림이 이 효과 뒤에도 다 가리는지(투명한 곳을 만들지 않는지).
+    /// 화면을 다 가리던 그림이 이 효과 뒤에도 다 가리는지(투명한 곳을 만들지 않는지). 키프레임이 있으면 모든
+    /// 키프레임 자리의 값에서도(키프레임 사이의 값은 그 사이에 있다).
     pub fn keeps_cover(&self) -> bool {
+        self.covers() && self.keys.values().flatten().all(|k| self.at(k.at).covers())
+    }
+
+    /// 지금 고정 값에서 화면을 다 가리는지.
+    fn covers(&self) -> bool {
         match self.kind {
             // 확대/축소면 남은 부분이 화면을 채운다.
             FxKind::Crop => (0..4).all(|i| self.value(i) == 0) || self.value(4) == 1,
@@ -1929,10 +2010,10 @@ impl Fx {
         }
     }
 
-    /// 모든 매개변수가 기본값인지.
+    /// 모든 매개변수가 기본값이고 키프레임이 없는지.
     pub fn is_default(&self) -> bool {
         let params = self.kind.params();
-        (0..params.len()).all(|i| self.value(i) == params[i].default) && self.extras.is_empty()
+        (0..params.len()).all(|i| self.value(i) == params[i].default) && self.extras.is_empty() && !self.has_keys()
     }
 }
 
@@ -1972,19 +2053,28 @@ impl Sequence {
     }
 
     /// 클립의 `index`번째 효과.
-    fn fx_mut(&mut self, clip: ClipId, index: usize) -> Result<&mut Fx, EditError> {
+    pub(crate) fn fx_mut(&mut self, clip: ClipId, index: usize) -> Result<&mut Fx, EditError> {
         self.fx_target(clip)?.fx.get_mut(index).ok_or(EditError::NoEffect)
     }
 
-    /// 효과의 매개변수 값을 바꾼다(범위 안으로 맞춘다). 울트라 키의 설정을 바꾸면 그 설정의 값들을 쓴다(FilmCraft와
-    /// 같다).
-    pub fn set_fx(&mut self, clip: ClipId, index: usize, values: &[i32]) -> Result<(), EditError> {
-        let fx = self.fx_mut(clip, index)?;
+    /// 클립의 `index`번째 효과와, 재생 헤드 `at`(클립 안으로 맞춘다)의 원본 시각.
+    fn fx_at(&mut self, clip: ClipId, index: usize, at: SeqFrame) -> Result<(&mut Fx, Tick), EditError> {
+        let rate = self.frame_rate();
+        let target = self.fx_target(clip)?;
+        let tick = target.key_time(at, rate);
+        Ok((target.fx.get_mut(index).ok_or(EditError::NoEffect)?, tick))
+    }
+
+    /// 효과의 매개변수 값을 재생 헤드 `at`의 값으로 바꾼다(범위 안으로 맞춘다). 시계가 켜진 매개변수는 `at`의
+    /// 키프레임을 만들거나 고치고(새 키프레임은 앞 키프레임의 보간), 나머지는 고정 값을 바꾼다. 재설정(기본값들)도
+    /// 키프레임은 지우지 않는다. 울트라 키의 설정을 바꾸면 그 설정의 값들을 쓴다(FilmCraft와 같다).
+    pub fn set_fx(&mut self, clip: ClipId, index: usize, values: &[i32], at: SeqFrame) -> Result<(), EditError> {
+        let (fx, tick) = self.fx_at(clip, index, at)?;
         let params = fx.kind.params();
         let mut fitted: Vec<i32> = (0..params.len())
             .map(|i| params[i].clamp(values.get(i).copied().unwrap_or(params[i].default)))
             .collect();
-        let now: Vec<i32> = (0..params.len()).map(|i| fx.value(i)).collect();
+        let now: Vec<i32> = (0..params.len()).map(|i| fx.value_at(i, tick)).collect();
         if fx.kind == FxKind::UltraKey
             && fitted[ultra_key::SETTING] != now[ultra_key::SETTING]
             && let Some(row) = ultra_key::preset(fitted[ultra_key::SETTING])
@@ -1994,7 +2084,67 @@ impl Sequence {
         if fitted == now {
             return Err(EditError::Unchanged);
         }
-        fx.values = fitted;
+        fx.values = (0..params.len()).map(|i| fx.value(i)).collect();
+        for (i, v) in fitted.into_iter().enumerate() {
+            match fx.keys.get_mut(&i).filter(|k| !k.is_empty()) {
+                Some(keys) if v != now[i] => put_key(keys, tick, v, None),
+                Some(_) => {}
+                None => fx.values[i] = v,
+            }
+        }
+        Ok(())
+    }
+
+    /// 매개변수의 시계를 켜거나 끈다. 켜면 재생 헤드 자리에 지금 값으로 첫 키프레임(선형)을 찍고, 끄면 재생 헤드
+    /// 자리의 값을 남기고 키프레임을 모두 지운다(FilmCraft와 같다). 움직일 수 없는 매개변수는 거부한다.
+    pub fn toggle_fx_animation(
+        &mut self,
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        at: SeqFrame,
+    ) -> Result<(), EditError> {
+        let (fx, tick) = self.fx_at(clip, index, at)?;
+        if !fx.kind.animates(param) {
+            return Err(EditError::NoEffect);
+        }
+        let now = fx.value_at(param, tick);
+        if fx.is_animated(param) {
+            fx.values = (0..fx.kind.params().len()).map(|i| fx.value(i)).collect();
+            fx.values[param] = now;
+            fx.keys.remove(&param);
+        } else {
+            fx.keys.insert(param, vec![Keyframe::new(tick, (now, 0))]);
+        }
+        Ok(())
+    }
+
+    /// 재생 헤드 자리에 키프레임이 있으면 지우고, 없으면 지금 값으로 찍는다(선형). 시계가 켜진 매개변수만 된다.
+    /// 마지막 키프레임을 지우면 그 값이 남고 시계가 꺼진다.
+    pub fn toggle_fx_keyframe(
+        &mut self,
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        at: SeqFrame,
+    ) -> Result<(), EditError> {
+        let (fx, tick) = self.fx_at(clip, index, at)?;
+        if !fx.is_animated(param) {
+            return Err(EditError::NotAnimated);
+        }
+        let now = fx.value_at(param, tick);
+        let keys = fx.keys.get_mut(&param).expect("animated");
+        match keys.iter().position(|k| k.at == tick) {
+            Some(i) => {
+                keys.remove(i);
+                if keys.is_empty() {
+                    fx.keys.remove(&param);
+                    fx.values = (0..fx.kind.params().len()).map(|i| fx.value(i)).collect();
+                    fx.values[param] = now;
+                }
+            }
+            None => put_key(keys, tick, now, Some(Interp::Linear)),
+        }
         Ok(())
     }
 
@@ -2064,5 +2214,23 @@ impl Sequence {
         }
         target.fx.remove(index);
         Ok(())
+    }
+}
+
+/// `at`의 키프레임을 `value`로 만들거나 고친다(시각 순서를 지킨다). 새 키프레임의 보간은 `interp`, 없으면 앞
+/// 키프레임의 것(맨 앞이면 선형, FilmCraft와 같다).
+fn put_key(keys: &mut Vec<Keyframe>, at: Tick, value: i32, interp: Option<Interp>) {
+    match keys.binary_search_by_key(&at, |k| k.at) {
+        Ok(i) => keys[i].value = (value, 0),
+        Err(i) => {
+            let inherited = i.checked_sub(1).map_or(Interp::Linear, |prev| keys[prev].interp);
+            keys.insert(
+                i,
+                Keyframe {
+                    interp: interp.unwrap_or(inherited),
+                    ..Keyframe::new(at, (value, 0))
+                },
+            );
+        }
     }
 }

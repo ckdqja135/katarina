@@ -2126,6 +2126,7 @@ fn with_fx(project: &mut Project, kind: katarina_core::FxKind, values: &[i32]) -
                 index: clip.fx.len(),
                 values: values.to_vec(),
                 reset: false,
+                at: katarina_core::SeqFrame(0),
             })
             .unwrap();
     }
@@ -2417,6 +2418,7 @@ fn sound_effects_hear_the_clip_before_where_playback_starts() {
             index: 0,
             values: vec![25, 500, 500],
             reset: false,
+            at: katarina_core::SeqFrame(0),
         })
         .unwrap();
     let plan = project.render_plan().unwrap();
@@ -2470,6 +2472,7 @@ fn sound_effects_hear_the_clip_before_where_playback_starts() {
             index: 0,
             values: vec![12, 0],
             reset: false,
+            at: katarina_core::SeqFrame(0),
         })
         .unwrap();
     let sound = fx.audio(&project.render_plan().unwrap(), SeqFrame(0), 48_000);
@@ -2505,6 +2508,7 @@ fn color_grading_is_baked_into_lookup_tables_and_filters() {
                 index: 0,
                 values,
                 reset: false,
+                at: katarina_core::SeqFrame(0),
             })
             .unwrap();
         project.render_plan().unwrap()

@@ -464,12 +464,28 @@ pub enum EditCommand {
         clips: Vec<ClipId>,
         kind: FxKind,
     },
-    /// 클립의 `index`번째 효과의 매개변수 값을 바꾼다(효과 컨트롤). `reset`이면 기본값으로 되돌린 것이다.
+    /// 클립의 `index`번째 효과의 매개변수 값을 재생 헤드 `at`의 값으로 바꾼다(효과 컨트롤, 시계가 켜진 것은
+    /// `at`의 키프레임). `reset`이면 기본값으로 되돌린 것이다.
     SetFx {
         clip: ClipId,
         index: usize,
         values: Vec<i32>,
         reset: bool,
+        at: SeqFrame,
+    },
+    /// 효과 매개변수의 시계를 켜거나 끈다(`at`에 첫 키프레임, 끄면 `at`의 값이 남는다).
+    ToggleFxAnimation {
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        at: SeqFrame,
+    },
+    /// 효과 매개변수의 `at` 키프레임을 넣거나 뺀다.
+    ToggleFxKeyframe {
+        clip: ClipId,
+        index: usize,
+        param: usize,
+        at: SeqFrame,
     },
     /// 효과의 곡선·휠·LUT 매개변수 하나를 바꾼다(색 보정 패널). `None`이면 기본값으로.
     SetFxExtra {
@@ -549,8 +565,8 @@ impl EditCommand {
             EditCommand::DeleteCaptions { .. } => "자막 삭제",
             EditCommand::ImportCaptions { .. } => "자막 가져오기",
             EditCommand::SetEffects { edit, .. } => edit.label(),
-            EditCommand::ToggleAnimation { .. } => "애니메이션 전환",
-            EditCommand::ToggleKeyframe { .. } => "키프레임 추가/제거",
+            EditCommand::ToggleAnimation { .. } | EditCommand::ToggleFxAnimation { .. } => "애니메이션 전환",
+            EditCommand::ToggleKeyframe { .. } | EditCommand::ToggleFxKeyframe { .. } => "키프레임 추가/제거",
             EditCommand::SequenceSettings { .. } => "시퀀스 설정",
             EditCommand::SetSpeed { .. } => "속도/지속 시간",
             EditCommand::AddFrameHold { .. } => "프레임 고정 추가",
@@ -1743,8 +1759,14 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         }
         EditCommand::SetResponsiveTime { clip, intro, outro } => seq.set_responsive_time(clip, intro, outro)?,
         EditCommand::SetFx {
-            clip, index, values, ..
-        } => seq.set_fx(clip, index, &values)?,
+            clip,
+            index,
+            values,
+            at,
+            ..
+        } => seq.set_fx(clip, index, &values, at)?,
+        EditCommand::ToggleFxAnimation { clip, index, param, at } => seq.toggle_fx_animation(clip, index, param, at)?,
+        EditCommand::ToggleFxKeyframe { clip, index, param, at } => seq.toggle_fx_keyframe(clip, index, param, at)?,
         EditCommand::SetFxExtra {
             clip,
             index,

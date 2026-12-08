@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use katarina_core::grade::{self, GRADE_LUT_SIZE, GradeStep};
 use katarina_core::{Fx, FxKind};
 
+mod follow;
 mod image;
 mod sound;
 
@@ -212,6 +213,11 @@ const LUMA: &str = "colorchannelmixer=rr=0.2126:rg=0.7152:rb=0.0722:gr=0.2126:gg
 
 /// 비디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`.
 fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
+    if fx.has_keys()
+        && let Some(filter) = follow::video(fx, size)
+    {
+        return Some(filter);
+    }
     let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
     match fx.kind {
         FxKind::GaussianBlur | FxKind::GaussianBlurLegacy => {
@@ -1115,6 +1121,11 @@ fn color_grading(fx: &Fx, size: (u32, u32)) -> Option<String> {
 
 /// 오디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`. 채널을 다루는 효과는 먼저 스테레오로 맞춘다.
 fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
+    if fx.has_keys()
+        && let Some(filter) = follow::audio(fx)
+    {
+        return Some(filter);
+    }
     let stereo = |pan: &str| format!("aformat=channel_layouts=stereo,pan=stereo|{pan}");
     let db = |v: f64| num(10f64.powf(v / 20.0));
     match fx.kind {

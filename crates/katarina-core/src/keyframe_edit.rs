@@ -1,6 +1,6 @@
 //! 키프레임 편집(FilmCraft `crates/engine/src/keyframe_move.rs`, `commands.rs`의 키프레임 명령): 지우기, 시간
-//! 옮기기, 보간 바꾸기, 값·영향 고치기. 클립의 고정 효과(모션·불투명도·볼륨)와 그래픽 레이어의 키프레임을 같은
-//! 방법으로 다룬다.
+//! 옮기기, 보간 바꾸기, 값·영향 고치기. 클립의 고정 효과(모션·불투명도·볼륨), 클립 효과의 매개변수, 그래픽
+//! 레이어의 키프레임을 같은 방법으로 다룬다.
 //!
 //! - **지우기**: 마지막 키프레임을 지우면 그 값이 고정 값으로 남고 시계가 꺼진다.
 //! - **옮기기**: 고른 키프레임들을 시퀀스 프레임 수만큼 함께 옮긴다(속도·거꾸로 재생을 따라 원본 시각으로).
@@ -16,10 +16,12 @@ use crate::model::ClipId;
 use crate::time::Tick;
 use crate::timeline::Sequence;
 
-/// 키프레임이 있는 줄: 클립의 고정 효과 하나, 또는 그래픽 레이어(uid)의 매개변수 하나.
+/// 키프레임이 있는 줄: 클립의 고정 효과 하나, 클립 효과(`index`번째)의 매개변수 하나, 또는 그래픽
+/// 레이어(uid)의 매개변수 하나.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum KeyTarget {
     Intrinsic(Property),
+    Fx { index: usize, param: usize },
     Graphic { layer: u64, param: Param },
 }
 
@@ -141,6 +143,15 @@ impl Sequence {
                 let c = self.fx_target(clip)?;
                 f(Lane::Intrinsic(c.keyframes.of_mut(p)))
             }
+            // 효과 매개변수의 키프레임은 고정 효과와 같은 모양이다(값은 (값, 0)).
+            KeyTarget::Fx { index, param } => {
+                let fx = self.fx_mut(clip, index)?;
+                let out = f(Lane::Intrinsic(fx.keys.entry(param).or_default()));
+                if fx.keys.get(&param).is_some_and(Vec::is_empty) {
+                    fx.keys.remove(&param);
+                }
+                out
+            }
             KeyTarget::Graphic { layer, param } => {
                 let g = self.graphic_target(clip)?;
                 let l = g
@@ -175,6 +186,13 @@ impl Sequence {
         })?;
         match (key.target, removed) {
             (KeyTarget::Intrinsic(p), Some((Some(v), _))) => p.write(&mut self.fx_target(key.clip)?.effects, v),
+            (KeyTarget::Fx { index, param }, Some((Some(v), _))) => {
+                let fx = self.fx_mut(key.clip, index)?;
+                fx.values = (0..fx.kind.params().len()).map(|i| fx.value(i)).collect();
+                if let Some(slot) = fx.values.get_mut(param) {
+                    *slot = fx.kind.params()[param].clamp(v.0);
+                }
+            }
             (KeyTarget::Graphic { layer, param }, Some((_, Some(v)))) => {
                 if let Some(l) = self
                     .graphic_target(key.clip)?

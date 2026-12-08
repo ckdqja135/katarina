@@ -735,3 +735,56 @@ fn value_graphs_edit_keyframes_in_effect_controls() {
 fn pos_from(x: f32, y: f32) -> Pos2 {
     eframe::egui::pos2(x, y)
 }
+
+#[test]
+fn effect_parameters_take_keyframes_in_effect_controls() {
+    let mut e = editor();
+    e.find_effect("가우시안");
+    let item = e
+        .harness
+        .get_by_role_and_label(Role::ListItem, "가우시안 흐림")
+        .rect()
+        .center();
+    let clip = e
+        .app()
+        .timeline()
+        .lane_point(e.app().project().sequence().unwrap(), "V1", 100)
+        .unwrap();
+    e.drag(item, clip);
+    e.tab("효과 컨트롤");
+    let press = |e: &mut Editor, name: &str| {
+        e.harness.get_by_role_and_label(Role::Button, name).click();
+        e.steps(2);
+    };
+    // 흐림 방향(선택)에는 시계가 없다.
+    assert!(
+        e.harness
+            .query_by_label("가우시안 흐림 흐림 방향 애니메이션 전환")
+            .is_none()
+    );
+    // 시계를 켜고, 30번째 프레임에서 값을 바꾸면 키프레임이 둘.
+    press(&mut e, "가우시안 흐림 흐림 정도 애니메이션 전환");
+    assert_eq!(e.labels().last(), Some(&"애니메이션 전환"));
+    e.seek(30);
+    e.type_number("가우시안 흐림 흐림 정도", "20");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    let keys = |e: &Editor| e.fx().0[0].keys.get(&0).map_or(0, Vec::len);
+    assert_eq!(keys(&e), 2);
+    assert_eq!(e.fx().0[0].value(0), 0, "the static value stays");
+    // 키프레임 영역에 둘이 보인다.
+    assert!(e.harness.query_by_label("가우시안 흐림 흐림 정도 키프레임 2").is_some());
+    common::check_names(&e.harness);
+    // ◆로 사이에 하나 더, ◀로 앞 키프레임에 간다.
+    e.seek(15);
+    press(&mut e, "가우시안 흐림 흐림 정도 키프레임 추가/제거");
+    assert_eq!(keys(&e), 3);
+    assert_eq!(e.labels().last(), Some(&"키프레임 추가/제거"));
+    press(&mut e, "가우시안 흐림 흐림 정도 이전 키프레임");
+    assert_eq!(e.app().project().playhead(), SeqFrame(0));
+    // 시계를 끄면 키프레임이 지워지고 재생 헤드의 값이 남는다.
+    e.seek(30);
+    press(&mut e, "가우시안 흐림 흐림 정도 애니메이션 전환");
+    assert_eq!(keys(&e), 0);
+    assert_eq!(e.fx().0[0].value(0), 200);
+}

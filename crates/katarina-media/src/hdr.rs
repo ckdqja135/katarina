@@ -271,7 +271,7 @@ pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
             .looks
             .iter()
             .flatten()
-            .any(|f| f.enabled && crate::fx::bakes_files(f.kind));
+            .any(|f| f.enabled && (crate::fx::bakes_files(f.kind) || f.has_keys()));
         here || plan.nests.iter().any(|(_, inner)| grades(inner))
     }
     let drawn = graphics(plan)?;

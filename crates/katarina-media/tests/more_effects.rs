@@ -115,6 +115,7 @@ fn plan_with(info: &MediaInfo, kind: FxKind, changes: &[(usize, i32)]) -> Render
                 index: 0,
                 values,
                 reset: false,
+                at: katarina_core::SeqFrame(0),
             })
             .unwrap();
     }

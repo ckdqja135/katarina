@@ -48,6 +48,7 @@ fn set(p: &mut Project, clip: ClipId, values: Vec<i32>) {
         index: 0,
         values,
         reset: false,
+        at: katarina_core::SeqFrame(0),
     })
     .unwrap();
 }

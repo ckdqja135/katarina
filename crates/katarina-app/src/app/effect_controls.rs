@@ -150,7 +150,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, faded, EffectEdit::Opacity, &r, actions);
         });
-        applied(ui, clip, *locked, actions);
+        applied(ui, &line, actions);
         // 그래픽 클립의 레이어들(텍스트·모양).
         super::graphics_panel::effect_controls(ui, app, clip, *locked, actions);
     }
@@ -236,7 +236,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, panned, EffectEdit::Panner, &r, actions);
         });
-        applied(ui, clip, *locked, actions);
+        applied(ui, &line, actions);
     }
     let shown: Vec<&Clip> = video.iter().chain(audio.iter()).map(|(c, _)| c).collect();
     let used = list.min_rect();
@@ -245,9 +245,12 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
     true
 }
 
-/// 클립에 적용한 효과들: 효과마다 이름 줄과 매개변수 줄.
-fn applied(ui: &mut Ui, clip: &Clip, locked: bool, actions: &mut Vec<Action>) {
-    for (index, fx) in clip.fx.iter().enumerate() {
+/// 클립에 적용한 효과들: 효과마다 이름 줄과 매개변수 줄. 값은 재생 헤드 자리의 값(키프레임 반영)이다.
+fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
+    let (clip, locked, rate, playhead) = (line.clip, line.locked, line.rate, line.playhead);
+    let here = clip.key_time(playhead, rate);
+    for (index, keyed) in clip.fx.iter().enumerate() {
+        let fx = &keyed.at(here);
         let name = fx.kind.name();
         let edit = |command| Action::Edit(Box::new(command));
         ui.add_space(6.0);
@@ -289,7 +292,7 @@ fn applied(ui: &mut Ui, clip: &Clip, locked: bool, actions: &mut Vec<Action>) {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(SCROLL_BAR_SPACE);
-                    let can_reset = ui.is_enabled() && !fx.is_default();
+                    let can_reset = ui.is_enabled() && !keyed.is_default();
                     let reset = ui
                         .add_enabled(can_reset, egui::Button::new("↺").frame(false))
                         .on_hover_text("효과 재설정");
@@ -309,10 +312,32 @@ fn applied(ui: &mut Ui, clip: &Clip, locked: bool, actions: &mut Vec<Action>) {
                 });
             });
             for (p, param) in fx.kind.params().iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.add_space(ICON + ui.spacing().item_spacing.x);
+                let label = format!("{name} {}", param.name);
+                let animated = keyed.is_animated(p);
+                let row = ui.horizontal(|ui| {
+                    // 시계: 렌더가 프레임마다 따르는 매개변수만.
+                    let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
+                    if fx.kind.animates(p) {
+                        let enabled = ui.is_enabled();
+                        watch.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                enabled,
+                                animated,
+                                format!("{label} 애니메이션 전환"),
+                            )
+                        });
+                        stopwatch(ui, rect, animated, watch.hovered());
+                        if watch.on_hover_text("애니메이션 전환").clicked() {
+                            actions.push(edit(EditCommand::ToggleFxAnimation {
+                                clip: clip.id,
+                                index,
+                                param: p,
+                                at: playhead,
+                            }));
+                        }
+                    }
                     super::panels::cell(ui, FX_NAME_W, RichText::new(param.name).color(theme::TEXT_DIM));
-                    let label = format!("{name} {}", param.name);
                     // 곡선·휠·LUT은 색 보정 패널에서 바꾸고, 여기서는 상태만 보인다(FilmCraft와 같다).
                     let summary = match param.form {
                         Form::Curve { hue } => {
@@ -356,7 +381,38 @@ fn applied(ui: &mut Ui, clip: &Clip, locked: bool, actions: &mut Vec<Action>) {
                             dragging: response.dragged(),
                         });
                     }
+                    if !animated {
+                        return;
+                    }
+                    // ◀ ◆ ▶
+                    let keys = &keyed.keys[&p];
+                    let frames: Vec<i64> = keys.iter().map(|k| clip.key_frame(k.at, rate).0).collect();
+                    let on_key = keys.iter().any(|k| k.at == here);
+                    let previous = frames.iter().rev().find(|&&f| f < playhead.0).copied();
+                    let next = frames.iter().find(|&&f| f > playhead.0).copied();
+                    match navigator(ui, &label, previous, on_key, next) {
+                        Some(Some(frame)) => actions.push(Action::Seek(SeqFrame(frame))),
+                        Some(None) => actions.push(edit(EditCommand::ToggleFxKeyframe {
+                            clip: clip.id,
+                            index,
+                            param: p,
+                            at: playhead,
+                        })),
+                        None => {}
+                    }
                 });
+                // 키프레임은 오른쪽 영역에 그린다.
+                if animated {
+                    super::effect_controls_keys::register_keys(
+                        ui,
+                        &label,
+                        clip,
+                        rate,
+                        katarina_core::keyframe_edit::KeyTarget::Fx { index, param: p },
+                        keyed.keys[&p].iter().map(|k| (k.at, k.interp)),
+                        row.response.rect.center().y,
+                    );
+                }
             }
         });
     }

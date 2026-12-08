@@ -1970,12 +1970,14 @@ impl KatarinaApp {
             } => {
                 // 끄는 동안의 변경은 끌기를 시작한 뒤 첫 변경의 단계에 합친다.
                 let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
+                let at = self.project.playhead();
                 self.edit_with(
                     EditCommand::SetFx {
                         clip,
                         index,
                         values,
                         reset,
+                        at,
                     },
                     continuing,
                 );

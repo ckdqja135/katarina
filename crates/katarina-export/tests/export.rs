@@ -1451,6 +1451,7 @@ fn clip_effects_are_exported_on_reversed_and_dissolved_clips() {
                     index,
                     values: values.to_vec(),
                     reset: false,
+                    at: katarina_core::SeqFrame(0),
                 })
                 .unwrap();
         }
@@ -1514,6 +1515,7 @@ fn color_grading_is_exported_through_its_lookup_table() {
             index: 0,
             values,
             reset: false,
+            at: katarina_core::SeqFrame(0),
         })
         .unwrap();
     let out = fx.path("graded.mp4");
