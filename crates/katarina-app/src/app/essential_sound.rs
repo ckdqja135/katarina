@@ -83,24 +83,42 @@ struct PresetFile {
 pub(super) struct UserPresets {
     list: Vec<UserPreset>,
     file: Option<PathBuf>,
+    /// 원래 파일을 읽지 못했고 사본도 남기지 못했다: 그 파일을 덮어쓰지 않는다.
+    keep_file: bool,
 }
 
 impl UserPresets {
-    /// `file`에서 읽는다. 없거나 읽을 수 없으면 비어 있다.
+    /// `file`에서 읽는다. 없거나 읽을 수 없으면 비어 있고, 읽을 수 없는 파일은 덮어쓰기 전에 사본(`.bak`)을
+    /// 남긴다([`crate::prefs::read_user_file`]).
     pub(super) fn load(file: Option<PathBuf>) -> Self {
-        let list = file
-            .as_ref()
-            .and_then(|path| fs::read(path).ok())
-            .and_then(|bytes| serde_json::from_slice::<PresetFile>(&bytes).ok())
-            .filter(|f| f.format == FILE_FORMAT)
-            .map(|f| f.presets)
-            .unwrap_or_default();
-        Self { list, file }
+        let parse = |bytes: &[u8]| {
+            serde_json::from_slice::<PresetFile>(bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|f| {
+                    (f.format == FILE_FORMAT)
+                        .then_some(f.presets)
+                        .ok_or_else(|| format!("not a sound preset file ({})", f.format))
+                })
+        };
+        let (list, writable) = file
+            .as_deref()
+            .map_or((None, true), |path| crate::prefs::read_user_file(path, parse));
+        Self {
+            list: list.unwrap_or_default(),
+            file,
+            keep_file: !writable,
+        }
     }
 
     /// 임시 파일에 쓴 뒤 바꿔치기한다.
     fn persist(&self) -> Result<(), String> {
         let Some(path) = &self.file else { return Ok(()) };
+        if self.keep_file {
+            return Err(format!(
+                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {}",
+                path.display()
+            ));
+        }
         let write = || -> std::io::Result<()> {
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)?;
@@ -1380,6 +1398,20 @@ fn trash_icon(p: &Painter, r: Rect, color: Color32) {
 mod tests {
     use super::*;
     use katarina_core::essential::DEFAULT_PRESET;
+
+    #[test]
+    fn an_unreadable_sound_preset_file_is_kept_before_it_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(PRESETS_FILE);
+        fs::write(&file, br#"{"format":"something else","version":1,"presets":[]}"#).unwrap();
+        let mut presets = UserPresets::load(Some(file.clone()));
+        presets
+            .save("내 목소리", &EssentialSound::new(AudioType::Dialogue))
+            .unwrap();
+        let kept = dir.path().join(format!("{PRESETS_FILE}.bak"));
+        assert!(fs::read_to_string(kept).unwrap().contains("something else"));
+        assert_eq!(UserPresets::load(Some(file)).list.len(), 1);
+    }
 
     #[test]
     fn user_presets_refuse_builtin_names_replace_same_names_and_persist() {

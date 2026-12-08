@@ -3,10 +3,13 @@
 //! 소스·프로그램 모니터의 사진기 단추로 연다. 열 때 그 모니터의 지금 프레임을 잡고 재생을 멈춘다. 그 프레임을
 //! 원래 크기(시퀀스 크기, 소스는 원본 크기)의 그림 파일 하나로 쓴다. 프로그램 모니터의 프레임에는 자막도
 //! 새긴다. 같은 이름의 파일이 있으면 바꿀지 묻고, "바꾸기"를 골랐을 때만 바꾼다(Katarina의 다른 내보내기는
-//! 언제나 덮어쓰지 않는다).
+//! 언제나 덮어쓰지 않는다). 쓰는 동안에는 취소할 수 있다(파일은 남지 않고 대화상자로 돌아간다).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 
 use eframe::egui::{self, ComboBox, RichText, Ui};
 use katarina_core::{FrameRate, MediaKind, RenderPlan, SeqFrame};
@@ -39,6 +42,8 @@ pub(super) struct FrameDialog {
     exists: Option<PathBuf>,
     /// 쓰는 중이면 그 결과.
     pending: Option<Receiver<Result<PathBuf, ExportError>>>,
+    /// 쓰는 중이면 그 취소 신호와 작업 스레드.
+    writer: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
 }
 
 /// 대화상자에서 누른 것.
@@ -61,11 +66,15 @@ fn frame_file_name(name: &str) -> String {
 /// 고른 이름과 형식의 파일 경로: 이름 끝의 그림 확장자는 떼고 형식의 확장자를 붙인다.
 fn frame_path(folder: &str, name: &str, format: StillFormat) -> PathBuf {
     let name = frame_file_name(name.trim());
-    let lower = name.to_lowercase();
-    let stem = ["png", "jpg", "jpeg", "tif", "tiff", "bmp"]
-        .iter()
-        .find_map(|ext| lower.strip_suffix(&format!(".{ext}")).map(|s| &name[..s.len()]))
-        .unwrap_or(&name);
+    // 확장자는 ASCII라서 원래 이름에서 바로 비교한다(소문자로 바꾸면 길이가 달라지는 글자가 있다: K, Ω).
+    let stem = name
+        .rsplit_once('.')
+        .filter(|(_, ext)| {
+            ["png", "jpg", "jpeg", "tif", "tiff", "bmp"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        })
+        .map_or(name.as_str(), |(stem, _)| stem);
     Path::new(folder.trim()).join(format!("{stem}.{}", format.extension()))
 }
 
@@ -136,7 +145,16 @@ impl KatarinaApp {
             error: None,
             exists: None,
             pending: None,
+            writer: None,
         });
+    }
+
+    /// 창을 닫을 때: 쓰던 프레임을 멈추고 FFmpeg가 끝날 때까지 기다린다.
+    pub(super) fn stop_frame_export(&mut self) {
+        if let Some((cancel, thread)) = self.frame_dialog.as_mut().and_then(|d| d.writer.take()) {
+            cancel.store(true, Ordering::Release);
+            let _ = thread.join();
+        }
     }
 
     /// 잡은 프레임 하나의 계획과 얹을 자막(번인 그림 폴더와 함께).
@@ -193,9 +211,11 @@ impl KatarinaApp {
         self.frame_folder = Some(PathBuf::from(d.folder.trim()));
         let (tx, rx) = mpsc::channel();
         let (ctx, still) = (self.ctx.clone(), d.still);
-        std::thread::spawn(move || {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let thread = std::thread::spawn(move || {
             let (burned, overlay) = captions.unzip();
-            let result = export_still(&tools, &plan, still, overlay, &path, replace);
+            let result = export_still(&tools, &plan, still, overlay, &path, replace, &worker_cancel);
             if let Some(dir) = burned {
                 let _ = std::fs::remove_dir_all(dir);
             }
@@ -204,12 +224,14 @@ impl KatarinaApp {
         });
         d.error = None;
         d.pending = Some(rx);
+        d.writer = Some((cancel, thread));
         d
     }
 
     /// 다 쓴 결과를 받는다: 성공하면 닫고 알린다(고르면 프로젝트로 가져온다). 실패하면 까닭을 보인다.
     fn frame_written(&mut self, mut d: FrameDialog, result: Result<PathBuf, ExportError>) -> Option<FrameDialog> {
         d.pending = None;
+        d.writer = None;
         match result {
             Ok(path) => {
                 let done = format!("프레임을 내보냈습니다: {}", path.display());
@@ -222,6 +244,8 @@ impl KatarinaApp {
                 }
                 None
             }
+            // 취소했다: 대화상자로 돌아간다.
+            Err(ExportError::Cancelled) => Some(d),
             // 쓰는 사이에 같은 이름의 파일이 생겼다.
             Err(ExportError::DestinationExists(path)) => {
                 d.exists = Some(path);
@@ -297,6 +321,11 @@ impl KatarinaApp {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(RichText::new("내보내는 중…").color(theme::TEXT_DIM));
+                        if ui.button("취소").clicked()
+                            && let Some((cancel, _)) = &d.writer
+                        {
+                            cancel.store(true, Ordering::Release);
+                        }
                     });
                 } else {
                     let ready = !d.name.trim().is_empty() && !d.folder.trim().is_empty();
@@ -394,5 +423,15 @@ mod tests {
         assert_eq!(at("장면.PNG", StillFormat::Tiff), Path::new("/폴더/장면.tiff"));
         assert_eq!(at("장면.jpeg", StillFormat::Jpeg), Path::new("/폴더/장면.jpg"));
         assert_eq!(at("v1.2", StillFormat::Bmp), Path::new("/폴더/v1.2.bmp"));
+        // 소문자로 바꾸면 길이가 달라지는 글자(켈빈 기호 K, 옴 기호 Ω)가 있어도 이름이 그대로다.
+        assert_eq!(
+            at("\u{212A}장면.png", StillFormat::Png),
+            Path::new("/폴더/\u{212A}장면.png")
+        );
+        assert_eq!(at("\u{2126}", StillFormat::Jpeg), Path::new("/폴더/\u{2126}.jpg"));
+        assert_eq!(
+            at("\u{2126}\u{2126}.TIF", StillFormat::Png),
+            Path::new("/폴더/\u{2126}\u{2126}.png")
+        );
     }
 }

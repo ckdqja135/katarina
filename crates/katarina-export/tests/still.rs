@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use katarina_core::{RenderPlan, SeqFrame};
 use katarina_export::{ExportError, Still, StillFormat, export_still};
@@ -58,7 +59,7 @@ fn each_format_writes_the_frame_at_full_size() {
         let still = Still { format, sixteen_bit };
         let out = dir.path().join(format!("프레임 {sixteen_bit}.{}", format.extension()));
         assert_eq!(
-            export_still(&tools, &frame(12), still, None, &out, false),
+            export_still(&tools, &frame(12), still, None, &out, false, &idle()),
             Ok(out.clone())
         );
         assert_eq!(stream(&tools, &out), [codec, "320", "180", pix_fmt], "{still:?}");
@@ -83,20 +84,47 @@ fn an_existing_file_is_kept_unless_replace_is_chosen() {
     fs::write(&out, b"user file").unwrap();
     let still = Still::default();
     assert_eq!(
-        export_still(&tools, &frame(5), still, None, &out, false),
+        export_still(&tools, &frame(5), still, None, &out, false, &idle()),
         Err(ExportError::DestinationExists(out.clone()))
     );
     assert_eq!(fs::read(&out).unwrap(), b"user file");
     // 바꾸기를 고르면 바꾼다.
     assert_eq!(
-        export_still(&tools, &frame(5), still, None, &out, true),
+        export_still(&tools, &frame(5), still, None, &out, true, &idle()),
         Ok(out.clone())
     );
     assert_eq!(kit::decode_frame_numbers(&tools, &out), [5]);
     // 폴더가 없으면 아무것도 쓰지 않는다.
     let missing = dir.path().join("없는 폴더").join("x.png");
     assert_eq!(
-        export_still(&tools, &frame(5), still, None, &missing, false),
+        export_still(&tools, &frame(5), still, None, &missing, false, &idle()),
         Err(ExportError::FolderMissing(missing.clone()))
     );
+    // 취소하면 아무것도 남기지 않는다(목적지도, 임시 파일도).
+    let cancelled = dir.path().join("취소.png");
+    let before: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        export_still(
+            &tools,
+            &frame(5),
+            still,
+            None,
+            &cancelled,
+            false,
+            &AtomicBool::new(true)
+        ),
+        Err(ExportError::Cancelled)
+    );
+    let after: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(before, after);
+}
+
+fn idle() -> AtomicBool {
+    AtomicBool::new(false)
 }

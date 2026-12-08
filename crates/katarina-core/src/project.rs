@@ -1562,9 +1562,14 @@ impl Project {
         }
         let slot = self.doc.assets.iter_mut().find(|a| a.id == asset).expect("found above");
         slot.info = info;
+        // 바뀐 문서는 모두 새 상태 번호를 받는다(같은 번호는 같은 문서: 자동 저장이 이것으로 바뀜을 안다).
+        self.state = self.next_state;
+        self.next_state += 1;
         for step in self.past.iter_mut().chain(self.future.iter_mut()) {
             if let Some(a) = step.doc.assets.iter_mut().find(|a| a.id == asset) {
                 a.info = slot.info.clone();
+                step.state = self.next_state;
+                self.next_state += 1;
             }
         }
         // 기록에 없는 변경이므로 저장한 상태와 다르다고 표시한다.

@@ -279,6 +279,7 @@ pub fn export_error(error: &ExportError) -> String {
         ExportError::FfmpegUnavailable(_) => "FFmpeg를 실행할 수 없어 내보내지 못했습니다.".to_string(),
         ExportError::EncodingFailed(_) => "내보내는 중 오류가 발생했습니다. 파일은 만들어지지 않았습니다.".to_string(),
         ExportError::FinalizeFailed(_) => "완성된 파일을 저장 위치로 옮기지 못했습니다.".to_string(),
+        ExportError::Cancelled => "내보내기를 취소했습니다.".to_string(),
     }
 }
 

@@ -2,10 +2,13 @@
 
 use std::env;
 use std::fmt;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
-use crate::process::command;
+use crate::process::{Limits, RunError, command, run_limited};
 
 /// 실행 파일이 있는 폴더를 직접 지정하는 환경 변수.
 pub const TOOLS_DIR_ENV: &str = "KATARINA_FFMPEG_DIR";
@@ -100,30 +103,46 @@ impl FfmpegTools {
 
     /// 클립 ▸ 오디오 옵션 ▸ 오디오 추출(FilmCraft `crates/engine/src/clip_ops/audio_options.rs`): 원본
     /// `source`의 오디오 스트림 `stream`(컨테이너 안의 번호, 모든 채널)을 16비트 WAV `out`으로 쓴다. `out`이
-    /// 이미 있으면 덮어쓰지 않고 실패한다. 실패하면 FFmpeg의 오류 문장을 돌려준다.
-    pub fn extract_audio(&self, source: &Path, stream: u32, out: &Path) -> Result<(), String> {
-        let output = command(&self.ffmpeg)
-            .args([
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-n",
-                "-protocol_whitelist",
-                "file",
-                "-i",
-            ])
-            .arg(source)
-            .args(["-map", &format!("0:{stream}"), "-vn", "-c:a", "pcm_s16le"])
-            .arg(out)
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .output()
+    /// 이미 있으면 덮어쓰지 않고 실패한다. `cancel`이 켜지면 FFmpeg를 끝낸다. 실패하거나 취소하면 쓰던 `out`을
+    /// 지우고 FFmpeg의 오류 문장(취소면 "cancelled")을 돌려준다.
+    pub fn extract_audio(&self, source: &Path, stream: u32, out: &Path, cancel: &AtomicBool) -> Result<(), String> {
+        // 이름을 먼저 새 파일로 잡아 둔다: 실패하거나 취소했을 때 지우는 것은 이 파일뿐이다.
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(out)
             .map_err(|e| e.to_string())?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        let mut cmd = command(&self.ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(source)
+        .args(["-map", &format!("0:{stream}"), "-vn", "-c:a", "pcm_s16le"])
+        .arg(out);
+        // 긴 원본은 오래 걸리므로 시간 제한은 두지 않고 취소로 멈춘다. FFmpeg는 표준 출력에 쓰지 않는다.
+        let limits = Limits {
+            timeout: Duration::MAX,
+            max_stdout: 64 * 1024,
+            cancel,
+        };
+        let result = match run_limited(&mut cmd, limits) {
+            Ok(done) if done.status.success() => Ok(()),
+            Ok(done) => Err(done.stderr.trim().to_string()),
+            Err(RunError::Cancelled) => Err("cancelled".into()),
+            Err(RunError::Spawn(e)) => Err(e.to_string()),
+            Err(RunError::TimedOut) => Err("timed out".into()),
+            Err(RunError::OutputTooLarge) => Err("ffmpeg wrote too much output".into()),
+        };
+        if result.is_err() {
+            let _ = fs::remove_file(out);
         }
+        result
     }
 }
 

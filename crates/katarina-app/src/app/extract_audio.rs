@@ -4,19 +4,26 @@
 //! 원본은 프로젝트 패널에 포커스가 있으면 거기서 고른 항목, 아니면 타임라인에서 고른 클립들의 원본(없으면
 //! 프로젝트 패널에서 고른 항목)이다. 소리가 없는 원본과 중첩 시퀀스·그래픽은 뺀다. 파일 이름은
 //! "<원본 이름> 오디오 추출.wav"(있으면 " 2", " 3"…)이고, 프로젝트 파일 옆(저장하지 않았으면 원본 옆)에 쓴다.
-//! 쓰기와 검사는 작업 스레드에서 하고, 끝나면 새 항목을 고른다.
+//! 쓰기와 검사는 작업 스레드에서 하고, 끝나면 새 항목을 고른다. 상태 표시줄에서 취소할 수 있고, 실패하거나
+//! 취소하면 이번에 쓴 파일을 모두 지운다.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use katarina_core::{AssetId, EditCommand, MediaInfo, MediaKind};
 
 use super::{KatarinaApp, MessageKind};
 use crate::dock::Panel;
 
-/// 진행 중인 오디오 추출의 결과.
-pub(super) type Extraction = Receiver<Result<Vec<MediaInfo>, String>>;
+/// 진행 중인 오디오 추출.
+pub(super) struct Extraction {
+    result: Receiver<Result<Vec<MediaInfo>, String>>,
+    cancel: Arc<AtomicBool>,
+    thread: JoinHandle<()>,
+}
 
 /// `dir`에 아직 없는 "<stem> 오디오 추출[ N].wav".
 fn free_path(dir: &Path, stem: &str) -> PathBuf {
@@ -129,27 +136,56 @@ impl KatarinaApp {
         }
         let (tx, rx) = mpsc::channel();
         let ctx = self.ctx.clone();
-        thread::spawn(move || {
-            let mut made = Vec::new();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let thread = thread::spawn(move || {
+            let mut made: Vec<PathBuf> = Vec::new();
+            let mut infos = Vec::new();
             let result = jobs.into_iter().try_for_each(|(source, stream, dir, stem)| {
                 let out = free_path(&dir, &stem);
-                tools.extract_audio(&source, stream, &out)?;
+                tools.extract_audio(&source, stream, &out, &worker_cancel)?;
+                made.push(out.clone());
                 let info = katarina_media::probe(&tools, &out).map_err(|e| crate::text::probe_error(&e))?;
-                made.push(info);
+                infos.push(info);
                 Ok::<(), String>(())
             });
-            let _ = tx.send(result.map(|()| made));
+            if result.is_err() {
+                // 프로젝트에 더하지 못할 파일은 남기지 않는다(모두 이번에 새로 만든 파일이다).
+                for path in &made {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+            let _ = tx.send(result.map(|()| infos));
             ctx.request_repaint();
         });
-        self.extracting = Some(rx);
+        self.extracting = Some(Extraction {
+            result: rx,
+            cancel,
+            thread,
+        });
+    }
+
+    /// 진행 중인 오디오 추출을 멈춘다(결과는 [`Self::pump_extraction`]이 받는다).
+    pub(super) fn cancel_extraction(&mut self) {
+        if let Some(extraction) = &self.extracting {
+            extraction.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    /// 창을 닫을 때: 추출을 멈추고 FFmpeg가 끝나고 쓰던 파일이 지워질 때까지 기다린다.
+    pub(super) fn stop_extraction(&mut self) {
+        if let Some(extraction) = self.extracting.take() {
+            extraction.cancel.store(true, Ordering::Release);
+            let _ = extraction.thread.join();
+        }
     }
 
     /// 끝난 추출을 프로젝트에 더한다.
     pub(super) fn pump_extraction(&mut self) {
-        let Some(result) = self.extracting.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        let Some(result) = self.extracting.as_ref().and_then(|e| e.result.try_recv().ok()) else {
             return;
         };
-        self.extracting = None;
+        let cancelled = self.extracting.take().is_some_and(|e| e.cancel.load(Ordering::Acquire));
         match result {
             Ok(infos) => {
                 let names: Vec<String> = infos
@@ -166,6 +202,7 @@ impl KatarinaApp {
                     );
                 }
             }
+            Err(_) if cancelled => self.say(MessageKind::Info, "오디오 추출을 취소했습니다."),
             Err(error) => {
                 log::warn!("could not extract the audio: {error}");
                 self.say(MessageKind::Error, "오디오를 추출하지 못했습니다.");

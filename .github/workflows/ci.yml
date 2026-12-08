@@ -71,15 +71,16 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo fmt --all -- --check
 
+      # --locked: Cargo.lock과 다르게 의존성을 풀면 실패한다(배포 빌드와 같은 판을 시험한다).
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: Build app
-        run: cargo build --release -p katarina-app
+        run: cargo build --release -p katarina-app --locked
 
       # 한 테스트 파일이 실패해도 나머지를 끝까지 돌려 다른 실패가 가려지지 않게 한다.
       - name: Test
-        run: cargo test --workspace --no-fail-fast
+        run: cargo test --workspace --no-fail-fast --locked
 
       - name: Upload UI screenshots
         if: always()
@@ -89,3 +90,20 @@ jobs:
           path: target/tmp/ui-screenshots
           if-no-files-found: ignore
           retention-days: 7
+
+  # Cargo.lock의 의존성에 알려진 보안 문제(RustSec)가 있는지 본다.
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit
+        run: cargo audit

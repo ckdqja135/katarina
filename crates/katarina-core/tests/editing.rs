@@ -1309,15 +1309,40 @@ fn moved_media_can_be_found_again_if_it_is_the_same_video() {
     let id = asset(&p, 0);
     let mut moved = media("해변", 360, true);
     moved.path = PathBuf::from("/새 폴더/해변.mp4");
+    let before = p.revision();
     p.relink(id, moved.clone()).unwrap();
     assert_eq!(p.asset(id).unwrap().info.path, moved.path);
     assert!(p.is_dirty());
+    // 문서가 바뀌었으니 상태 번호도 바뀐다(자동 저장이 이것을 보고 새 사본을 쓴다).
+    assert_ne!(p.revision(), before);
 
     let mut other_rate = moved.clone();
     other_rate.frame_rate = FrameRate::new(25, 1).unwrap();
     assert_eq!(p.relink(id, other_rate), Err(RelinkError::DifferentMedia));
     assert_eq!(p.relink(id, media("짧은", 100, true)), Err(RelinkError::TooShort));
     assert_eq!(p.relink(AssetId(99), moved), Err(RelinkError::UnknownAsset));
+}
+
+#[test]
+fn relinking_renumbers_every_document_it_changes() {
+    let mut p = loaded();
+    let id = asset(&p, 0);
+    p.apply(EditCommand::SequenceMarks(Marks {
+        mark_in: Some(SeqFrame(10)),
+        mark_out: None,
+    }))
+    .unwrap();
+    p.undo();
+    let imported = p.revision();
+    p.redo();
+    let mut moved = media("해변", 360, true);
+    moved.path = PathBuf::from("/새 폴더/해변.mp4");
+    p.relink(id, moved.clone()).unwrap();
+    // 되돌린 문서에도 새 경로가 들어갔으니 예전 번호가 아니다.
+    p.undo();
+    assert_eq!(p.asset(id).unwrap().info.path, moved.path);
+    assert_ne!(p.revision(), imported);
+    assert!(p.is_dirty());
 }
 
 #[test]

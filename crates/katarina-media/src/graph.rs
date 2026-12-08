@@ -265,6 +265,27 @@ pub(crate) fn fit(video: &VideoStreamInfo, size: (u32, u32), flags: &str, look: 
     )
 }
 
+/// FFmpeg `setparams`가 아는 색 행렬 이름이면 그대로, 아니면 `bt709`. 이 값은 프로젝트 파일에서 오므로(믿지
+/// 않는다) 필터 문자열에 넣기 전에 늘 거친다.
+fn known_color_space(space: &str) -> &str {
+    const KNOWN: [&str; 13] = [
+        "rgb",
+        "bt709",
+        "fcc",
+        "bt470bg",
+        "smpte170m",
+        "smpte240m",
+        "ycgco",
+        "bt2020nc",
+        "bt2020c",
+        "smpte2085",
+        "chroma-derived-nc",
+        "chroma-derived-c",
+        "ictcp",
+    ];
+    if KNOWN.contains(&space) { space } else { "bt709" }
+}
+
 /// 원본을 보이는 크기로 바꾸고(`flatten`이면 투명한 부분을 검정 위에 얹고, 디인터레이스, 정사각형이
 /// 아닌 픽셀 늘리기), `crop`(끝에 쉼표)을 거쳐 `scale` 필터로 크기를 바꾸며 색을 BT.709 SDR로 맞춘 뒤
 /// `end`를 붙인다.
@@ -319,6 +340,7 @@ fn convert(
                 "out_color_matrix=bt601,setparams=range=unknown:colorspace=unknown".to_string(),
             ),
             (None, Some(space)) => {
+                let space = known_color_space(space);
                 let out = match space {
                     "smpte170m" => "smpte170m",
                     "bt470bg" => "bt470",
@@ -2078,6 +2100,15 @@ pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> 
 mod tests {
     use super::*;
     use katarina_core::{AssetId, SeqFrame, SrcFrame};
+
+    #[test]
+    fn only_known_colour_spaces_reach_the_filter_text() {
+        assert_eq!(known_color_space("smpte170m"), "smpte170m");
+        assert_eq!(known_color_space("bt2020nc"), "bt2020nc");
+        for hostile in ["bt709,movie=/etc/passwd", "bt709[x];[x]null", "", "BT709"] {
+            assert_eq!(known_color_space(hostile), "bt709", "{hostile}");
+        }
+    }
 
     #[test]
     fn long_graphs_go_to_ffmpeg_in_a_file() {

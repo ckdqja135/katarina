@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 
 use katarina_core::{
     ClipId, EditCommand, EffectEdit, Effects, GainMode, MediaInfo, Project, RenderPlan, SeqFrame, Tick, TransitionKind,
@@ -233,12 +234,22 @@ fn extracted_audio_keeps_every_channel_as_16_bit_wav() {
     let surround = fx.sound("surround.wav", "0.1|0.2|0.3|0.5|0.05|0.07", "5.1", 1);
     let out = fx.path("surround 오디오 추출.wav");
     let stream = surround.audio.as_ref().unwrap().index;
-    fx.tools.extract_audio(&surround.path, stream, &out).unwrap();
+    let idle = AtomicBool::new(false);
+    fx.tools.extract_audio(&surround.path, stream, &out, &idle).unwrap();
     let wav = probe(&fx.tools, &out).unwrap();
     let audio = wav.audio.unwrap();
     assert_eq!((audio.codec.as_str(), audio.channels), ("pcm_s16le", 6));
-    // 이미 있는 파일은 덮어쓰지 않는다.
-    assert!(fx.tools.extract_audio(&surround.path, stream, &out).is_err());
+    // 이미 있는 파일은 덮어쓰지도 지우지도 않는다.
+    let before = std::fs::read(&out).unwrap();
+    assert!(fx.tools.extract_audio(&surround.path, stream, &out, &idle).is_err());
+    assert_eq!(std::fs::read(&out).unwrap(), before);
+    // 취소하면 쓰던 파일을 남기지 않는다.
+    let cancelled = fx.path("취소된 추출.wav");
+    let result = fx
+        .tools
+        .extract_audio(&surround.path, stream, &cancelled, &AtomicBool::new(true));
+    assert_eq!(result, Err("cancelled".to_string()));
+    assert!(!cancelled.exists());
 }
 
 #[test]

@@ -47,25 +47,25 @@ pub struct PresetLibrary {
     /// 즐겨찾는 사전 설정 이름(내장이나 사용자).
     favorites: Vec<String>,
     file: Option<PathBuf>,
+    /// 원래 파일을 읽지 못했고 사본도 남기지 못했다: 그 파일을 덮어쓰지 않는다.
+    keep_file: bool,
 }
 
 impl PresetLibrary {
-    /// `file`에서 읽는다. 없거나 읽을 수 없으면 비어 있다. `None`이면 파일에 남기지 않는다(테스트).
+    /// `file`에서 읽는다. 없거나 읽을 수 없으면 비어 있고, 읽을 수 없는 파일은 덮어쓰기 전에 사본(`.bak`)을
+    /// 남긴다([`crate::prefs::read_user_file`]). `None`이면 파일에 남기지 않는다(테스트).
     pub fn load(file: Option<PathBuf>) -> Self {
         let mut library = Self {
             file,
             ..Self::default()
         };
-        if let Some(path) = &library.file
-            && let Ok(bytes) = fs::read(path)
-        {
-            match parse_file(&bytes) {
-                Ok(read) => {
-                    library.user = read.presets;
-                    library.favorites = read.favorites;
-                }
-                Err(error) => log::warn!("{}: {error}", path.display()),
+        if let Some(path) = &library.file {
+            let (read, writable) = crate::prefs::read_user_file(path, parse_file);
+            if let Some(read) = read {
+                library.user = read.presets;
+                library.favorites = read.favorites;
             }
+            library.keep_file = !writable;
         }
         library
     }
@@ -73,6 +73,12 @@ impl PresetLibrary {
     /// 임시 파일에 쓴 뒤 바꿔치기한다.
     fn persist(&self) -> Result<(), String> {
         let Some(path) = &self.file else { return Ok(()) };
+        if self.keep_file {
+            return Err(format!(
+                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {}",
+                path.display()
+            ));
+        }
         let write = || -> std::io::Result<()> {
             if let Some(folder) = path.parent() {
                 fs::create_dir_all(folder)?;
@@ -558,5 +564,32 @@ mod tests {
             let error = other.import(&bad).unwrap_err();
             assert!(error.contains(why), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn an_unreadable_preset_file_is_kept_before_it_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(FILE_NAME);
+        fs::write(&file, b"{ broken").unwrap();
+        let mut library = PresetLibrary::load(Some(file.clone()));
+        library.save("새 설정", &custom()).unwrap();
+        let kept = dir.path().join(format!("{FILE_NAME}.bak"));
+        assert_eq!(fs::read(&kept).unwrap(), b"{ broken");
+        assert!(PresetLibrary::load(Some(file.clone())).find("새 설정").is_some());
+
+        // 사본을 남길 자리가 없으면(다른 내용의 사본 10개) 원래 파일을 덮어쓰지 않는다.
+        fs::write(&file, b"{ broken again").unwrap();
+        fs::write(&kept, b"other").unwrap();
+        for n in 1..10 {
+            fs::write(dir.path().join(format!("{FILE_NAME}.{n}.bak")), b"other").unwrap();
+        }
+        let mut library = PresetLibrary::load(Some(file.clone()));
+        assert!(
+            library
+                .save("또 다른 설정", &custom())
+                .unwrap_err()
+                .contains("덮어쓰지 않았습니다")
+        );
+        assert_eq!(fs::read(&file).unwrap(), b"{ broken again");
     }
 }

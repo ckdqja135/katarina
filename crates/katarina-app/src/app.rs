@@ -280,6 +280,7 @@ enum Action {
     /// 빠른 내보내기 창을 열거나 닫는다(창의 왼쪽 위).
     QuickExport(eframe::egui::Pos2),
     CancelImport,
+    CancelExtraction,
     CancelExport,
     Seek(SeqFrame),
     Step(i64),
@@ -591,20 +592,22 @@ impl KatarinaApp {
             .then(|| crate::native_menu::NativeMenu::install(cc.egui_ctx.clone()));
         let prefs = services.preferences.as_deref().map(Prefs::load).unwrap_or_default();
         // 자동 저장과 복구 사본은 설정 파일이 있는 앱 데이터 폴더에 둔다.
-        let persistence = services
-            .preferences
-            .as_deref()
-            .and_then(Path::parent)
-            .and_then(|folder| {
-                let ctx = cc.egui_ctx.clone();
-                crate::autosave::Persistence::start(
-                    &crate::autosave::AutosaveConfig::new(folder),
-                    prefs.auto_save.clone(),
-                    move || ctx.request_repaint(),
-                )
-                .inspect_err(|error| log::warn!("auto-save and crash recovery unavailable: {error}"))
-                .ok()
-            });
+        let started = services.preferences.as_deref().and_then(Path::parent).map(|folder| {
+            let ctx = cc.egui_ctx.clone();
+            crate::autosave::Persistence::start(
+                &crate::autosave::AutosaveConfig::new(folder),
+                prefs.auto_save.clone(),
+                move || ctx.request_repaint(),
+            )
+        });
+        let (persistence, persistence_error) = match started {
+            Some(Ok(p)) => (Some(p), None),
+            Some(Err(error)) => {
+                log::warn!("auto-save and crash recovery unavailable: {error}");
+                (None, Some(error))
+            }
+            None => (None, None),
+        };
         // 끝난 세션이 남긴 저장하지 않은 변경은 시작하자마자 묻는다.
         let recovery = persistence
             .as_ref()
@@ -709,6 +712,13 @@ impl KatarinaApp {
             native_menu,
         };
         app.find_tools();
+        // 자동 저장이 켜져 있어도 쓸 곳을 만들지 못했다: 모르고 지나가지 않게 알린다.
+        if let Some(error) = persistence_error {
+            app.say(
+                MessageKind::Error,
+                format!("자동 저장과 충돌 복구를 쓸 수 없습니다({error}). 파일 ▸ 저장으로 자주 저장하세요."),
+            );
+        }
         app
     }
 
@@ -2202,6 +2212,7 @@ impl KatarinaApp {
             Action::SendToQueue => self.send_to_queue(),
             Action::QuickExport(anchor) => self.toggle_quick_export(anchor),
             Action::CancelImport => self.cancel_import(),
+            Action::CancelExtraction => self.cancel_extraction(),
             Action::CancelExport => match &self.export {
                 Some(job) => job.cancel(),
                 None => self.queue.cancel_current(),
@@ -2823,6 +2834,13 @@ impl KatarinaApp {
             row.spinner();
             row.label(RichText::new("영상 확인 중…").size(11.0).color(theme::TEXT_DIM));
         }
+        if self.extracting.is_some() {
+            if row.small_button("오디오 추출 취소").clicked() {
+                actions.push(Action::CancelExtraction);
+            }
+            row.spinner();
+            row.label(RichText::new("오디오 추출 중…").size(11.0).color(theme::TEXT_DIM));
+        }
 
         // 왼쪽: 알림, 도구 문제, 오디오 상태, 그 밖에는 도구 안내.
         row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -3165,6 +3183,8 @@ impl eframe::App for KatarinaApp {
             check.cancel.store(true, Ordering::Release);
             let _ = check.thread.join();
         }
+        self.stop_extraction();
+        self.stop_frame_export();
         self.export = None;
         self.queue = Default::default();
         self.player = None;

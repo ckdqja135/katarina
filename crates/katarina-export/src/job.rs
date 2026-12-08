@@ -59,6 +59,8 @@ pub enum ExportError {
     EncodingFailed(String),
     /// 완성된 파일을 목적지로 옮기지 못했다.
     FinalizeFailed(String),
+    /// 쓰는 도중에 취소했다(프레임 내보내기).
+    Cancelled,
 }
 
 impl fmt::Display for ExportError {
@@ -73,6 +75,7 @@ impl fmt::Display for ExportError {
             Self::FfmpegUnavailable(detail) => write!(f, "could not start ffmpeg: {detail}"),
             Self::EncodingFailed(detail) => write!(f, "ffmpeg failed: {detail}"),
             Self::FinalizeFailed(detail) => write!(f, "could not move the result into place: {detail}"),
+            Self::Cancelled => write!(f, "cancelled"),
         }
     }
 }

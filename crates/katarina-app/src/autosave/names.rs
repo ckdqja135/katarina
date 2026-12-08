@@ -135,7 +135,7 @@ fn parse_rest(rest: &str) -> Option<(&str, Option<i64>, Option<u64>)> {
     Some((stamp, Some(canonical::<i64>(unix)?), collision))
 }
 
-/// `dir`에 있는 `name` 프로젝트의 자동 저장본, 오래된 것부터. 순서는 이름의 유닉스 초로 정하고(현지
+/// `dir`에 있는 `name` 프로젝트의 자동 저장본(파일만), 오래된 것부터. 순서는 이름의 유닉스 초로 정하고(현지
 /// 시계가 아니다), 유닉스 초가 없는 옛 이름은 그보다 앞이다.
 pub fn list_auto_saves(dir: &Path, name: &str) -> Vec<PathBuf> {
     let prefix = format!("{}-", file_stem(name));
@@ -146,6 +146,9 @@ pub fn list_auto_saves(dir: &Path, name: &str) -> Vec<PathBuf> {
     let mut found: Vec<(Option<i64>, String, Option<u64>, PathBuf)> = entries
         .filter_map(|entry| {
             let entry = entry.ok()?;
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                return None;
+            }
             let file = entry.file_name();
             let rest = file.to_str()?.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
             let (stamp, unix, collision) = parse_rest(rest)?;
@@ -168,7 +171,8 @@ pub fn rotate(dir: &Path, name: &str, max: usize) -> io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
-/// 자동 저장본 하나를 `dir`에 쓰고 회전한다. 쓴 파일을 돌려준다.
+/// 자동 저장본 하나를 `dir`에 쓰고 회전한다. 쓴 파일을 돌려준다. 오래된 자동 저장본을 지우지 못해도 새 것은
+/// 썼으므로 성공이다(기록만 남기고 다음 자동 저장 때 다시 지워 본다).
 pub fn write_auto_save(
     dir: &Path,
     name: &str,
@@ -217,7 +221,9 @@ pub fn write_auto_save(
             Err(e) => return Err(e),
         }
     }
-    rotate(dir, name, max)?;
+    if let Err(e) = rotate(dir, name, max) {
+        log::warn!("could not remove old auto-saves in {}: {e}", dir.display());
+    }
     Ok(path)
 }
 
@@ -426,5 +432,18 @@ mod tests {
         assert_eq!(list_auto_saves(d, "Cut")[0], legacy);
         rotate(d, "Cut", 2).unwrap();
         assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn a_folder_with_an_auto_save_name_is_left_alone_and_does_not_stop_saving() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let folder = d.join(format!("Cut-{}-1700000000.katarina", timestamp(1_700_000_000, 0)));
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside"), b"x").unwrap();
+        let saved = write_auto_save(d, "Cut", 1_790_000_000, 0, b"{}", 1).unwrap();
+        assert!(saved.is_file());
+        assert!(folder.join("inside").exists());
+        assert_eq!(list_auto_saves(d, "Cut"), vec![saved]);
     }
 }

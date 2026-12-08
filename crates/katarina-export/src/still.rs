@@ -8,11 +8,11 @@
 
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use katarina_core::RenderPlan;
-use katarina_media::process::command;
+use katarina_media::process::{Limits, RunError, command, run_limited};
 use katarina_media::{FfmpegTools, hdr};
 
 use crate::args::{ExportSettings, build_still_args};
@@ -104,7 +104,7 @@ impl Still {
 
 /// `plan`의 첫 프레임을 `still` 형식으로 `destination`에 쓰고 그 경로를 돌려준다. `plan`은 그 크기 그대로
 /// (시퀀스 크기나 원본 크기) 그린다. `overlay`는 얹을 자막이다. 다 될 때까지 기다리므로 UI 스레드에서
-/// 부르지 않는다.
+/// 부르지 않는다. `cancel`이 켜지면 FFmpeg를 끝내고 [`ExportError::Cancelled`]다(목적지는 그대로).
 ///
 /// 목적지에 파일이 있으면 `replace`일 때만 바꾸고, 아니면 [`ExportError::DestinationExists`]로 실패한다.
 pub fn export_still(
@@ -114,6 +114,7 @@ pub fn export_still(
     overlay: Option<Overlay>,
     destination: &Path,
     replace: bool,
+    cancel: &AtomicBool,
 ) -> Result<PathBuf, ExportError> {
     if plan.segments.is_empty() || plan.total_frames <= 0 {
         return Err(ExportError::NothingToExport);
@@ -148,17 +149,21 @@ pub fn export_still(
             detail: e.to_string(),
         })?;
     let mut cmd = command(&tools.ffmpeg);
-    cmd.args(build_still_args(plan, still, overlay, &temp))
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
+    cmd.args(build_still_args(plan, still, overlay, &temp));
     if let Some(dir) = &lut_dir {
         cmd.current_dir(dir);
     }
-    let result = match cmd.output() {
-        Err(e) => Err(ExportError::FfmpegUnavailable(e.to_string())),
-        Ok(out) if !out.status.success() => Err(ExportError::EncodingFailed(
-            String::from_utf8_lossy(&out.stderr).trim().to_string(),
-        )),
+    // 복잡한 그래프는 한 프레임도 오래 걸릴 수 있으므로 시간 제한은 두지 않고 취소로 멈춘다.
+    let limits = Limits {
+        timeout: Duration::MAX,
+        max_stdout: 64 * 1024,
+        cancel,
+    };
+    let result = match run_limited(&mut cmd, limits) {
+        Err(RunError::Cancelled) => Err(ExportError::Cancelled),
+        Err(RunError::Spawn(e)) => Err(ExportError::FfmpegUnavailable(e.to_string())),
+        Err(e @ (RunError::TimedOut | RunError::OutputTooLarge)) => Err(ExportError::EncodingFailed(format!("{e:?}"))),
+        Ok(out) if !out.status.success() => Err(ExportError::EncodingFailed(out.stderr.trim().to_string())),
         Ok(_) if fs::metadata(&temp).is_ok_and(|m| m.len() > 0) => {
             if replace {
                 // 사용자가 바꾸기를 골랐다: 이때만 있는 파일을 바꾼다.

@@ -408,3 +408,13 @@ fn a_failed_recovery_keeps_the_original_and_unsaved_work_is_asked_about_first() 
     assert!(says(&harness, "“옛것” 저장 안 된 변경 사항을 복구했습니다."));
     assert_eq!(std::fs::read_to_string(&blocked).unwrap(), recovered.to_json());
 }
+
+#[test]
+fn the_user_is_told_when_auto_save_cannot_start() {
+    let dir = tempfile::tempdir().unwrap();
+    // 앱 데이터 폴더 자리에 파일이 있어 복구 사본 폴더를 만들 수 없다.
+    let data = dir.path().join("데이터");
+    std::fs::write(&data, b"not a folder").unwrap();
+    let harness = app(&data, None);
+    assert!(says(&harness, "자동 저장과 충돌 복구를 쓸 수 없습니다"));
+}

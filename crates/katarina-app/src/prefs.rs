@@ -227,6 +227,36 @@ impl Prefs {
     }
 }
 
+/// 앱 데이터 폴더의 사용자 파일(사전 설정)을 읽는다: (읽은 내용, 나중에 덮어써도 되는지). 없으면 `(None, true)`.
+/// `parse`가 받지 못한 내용이면 설정 파일처럼 덮어쓰기 전에 사본(`.bak`)을 남기고, 사본을 남기지 못했거나 파일을
+/// 열지 못했으면 덮어쓰면 안 된다(`false`).
+pub(crate) fn read_user_file<T>(path: &Path, parse: impl FnOnce(&[u8]) -> Result<T, String>) -> (Option<T>, bool) {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return (None, true),
+        Err(e) => {
+            log::warn!("{}: {e}; it will not be overwritten", path.display());
+            return (None, false);
+        }
+    };
+    match parse(&bytes) {
+        Ok(value) => (Some(value), true),
+        Err(why) => match keep_copy(path, &bytes) {
+            Ok(copy) => {
+                log::warn!("{}: {why}; kept it as {}", path.display(), copy.display());
+                (None, true)
+            }
+            Err(e) => {
+                log::warn!(
+                    "{}: {why}; could not keep a copy ({e}), so it will not be overwritten",
+                    path.display()
+                );
+                (None, false)
+            }
+        },
+    }
+}
+
 /// `bytes`(읽을 수 없거나 더 새 버전인 `path`의 내용)를 `<이름>.bak`, `<이름>.1.bak`, … 중 처음 비어 있는
 /// 이름에 새 파일로 남긴다. 이미 있는 파일은 덮어쓰지 않고, 같은 내용이 이미 있으면 그 파일을 돌려준다.
 fn keep_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {

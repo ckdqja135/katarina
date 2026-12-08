@@ -72,7 +72,11 @@ fn exported_frames_are_cut_by_masks_like_the_preview() {
         format: StillFormat::Png,
         sixteen_bit: false,
     };
-    assert_eq!(export_still(&tools, &frame, still, None, &out, false), Ok(out.clone()));
+    let idle = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(
+        export_still(&tools, &frame, still, None, &out, false, &idle),
+        Ok(out.clone())
+    );
     let exported = rgba(&tools, &out);
     let segment = plan.frame_at(SeqFrame(12)).unwrap();
     let preview = kit::run(&mut video_command(&tools, &plan, &[segment], (320, 180)).unwrap());
