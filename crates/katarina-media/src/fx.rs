@@ -19,6 +19,9 @@ use std::sync::{Arc, Mutex};
 use katarina_core::grade::{self, GRADE_LUT_SIZE, GradeStep};
 use katarina_core::{Fx, FxKind};
 
+mod image;
+mod sound;
+
 /// 효과를 적용하는 그림의 픽셀 형식.
 pub(crate) const WORKING: &str = "format=gbrap";
 
@@ -43,7 +46,21 @@ fn label() -> String {
 pub(crate) fn bakes_files(kind: FxKind) -> bool {
     matches!(
         kind,
-        FxKind::ColorGrading | FxKind::UltraKey | FxKind::ProcAmp | FxKind::StudioReverb | FxKind::ConvolutionReverb
+        FxKind::ColorGrading
+            | FxKind::UltraKey
+            | FxKind::ProcAmp
+            | FxKind::StudioReverb
+            | FxKind::ConvolutionReverb
+            | FxKind::SurroundReverb
+            | FxKind::Extract
+            | FxKind::AscCdl
+            | FxKind::ColorPass
+            | FxKind::ColorReplace
+            | FxKind::VideoLimiter
+            | FxKind::LeaveColor
+            | FxKind::ChangeToColor
+            | FxKind::ColorBalance
+            | FxKind::ThreeWayColorCorrector
     )
 }
 
@@ -122,7 +139,7 @@ pub(crate) fn preroll(fx: &[Fx]) -> f64 {
         | FxKind::SimpleNotch
         | FxKind::SimpleEq
         | FxKind::GraphicEq10 => 0.1,
-        _ => 0.0,
+        _ => sound::preroll(f),
     };
     fx.iter().filter(|f| f.enabled).map(each).fold(0.0, f64::max)
 }
@@ -197,8 +214,8 @@ const LUMA: &str = "colorchannelmixer=rr=0.2126:rg=0.7152:rb=0.0722:gr=0.2126:gg
 fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
     let (w, h) = (f64::from(size.0.max(1)), f64::from(size.1.max(1)));
     match fx.kind {
-        FxKind::GaussianBlur => {
-            // 흐림 정도 하나가 표준 편차 0.5픽셀이다(FilmCraft와 같다).
+        FxKind::GaussianBlur | FxKind::GaussianBlurLegacy => {
+            // 흐림 정도 하나가 표준 편차 0.5픽셀이다(FilmCraft와 같다). 레거시는 가장자리 픽셀을 반복하지 않는다.
             let sigma = (fx.real(0) * 0.5).min(1024.0);
             if sigma <= 0.3 {
                 return None;
@@ -210,7 +227,7 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
             };
             // 0은 "가로와 같다"는 뜻이라 아주 작은 값으로 준다.
             let blur = format!("gblur=sigma={}:sigmaV={}", num(x.max(1e-3)), num(y.max(1e-3)));
-            if fx.value(2) == 1 {
+            if fx.kind == FxKind::GaussianBlur && fx.value(2) == 1 {
                 // 가장자리 픽셀 반복: 그림 밖을 가장자리 색으로 본다.
                 return Some(blur);
             }
@@ -351,14 +368,19 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
                 num(top - cutoff)
             )))
         }
-        FxKind::Noise => {
+        FxKind::Noise | FxKind::NoiseLegacy => {
             let amount = fx.real(0) / 100.0;
             if amount <= 0.0 {
                 return None;
             }
             // 칸(그레인 크기 픽셀)마다 프레임마다 −0.5–0.5의 고른 난수 × 양을 더한다. 회색 그림에 세기 100(±50)의
             // 노이즈를 만들어 크기를 맞추고 늘린 뒤, 원래 그림에 더한다(grainmerge: A + B − 128).
-            let grain = fx.value(3).max(1) as u32;
+            // 레거시에는 그레인 크기가 없다(1픽셀).
+            let grain = if fx.kind == FxKind::Noise {
+                fx.value(3).max(1) as u32
+            } else {
+                1
+            };
             let (gw, gh) = (size.0.div_ceil(grain).max(1), size.1.div_ceil(grain).max(1));
             let gain = num(amount * 127.5 / 50.0);
             // 색상 노이즈를 쓰지 않으면 초록(gbrap의 첫 평면)에만 만든 노이즈를 빨강·파랑에 복사한다.
@@ -376,11 +398,15 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
                 size.0, size.1
             ))
         }
-        FxKind::Mosaic => {
-            // 블록 수로 블록 크기를 정한다(해상도와 상관없다). 블록마다 가운데의 색 하나.
+        FxKind::Mosaic | FxKind::MosaicLegacy => {
+            // 블록 수로 블록 크기를 정한다(해상도와 상관없다). 블록마다 가운데의 색 하나. 레거시에는 부드러움이 없다.
             let across = fx.value(0).clamp(1, size.0 as i32);
             let down = fx.value(1).clamp(1, size.1 as i32);
-            let soft = fx.real(3) / 100.0;
+            let soft = if fx.kind == FxKind::Mosaic {
+                fx.real(3) / 100.0
+            } else {
+                0.0
+            };
             let blocks = format!(
                 "scale={across}:{down}:flags=neighbor,scale={}:{}:flags=neighbor",
                 size.0, size.1
@@ -557,7 +583,7 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
         }
         FxKind::Transform => transform(fx, size),
         FxKind::Mirror => Some(mirror(fx, size)),
-        FxKind::DirectionalBlur => {
+        FxKind::DirectionalBlur | FxKind::DirectionalBlurLegacy => {
             // FilmCraft는 방향(0°는 세로, 시계 방향)으로 ±길이에 고르게 놓인 N개(⌈2·길이⌉, 2–64)의 쌍선형 표본을
             // 평균한다(가장자리 픽셀 반복). 같은 폭의 2^K(≥ N)개 표본을, 좌우로 ±a만큼 옮긴 두 그림의 평균을 K번
             // 거듭해 만든다(a는 단계마다 두 배). 곱한 투명도로 평균한다.
@@ -638,7 +664,7 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str) -> Option<String> {
             }))
         }
         FxKind::RoundedCrop => rounded_crop(fx, size),
-        _ => None,
+        _ => image::video(fx, size),
     }
 }
 
@@ -1402,7 +1428,7 @@ fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
                 num((reduction / 2.0).max(1.0))
             ))
         }
-        _ => None,
+        _ => sound::audio(fx, sample_rate),
     }
 }
 

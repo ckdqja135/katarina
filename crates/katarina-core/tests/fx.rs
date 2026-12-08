@@ -92,6 +92,40 @@ fn every_effect_has_a_name_a_folder_and_defaults_in_range() {
     assert_eq!(FxKind::ParametricEq.params().len(), 35);
     assert_eq!(FxKind::ParametricEq.params()[17].name, "밴드 3 주파수");
     assert_eq!(Fx::new(FxKind::ParametricEq).value(17), 1000);
+    // 오디오 효과 둘째 묶음과 색·이미지 컨트롤 효과.
+    assert_eq!(FxKind::Dynamics.folder(), ("오디오 효과", "진폭 및 압축", "1"));
+    assert_eq!(FxKind::FftFilter.folder(), ("오디오 효과", "필터 및 EQ", "3"));
+    assert_eq!(FxKind::ChorusFlanger.folder(), ("오디오 효과", "변조", "4"));
+    assert_eq!(FxKind::EnhanceSpeech.folder(), ("오디오 효과", "노이즈 감소/복원", "5"));
+    assert_eq!(FxKind::SurroundReverb.folder(), ("오디오 효과", "잔향", "6"));
+    assert_eq!(FxKind::Distortion.folder(), ("오디오 효과", "특수", "7"));
+    assert_eq!(FxKind::Volume.folder(), ("오디오 효과", "", "z"));
+    assert_eq!(FxKind::Extract.name(), "추출");
+    assert_eq!(FxKind::CineonConverter.folder(), ("비디오 효과", "유틸리티", "Utility"));
+    assert_eq!(FxKind::Emboss.folder(), ("비디오 효과", "사용 안 함", "Obsolete"));
+    assert_eq!(FxKind::NoiseLegacy.folder(), ("레거시", "비디오 효과", "Video Effects"));
+    // 파라미터 수(FilmCraft와 같다): 노치 6 × 3 + 폭, 그래픽 EQ 밴드 + 마스터, FFT 점 8 × 2 + 보간, 다이내믹 20,
+    // 멀티밴드 36.
+    for (kind, count) in [
+        (FxKind::NotchFilter, 19),
+        (FxKind::GraphicEq20, 21),
+        (FxKind::GraphicEq30, 31),
+        (FxKind::FftFilter, 17),
+        (FxKind::Dynamics, 20),
+        (FxKind::MultibandCompressor, 36),
+        (FxKind::SurroundReverb, 11),
+        (FxKind::ThreeWayColorCorrector, 14),
+        (FxKind::ChannelMix, 13),
+    ] {
+        assert_eq!(kind.params().len(), count, "{kind:?}");
+    }
+    assert_eq!(FxKind::GraphicEq30.params()[29].name, "20 kHz");
+    assert_eq!(Fx::new(FxKind::NotchFilter).value(13), 300, "notch 5 at 300 Hz");
+    // 레거시는 같은 효과의 매개변수에서 몇 개가 없다.
+    assert_eq!(FxKind::DirectionalBlurLegacy.params(), FxKind::DirectionalBlur.params());
+    assert_eq!(FxKind::GaussianBlurLegacy.params(), &FxKind::GaussianBlur.params()[..2]);
+    assert_eq!(FxKind::MosaicLegacy.params(), &FxKind::Mosaic.params()[..3]);
+    assert_eq!(FxKind::NoiseLegacy.params(), &FxKind::Noise.params()[..3]);
 }
 
 #[test]
@@ -164,4 +198,22 @@ fn new_effects_know_when_they_keep_the_screen_covered() {
     assert!(with(FxKind::Mirror, &[]) && with(FxKind::Mirror, &[(0, 6000)]) && !with(FxKind::Mirror, &[(0, 4000)]));
     assert!(with(FxKind::Mirror, &[(0, 4000), (2, 1800)]) && with(FxKind::Mirror, &[(1, 5000), (2, -900)]));
     assert!(!with(FxKind::Mirror, &[(2, 450)]));
+    // 가우시안 흐림(레거시)은 가장자리를 반복하지 않아 흐리면 가장자리가 투명하다.
+    assert!(with(FxKind::GaussianBlurLegacy, &[]) && !with(FxKind::GaussianBlurLegacy, &[(0, 100)]));
+    // 채널 흐림은 알파를 흐리고 가장자리를 반복하지 않을 때만.
+    assert!(with(FxKind::ChannelBlur, &[(0, 500)]) && !with(FxKind::ChannelBlur, &[(3, 500)]));
+    assert!(with(FxKind::ChannelBlur, &[(3, 500), (4, 1)]));
+    // 알파 조정: 반전하거나 줄이면 투명한 곳이 생기고, 마스크만이면 불투명하다.
+    assert!(with(FxKind::AlphaAdjust, &[(1, 1)]) && !with(FxKind::AlphaAdjust, &[(0, 999)]));
+    assert!(!with(FxKind::AlphaAdjust, &[(2, 1)]) && with(FxKind::AlphaAdjust, &[(2, 1), (3, 1)]));
+    assert!(!with(FxKind::LogoCutout, &[]));
+    for kind in [
+        FxKind::Extract,
+        FxKind::ColorPass,
+        FxKind::FindEdges,
+        FxKind::Median,
+        FxKind::Emboss,
+    ] {
+        assert!(with(kind, &[(0, 1)]), "{kind:?}");
+    }
 }

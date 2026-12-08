@@ -1,9 +1,9 @@
 //! 효과 패널: 검색 칸과 효과·전환 폴더(오디오 효과, 오디오 전환, 비디오 효과, 비디오 전환, 레거시).
 //!
 //! 구성과 이름은 FilmCraft(`crates/ui-egui/src/panels/effects.rs`)·프리미어와 같고, Katarina에 있는
-//! 효과와 전환만 넣는다. 비디오 효과의 아래 폴더와 효과는 영어 이름 순서이고, 오디오 효과의 아래 폴더는
-//! FilmCraft의 정의 순서다. 폴더는 처음에 닫혀 있고, 검색하면(한국어나 영어 이름) 맞는 항목이 든 폴더가
-//! 모두 열리고 나머지는 숨는다.
+//! 효과와 전환만 넣는다. 비디오 효과의 아래 폴더와 효과는 영어 이름 순서이고(사용 안 함 폴더는 맨 끝), 오디오
+//! 효과의 아래 폴더는 FilmCraft의 정의 순서다. 폴더는 처음에 닫혀 있고, 검색하면(한국어나 영어 이름) 맞는 항목이
+//! 든 폴더가 모두 열리고 나머지는 숨는다.
 //!
 //! - **효과**: 두 번 누르면 고른 클립에 적용한다(비디오 효과는 영상 클립, 오디오 효과는 소리 클립). 타임라인의
 //!   클립으로 끌어 놓아도 된다.
@@ -57,7 +57,8 @@ fn tree() -> Vec<Folder> {
                 None => folders.push((sub, key, vec![kind])),
             }
         }
-        folders.sort_by(|a, b| a.1.cmp(b.1));
+        // 사용 안 함(Obsolete)은 FilmCraft처럼 맨 끝이다.
+        folders.sort_by_key(|f| (f.1 == "Obsolete", f.1));
         folders
             .into_iter()
             .map(|(name, _, mut kinds)| {
@@ -217,4 +218,22 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
     let rect = Rect::from_min_size(p + vec2(12.0, 8.0), vec2(galley.size().x + 16.0, 20.0));
     painter.rect_filled(rect, 4.0, Color32::from_black_alpha(200));
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn obsolete_effects_come_last_among_the_video_folders() {
+        let tree = tree();
+        let video = &tree.iter().find(|(top, _)| *top == "비디오 효과").unwrap().1;
+        let names: Vec<&str> = video.iter().map(|(name, _)| *name).collect();
+        assert_eq!(names.last(), Some(&"사용 안 함"), "{names:?}");
+        // 나머지는 영어 이름 순서다(유틸리티는 변형 뒤).
+        let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
+        assert!(at("변형") < at("유틸리티") && at("조정") < at("흐림 및 선명"));
+        let obsolete = &video.last().unwrap().1;
+        assert_eq!(obsolete.first(), Some(&Entry::Effect(FxKind::ChangeToColor)));
+    }
 }

@@ -19,7 +19,8 @@ pub const GRADE_LUT_SIZE: usize = 33;
 
 type Rgb = [f32; 3];
 
-fn srgb_to_linear(v: f32) -> f32 {
+/// sRGB 인코딩 → 선형.
+pub fn srgb_to_linear(v: f32) -> f32 {
     if v <= 0.04045 {
         v / 12.92
     } else {
@@ -27,7 +28,8 @@ fn srgb_to_linear(v: f32) -> f32 {
     }
 }
 
-fn linear_to_srgb(v: f32) -> f32 {
+/// 선형 → sRGB 인코딩.
+pub fn linear_to_srgb(v: f32) -> f32 {
     if v <= 0.003_130_8 {
         v * 12.92
     } else {

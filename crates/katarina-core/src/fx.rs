@@ -324,6 +324,29 @@ pub enum FxKind {
     UnsharpMask,
     ProcAmp,
     RoundedCrop,
+    Extract,
+    ChannelBlur,
+    ReduceInterlaceFlicker,
+    AscCdl,
+    VideoLimiter,
+    ChannelMix,
+    ColorPass,
+    ColorReplace,
+    AlphaAdjust,
+    LogoCutout,
+    FindEdges,
+    CineonConverter,
+    ColorEmboss,
+    LeaveColor,
+    ChangeToColor,
+    ColorBalance,
+    ThreeWayColorCorrector,
+    Median,
+    Emboss,
+    DirectionalBlurLegacy,
+    GaussianBlurLegacy,
+    MosaicLegacy,
+    NoiseLegacy,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -357,11 +380,25 @@ pub enum FxKind {
     DeEsser,
     StudioReverb,
     ConvolutionReverb,
+    NotchFilter,
+    Distortion,
+    VocalEnhancer,
+    ClickRemover,
+    TubeCompressor,
+    GraphicEq20,
+    GraphicEq30,
+    FftFilter,
+    Volume,
+    ChorusFlanger,
+    Dynamics,
+    MultibandCompressor,
+    SurroundReverb,
+    EnhanceSpeech,
 }
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 62] = [
+    pub const ALL: [FxKind; 99] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -392,6 +429,29 @@ impl FxKind {
         FxKind::UnsharpMask,
         FxKind::ProcAmp,
         FxKind::RoundedCrop,
+        FxKind::Extract,
+        FxKind::ChannelBlur,
+        FxKind::ReduceInterlaceFlicker,
+        FxKind::AscCdl,
+        FxKind::VideoLimiter,
+        FxKind::ChannelMix,
+        FxKind::ColorPass,
+        FxKind::ColorReplace,
+        FxKind::AlphaAdjust,
+        FxKind::LogoCutout,
+        FxKind::FindEdges,
+        FxKind::CineonConverter,
+        FxKind::ColorEmboss,
+        FxKind::LeaveColor,
+        FxKind::ChangeToColor,
+        FxKind::ColorBalance,
+        FxKind::ThreeWayColorCorrector,
+        FxKind::Median,
+        FxKind::Emboss,
+        FxKind::DirectionalBlurLegacy,
+        FxKind::GaussianBlurLegacy,
+        FxKind::MosaicLegacy,
+        FxKind::NoiseLegacy,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -424,6 +484,20 @@ impl FxKind {
         FxKind::DeEsser,
         FxKind::StudioReverb,
         FxKind::ConvolutionReverb,
+        FxKind::NotchFilter,
+        FxKind::Distortion,
+        FxKind::VocalEnhancer,
+        FxKind::ClickRemover,
+        FxKind::TubeCompressor,
+        FxKind::GraphicEq20,
+        FxKind::GraphicEq30,
+        FxKind::FftFilter,
+        FxKind::Volume,
+        FxKind::ChorusFlanger,
+        FxKind::Dynamics,
+        FxKind::MultibandCompressor,
+        FxKind::SurroundReverb,
+        FxKind::EnhanceSpeech,
     ];
 
     /// 소리 클립에 놓는 효과인지(아니면 영상 클립에 놓는다).
@@ -473,6 +547,44 @@ impl FxKind {
             FxKind::UnsharpMask => "언샤프 마스크",
             FxKind::ProcAmp => "ProcAmp",
             FxKind::RoundedCrop => "둥근 자르기",
+            // FilmCraft의 한국어 이름은 편집 명령(구간 삭제)과 같아 효과의 뜻으로 쓴다.
+            FxKind::Extract => "추출",
+            FxKind::ChannelBlur => "채널 흐림",
+            FxKind::ReduceInterlaceFlicker => "인터레이스 깜박임 줄이기",
+            FxKind::AscCdl => "ASC CDL",
+            FxKind::VideoLimiter => "비디오 리미터",
+            FxKind::ChannelMix => "채널 혼합",
+            FxKind::ColorPass => "색상 패스",
+            FxKind::ColorReplace => "색상 바꾸기",
+            FxKind::AlphaAdjust => "알파 조정",
+            FxKind::LogoCutout => "로고 잘라내기",
+            FxKind::FindEdges => "가장자리 찾기",
+            FxKind::CineonConverter => "Cineon 변환기",
+            FxKind::ColorEmboss => "색상 엠보스",
+            FxKind::LeaveColor => "색상 유지",
+            FxKind::ChangeToColor => "색상 변경",
+            FxKind::ColorBalance => "색상 균형",
+            FxKind::ThreeWayColorCorrector => "3방향 색상 교정기",
+            FxKind::Median => "중앙값",
+            FxKind::Emboss => "엠보스",
+            FxKind::DirectionalBlurLegacy => "방향 흐림(레거시)",
+            FxKind::GaussianBlurLegacy => "가우시안 흐림(레거시)",
+            FxKind::MosaicLegacy => "모자이크(레거시)",
+            FxKind::NoiseLegacy => "노이즈(레거시)",
+            FxKind::NotchFilter => "노치 필터",
+            FxKind::Distortion => "왜곡",
+            FxKind::VocalEnhancer => "보컬 향상",
+            FxKind::ClickRemover => "자동 클릭 제거",
+            FxKind::TubeCompressor => "진공관 모델 컴프레서",
+            FxKind::GraphicEq20 => "그래픽 이퀄라이저(20밴드)",
+            FxKind::GraphicEq30 => "그래픽 이퀄라이저(30밴드)",
+            FxKind::FftFilter => "FFT 필터",
+            FxKind::Volume => "볼륨",
+            FxKind::ChorusFlanger => "코러스/플랜저",
+            FxKind::Dynamics => "다이내믹",
+            FxKind::MultibandCompressor => "멀티밴드 컴프레서",
+            FxKind::SurroundReverb => "서라운드 리버브",
+            FxKind::EnhanceSpeech => "음성 향상",
             FxKind::ParametricEq => "파라메트릭 이퀄라이저",
             FxKind::SingleBandCompressor => "단일 대역 컴프레서",
             FxKind::DeEsser => "디에서",
@@ -540,6 +652,43 @@ impl FxKind {
             FxKind::UnsharpMask => "Unsharp Mask",
             FxKind::ProcAmp => "ProcAmp",
             FxKind::RoundedCrop => "Rounded Crop",
+            FxKind::Extract => "Extract",
+            FxKind::ChannelBlur => "Channel Blur",
+            FxKind::ReduceInterlaceFlicker => "Reduce Interlace Flicker",
+            FxKind::AscCdl => "ASC CDL",
+            FxKind::VideoLimiter => "Video Limiter",
+            FxKind::ChannelMix => "Channel Mix",
+            FxKind::ColorPass => "Color Pass",
+            FxKind::ColorReplace => "Color Replace",
+            FxKind::AlphaAdjust => "Alpha Adjust",
+            FxKind::LogoCutout => "Logo Cutout",
+            FxKind::FindEdges => "Find Edges",
+            FxKind::CineonConverter => "Cineon Converter",
+            FxKind::ColorEmboss => "Color Emboss",
+            FxKind::LeaveColor => "Leave Color",
+            FxKind::ChangeToColor => "Change to Color",
+            FxKind::ColorBalance => "Color Balance",
+            FxKind::ThreeWayColorCorrector => "Three-Way Color Corrector",
+            FxKind::Median => "Median",
+            FxKind::Emboss => "Emboss",
+            FxKind::DirectionalBlurLegacy => "Directional Blur (Legacy)",
+            FxKind::GaussianBlurLegacy => "Gaussian Blur (Legacy)",
+            FxKind::MosaicLegacy => "Mosaic (Legacy)",
+            FxKind::NoiseLegacy => "Noise (Legacy)",
+            FxKind::NotchFilter => "Notch Filter",
+            FxKind::Distortion => "Distortion",
+            FxKind::VocalEnhancer => "Vocal Enhancer",
+            FxKind::ClickRemover => "Automatic Click Remover",
+            FxKind::TubeCompressor => "Tube-modeled Compressor",
+            FxKind::GraphicEq20 => "Graphic Equalizer (20 Bands)",
+            FxKind::GraphicEq30 => "Graphic Equalizer (30 Bands)",
+            FxKind::FftFilter => "FFT Filter",
+            FxKind::Volume => "Volume",
+            FxKind::ChorusFlanger => "Chorus/Flanger",
+            FxKind::Dynamics => "Dynamics",
+            FxKind::MultibandCompressor => "Multiband Compressor",
+            FxKind::SurroundReverb => "Surround Reverb",
+            FxKind::EnhanceSpeech => "Enhance Speech",
             FxKind::ParametricEq => "Parametric Equalizer",
             FxKind::SingleBandCompressor => "Single-band Compressor",
             FxKind::DeEsser => "DeEsser",
@@ -575,34 +724,51 @@ impl FxKind {
     }
 
     /// 효과 패널의 자리: (위 폴더, 아래 폴더의 한국어 이름, 아래 폴더의 영어 이름). 아래 폴더가 비어 있으면 위
-    /// 폴더에 바로 놓인다. 자르기는 FilmCraft처럼 레거시 ▸ 비디오 효과에 있다.
+    /// 폴더에 바로 놓인다. 자르기는 FilmCraft처럼 레거시 ▸ 비디오 효과에 있다. 사용 안 함(Obsolete)은 옛 프로젝트를
+    /// 위해 남은 효과들이고 비디오 효과의 맨 끝에 놓인다.
     pub fn folder(self) -> (&'static str, &'static str, &'static str) {
         use FxKind::*;
         let (ko, en) = match self {
-            Levels | ProcAmp => ("조정", "Adjust"),
-            GaussianBlur | Sharpen | DirectionalBlur | UnsharpMask => ("흐림 및 선명", "Blur & Sharpen"),
-            BrightnessContrast | Tint | Vignette | ColorGrading => ("색상 보정", "Color Correction"),
-            BlackAndWhite | GammaCorrection | Invert | RoundedCrop => ("이미지 컨트롤", "Image Control"),
-            LumaKey | UltraKey | ColorKey => ("키잉", "Keying"),
+            Levels | ProcAmp | Extract => ("조정", "Adjust"),
+            GaussianBlur | Sharpen | DirectionalBlur | UnsharpMask | ChannelBlur | ReduceInterlaceFlicker => {
+                ("흐림 및 선명", "Blur & Sharpen")
+            }
+            BrightnessContrast | Tint | Vignette | ColorGrading | AscCdl | VideoLimiter => {
+                ("색상 보정", "Color Correction")
+            }
+            BlackAndWhite | GammaCorrection | Invert | RoundedCrop | ChannelMix | ColorPass | ColorReplace => {
+                ("이미지 컨트롤", "Image Control")
+            }
+            LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout => ("키잉", "Keying"),
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
-            Mosaic | Posterize => ("스타일화", "Stylize"),
+            Mosaic | Posterize | FindEdges | ColorEmboss => ("스타일화", "Stylize"),
             HorizontalFlip | VerticalFlip | Transform => ("변형", "Transform"),
             LensDistortion | Mirror => ("왜곡", "Distort"),
             DropShadow => ("원근", "Perspective"),
-            Crop | CameraBlur | EdgeFeather | LinearWipe => return ("레거시", "비디오 효과", "Video Effects"),
-            Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
-            | DeEsser => ("진폭 및 압축", "1"),
-            Delay | MultitapDelay => ("지연 및 에코", "2"),
-            Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble | GraphicEq10 | ParametricEq => {
-                ("필터 및 EQ", "3")
+            CineonConverter => ("유틸리티", "Utility"),
+            LeaveColor | ChangeToColor | ColorBalance | ThreeWayColorCorrector | Median | Emboss => {
+                ("사용 안 함", "Obsolete")
             }
-            Flanger => ("변조", "4"),
-            DeHummer | DeNoise => ("노이즈 감소/복원", "5"),
-            StudioReverb | ConvolutionReverb => ("잔향", "6"),
-            FillLeft | FillRight | SwapChannels | InvertAudio => ("특수", "7"),
+            Crop
+            | CameraBlur
+            | EdgeFeather
+            | LinearWipe
+            | DirectionalBlurLegacy
+            | GaussianBlurLegacy
+            | MosaicLegacy
+            | NoiseLegacy => return ("레거시", "비디오 효과", "Video Effects"),
+            Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
+            | DeEsser | TubeCompressor | Dynamics | MultibandCompressor => ("진폭 및 압축", "1"),
+            Delay | MultitapDelay => ("지연 및 에코", "2"),
+            Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble | GraphicEq10 | ParametricEq
+            | NotchFilter | GraphicEq20 | GraphicEq30 | FftFilter => ("필터 및 EQ", "3"),
+            Flanger | ChorusFlanger => ("변조", "4"),
+            DeHummer | DeNoise | ClickRemover | EnhanceSpeech => ("노이즈 감소/복원", "5"),
+            StudioReverb | ConvolutionReverb | SurroundReverb => ("잔향", "6"),
+            FillLeft | FillRight | SwapChannels | InvertAudio | Distortion | VocalEnhancer => ("특수", "7"),
             StereoExpander | StereoWidth => ("스테레오 이미지", "8"),
             PitchShifter => ("시간 및 피치", "9"),
-            Mute | Balance => ("", "z"),
+            Mute | Balance | Volume => ("", "z"),
         };
         // 오디오 효과의 폴더는 FilmCraft의 정의 순서로 놓는다(영어 이름 대신 그 순번으로 정렬한다).
         (
@@ -1032,7 +1198,9 @@ impl FxKind {
                     ]
                 }
             }
-            DirectionalBlur => const { &[angle("방향"), soft(number("흐림 길이", 0, 0, 10_000, 1, ""), 0, 200)] },
+            DirectionalBlur | DirectionalBlurLegacy => {
+                const { &[angle("방향"), soft(number("흐림 길이", 0, 0, 10_000, 1, ""), 0, 200)] }
+            }
             UnsharpMask => {
                 const {
                     &[
@@ -1157,6 +1325,486 @@ impl FxKind {
                     ]
                 }
             }
+            Extract => {
+                const {
+                    &[
+                        number("검정 입력 레벨", 0, 0, 255, 0, ""),
+                        number("흰색 입력 레벨", 255, 0, 255, 0, ""),
+                        number("부드러움", 0, 0, 1000, 1, ""),
+                        check("반전", false),
+                    ]
+                }
+            }
+            ChannelBlur => {
+                const {
+                    &[
+                        soft(number("빨강 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
+                        soft(number("녹색 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
+                        soft(number("파랑 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
+                        soft(number("알파 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
+                        check("가장자리 픽셀 반복", false),
+                        choice("흐림 방향", 0, &["가로 및 세로", "가로", "세로"]),
+                    ]
+                }
+            }
+            ReduceInterlaceFlicker => const { &[number("부드러움", 0, 0, 1000, 2, "")] },
+            AscCdl => {
+                const {
+                    &[
+                        soft(number("빨강 기울기", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        number("빨강 오프셋", 0, -1000, 1000, 3, ""),
+                        soft(number("빨강 파워", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number("녹색 기울기", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        number("녹색 오프셋", 0, -1000, 1000, 3, ""),
+                        soft(number("녹색 파워", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number("파랑 기울기", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        number("파랑 오프셋", 0, -1000, 1000, 3, ""),
+                        soft(number("파랑 파워", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number("채도", 1000, 0, 10_000, 3, ""), 0, 4000),
+                    ]
+                }
+            }
+            VideoLimiter => {
+                const {
+                    &[
+                        choice(
+                            "클립 레벨",
+                            0,
+                            &[
+                                "100 IRE", "101 IRE", "102 IRE", "103 IRE", "104 IRE", "105 IRE", "106 IRE", "107 IRE",
+                                "108 IRE", "109 IRE",
+                            ],
+                        ),
+                        choice("클리핑 전 압축", 1, &["없음", "3%", "5%", "10%", "20%"]),
+                        choice("축 줄이기", 3, &["루마", "채도", "루마 및 크로마", "스마트 제한"]),
+                        check("색역 경고", false),
+                        color("색역 경고 색상", 0xFF_0000),
+                    ]
+                }
+            }
+            ChannelMix => {
+                const {
+                    &[
+                        number("빨강-빨강", 1000, -2000, 2000, 1, ""),
+                        number("빨강-초록", 0, -2000, 2000, 1, ""),
+                        number("빨강-파랑", 0, -2000, 2000, 1, ""),
+                        number("빨강-상수", 0, -2000, 2000, 1, ""),
+                        number("녹색-빨강", 0, -2000, 2000, 1, ""),
+                        number("녹색-녹색", 1000, -2000, 2000, 1, ""),
+                        number("녹색-파랑", 0, -2000, 2000, 1, ""),
+                        number("녹색-상수", 0, -2000, 2000, 1, ""),
+                        number("파랑-빨강", 0, -2000, 2000, 1, ""),
+                        number("파랑-녹색", 0, -2000, 2000, 1, ""),
+                        number("파랑-파랑", 1000, -2000, 2000, 1, ""),
+                        number("파랑-상수", 0, -2000, 2000, 1, ""),
+                        check("단색", false),
+                    ]
+                }
+            }
+            ColorPass => {
+                const {
+                    &[
+                        color("색상", 0xFF_0000),
+                        number("유사성", 100, 0, 1000, 1, ""),
+                        check("반전", false),
+                    ]
+                }
+            }
+            ColorReplace => {
+                const {
+                    &[
+                        number("유사성", 100, 0, 1000, 1, PERCENT),
+                        check("단색", false),
+                        color("대상 색상", 0xFF_0000),
+                        color("색상 바꾸기", 0x00_00FF),
+                    ]
+                }
+            }
+            AlphaAdjust => {
+                const {
+                    &[
+                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                        check("알파 무시", false),
+                        check("알파 반전", false),
+                        check("마스크만", false),
+                    ]
+                }
+            }
+            LogoCutout => {
+                const {
+                    &[
+                        choice("배경", 0, &["흰색", "검정", "사용자 정의 색상"]),
+                        color("배경 색상", 0xFF_FFFF),
+                        number("임계값", 50, 0, 1000, 1, PERCENT),
+                        number("부드러움", 100, 0, 1000, 1, PERCENT),
+                        check("가장자리 색 번짐 제거", true),
+                        check("반전", false),
+                    ]
+                }
+            }
+            FindEdges => const { &[check("반전", false), number("원본과 혼합", 0, 0, 1000, 1, PERCENT)] },
+            CineonConverter => {
+                const {
+                    &[
+                        choice(
+                            "변환 유형",
+                            0,
+                            &["로그에서 선형으로", "선형에서 로그로", "로그에서 로그로"],
+                        ),
+                        number("10비트 검정 점", 95, 0, 1023, 0, ""),
+                        number("내부 검정 점", 0, 0, 255, 0, ""),
+                        number("10비트 흰색 점", 685, 0, 1023, 0, ""),
+                        number("내부 흰색 점", 255, 0, 255, 0, ""),
+                        number("감마", 170, 10, 500, 2, ""),
+                        soft(number("밝은 영역 롤오프", 20, 0, 255, 0, ""), 0, 100),
+                    ]
+                }
+            }
+            ColorEmboss => {
+                const {
+                    &[
+                        soft(number("방향", 450, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        number("부조", 100, 0, 1000, 2, ""),
+                        number("대비", 1000, 0, 5000, 1, ""),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            LeaveColor => {
+                const {
+                    &[
+                        number("색상 제거 양", 0, 0, 1000, 1, PERCENT),
+                        color("유지할 색상", 0xFF_0000),
+                        number("허용치", 150, 0, 1000, 1, PERCENT),
+                        number("가장자리 부드러움", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            ChangeToColor => {
+                const {
+                    &[
+                        color("시작", 0xFF_0000),
+                        color("끝", 0x00_00FF),
+                        number("색조 허용치", 50, 0, 1000, 1, PERCENT),
+                        number("부드러움", 500, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            ColorBalance => {
+                const {
+                    &[
+                        number("그림자 빨강 균형", 0, -1000, 1000, 1, ""),
+                        number("그림자 초록 균형", 0, -1000, 1000, 1, ""),
+                        number("그림자 파랑 균형", 0, -1000, 1000, 1, ""),
+                        number("중간 톤 빨강 균형", 0, -1000, 1000, 1, ""),
+                        number("중간 톤 녹색 균형", 0, -1000, 1000, 1, ""),
+                        number("중간 톤 파랑 균형", 0, -1000, 1000, 1, ""),
+                        number("밝은 영역 빨강 균형", 0, -1000, 1000, 1, ""),
+                        number("밝은 영역 녹색 균형", 0, -1000, 1000, 1, ""),
+                        number("밝은 영역 파랑 균형", 0, -1000, 1000, 1, ""),
+                        check("광도 유지", false),
+                    ]
+                }
+            }
+            ThreeWayColorCorrector => {
+                const {
+                    &[
+                        number("어두운 영역 색조", 0, 0, 360, 0, "°"),
+                        number("어두운 영역 균형", 0, 0, 1000, 1, ""),
+                        number("어두운 영역 레벨", 0, -1000, 1000, 1, ""),
+                        number("중간 톤 색조", 0, 0, 360, 0, "°"),
+                        number("중간 톤 균형", 0, 0, 1000, 1, ""),
+                        number("중간 톤 레벨", 0, -1000, 1000, 1, ""),
+                        number("밝은 영역 색조", 0, 0, 360, 0, "°"),
+                        number("밝은 영역 균형", 0, 0, 1000, 1, ""),
+                        number("밝은 영역 레벨", 0, -1000, 1000, 1, ""),
+                        number("어두운 영역 임계값", 330, 0, 1000, 1, ""),
+                        number("어두운 영역 부드러움", 300, 0, 1000, 1, ""),
+                        number("밝은 영역 임계값", 660, 0, 1000, 1, ""),
+                        number("밝은 영역 부드러움", 300, 0, 1000, 1, ""),
+                        number("채도", 1000, 0, 2000, 1, ""),
+                    ]
+                }
+            }
+            Median => const { &[soft(number("반경", 0, 0, 100, 0, ""), 0, 20)] },
+            Emboss => {
+                const {
+                    &[
+                        soft(number("방향", 450, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        number("부조", 18, 0, 100, 1, ""),
+                        number("대비", 1000, 0, 5000, 1, ""),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            // 레거시 효과는 같은 이름의 효과와 같고, FilmCraft처럼 몇 매개변수가 없다(가장자리 픽셀 반복, 부드러움,
+            // 그레인 크기).
+            GaussianBlurLegacy => {
+                const {
+                    &[
+                        soft(number("흐림 정도", 0, 0, 30_000, 1, ""), 0, 1000),
+                        choice("흐림 방향", 0, &["가로 및 세로", "가로", "세로"]),
+                    ]
+                }
+            }
+            MosaicLegacy => {
+                const {
+                    &[
+                        soft(number("가로 블록", 10, 1, 4000, 0, ""), 1, 200),
+                        soft(number("세로 블록", 10, 1, 4000, 0, ""), 1, 200),
+                        check("선명한 색상", false),
+                    ]
+                }
+            }
+            NoiseLegacy => {
+                const {
+                    &[
+                        number("노이즈 양", 0, 0, 1000, 1, PERCENT),
+                        check("색상 노이즈 사용", true),
+                        check("클리핑", true),
+                    ]
+                }
+            }
+            NotchFilter => {
+                // 노치마다 켬, 주파수(60 × 번호 Hz), 게인.
+                macro_rules! notches {
+                    ($(($on:literal, $freq_name:literal, $gain:literal, $freq:expr)),*) => {
+                        const {
+                            &[
+                                $(
+                                    check($on, false),
+                                    number($freq_name, $freq, 20, 20_000, 0, HZ),
+                                    number($gain, -300, -900, 0, 1, DB),
+                                )*
+                                choice("노치 폭", 0, &["좁게", "아주 좁음", "매우 좁음"]),
+                            ]
+                        }
+                    };
+                }
+                notches!(
+                    ("노치 1 켬", "노치 1 주파수", "노치 1 게인", 60),
+                    ("노치 2 켬", "노치 2 주파수", "노치 2 게인", 120),
+                    ("노치 3 켬", "노치 3 주파수", "노치 3 게인", 180),
+                    ("노치 4 켬", "노치 4 주파수", "노치 4 게인", 240),
+                    ("노치 5 켬", "노치 5 주파수", "노치 5 게인", 300),
+                    ("노치 6 켬", "노치 6 주파수", "노치 6 게인", 360)
+                )
+            }
+            Distortion => {
+                const {
+                    &[
+                        number("드라이브", 120, 0, 480, 1, DB),
+                        choice("곡선", 0, &["소프트 클립", "하드 클립", "진공관", "폴드백"]),
+                        number("비대칭", 0, -100, 100, 0, PERCENT),
+                        number("톤", 20_000, 500, 20_000, 0, HZ),
+                        number("출력 게인", 0, -480, 120, 1, DB),
+                        number("믹스", 100, 0, 100, 0, PERCENT),
+                    ]
+                }
+            }
+            VocalEnhancer => const { &[choice("모드", 0, &["남성", "여성", "음악"])] },
+            ClickRemover => const { &[number("임계값", 30, 1, 100, 0, ""), number("복잡도", 16, 1, 100, 0, "")] },
+            TubeCompressor => {
+                const {
+                    &[
+                        number("임계값", -200, -600, 0, 1, DB),
+                        number("비율", 40, 10, 300, 1, ":1"),
+                        number("어택", 100, 1, 5000, 1, MS),
+                        number("릴리스", 1000, 10, 50_000, 1, MS),
+                        number("출력 게인", 0, -300, 300, 1, DB),
+                    ]
+                }
+            }
+            GraphicEq20 => {
+                macro_rules! bands {
+                    ($($name:literal),*) => {
+                        const { &[$(number($name, 0, -240, 240, 1, DB),)* number("마스터 게인", 0, -240, 240, 1, DB)] }
+                    };
+                }
+                bands!(
+                    "31.5 Hz", "44 Hz", "63 Hz", "88 Hz", "125 Hz", "177 Hz", "250 Hz", "355 Hz", "500 Hz", "710 Hz",
+                    "1 kHz", "1.4 kHz", "2 kHz", "2.8 kHz", "4 kHz", "5.6 kHz", "8 kHz", "11.2 kHz", "16 kHz",
+                    "22.4 kHz"
+                )
+            }
+            GraphicEq30 => {
+                macro_rules! bands {
+                    ($($name:literal),*) => {
+                        const { &[$(number($name, 0, -240, 240, 1, DB),)* number("마스터 게인", 0, -240, 240, 1, DB)] }
+                    };
+                }
+                bands!(
+                    "25 Hz", "31.5 Hz", "40 Hz", "50 Hz", "63 Hz", "80 Hz", "100 Hz", "125 Hz", "160 Hz", "200 Hz",
+                    "250 Hz", "315 Hz", "400 Hz", "500 Hz", "630 Hz", "800 Hz", "1 kHz", "1.25 kHz", "1.6 kHz",
+                    "2 kHz", "2.5 kHz", "3.15 kHz", "4 kHz", "5 kHz", "6.3 kHz", "8 kHz", "10 kHz", "12.5 kHz",
+                    "16 kHz", "20 kHz"
+                )
+            }
+            FftFilter => {
+                // 점마다 주파수와 게인.
+                macro_rules! points {
+                    ($(($freq_name:literal, $gain:literal, $freq:expr)),*) => {
+                        const {
+                            &[
+                                $(
+                                    number($freq_name, $freq, 20, 20_000, 0, HZ),
+                                    number($gain, 0, -600, 200, 1, DB),
+                                )*
+                                choice("보간", 1, &["선형", "부드럽게"]),
+                            ]
+                        }
+                    };
+                }
+                points!(
+                    ("점 1 주파수", "점 1 게인", 40),
+                    ("점 2 주파수", "점 2 게인", 100),
+                    ("점 3 주파수", "점 3 게인", 250),
+                    ("점 4 주파수", "점 4 게인", 600),
+                    ("점 5 주파수", "점 5 게인", 1500),
+                    ("점 6 주파수", "점 6 게인", 4000),
+                    ("점 7 주파수", "점 7 게인", 9000),
+                    ("점 8 주파수", "점 8 게인", 16_000)
+                )
+            }
+            Volume => {
+                const {
+                    &[
+                        check("바이패스", false),
+                        soft(number("레벨", 0, -960, 150, 1, DB), -600, 150),
+                    ]
+                }
+            }
+            ChorusFlanger => {
+                const {
+                    &[
+                        choice("모드", 0, &["코러스", "플랜저"]),
+                        number("속도", 80, 5, 1000, 2, HZ),
+                        number("너비", 50, 0, 100, 0, PERCENT),
+                        number("강도", 30, 0, 100, 0, PERCENT),
+                        number("트랜지언스", 0, 0, 100, 0, PERCENT),
+                        number("믹스", 50, 0, 100, 0, PERCENT),
+                    ]
+                }
+            }
+            // FilmCraft는 묶음(자동 게이트, 컴프레서, 익스팬더, 리미터)으로 접어 보인다. 묶음이 없어 이름 앞에 붙인다.
+            Dynamics => {
+                const {
+                    &[
+                        check("자동 게이트", false),
+                        number("자동 게이트 임계값", -500, -800, 0, 1, DB),
+                        number("자동 게이트 어택", 20, 1, 1000, 1, MS),
+                        number("자동 게이트 릴리스", 1000, 10, 30_000, 1, MS),
+                        number("자동 게이트 홀드", 500, 0, 10_000, 1, MS),
+                        check("컴프레서", true),
+                        number("컴프레서 임계값", -200, -600, 0, 1, DB),
+                        number("컴프레서 비율", 20, 10, 300, 1, ":1"),
+                        number("컴프레서 어택", 100, 1, 3000, 1, MS),
+                        number("컴프레서 릴리스", 1000, 10, 30_000, 1, MS),
+                        check("자동 메이크업", false),
+                        number("메이크업", 0, 0, 300, 1, DB),
+                        check("익스팬더", false),
+                        number("익스팬더 임계값", -600, -800, 0, 1, DB),
+                        number("익스팬더 비율", 20, 10, 300, 1, ":1"),
+                        check("리미터", false),
+                        number("리미터 임계값", -10, -300, 0, 1, DB),
+                        number("리미터 릴리스", 500, 10, 10_000, 1, MS),
+                        check("소프트 클립", false),
+                        number("출력 게인", 0, -300, 300, 1, DB),
+                    ]
+                }
+            }
+            MultibandCompressor => {
+                // 밴드마다 임계값, 비율, 어택, 릴리스, 게인, 솔로, 바이패스.
+                macro_rules! bands {
+                    ($(($t:literal, $r:literal, $a:literal, $rel:literal, $g:literal, $s:literal, $b:literal)),*) => {
+                        const {
+                            &[
+                                number("크로스오버 낮음", 120, 20, 1000, 0, HZ),
+                                number("크로스오버 중간", 2000, 100, 8000, 0, HZ),
+                                number("크로스오버 높음", 10_000, 1000, 20_000, 0, HZ),
+                                $(
+                                    number($t, -180, -600, 0, 1, DB),
+                                    number($r, 30, 10, 300, 1, ":1"),
+                                    number($a, 100, 1, 5000, 1, MS),
+                                    number($rel, 1000, 10, 50_000, 1, MS),
+                                    number($g, 0, -180, 180, 1, DB),
+                                    check($s, false),
+                                    check($b, false),
+                                )*
+                                number("출력 게인", 0, -180, 180, 1, DB),
+                                check("리미터", false),
+                                number("리미터 임계값", -1, -300, 0, 1, DB),
+                                number("리미터 릴리스", 500, 10, 10_000, 1, MS),
+                                check("채널 연결", true),
+                            ]
+                        }
+                    };
+                }
+                bands!(
+                    (
+                        "밴드 1 임계값",
+                        "밴드 1 비율",
+                        "밴드 1 어택",
+                        "밴드 1 릴리스",
+                        "밴드 1 게인",
+                        "밴드 1 솔로",
+                        "밴드 1 바이패스"
+                    ),
+                    (
+                        "밴드 2 임계값",
+                        "밴드 2 비율",
+                        "밴드 2 어택",
+                        "밴드 2 릴리스",
+                        "밴드 2 게인",
+                        "밴드 2 솔로",
+                        "밴드 2 바이패스"
+                    ),
+                    (
+                        "밴드 3 임계값",
+                        "밴드 3 비율",
+                        "밴드 3 어택",
+                        "밴드 3 릴리스",
+                        "밴드 3 게인",
+                        "밴드 3 솔로",
+                        "밴드 3 바이패스"
+                    ),
+                    (
+                        "밴드 4 임계값",
+                        "밴드 4 비율",
+                        "밴드 4 어택",
+                        "밴드 4 릴리스",
+                        "밴드 4 게인",
+                        "밴드 4 솔로",
+                        "밴드 4 바이패스"
+                    )
+                )
+            }
+            SurroundReverb => {
+                const {
+                    &[
+                        number("센터 입력", 100, 0, 100, 0, PERCENT),
+                        number("공간 크기", 50, 0, 100, 0, PERCENT),
+                        // FilmCraft는 감쇠(Decay)와 고주파 감쇠(Damping)가 둘 다 "감쇠"다.
+                        number("감쇠 시간", 150, 10, 2000, 2, " 초"),
+                        number("프리딜레이", 200, 0, 2000, 1, MS),
+                        number("감쇠", 40, 0, 100, 0, PERCENT),
+                        number("초기 반사", 40, 0, 100, 0, PERCENT),
+                        number("저주파 차단", 20, 20, 1000, 0, HZ),
+                        number("고주파 차단", 12_000, 1000, 20_000, 0, HZ),
+                        number("너비", 100, 0, 100, 0, PERCENT),
+                        number("드라이", 80, 0, 100, 0, PERCENT),
+                        number("웻", 30, 0, 100, 0, PERCENT),
+                    ]
+                }
+            }
+            EnhanceSpeech => {
+                const {
+                    &[
+                        number("믹스", 1000, 0, 1000, 1, PERCENT),
+                        choice("음성", 0, &["저음", "고음"]),
+                    ]
+                }
+            }
             BlackAndWhite | HorizontalFlip | VerticalFlip | FillLeft | FillRight | SwapChannels | InvertAudio => &[],
         }
     }
@@ -1243,8 +1891,14 @@ impl Fx {
             FxKind::EdgeFeather => self.value(0) == 0,
             FxKind::LinearWipe => self.value(0) == 0,
             FxKind::Invert => self.value(0) != 4,
-            // 가장자리 픽셀을 반복하지 않으면 가장자리가 투명하게 번진다.
+            // 가장자리 픽셀을 반복하지 않으면 가장자리가 투명하게 번진다(레거시는 늘 반복하지 않는다).
             FxKind::GaussianBlur => self.value(0) == 0 || self.value(2) == 1,
+            FxKind::GaussianBlurLegacy => self.value(0) == 0,
+            // 알파를 흐리면서 가장자리를 반복하지 않을 때만 가장자리가 투명해진다.
+            FxKind::ChannelBlur => self.value(4) == 1 || self.value(3) <= 6,
+            // 마스크만 보이면 불투명하고, 아니면 알파를 뒤집거나 줄이지 않을 때만.
+            FxKind::AlphaAdjust => self.value(3) == 1 || (self.value(2) == 0 && self.value(0) == 1000),
+            FxKind::LogoCutout => false,
             // 합성일 때만 키 색이 투명해진다.
             FxKind::UltraKey => self.value(1) != 0,
             FxKind::ColorKey => false,

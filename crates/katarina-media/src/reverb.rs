@@ -197,17 +197,23 @@ pub(crate) fn studio_rt60(decay: f64) -> f64 {
 /// 스튜디오 리버브의 임펄스 응답(FilmCraft `Reverb`, 8×8 하우스홀더 FDN, 프리딜레이 20ms): 채널 평균에 넣은
 /// 임펄스 하나에 대한 젖은 소리(왼쪽, 오른쪽)를 −90 dB까지(최대 30초). `room`·`damping`은 0–100 %.
 pub(crate) fn studio(room: f32, rt60: f32, damping: f32, sr: u32) -> [Vec<f32>; 2] {
+    let n = (((0.02 + 1.5 * f64::from(rt60) + 0.15) * f64::from(sr)).ceil() as usize).min(30 * sr as usize);
+    fdn(room, rt60, damping, 20.0, sr, n)
+}
+
+/// FilmCraft `Reverb`(8×8 하우스홀더 FDN)의 젖은 소리(왼쪽, 오른쪽) `n` 샘플: 채널 평균에 넣은 임펄스 하나에 대한
+/// 것. `room`·`damping`은 0–100 %, `predelay`는 ms(0–200).
+fn fdn(room: f32, rt60: f32, damping: f32, predelay: f32, sr: u32, n: usize) -> [Vec<f32>; 2] {
     let srf = sr as f32;
     let scale = 0.35 + (2.0 - 0.35) * room / 100.0;
     let line_len = (FDN_MS[7] * 2.0 * 0.001 * srf) as usize + 4;
     let lengths = FDN_MS.map(|ms| ms * scale * 0.001 * srf);
     let delays = lengths.map(|l| prepare_delay(line_len, l));
     let pre_len = (0.2 * srf) as usize + 4;
-    let predelay = prepare_delay(pre_len, (20.0 * 0.001 * srf).max(1.0));
+    let predelay = prepare_delay(pre_len, (predelay * 0.001 * srf).max(1.0));
     let damp = damping / 100.0 * 0.85;
     let rt = rt60.max(0.01);
     let gains = lengths.map(|l| 10f32.powf(-3.0 * l / (rt * srf)));
-    let n = (((0.02 + 1.5 * f64::from(rt60) + 0.15) * f64::from(sr)).ceil() as usize).min(30 * sr as usize);
 
     let mut lines = vec![vec![0f32; line_len]; 8];
     let mut pre = vec![0f32; pre_len];
@@ -235,6 +241,79 @@ pub(crate) fn studio(room: f32, rt60: f32, damping: f32, sr: u32) -> [Vec<f32>; 
         w = if w + 1 == line_len { 0 } else { w + 1 };
         out[0].push(wl * 0.35);
         out[1].push(wr * 0.35);
+    }
+    out
+}
+
+/// 서라운드 리버브의 매개변수(FilmCraft `SurroundReverb`).
+pub(crate) struct Surround {
+    /// 센터 입력(0–1).
+    pub centre: f32,
+    /// 공간 크기(0–100 %).
+    pub room: f32,
+    /// 감쇠 시간(RT60, 초).
+    pub decay: f32,
+    /// 프리딜레이(ms).
+    pub predelay: f32,
+    /// 고주파 감쇠(0–100 %).
+    pub damping: f32,
+    /// 초기 반사(0–1).
+    pub early: f32,
+    /// 저주파 차단(Hz).
+    pub low_cut: f32,
+    /// 고주파 차단(Hz).
+    pub high_cut: f32,
+    /// 너비(0–1).
+    pub width: f32,
+}
+
+/// 초기 반사의 탭(ms, 공간 크기 50 %에서)과 게인: 짝수 번째는 왼쪽, 홀수 번째는 오른쪽으로 간다.
+const ER_MS: [f32; 8] = [7.1, 11.3, 15.7, 19.9, 24.2, 31.7, 38.3, 47.9];
+const ER_GAIN: [f32; 8] = [0.8, -0.7, 0.62, -0.55, 0.47, -0.4, 0.33, -0.27];
+
+/// 서라운드 리버브 임펄스 응답의 길이(초): 프리딜레이 + 1.5 × 감쇠 시간 + 0.2초(최대 30초).
+pub(crate) fn surround_seconds(decay: f64, predelay_ms: f64) -> f64 {
+    (predelay_ms / 1000.0 + 1.5 * decay + 0.2).min(30.0)
+}
+
+/// 서라운드 리버브의 임펄스 응답(FilmCraft `SurroundReverb`): 가운데(두 채널의 평균)에 넣은 임펄스 하나에 대한
+/// 젖은 소리(왼쪽, 오른쪽). 잔향은 FDN에 센터 입력만큼 들어가고(양옆 성분은 FDN이 채널을 평균하며 사라진다),
+/// 초기 반사를 더한 뒤 저주파·고주파 차단(한 극 필터)과 너비를 건다.
+pub(crate) fn surround(s: Surround, sr: u32) -> [Vec<f32>; 2] {
+    let srf = sr as f32;
+    let n = (surround_seconds(f64::from(s.decay), f64::from(s.predelay)) * f64::from(sr)).ceil() as usize;
+    let late = fdn(s.room, s.decay, s.damping, s.predelay, sr, n);
+    // 초기 반사: 100 ms 지연선(FilmCraft `DelayLine`: 넣은 뒤 d 샘플 앞을 선형 보간으로 읽는다).
+    let size = 0.5 + s.room / 100.0;
+    let line_len = (0.1 * srf) as usize + 3;
+    let taps = ER_MS.map(|ms| {
+        let d = (ms * size * 0.001 * srf).clamp(0.0, (line_len - 3) as f32);
+        (d.floor() as usize, d - d.floor())
+    });
+    let mut line = vec![0f32; line_len];
+    let mut w = 0;
+    let (alc, ahc) = (OnePole::alpha(s.low_cut, srf), OnePole::alpha(s.high_cut, srf));
+    let mut low = [OnePole::default(), OnePole::default()];
+    let mut high = [OnePole::default(), OnePole::default()];
+    let mut out = [Vec::with_capacity(n), Vec::with_capacity(n)];
+    for (i, (left, right)) in late[0].iter().zip(&late[1]).enumerate() {
+        line[w] = if i == 0 { 1.0 } else { 0.0 };
+        w = if w + 1 == line_len { 0 } else { w + 1 };
+        let mut early = [0f32; 2];
+        for (k, (whole, frac)) in taps.iter().enumerate() {
+            let i0 = (w + line_len - 1 - whole) % line_len;
+            let i1 = if i0 == 0 { line_len - 1 } else { i0 - 1 };
+            early[k % 2] += ER_GAIN[k] * (line[i0] + (line[i1] - line[i0]) * frac);
+        }
+        let tail = [*left, *right];
+        let mut wet = [0f32; 2];
+        for c in 0..2 {
+            let v = s.centre * tail[c] + s.early * early[c];
+            wet[c] = high[c].lp(ahc, low[c].hp(alc, v));
+        }
+        let m = 0.5 * (wet[0] + wet[1]);
+        out[0].push(m + s.width * (wet[0] - m));
+        out[1].push(m + s.width * (wet[1] - m));
     }
     out
 }
@@ -331,6 +410,43 @@ mod tests {
         assert!((drop - 60.0).abs() < 6.0, "{drop}");
         // 감쇠가 길수록 꼬리가 길다.
         assert!(studio(50.0, studio_rt60(100.0) as f32, 50.0, 48_000)[0].len() > ir[0].len() * 4);
+    }
+
+    #[test]
+    fn the_surround_impulse_has_early_taps_then_the_centre_weighted_network() {
+        let base = Surround {
+            centre: 1.0,
+            room: 50.0,
+            decay: 1.5,
+            predelay: 20.0,
+            damping: 40.0,
+            early: 0.4,
+            low_cut: 20.0,
+            high_cut: 20_000.0,
+            width: 1.0,
+        };
+        let ir = surround(Surround { ..base }, 48_000);
+        assert_eq!(ir[0].len(), (surround_seconds(1.5, 20.0) * 48_000.0).ceil() as usize);
+        // 첫 초기 반사(7.1 ms × 1.0 = 340.8 샘플)는 왼쪽, 둘째(11.3 ms, 542.4)는 오른쪽에 온다. 그 앞은 조용하다.
+        assert!(ir[0][..340].iter().all(|v| v.abs() < 1e-6) && ir[0][341].abs() > 0.1);
+        assert!(ir[1][..542].iter().all(|v| v.abs() < 1e-6) && ir[1][542].abs() > 0.1);
+        // 초기 반사를 빼면 센터 입력만큼의 FDN이다(20 Hz 차단이 조금 덜어 에너지는 거의 같다).
+        let late = surround(Surround { early: 0.0, ..base }, 48_000);
+        let half = surround(
+            Surround {
+                early: 0.0,
+                centre: 0.5,
+                ..base
+            },
+            48_000,
+        );
+        let fdn = fdn(50.0, 1.5, 40.0, 20.0, 48_000, late[0].len());
+        let ratio = 10.0 * (energy(&late[0][4800..48_000]) / energy(&fdn[0][4800..48_000])).log10();
+        assert!(ratio.abs() < 0.5, "{ratio} dB");
+        assert!((half[1][6000] - 0.5 * late[1][6000]).abs() < 1e-6);
+        // 너비 0: 두 채널이 같다.
+        let mono = surround(Surround { width: 0.0, ..base }, 48_000);
+        assert_eq!(mono[0], mono[1]);
     }
 
     #[test]
