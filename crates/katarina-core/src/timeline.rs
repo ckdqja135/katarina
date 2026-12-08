@@ -59,6 +59,9 @@ pub struct Clip {
     /// 그래픽 클립의 레이어들. 있으면 `asset`은 [`crate::GRAPHIC_ASSET`]이거나 소스 그래픽의 번호다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub graphic: Option<Arc<crate::graphic::Graphic>>,
+    /// 불투명도의 마스크(위에서 아래로 합친다): 클립을 오려 낸다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<crate::mask::Mask>,
 }
 
 impl Clip {
@@ -288,6 +291,7 @@ impl Track {
             pace: left.pace,
             fx: left.fx.clone(),
             graphic: left.graphic.clone(),
+            masks: left.masks.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;

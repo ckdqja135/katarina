@@ -283,6 +283,21 @@ pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
     Ok(dir)
 }
 
+/// 층마다(마스크들, 그릴 그림) 정지 마스크(키프레임이 없는 것)의 그림을 LUT 폴더에 써 둔다. 렌더 계획에 마스크가
+/// 들어오면 [`prepare_plan`]이 부른다(움직이는 마스크는 읽을 때 필요한 프레임만 그린다). 층이 하나라도 있으면 `true`.
+pub fn prepare_masks<'a>(
+    layers: impl IntoIterator<Item = (&'a [katarina_core::mask::Mask], crate::mask::Raster)>,
+) -> io::Result<bool> {
+    let mut any = false;
+    for (masks, raster) in layers {
+        if !masks.iter().any(katarina_core::mask::Mask::is_animated) {
+            crate::mask::write_still(masks, &raster)?;
+        }
+        any = true;
+    }
+    Ok(any)
+}
+
 /// `assets` 가운데 HDR 원본이 쓸 LUT 파일을 만들어 두고, FFmpeg를 실행할 폴더를 돌려준다.
 /// HDR 원본이 없으면 `None`.
 pub fn prepare<'a>(assets: impl IntoIterator<Item = &'a MediaAsset>) -> io::Result<Option<PathBuf>> {

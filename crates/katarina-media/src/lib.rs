@@ -6,12 +6,14 @@
 
 mod animate;
 mod audio_out;
+pub mod blend;
 pub mod decode;
 mod fx;
 pub mod graph;
 pub mod graphic;
 pub mod hdr;
 pub mod loudness;
+pub mod mask;
 pub mod overview;
 mod player;
 pub mod probe;

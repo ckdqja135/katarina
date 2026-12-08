@@ -13,6 +13,7 @@ pub mod graphic;
 pub mod graphic_design;
 pub mod keyframe;
 pub mod keyframe_edit;
+pub mod mask;
 mod model;
 mod nest;
 mod project;

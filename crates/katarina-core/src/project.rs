@@ -476,6 +476,14 @@ pub enum EditCommand {
         clip: ClipId,
         index: usize,
     },
+    /// 영상 클립의 마스크를 고친다(효과 컨트롤, 프로그램 모니터). 시계가 켜진 값은 재생 헤드 `at`의 키프레임이
+    /// 된다.
+    Mask {
+        clip: ClipId,
+        owner: crate::mask::MaskOwner,
+        edit: crate::mask::MaskEdit,
+        at: SeqFrame,
+    },
     /// 빈 시퀀스를 만들어 타임라인에 연다. 이름을 비우면 "시퀀스 02"처럼 다음 번호를 붙인다.
     NewSequence {
         name: String,
@@ -588,6 +596,7 @@ impl EditCommand {
             EditCommand::SetFx { reset: true, .. } => "효과 재설정",
             EditCommand::ToggleFx { .. } => "효과 켜기/끄기",
             EditCommand::RemoveFx { .. } => "효과 제거",
+            EditCommand::Mask { edit, .. } => edit.label(),
             EditCommand::NewSequence { .. } => "새 시퀀스",
             EditCommand::Nest { .. } => "중첩",
             EditCommand::AddTracks { .. } => "트랙 추가",
@@ -1712,6 +1721,7 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         } => seq.set_fx_extra(clip, index, param, extra)?,
         EditCommand::ToggleFx { clip, index } => seq.toggle_fx(clip, index)?,
         EditCommand::RemoveFx { clip, index } => seq.remove_fx(clip, index)?,
+        EditCommand::Mask { clip, owner, edit, at } => seq.edit_mask(clip, owner, edit, at)?,
         EditCommand::ToggleKeyframe { clip, property, at } => seq.toggle_keyframe(clip, property, at)?,
         EditCommand::SetSpeed {
             clips,

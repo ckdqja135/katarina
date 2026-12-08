@@ -108,6 +108,10 @@ pub enum EditError {
     TrackOccupied,
     /// 이미 소스 그래픽이다.
     AlreadySourceGraphic,
+    /// 그런 마스크나 꼭짓점이 없다.
+    NoMask,
+    /// 마스크는 꼭짓점이 셋 이상이어야 한다.
+    MaskVertices,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -486,6 +490,7 @@ impl Sequence {
                     pace: Pace::default(),
                     fx: Vec::new(),
                     graphic: None,
+                    masks: Vec::new(),
                 },
             )
         };

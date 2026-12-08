@@ -790,6 +790,7 @@ impl crate::timeline::Sequence {
             pace: Default::default(),
             fx: Vec::new(),
             graphic: Some(std::sync::Arc::new(graphic)),
+            masks: Vec::new(),
         };
         self.track_mut(track).expect("found or made").place(clip);
         Ok(id)
