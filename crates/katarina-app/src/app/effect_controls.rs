@@ -1,4 +1,5 @@
-//! 효과 컨트롤의 고정 효과: 고른 클립의 모션(위치·비율·회전), 불투명도, 볼륨(바이패스·레벨), 채널
+//! 효과 컨트롤의 고정 효과: 고른 클립의 모션(위치·비율·비율 너비·균일 비율·회전·기준점·깜박임 방지 필터),
+//! 불투명도(불투명도·혼합 모드·마스크), 볼륨(바이패스·레벨), 채널
 //! 볼륨(바이패스·왼쪽·오른쪽), 패너(밸런스)(FilmCraft `crates/ui-egui/src/panels/effect_controls.rs`, 프리미어와
 //! 같다).
 //!
@@ -17,8 +18,8 @@
 
 use eframe::egui::{self, Color32, DragValue, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
 use katarina_core::{
-    BALANCE_RANGE, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx, OPACITY_RANGE,
-    POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
+    BALANCE_RANGE, Blend, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx,
+    OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
 };
 
 use super::{Action, KatarinaApp};
@@ -127,6 +128,32 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, scaled, EffectEdit::Motion, &r, actions);
         });
+        // 비율 너비: 균일 비율이 켜져 있으면 흐리게 두고 쓰지 않는다(값은 남는다).
+        ui.add_enabled_ui(!e.uniform_scale, |ui| {
+            property_line(ui, &line, Property::ScaleWidth, actions, |ui, actions| {
+                let mut width = f64::from(e.scale_width) / 10.0;
+                let r = number(ui, &mut width, 0.5, SCALE_RANGE, "", "비율 너비");
+                let widened = Effects {
+                    scale_width: tenths(width),
+                    ..e
+                };
+                report(clip.id, widened, EffectEdit::Motion, &r, actions);
+            });
+        });
+        check_line(
+            ui,
+            *locked,
+            "균일 비율",
+            "균일 비율",
+            e.uniform_scale,
+            actions,
+            |on| Action::SetEffects {
+                clip: clip.id,
+                effects: Effects { uniform_scale: on, ..e },
+                edit: EffectEdit::Motion,
+                dragging: false,
+            },
+        );
         property_line(ui, &line, Property::Rotation, actions, |ui, actions| {
             let mut rotation = f64::from(e.rotation) / 10.0;
             let r = number(ui, &mut rotation, 0.5, ROTATION_RANGE, "°", "회전");
@@ -136,8 +163,41 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, turned, EffectEdit::Motion, &r, actions);
         });
+        // 기준점은 원본 픽셀의 자리로 보인다(저장은 원본 가운데에서 잰 것).
+        let source = app.picture_of(clip).map_or((0, 0), |t| t.source);
+        let half = ((source.0 * 5) as i32, (source.1 * 5) as i32);
+        property_line(ui, &line, Property::Anchor, actions, |ui, actions| {
+            let (mut x, mut y) = e.anchor_px(source);
+            let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", "기준점 X");
+            let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", "기준점 Y");
+            let moved = Effects {
+                anchor: (tenths(x) - half.0, tenths(y) - half.1),
+                ..e
+            };
+            report(clip.id, moved, EffectEdit::Motion, &rx, actions);
+            report(clip.id, moved, EffectEdit::Motion, &ry, actions);
+        });
+        property_line(ui, &line, Property::AntiFlicker, actions, |ui, actions| {
+            // 0.01 단위(0–1).
+            let mut value = f64::from(e.anti_flicker) / 100.0;
+            let r = ui.add(
+                DragValue::new(&mut value)
+                    .speed(0.0025)
+                    .range(0.0..=1.0)
+                    .fixed_decimals(2),
+            );
+            let enabled = ui.is_enabled();
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "깜박임 방지 필터"));
+            let calmed = Effects {
+                anti_flicker: (value * 100.0).round() as i32,
+                ..e
+            };
+            report(clip.id, calmed, EffectEdit::Motion, &r, actions);
+        });
+        // 불투명도의 재설정은 불투명도와 혼합 모드만 되돌리고 마스크는 둔다(FilmCraft와 같다).
         let reset = Effects {
             opacity: Effects::default().opacity,
+            blend: Blend::Normal,
             ..e
         };
         heading(ui, "불투명도", None, !locked && reset != e, clip.id, reset, actions);
@@ -150,6 +210,8 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             };
             report(clip.id, faded, EffectEdit::Opacity, &r, actions);
         });
+        blend_line(ui, *locked, clip.id, e, actions);
+        super::effect_controls_masks::show(ui, app, clip, *locked, actions);
         applied(ui, &line, actions);
         // 그래픽 클립의 레이어들(텍스트·모양).
         super::graphics_panel::effect_controls(ui, app, clip, *locked, actions);
@@ -485,6 +547,11 @@ fn bypass_line(
     actions: &mut Vec<Action>,
     make: impl FnOnce(bool) -> Action,
 ) {
+    check_line(ui, locked, "바이패스", label, on, actions, make);
+}
+
+/// 혼합 모드 줄: 이름과 고르기(27개, 키프레임이 없다).
+fn blend_line(ui: &mut Ui, locked: bool, clip: ClipId, e: Effects, actions: &mut Vec<Action>) {
     ui.add_enabled_ui(!locked, |ui| {
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
@@ -492,8 +559,48 @@ fn bypass_line(
             super::panels::cell(
                 ui,
                 NAME_W - ICON - gap,
-                RichText::new("바이패스").color(theme::TEXT_DIM),
+                RichText::new("혼합 모드").color(theme::TEXT_DIM),
             );
+            let mut chosen = e.blend;
+            let enabled = ui.is_enabled();
+            let response = egui::ComboBox::from_id_salt(("blend-mode", clip))
+                .width(130.0)
+                .selected_text(chosen.name())
+                .show_ui(ui, |ui| {
+                    for b in Blend::ALL {
+                        ui.selectable_value(&mut chosen, b, b.name());
+                    }
+                })
+                .response;
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, "혼합 모드"));
+            if chosen != e.blend {
+                actions.push(Action::SetEffects {
+                    clip,
+                    effects: Effects { blend: chosen, ..e },
+                    edit: EffectEdit::Opacity,
+                    dragging: false,
+                });
+            }
+        });
+    });
+}
+
+/// 켜고 끄는 줄: 이름(`text`)과 값 칸의 체크 상자(접근성 이름 `label`). 시계가 없다. 누르면 `make`가 만든 동작을
+/// 넣는다.
+fn check_line(
+    ui: &mut Ui,
+    locked: bool,
+    text: &str,
+    label: &str,
+    on: bool,
+    actions: &mut Vec<Action>,
+    make: impl FnOnce(bool) -> Action,
+) {
+    ui.add_enabled_ui(!locked, |ui| {
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            ui.add_space(ICON + gap);
+            super::panels::cell(ui, NAME_W - ICON - gap, RichText::new(text).color(theme::TEXT_DIM));
             let mut value = on;
             let response = ui.checkbox(&mut value, "");
             let enabled = ui.is_enabled();
@@ -522,12 +629,14 @@ fn property_line(
         .map(|k| clip.key_frame(k.at, rate).0)
         .collect();
     let animated = !keys.is_empty();
+    // 그래프는 0.1 단위 값만 그린다(깜박임 방지 필터는 0.01 단위라 없다).
+    let graphed = animated && property != Property::AntiFlicker;
     let edit = |command| Action::Edit(Box::new(command));
     let row = ui.add_enabled_ui(!line.locked, |ui| {
         ui.horizontal(|ui| {
             // 그래프 표시(키프레임이 있을 때만).
             let (twirl, response) = ui.allocate_exact_size(vec2(12.0, ICON), Sense::click());
-            if animated {
+            if graphed {
                 let open = super::effect_controls_graph::is_open(ui.ctx(), clip.id, property);
                 let enabled = ui.is_enabled();
                 response.widget_info(|| {
@@ -605,7 +714,7 @@ fn property_line(
         row.response.rect.center().y,
     );
     // 그래프 두 줄(값, 속력).
-    if animated
+    if graphed
         && super::effect_controls_graph::is_open(ui.ctx(), clip.id, property)
         && let Some(lane) = super::effect_controls_keys::bounds(ui.ctx())
     {
@@ -705,7 +814,11 @@ fn moved(e: &Effects) -> Effects {
     Effects {
         position: base.position,
         scale: base.scale,
+        scale_width: base.scale_width,
+        uniform_scale: base.uniform_scale,
         rotation: base.rotation,
+        anchor: base.anchor,
+        anti_flicker: base.anti_flicker,
         ..*e
     }
 }

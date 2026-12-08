@@ -4,6 +4,7 @@
 //! 파일 형식을 담는다. UI·FFmpeg·파일 I/O에 의존하지 않으며, 미리보기와 내보내기는
 //! 모두 여기서 만든 [`RenderPlan`]을 통해 같은 편집 결과를 읽는다.
 
+mod blend;
 mod captions;
 mod edit;
 mod effects;
@@ -24,14 +25,16 @@ mod time;
 mod timeline;
 mod transition;
 
+pub use blend::Blend;
 pub use captions::{
     CAPTION_SECONDS, CaptionAlign, CaptionAnchor, CaptionStyle, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt,
     write_srt_range, write_vtt_range,
 };
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use effects::{
-    BALANCE_RANGE, CHANNEL_RANGE, EffectEdit, Effects, FRAME_SIZE_RANGE, GAIN_RANGE, GainMode, Keyframe, Keyframes,
-    OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE, fill_scale,
+    ANTI_FLICKER_RANGE, BALANCE_RANGE, CHANNEL_RANGE, EffectEdit, Effects, FRAME_SIZE_RANGE, GAIN_RANGE, GainMode,
+    Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE,
+    fill_scale,
 };
 pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key};
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};

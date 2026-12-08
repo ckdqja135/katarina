@@ -228,7 +228,10 @@ impl Body<'_> {
         if let Some(picture) = picture {
             super::motion_path::draw(self.app, &ui.painter().with_clip_rect(picture), picture);
             let area = ui.max_rect().intersect(picture.expand(40.0));
-            if super::graphics_overlay::show(self.app, ui, picture, area, self.actions) {
+            // 마스크 편집(고른 마스크, 펜)이 포인터를 받으면 그래픽 편집은 쉰다.
+            if super::mask_overlay::show(self.app, ui, picture, area, self.actions) {
+                events.retain(|e| !matches!(e, crate::monitor::MonitorEvent::PictureDoubleClicked(_)));
+            } else if super::graphics_overlay::show(self.app, ui, picture, area, self.actions) {
                 events.retain(|e| !matches!(e, crate::monitor::MonitorEvent::PictureDoubleClicked(_)));
             }
         }

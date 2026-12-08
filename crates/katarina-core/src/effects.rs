@@ -1,5 +1,5 @@
-//! 클립의 고정 효과: 모션(위치·비율·회전), 불투명도, 볼륨(FilmCraft·프리미어의 효과 컨트롤 맨 위
-//! 효과들, `crates/project/src/effect.rs`).
+//! 클립의 고정 효과: 모션(위치·비율·비율 너비·균일 비율·회전·기준점·깜박임 방지 필터), 불투명도(불투명도·혼합
+//! 모드), 볼륨(FilmCraft·프리미어의 효과 컨트롤 맨 위 효과들, `crates/project/src/effect.rs`).
 //!
 //! 값은 0.1 단위의 정수로 둔다. 정확히 같은지 비교할 수 있어 렌더 계획이 같은 효과의 구간을 합치고,
 //! 저장한 값이 그대로 돌아온다. 비율 100%는 지금처럼 화면에 맞춘 크기다(FilmCraft의 "프레임 크기로
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::keyframe::Interp;
 
+use crate::blend::Blend;
 use crate::edit::EditError;
 use crate::model::ClipId;
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -29,8 +30,26 @@ pub struct Effects {
     pub scale: i32,
     /// 회전(0.1° 단위, 시계 방향).
     pub rotation: i32,
+    /// 기준점: 원본 가운데에서 잰 자리(원본의 보이는 픽셀, 0.1 단위). 위치에 놓이고 비율·회전의 중심이 되는 원본의
+    /// 점이다. FilmCraft는 원본 픽셀의 절대 자리(기본값은 가운데)로 두지만, 원본 크기를 모르는 곳(키프레임, 렌더
+    /// 계획)에서도 같은 값을 쓰도록 가운데를 0으로 둔다. 효과 컨트롤은 절대 자리로 보여 준다.
+    #[serde(skip_serializing_if = "is_unity")]
+    pub anchor: (i32, i32),
+    /// 비율 너비(0.1% 단위). 균일 비율이 꺼져 있을 때만 가로 비율이 된다(켜져 있으면 값은 남고 쓰지 않는다).
+    #[serde(skip_serializing_if = "is_full")]
+    pub scale_width: i32,
+    /// 균일 비율: 켜져 있으면 비율이 가로·세로 모두의 비율이다(키프레임이 없다).
+    #[serde(skip_serializing_if = "is_on")]
+    pub uniform_scale: bool,
+    /// 깜박임 방지 필터(0.01 단위, 0–100). 저장하고 보이고 키프레임을 가질 뿐 그림을 바꾸지 않는다(FilmCraft와
+    /// 같다).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub anti_flicker: i32,
     /// 불투명도(0.1% 단위, 0–1000).
     pub opacity: i32,
+    /// 혼합 모드(키프레임이 없다).
+    #[serde(skip_serializing_if = "Blend::is_normal")]
+    pub blend: Blend,
     /// 볼륨 레벨(0.1dB 단위).
     pub volume: i32,
     /// 클립 게인(0.1dB 단위, 클립 ▸ 오디오 옵션 ▸ 오디오 게인). 볼륨 효과와 따로 있고 키프레임이 없다
@@ -63,13 +82,26 @@ fn is_unity(v: &(i32, i32)) -> bool {
     *v == (0, 0)
 }
 
+fn is_full(v: &i32) -> bool {
+    *v == 1000
+}
+
+fn is_on(v: &bool) -> bool {
+    *v
+}
+
 impl Default for Effects {
     fn default() -> Self {
         Self {
             position: None,
             scale: 1000,
             rotation: 0,
+            anchor: (0, 0),
+            scale_width: 1000,
+            uniform_scale: true,
+            anti_flicker: 0,
             opacity: 1000,
+            blend: Blend::Normal,
             volume: 0,
             gain: 0,
             volume_bypass: false,
@@ -92,16 +124,26 @@ pub const GAIN_RANGE: (i32, i32) = (-960, 960);
 pub const CHANNEL_RANGE: (i32, i32) = (-2875, 60);
 /// 패너 밸런스의 범위(0.1 단위).
 pub const BALANCE_RANGE: (i32, i32) = (-1000, 1000);
+/// 깜박임 방지 필터의 범위(0.01 단위).
+pub const ANTI_FLICKER_RANGE: (i32, i32) = (0, 100);
 
 impl Effects {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    /// 모션과 불투명도가 기본값이라 영상이 화면에 맞춘 그대로 보이는지.
+    /// 모션과 불투명도(혼합 모드 포함)가 기본값이라 영상이 화면에 맞춘 그대로 보이는지. 깜박임 방지 필터는 그림을
+    /// 바꾸지 않고, 균일 비율이 켜져 있으면 비율 너비는 쓰이지 않는다.
     pub fn is_plain_picture(&self) -> bool {
         let base = Self::default();
         Self {
+            anti_flicker: base.anti_flicker,
+            uniform_scale: base.uniform_scale,
+            scale_width: if self.uniform_scale {
+                base.scale_width
+            } else {
+                self.scale_width
+            },
             volume: base.volume,
             gain: base.gain,
             volume_bypass: base.volume_bypass,
@@ -121,7 +163,13 @@ impl Effects {
                 .position
                 .map(|(x, y)| (clamp(x, POSITION_RANGE), clamp(y, POSITION_RANGE))),
             scale: clamp(self.scale, SCALE_RANGE),
+            scale_width: clamp(self.scale_width, SCALE_RANGE),
             rotation: clamp(self.rotation, ROTATION_RANGE),
+            anchor: (
+                clamp(self.anchor.0, POSITION_RANGE),
+                clamp(self.anchor.1, POSITION_RANGE),
+            ),
+            anti_flicker: clamp(self.anti_flicker, ANTI_FLICKER_RANGE),
             opacity: clamp(self.opacity, OPACITY_RANGE),
             volume: clamp(self.volume, VOLUME_RANGE),
             gain: clamp(self.gain, GAIN_RANGE),
@@ -134,7 +182,26 @@ impl Effects {
         }
     }
 
-    /// `width × height` 시퀀스에서 클립 가운데의 위치(픽셀).
+    /// (가로, 세로) 비율(1이 100%): 균일 비율이면 둘 다 비율, 아니면 가로는 비율 너비.
+    pub fn scale_xy(&self) -> (f64, f64) {
+        let height = f64::from(self.scale) / 1000.0;
+        let width = if self.uniform_scale {
+            height
+        } else {
+            f64::from(self.scale_width) / 1000.0
+        };
+        (width, height)
+    }
+
+    /// 보이는 크기 `source` 원본에서 기준점의 자리(원본 픽셀).
+    pub fn anchor_px(&self, source: (u32, u32)) -> (f64, f64) {
+        (
+            f64::from(source.0) / 2.0 + f64::from(self.anchor.0) / 10.0,
+            f64::from(source.1) / 2.0 + f64::from(self.anchor.1) / 10.0,
+        )
+    }
+
+    /// `width × height` 시퀀스에서 기준점이 놓이는 위치(픽셀).
     pub fn center(&self, width: u32, height: u32) -> (f64, f64) {
         self.position
             .map_or((f64::from(width) / 2.0, f64::from(height) / 2.0), |(x, y)| {
@@ -181,10 +248,16 @@ pub enum Property {
     ChannelRight,
     /// 패너의 밸런스.
     Balance,
+    /// 모션의 비율 너비(균일 비율이 꺼져 있을 때의 가로 비율).
+    ScaleWidth,
+    /// 모션의 기준점(원본 가운데에서 잰 자리, (x, y)).
+    Anchor,
+    /// 모션의 깜박임 방지 필터(그리지 않는다).
+    AntiFlicker,
 }
 
 impl Property {
-    pub const ALL: [Property; 8] = [
+    pub const ALL: [Property; 11] = [
         Property::Position,
         Property::Scale,
         Property::Rotation,
@@ -193,6 +266,9 @@ impl Property {
         Property::ChannelLeft,
         Property::ChannelRight,
         Property::Balance,
+        Property::ScaleWidth,
+        Property::Anchor,
+        Property::AntiFlicker,
     ];
 
     /// 효과 컨트롤의 이름.
@@ -206,12 +282,23 @@ impl Property {
             Property::ChannelLeft => "왼쪽",
             Property::ChannelRight => "오른쪽",
             Property::Balance => "밸런스",
+            Property::ScaleWidth => "비율 너비",
+            Property::Anchor => "기준점",
+            Property::AntiFlicker => "깜박임 방지 필터",
         }
     }
 
     /// 영상의 모양(모션)을 바꾸는 속성인지.
     pub fn moves(self) -> bool {
-        matches!(self, Property::Position | Property::Scale | Property::Rotation)
+        matches!(
+            self,
+            Property::Position | Property::Scale | Property::ScaleWidth | Property::Rotation | Property::Anchor
+        )
+    }
+
+    /// 그리는 영상을 바꾸는 속성인지(모양과 불투명도). 깜박임 방지 필터는 그리지 않는다.
+    pub fn is_picture(self) -> bool {
+        self.moves() || self == Property::Opacity
     }
 
     /// 소리를 바꾸는 속성인지(볼륨, 채널 볼륨, 패너).
@@ -233,6 +320,9 @@ impl Property {
             Property::ChannelLeft => (e.channel.0, 0),
             Property::ChannelRight => (e.channel.1, 0),
             Property::Balance => (e.balance, 0),
+            Property::ScaleWidth => (e.scale_width, 0),
+            Property::Anchor => e.anchor,
+            Property::AntiFlicker => (e.anti_flicker, 0),
         }
     }
 
@@ -246,6 +336,9 @@ impl Property {
             Property::ChannelLeft => e.channel.0 = v.0,
             Property::ChannelRight => e.channel.1 = v.0,
             Property::Balance => e.balance = v.0,
+            Property::ScaleWidth => e.scale_width = v.0,
+            Property::Anchor => e.anchor = v,
+            Property::AntiFlicker => e.anti_flicker = v.0,
         }
     }
 
@@ -314,6 +407,12 @@ pub struct Keyframes {
     pub channel_right: Vec<Keyframe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub balance: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub scale_width: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub anchor: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub anti_flicker: Vec<Keyframe>,
 }
 
 impl Keyframes {
@@ -331,6 +430,9 @@ impl Keyframes {
             Property::ChannelLeft => &self.channel_left,
             Property::ChannelRight => &self.channel_right,
             Property::Balance => &self.balance,
+            Property::ScaleWidth => &self.scale_width,
+            Property::Anchor => &self.anchor,
+            Property::AntiFlicker => &self.anti_flicker,
         }
     }
 
@@ -344,12 +446,15 @@ impl Keyframes {
             Property::ChannelLeft => &mut self.channel_left,
             Property::ChannelRight => &mut self.channel_right,
             Property::Balance => &mut self.balance,
+            Property::ScaleWidth => &mut self.scale_width,
+            Property::Anchor => &mut self.anchor,
+            Property::AntiFlicker => &mut self.anti_flicker,
         }
     }
 
     /// 영상의 모양이나 불투명도가 시간에 따라 바뀌는지.
     pub fn changes_picture(&self) -> bool {
-        Property::ALL.iter().any(|p| !p.is_audio() && !self.of(*p).is_empty())
+        Property::ALL.iter().any(|p| p.is_picture() && !self.of(*p).is_empty())
     }
 
     /// 원본 시각 `at`의 값: 앞뒤 키프레임 사이를 그 구간의 보간으로(홀드는 앞 값, 베지어 종류는 시간 곡선).
@@ -483,6 +588,12 @@ impl Sequence {
         let bypass = (effects.volume_bypass, effects.channel_bypass);
         if bypass != (target.effects.volume_bypass, target.effects.channel_bypass) {
             (target.effects.volume_bypass, target.effects.channel_bypass) = bypass;
+            changed = true;
+        }
+        // 균일 비율과 혼합 모드도 키프레임이 없다.
+        let plain = (effects.uniform_scale, effects.blend);
+        if plain != (target.effects.uniform_scale, target.effects.blend) {
+            (target.effects.uniform_scale, target.effects.blend) = plain;
             changed = true;
         }
         if changed { Ok(()) } else { Err(EditError::Unchanged) }

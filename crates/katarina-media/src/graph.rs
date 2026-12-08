@@ -317,16 +317,21 @@ fn convert(
     format!("{before}{crop}{scale}{matrix},{end}")
 }
 
-/// 겹쳐 그리는 층의 그림: 원본에서 화면에 보일 부분만 잘라 키우고 돌리고 투명하게 하는 필터와,
-/// 그 그림의 가운데가 놓일 화면 자리(`size` 픽셀).
+/// 겹쳐 그리는 층의 그림: 원본에서 화면에 보일 부분만 잘라 키우는 필터(`prepare`, fps 앞), 자르고 시각을 다시
+/// 매긴 뒤 돌리고 투명하게 하는 필터(`finish`, 앞에 쉼표), 그 그림의 가운데가 놓일 화면 자리(`size` 픽셀).
+/// 불투명도의 마스크는 `prepare`와 `finish` 사이에 곱한다(마스크는 모션 전 원본 픽셀에 있다).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
     pub prepare: String,
+    pub finish: String,
     pub center: (f64, f64),
+    /// `prepare`가 낸 그림(돌리기 전)과, 원본 픽셀을 그 그림 픽셀로 옮기는 식: 마스크를 그릴 자리.
+    pub raster: crate::mask::Raster,
 }
 
 /// 고정 효과를 적용한 층의 그림. `output`은 시퀀스 크기(위치의 단위), `size`는 그릴 크기다. 화면에
-/// 맞춘 크기에 비율을 곱하고, 화면 밖으로 나가는 부분은 원본에서 미리 잘라 큰 비율에서도 화면
+/// 맞춘 크기에 (가로, 세로) 비율을 곱하고, 기준점을 위치에 놓고 그 둘레로 키우고 돌린다(FilmCraft의
+/// `T(위치)·R(회전)·S(가로, 세로)·T(−기준점)`). 화면 밖으로 나가는 부분은 원본에서 미리 잘라 큰 비율에서도 화면
 /// 크기만큼만 다룬다. 보이지 않으면(비율·불투명도 0, 화면 밖) `None`.
 pub fn placement(
     video: &VideoStreamInfo,
@@ -338,19 +343,22 @@ pub fn placement(
 ) -> Option<Placement> {
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let (iw, ih) = (f64::from(video.width), f64::from(video.height));
-    if effects.opacity <= 0 || effects.scale <= 0 || iw < 1.0 || ih < 1.0 {
+    let (sx, sy) = effects.scale_xy();
+    if effects.opacity <= 0 || sx <= 0.0 || sy <= 0.0 || iw < 1.0 || ih < 1.0 {
         return None;
     }
-    // 원본 픽셀 하나가 화면에서 차지하는 크기.
-    let k = (w / iw).min(h / ih) * f64::from(effects.scale) / 1000.0;
+    // 원본 픽셀 하나가 화면에서 차지하는 가로·세로 크기.
+    let fit = (w / iw).min(h / ih);
+    let (kx, ky) = (fit * sx, fit * sy);
     let (px, py) = effects.center(output.0, output.1);
     let c = (px * w / f64::from(output.0), py * h / f64::from(output.1));
+    let a = effects.anchor_px((video.width, video.height));
     let theta = (f64::from(effects.rotation) / 10.0).to_radians();
     let (sin, cos) = theta.sin_cos();
     // 화면의 네 모서리를 원본 좌표로 되돌려 보이는 부분을 찾는다.
     let to_source = |x: f64, y: f64| {
-        let (dx, dy) = ((x - c.0) / k, (y - c.1) / k);
-        (iw / 2.0 + dx * cos + dy * sin, ih / 2.0 - dx * sin + dy * cos)
+        let (dx, dy) = (x - c.0, y - c.1);
+        (a.0 + (dx * cos + dy * sin) / kx, a.1 + (-dx * sin + dy * cos) / ky)
     };
     let corners = [
         to_source(0.0, 0.0),
@@ -358,7 +366,7 @@ pub fn placement(
         to_source(0.0, h),
         to_source(w, h),
     ];
-    let margin = 1.0 + 2.0 / k;
+    let margin = 1.0 + 2.0 / kx.min(ky);
     let range = |pick: fn(&(f64, f64)) -> f64, limit: f64| {
         let lo = corners.iter().map(pick).fold(f64::INFINITY, f64::min);
         let hi = corners.iter().map(pick).fold(f64::NEG_INFINITY, f64::max);
@@ -375,19 +383,20 @@ pub fn placement(
     } else {
         format!("crop={cw}:{ch}:{x0}:{y0}:exact=1,")
     };
-    let (tw, th) = ((cw * k).round().max(1.0), (ch * k).round().max(1.0));
-    // 자른 부분의 가운데가 원본 가운데에서 벗어난 만큼 화면에서 옮긴다.
-    let (dx, dy) = ((x0 + cw / 2.0 - iw / 2.0) * k, (y0 + ch / 2.0 - ih / 2.0) * k);
+    let (tw, th) = ((cw * kx).round().max(1.0), (ch * ky).round().max(1.0));
+    // 자른 부분의 가운데가 기준점에서 벗어난 만큼 키우고 돌려 화면에서 옮긴다.
+    let (dx, dy) = ((x0 + cw / 2.0 - a.0) * kx, (y0 + ch / 2.0 - a.1) * ky);
     let center = (c.0 + dx * cos - dy * sin, c.1 + dx * sin + dy * cos);
-    let mut end = "setsar=1,format=yuva444p".to_string();
+    let mut finish = String::new();
     if effects.rotation % 3600 != 0 {
-        end.push_str(&format!(
+        finish.push_str(&format!(
             ",rotate=a={theta}:ow=rotw({theta}):oh=roth({theta}):c=black@0"
         ));
     }
     if effects.opacity < 1000 {
-        end.push_str(&format!(",lutyuv=a=val*{}", f64::from(effects.opacity) / 1000.0));
+        finish.push_str(&format!(",lutyuv=a=val*{}", f64::from(effects.opacity) / 1000.0));
     }
+    let (scale_x, scale_y) = (tw / cw, th / ch);
     Some(Placement {
         prepare: convert(
             video,
@@ -396,9 +405,15 @@ pub fn placement(
             &crop,
             &format!("scale={tw}:{th}:flags={flags}"),
             flags,
-            &end,
+            "setsar=1,format=yuva444p",
         ),
+        finish,
         center,
+        raster: crate::mask::Raster {
+            size: (tw as u32, th as u32),
+            scale: (scale_x, scale_y),
+            offset: (-x0 * scale_x, -y0 * scale_y),
+        },
     })
 }
 
@@ -1029,7 +1044,9 @@ impl Graph {
     }
 
     /// 겹쳐 그리는 구간: 맨 아래 층이 화면을 다 가리면 그 층을, 아니면 검은 바탕을 깔고 위 층들을
-    /// 아래부터 자기 자리에 얹는다. 출력 라벨을 돌려준다.
+    /// 아래부터 자기 자리에 얹는다. 층은 불투명도의 마스크로 오려 내고(모션 전, 원본 픽셀에서) 자기 혼합 모드로
+    /// 얹는다. 화면을 다 가리지 않는 구간에 혼합 모드가 있으면 투명한 바탕에 얹고(아무것도 없는 곳에서는 보통과
+    /// 같다, FilmCraft와 같다) 끝에 검정 위에 놓는다. 두 클립을 섞는 층은 보통으로 얹는다. 출력 라벨을 돌려준다.
     fn video_stack(
         &mut self,
         plan: &RenderPlan,
@@ -1056,6 +1073,12 @@ impl Graph {
             fx: layer.fx,
             lead: 0,
         };
+        let masks_of = |i: Option<usize>| i.and_then(|i| stack.masks.get(i)).map(Vec::as_slice);
+        let blends = stack
+            .layers
+            .iter()
+            .any(|l| l.mix.is_none() && !l.effects.blend.is_normal());
+        let clear = plan.transparent || (blends && !stack.covered);
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
         match layers.next() {
@@ -1063,14 +1086,19 @@ impl Graph {
                 let labels = self.video_group(plan, &[piece(bottom, bottom.fade)], size, flags, &format!("{prefix}l0"));
                 self.statements.push(join(&labels, false, "null", &below));
             }
-            Some(_) => {
-                self.statements.push(backdrop(plan, &below, frames, size, rate));
-                layers = stack.layers.iter();
+            first => {
+                self.statements.push(if clear {
+                    transparent(&below, frames, size, rate)
+                } else {
+                    black(&below, frames, size, rate)
+                });
+                if first.is_some() {
+                    layers = stack.layers.iter();
+                }
             }
-            None => self.statements.push(backdrop(plan, &below, frames, size, rate)),
         }
         // 투명한 바탕에 얹을 때는 바탕의 투명도를 지킨다.
-        let keep = if plan.transparent { ":format=auto" } else { "" };
+        let keep = if clear { ":format=auto" } else { "" };
         for (k, layer) in layers.enumerate() {
             let name = format!("{prefix}l{}", k + 1);
             let out = format!("{name}o");
@@ -1085,6 +1113,7 @@ impl Graph {
                     mix.from.0,
                     mix.frames,
                     (layer.effects, layer.animation, layer.timing, layer.fx),
+                    masks_of(layer.masks),
                     size,
                     flags,
                     &format!("{name}a"),
@@ -1100,6 +1129,7 @@ impl Graph {
                         mix.incoming_timing,
                         mix.incoming_fx,
                     ),
+                    masks_of(layer.incoming_masks),
                     size,
                     flags,
                     &format!("{name}b"),
@@ -1125,6 +1155,7 @@ impl Graph {
             };
             let fx = Self::look(plan, layer.fx);
             let seek = video_seek(source, read.src_in.0, rate);
+            let masks = masks_of(layer.masks);
             // 키프레임으로 모양이나 불투명도가 바뀌는 층은 출력 크기의 투명한 화면으로 그려 (0, 0)에 얹는다.
             if let Some(animation) = layer
                 .animation
@@ -1140,6 +1171,8 @@ impl Graph {
                     size,
                     |scale, end| convert(video, false, fx, "", &format!("{scale}:flags={flags}"), flags, end),
                 );
+                // 마스크는 모서리를 옮기기 전에 곱한다.
+                let tail = if masks.is_some() { "" } else { animated.tail.as_str() };
                 let mut picture = match layer.timing {
                     Some(timing) => self.paced_video(
                         plan,
@@ -1148,25 +1181,21 @@ impl Graph {
                         read.src_in.0,
                         frames,
                         read.fade,
-                        (&animated.prepare, true, &animated.tail),
+                        (&animated.prepare, true, tail),
                         &name,
                     ),
                     None => {
                         let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
-                        let part = layer_part(
-                            &input,
-                            &name,
-                            &[read],
-                            seek,
-                            rate,
-                            &animated.prepare,
-                            true,
-                            &animated.tail,
-                        );
+                        let part = layer_part(&input, &name, &[read], seek, rate, &animated.prepare, true, tail);
                         self.statements.extend(part.statements);
                         part.outputs[0].clone()
                     }
                 };
+                if let Some(masks) = masks {
+                    let cut = (read.src_in.0, frames);
+                    picture = self.mask_layer(plan, &picture, masks, &animated.raster, layer.timing, cut, &name);
+                    picture = self.then(&picture, &animated.tail, &format!("{name}t"));
+                }
                 if let Some(opacity) = &animated.opacity {
                     picture = animate::fade_alpha(
                         &mut self.statements,
@@ -1178,15 +1207,21 @@ impl Graph {
                         &format!("{name}f"),
                     );
                 }
-                self.statements
-                    .push(format!("[{below}][{picture}]overlay=x=0:y=0{keep}[{out}]"));
-                below = out;
+                below = self.place_layer(
+                    &below,
+                    &picture,
+                    None,
+                    (layer.effects.blend, stack.covered, keep),
+                    (frames, size, rate),
+                    &name,
+                );
                 continue;
             }
             let Some(place) = placement(video, layer.effects, fx, output, size, flags) else {
                 continue;
             };
-            let picture = match layer.timing {
+            let tail = if masks.is_some() { "" } else { place.finish.as_str() };
+            let mut picture = match layer.timing {
                 Some(timing) => self.paced_video(
                     plan,
                     (source, video),
@@ -1194,28 +1229,150 @@ impl Graph {
                     read.src_in.0,
                     frames,
                     read.fade,
-                    (&place.prepare, true, ""),
+                    (&place.prepare, true, tail),
                     &name,
                 ),
                 None => {
                     let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
-                    let part = layer_part(&input, &name, &[read], seek, rate, &place.prepare, true, "");
+                    let part = layer_part(&input, &name, &[read], seek, rate, &place.prepare, true, tail);
                     self.statements.extend(part.statements);
                     part.outputs[0].clone()
                 }
             };
-            self.statements.push(format!(
-                "[{below}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2{keep}[{out}]",
-                place.center.0, place.center.1
-            ));
-            below = out;
+            if let Some(masks) = masks {
+                let cut = (read.src_in.0, frames);
+                picture = self.mask_layer(plan, &picture, masks, &place.raster, layer.timing, cut, &name);
+                picture = self.then(&picture, &place.finish, &format!("{name}t"));
+            }
+            below = self.place_layer(
+                &below,
+                &picture,
+                Some(place.center),
+                (layer.effects.blend, stack.covered, keep),
+                (frames, size, rate),
+                &name,
+            );
+        }
+        if clear && !plan.transparent {
+            // 혼합 모드 때문에 투명한 바탕에 그린 것을 검정 위에 놓는다.
+            let (bg, flat) = (format!("{prefix}bg"), format!("{prefix}flat"));
+            self.statements.push(black(&bg, frames, size, rate));
+            self.statements.push(format!("[{bg}][{below}]overlay=x=0:y=0[{flat}]"));
+            below = flat;
         }
         below
     }
 
+    /// 층 그림 `picture`를 `below` 위에 얹고 결과 라벨을 돌려준다. `center`가 있으면 그림의 가운데가 그 자리에
+    /// 놓이고(고정 효과), 없으면 그림이 출력 크기의 화면이다(키프레임). `look`은 (혼합 모드, 아래가 어디서나
+    /// 불투명한지, 보통 `overlay`에 붙일 옵션), `canvas`는 (장 수, 출력 크기, 프레임 레이트)다. 보통이 아닌 모드는
+    /// 층을 출력 크기의 투명한 화면에 놓고 [`crate::blend::composite`]로 섞는다.
+    fn place_layer(
+        &mut self,
+        below: &str,
+        picture: &str,
+        center: Option<(f64, f64)>,
+        look: (katarina_core::Blend, bool, &str),
+        canvas: (i64, (u32, u32), FrameRate),
+        name: &str,
+    ) -> String {
+        let (mode, opaque, keep) = look;
+        let (frames, size, rate) = canvas;
+        let out = format!("{name}o");
+        let at = center.map_or_else(
+            || "x=0:y=0".to_string(),
+            |(x, y)| format!("x={x}-overlay_w/2:y={y}-overlay_h/2"),
+        );
+        if mode.is_normal() {
+            self.statements
+                .push(format!("[{below}][{picture}]overlay={at}{keep}[{out}]"));
+            return out;
+        }
+        let layer = if center.is_some() {
+            let (clear, placed) = (format!("{name}c"), format!("{name}L"));
+            self.statements.push(transparent(&clear, frames, size, rate));
+            self.statements
+                .push(format!("[{clear}][{picture}]overlay={at}:format=yuv444[{placed}]"));
+            placed
+        } else {
+            picture.to_string()
+        };
+        if let Err(e) = crate::blend::prepare(mode, size) {
+            log::warn!("could not write the blend mode tables: {e}");
+        }
+        self.statements.push(crate::blend::composite(
+            mode,
+            below,
+            &layer,
+            &out,
+            &format!("{name}B"),
+            opaque,
+            size,
+        ));
+        out
+    }
+
+    /// 그림 `picture`(yuva444p)의 투명도에 불투명도의 마스크들을 곱한 라벨. 마스크 그림은 `raster`대로 그려 LUT
+    /// 폴더에 둔다(키프레임이 없으면 한 장, 있으면 `cut`(첫 자리, 장 수)의 장마다). 자리는 구간이 세는 단위다:
+    /// 원본을 1:1로 읽으면 원본 프레임, 아니면 클립 시간(`timing`).
+    #[allow(clippy::too_many_arguments)]
+    fn mask_layer(
+        &mut self,
+        plan: &RenderPlan,
+        picture: &str,
+        masks: &[katarina_core::mask::Mask],
+        raster: &crate::mask::Raster,
+        timing: Option<Timing>,
+        cut: (i64, i64),
+        name: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let (first, frames) = cut;
+        let (mask, out) = (format!("{name}kk"), format!("{name}kq"));
+        let (source, shortest) = if masks.iter().any(katarina_core::mask::Mask::is_animated) {
+            if let Err(e) = crate::mask::write_frames(masks, raster, rate, timing, first..first + frames.max(1)) {
+                log::warn!("could not draw the mask frames: {e}");
+            }
+            (
+                format!(
+                    "movie=filename={}:f=image2:format_opts='start_number={first}\\:framerate={}/{}',\
+                     format=yuva444p,setpts=N/FRAME_RATE/TB",
+                    crate::mask::frame_pattern(masks, raster, rate, timing),
+                    rate.num(),
+                    rate.den()
+                ),
+                ":shortest=1",
+            )
+        } else {
+            if let Err(e) = crate::hdr::prepare_masks([(masks, *raster)]) {
+                log::warn!("could not draw the mask: {e}");
+            }
+            (
+                format!(
+                    "movie=filename={},format=yuva444p",
+                    crate::mask::file_name(masks, raster)
+                ),
+                "",
+            )
+        };
+        self.statements.push(format!("{source}[{mask}]"));
+        self.statements
+            .push(format!("[{picture}][{mask}]blend=c3_mode=multiply{shortest}[{out}]"));
+        out
+    }
+
+    /// `picture`에 필터 `tail`(앞에 쉼표)을 붙인 라벨(비어 있으면 그대로).
+    fn then(&mut self, picture: &str, tail: &str, out: &str) -> String {
+        if tail.is_empty() {
+            return picture.to_string();
+        }
+        self.statements.push(format!("[{picture}]null{tail}[{out}]"));
+        out.to_string()
+    }
+
     /// 겹쳐 그리는 층 하나를 원본의 `[start, start + frames)`(시퀀스 프레임 격자)만큼 읽어 자기 자리에
-    /// 놓은 `size` 크기의 투명한 화면(곱한 투명도)으로 만든다. `look`은 고정 효과와 키프레임이다. 0보다
-    /// 앞은 첫 프레임을, 원본 끝 뒤는 마지막 프레임을 되풀이한다.
+    /// 놓은 `size` 크기의 투명한 화면(곱한 투명도)으로 만든다. `look`은 고정 효과와 키프레임, `masks`는 불투명도의
+    /// 마스크다. 0보다 앞은 첫 프레임을, 원본 끝 뒤는 마지막 프레임을 되풀이한다.
     #[allow(clippy::too_many_arguments)]
     fn layer_frames(
         &mut self,
@@ -1224,6 +1381,7 @@ impl Graph {
         start: i64,
         frames: i64,
         look: (Effects, Option<usize>, Option<Timing>, Option<usize>),
+        masks: Option<&[katarina_core::mask::Mask]>,
         size: (u32, u32),
         flags: &str,
         prefix: &str,
@@ -1265,11 +1423,13 @@ impl Graph {
                 convert(video, false, fx, "", &format!("{scale}:flags={flags}"), flags, end)
             })
         });
-        let (prepare, tail) = match (&animated, &place) {
-            (Some(a), _) => (a.prepare.as_str(), a.tail.as_str()),
-            (None, Some(p)) => (p.prepare.as_str(), ""),
+        let (prepare, tail, raster) = match (&animated, &place) {
+            (Some(a), _) => (a.prepare.as_str(), a.tail.as_str(), a.raster),
+            (None, Some(p)) => (p.prepare.as_str(), p.finish.as_str(), p.raster),
             (None, None) => unreachable!("checked above"),
         };
+        // 마스크는 돌리거나 모서리를 옮기기 전에 곱한다.
+        let read_tail = if masks.is_some() { "" } else { tail };
         // 속도가 바뀐 클립은 클립 시간을 그대로 읽는다(원본 앞뒤도 같은 식으로 잇는다).
         let (mut picture, before) = match timing {
             Some(timing) => (
@@ -1280,7 +1440,7 @@ impl Graph {
                     start,
                     frames,
                     None,
-                    (prepare, true, tail),
+                    (prepare, true, read_tail),
                     prefix,
                 ),
                 0,
@@ -1288,11 +1448,20 @@ impl Graph {
             None => {
                 let seek = video_seek(source, first, rate);
                 let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
-                let part = layer_part(&input, prefix, &[read], seek, rate, prepare, true, tail);
+                let part = layer_part(&input, prefix, &[read], seek, rate, prepare, true, read_tail);
                 self.statements.extend(part.statements);
                 (part.outputs[0].clone(), frames - (last - first))
             }
         };
+        if let Some(masks) = masks {
+            let cut = if timing.is_some() {
+                (start, frames)
+            } else {
+                (first, last - first)
+            };
+            picture = self.mask_layer(plan, &picture, masks, &raster, timing, cut, prefix);
+            picture = self.then(&picture, tail, &format!("{prefix}t"));
+        }
         if before > 0 {
             let padded = format!("{prefix}p");
             self.statements

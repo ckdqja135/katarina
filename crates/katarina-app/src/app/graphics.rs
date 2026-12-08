@@ -134,14 +134,17 @@ pub(super) fn canvas_to_screen(target: &MotionTarget, picture: Rect) -> Affine {
     let (w, h) = (target.sequence.0.max(1) as f32, target.sequence.1.max(1) as f32);
     let (iw, ih) = (target.source.0.max(1) as f32, target.source.1.max(1) as f32);
     let e = target.effects;
-    let k = (w / iw).min(h / ih) * e.scale as f32 / 1000.0;
+    // 기준점을 위치에 놓고 (가로, 세로) 비율로 키운다(렌더와 같다).
+    let fit = (w / iw).min(h / ih);
+    let (sx, sy) = e.scale_xy();
+    let (ax, ay) = e.anchor_px(target.source);
     let (cx, cy) = e.center(target.sequence.0, target.sequence.1);
     Affine::translate(picture.min.x, picture.min.y)
         .then_after(&Affine::scale(picture.width() / w, picture.height() / h))
         .then_after(&Affine::translate(cx as f32, cy as f32))
         .then_after(&Affine::rotate(e.rotation as f32 / 10.0))
-        .then_after(&Affine::scale(k, k))
-        .then_after(&Affine::translate(-iw / 2.0, -ih / 2.0))
+        .then_after(&Affine::scale(fit * sx as f32, fit * sy as f32))
+        .then_after(&Affine::translate(-ax as f32, -ay as f32))
 }
 
 /// 모니터에 보이는 레이어 하나.

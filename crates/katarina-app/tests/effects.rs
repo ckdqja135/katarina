@@ -29,6 +29,8 @@ fn editor() -> Editor {
         ..common::services()
     };
     let mut harness = common::harness(services);
+    // 모션·불투명도의 줄(기준점, 혼합 모드, 마스크 도구)까지 있어 볼륨과 효과 줄이 보이게 창을 높인다.
+    harness.set_size(eframe::egui::vec2(1280.0, 1100.0));
     harness.step();
     harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
     let started = Instant::now();
@@ -251,8 +253,8 @@ fn the_motion_box_on_the_program_monitor_moves_scales_and_turns_the_clip() {
     let per_point = 320.0 / picture.width();
     let before = e.labels().len();
 
-    // 안을 끌면 옮긴다(한 번 끈 것은 작업 내역 한 단계).
-    let start = picture.center();
+    // 안을 끌면 옮긴다(한 번 끈 것은 작업 내역 한 단계). 가운데는 기준점(⊕)이라 비켜서 누른다.
+    let start = picture.center() + vec2(30.0, 25.0);
     e.drag(start, start + vec2(40.0, -20.0));
     let moved = e.effects().0;
     let (x, y) = moved.position.unwrap();

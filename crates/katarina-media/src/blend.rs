@@ -22,71 +22,7 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::io;
 
-/// 혼합 모드(FilmCraft·프리미어의 27개, 메뉴 순서).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum Blend {
-    #[default]
-    Normal,
-    Dissolve,
-    Darken,
-    Multiply,
-    ColorBurn,
-    LinearBurn,
-    DarkerColor,
-    Lighten,
-    Screen,
-    ColorDodge,
-    LinearDodge,
-    LighterColor,
-    Overlay,
-    SoftLight,
-    HardLight,
-    VividLight,
-    LinearLight,
-    PinLight,
-    HardMix,
-    Difference,
-    Exclusion,
-    Subtract,
-    Divide,
-    Hue,
-    Saturation,
-    Color,
-    Luminosity,
-}
-
-impl Blend {
-    /// 메뉴 순서.
-    pub const ALL: [Blend; 27] = [
-        Blend::Normal,
-        Blend::Dissolve,
-        Blend::Darken,
-        Blend::Multiply,
-        Blend::ColorBurn,
-        Blend::LinearBurn,
-        Blend::DarkerColor,
-        Blend::Lighten,
-        Blend::Screen,
-        Blend::ColorDodge,
-        Blend::LinearDodge,
-        Blend::LighterColor,
-        Blend::Overlay,
-        Blend::SoftLight,
-        Blend::HardLight,
-        Blend::VividLight,
-        Blend::LinearLight,
-        Blend::PinLight,
-        Blend::HardMix,
-        Blend::Difference,
-        Blend::Exclusion,
-        Blend::Subtract,
-        Blend::Divide,
-        Blend::Hue,
-        Blend::Saturation,
-        Blend::Color,
-        Blend::Luminosity,
-    ];
-}
+pub use katarina_core::Blend;
 
 /// 큐브와 무늬 파일의 판(계산이 바뀌면 올린다).
 const VERSION: u32 = 1;

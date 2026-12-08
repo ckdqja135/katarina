@@ -17,6 +17,7 @@ mod color_panel;
 mod effect_controls;
 mod effect_controls_graph;
 mod effect_controls_keys;
+mod effect_controls_masks;
 mod effects_panel;
 mod export_page;
 mod export_queue;
@@ -28,6 +29,7 @@ mod gain_dialog;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
+mod mask_overlay;
 mod mixer;
 mod modes;
 mod motion_path;
@@ -291,6 +293,8 @@ enum Action {
     EffectsDragStarted,
     /// 모션을 고르거나(프로그램 모니터에 그 클립의 모션 상자) 놓는다.
     SelectMotion(Option<ClipId>),
+    /// 불투명도 마스크를 고르거나 만들거나 고친다(효과 컨트롤, 프로그램 모니터).
+    Mask(mask_overlay::MaskAction),
     /// 자막을 고른다(`true`면 더하거나 뺀다).
     SelectCaption(CaptionId, bool),
     /// 텍스트 패널에서 자막 글을 고친다.
@@ -475,6 +479,8 @@ pub struct KatarinaApp {
     effects_drag_started: bool,
     /// 모션을 고른 클립: 프로그램 모니터에 모션 상자를 그린다.
     motion_box: Option<ClipId>,
+    /// 고른 불투명도 마스크와 마스크 펜(프로그램 모니터에서 고친다).
+    masks: mask_overlay::MaskUi,
     /// 텍스트 패널에서 고치는 중인 자막과 그 글.
     caption_edit: Option<(CaptionId, String)>,
     /// 텍스트 패널에서 입력란으로 갈 자막(타임라인에서 두 번 누름).
@@ -590,6 +596,7 @@ impl KatarinaApp {
             scopes: crate::scopes::ScopesState::default(),
             scope_textures: Vec::new(),
             motion_box: None,
+            masks: Default::default(),
             caption_edit: None,
             focus_caption: None,
             closing: false,
@@ -628,6 +635,16 @@ impl KatarinaApp {
     /// 프로그램 모니터에 모션 상자가 그려지는 클립.
     pub fn motion_box(&self) -> Option<ClipId> {
         self.motion_target().and(self.motion_box)
+    }
+
+    /// 고른 불투명도 마스크(클립, 번호).
+    pub fn selected_mask(&self) -> Option<(ClipId, u64)> {
+        self.masks.selected
+    }
+
+    /// 마스크 펜이 켜진 클립과 지금까지 찍은 점 수.
+    pub fn mask_pen(&self) -> Option<(ClipId, usize)> {
+        self.masks.pen_clip().map(|c| (c, self.masks.pen_points()))
     }
 
     /// 이번 프레임에 읽은 플레이어 상태.
@@ -1967,6 +1984,10 @@ impl KatarinaApp {
 
     fn apply(&mut self, action: Action) {
         match action {
+            // 마스크 펜으로 점을 찍는 중이면 실행 취소(메뉴 막대의 ⌘Z도)는 마지막 점을 뺀다.
+            Action::Command(Command::Undo) if self.masks.pen_points() > 0 => {
+                mask_overlay::apply(self, mask_overlay::MaskAction::PenBack)
+            }
             Action::Command(command) => self.run(command),
             Action::Mode(mode) => self.mode = mode,
             Action::StartExport => self.start_export(),
@@ -2036,7 +2057,14 @@ impl KatarinaApp {
             Action::Graphic(action) => self.graphic_action(action),
             Action::TransitionDuration(id) => self.open_transition_duration(id),
             Action::EffectsDragStarted => self.effects_drag_started = true,
-            Action::SelectMotion(clip) => self.motion_box = clip,
+            Action::SelectMotion(clip) => {
+                self.motion_box = clip;
+                // 효과(모션)와 마스크는 하나만 골라진다.
+                if clip.is_some() {
+                    self.masks.selected = None;
+                }
+            }
+            Action::Mask(action) => mask_overlay::apply(self, action),
             Action::SetEffects {
                 clip,
                 effects,
@@ -2128,6 +2156,7 @@ impl KatarinaApp {
                             self.project.select(Some(clip));
                         }
                         self.motion_box = Some(clip);
+                        self.masks.selected = None;
                         self.layout.show_panel(Panel::EffectControls);
                     }
                 }
@@ -2409,6 +2438,10 @@ impl KatarinaApp {
                     actions.push(Action::Command(command));
                     false
                 });
+            }
+            // 마스크 펜과 고른 마스크의 Esc·Return·Delete·Backspace를 단축키보다 먼저 받는다.
+            if !typing {
+                mask_overlay::take_keys(self, input, actions);
             }
             for command in menu::shortcut_commands() {
                 if native && command.handled_by_native_menu() {

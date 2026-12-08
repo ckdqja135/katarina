@@ -1,6 +1,6 @@
 //! 키프레임 편집(FilmCraft `crates/engine/src/keyframe_move.rs`, `commands.rs`의 키프레임 명령): 지우기, 시간
 //! 옮기기, 보간 바꾸기, 값·영향 고치기. 클립의 고정 효과(모션·불투명도·볼륨), 클립 효과의 매개변수, 그래픽
-//! 레이어의 키프레임을 같은 방법으로 다룬다.
+//! 레이어의 키프레임을 같은 방법으로 다룬다. 불투명도 마스크의 값(마스크 패스·페더·불투명도·확장)도 같다.
 //!
 //! - **지우기**: 마지막 키프레임을 지우면 그 값이 고정 값으로 남고 시계가 꺼진다.
 //! - **옮기기**: 고른 키프레임들을 시퀀스 프레임 수만큼 함께 옮긴다(속도·거꾸로 재생을 따라 원본 시각으로).
@@ -12,17 +12,19 @@ use crate::edit::EditError;
 use crate::effects::{Keyframe, Property};
 use crate::graphic_design::{Key, Param};
 use crate::keyframe::Interp;
+use crate::mask::{MaskParam, MaskPath, PathKey};
 use crate::model::ClipId;
 use crate::time::Tick;
 use crate::timeline::Sequence;
 
-/// 키프레임이 있는 줄: 클립의 고정 효과 하나, 클립 효과(`index`번째)의 매개변수 하나, 또는 그래픽
-/// 레이어(uid)의 매개변수 하나.
+/// 키프레임이 있는 줄: 클립의 고정 효과 하나, 클립 효과(`index`번째)의 매개변수 하나, 그래픽 레이어(uid)의
+/// 매개변수 하나, 또는 불투명도 마스크(uid)의 값 하나.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum KeyTarget {
     Intrinsic(Property),
     Fx { index: usize, param: usize },
     Graphic { layer: u64, param: Param },
+    Mask { mask: u64, param: MaskParam },
 }
 
 /// 키프레임 하나: 클립, 줄, 원본 시각.
@@ -74,6 +76,21 @@ impl LaneKey for Keyframe {
     }
 }
 
+impl LaneKey for PathKey {
+    fn time(&self) -> i64 {
+        self.at.0
+    }
+    fn set_time(&mut self, t: i64) {
+        self.at = Tick(t);
+    }
+    fn interp_mut(&mut self) -> &mut Interp {
+        &mut self.interp
+    }
+    fn influences_mut(&mut self) -> (&mut i32, &mut i32) {
+        (&mut self.out_influence, &mut self.in_influence)
+    }
+}
+
 impl LaneKey for Key {
     fn time(&self) -> i64 {
         self.at
@@ -108,10 +125,11 @@ fn shift<K: LaneKey + Clone>(keys: &mut Vec<K>, times: &[i64], delta: i64) -> Re
     Ok(())
 }
 
-/// 한 줄의 키프레임들.
+/// 한 줄의 키프레임들(수 값은 고정 효과와 마스크의 페더·불투명도·확장, 경로는 마스크 패스).
 enum Lane<'a> {
     Intrinsic(&'a mut Vec<Keyframe>),
     Graphic(&'a mut Vec<Key>),
+    Path(&'a mut Vec<PathKey>),
 }
 
 impl Lane<'_> {
@@ -119,6 +137,7 @@ impl Lane<'_> {
         match self {
             Lane::Intrinsic(keys) => position(keys, at),
             Lane::Graphic(keys) => position(keys, at),
+            Lane::Path(keys) => position(keys, at),
         }
     }
 
@@ -126,8 +145,24 @@ impl Lane<'_> {
         match self {
             Lane::Intrinsic(keys) => &mut keys[i],
             Lane::Graphic(keys) => &mut keys[i],
+            Lane::Path(keys) => &mut keys[i],
         }
     }
+
+    fn shift(self, times: &[i64], delta: i64) -> Result<(), EditError> {
+        match self {
+            Lane::Intrinsic(keys) => shift(keys, times, delta),
+            Lane::Graphic(keys) => shift(keys, times, delta),
+            Lane::Path(keys) => shift(keys, times, delta),
+        }
+    }
+}
+
+/// 마지막 키프레임을 지웠을 때 고정 값으로 남는 것.
+enum Last {
+    Number((i32, i32)),
+    Graphic(crate::graphic_design::Value),
+    Path(MaskPath),
 }
 
 impl Sequence {
@@ -165,6 +200,16 @@ impl Sequence {
                 }
                 out
             }
+            KeyTarget::Mask { mask, param } => {
+                let c = self.fx_target(clip)?;
+                let m = c.masks.iter_mut().find(|m| m.uid == mask).ok_or(EditError::NoMask)?;
+                f(match param {
+                    MaskParam::Path => Lane::Path(&mut m.path_keys),
+                    MaskParam::Feather => Lane::Intrinsic(&mut m.feather_keys),
+                    MaskParam::Opacity => Lane::Intrinsic(&mut m.opacity_keys),
+                    MaskParam::Expansion => Lane::Intrinsic(&mut m.expansion_keys),
+                })
+            }
         }
     }
 
@@ -176,24 +221,39 @@ impl Sequence {
             Ok(match lane {
                 Lane::Intrinsic(keys) => {
                     let k = keys.remove(i);
-                    keys.is_empty().then_some((Some(k.value), None))
+                    keys.is_empty().then_some(Last::Number(k.value))
                 }
                 Lane::Graphic(keys) => {
                     let k = keys.remove(i);
-                    keys.is_empty().then_some((None, Some(k.value)))
+                    keys.is_empty().then_some(Last::Graphic(k.value))
+                }
+                Lane::Path(keys) => {
+                    let k = keys.remove(i);
+                    keys.is_empty().then_some(Last::Path(k.value))
                 }
             })
         })?;
         match (key.target, removed) {
-            (KeyTarget::Intrinsic(p), Some((Some(v), _))) => p.write(&mut self.fx_target(key.clip)?.effects, v),
-            (KeyTarget::Fx { index, param }, Some((Some(v), _))) => {
+            (KeyTarget::Intrinsic(p), Some(Last::Number(v))) => p.write(&mut self.fx_target(key.clip)?.effects, v),
+            (KeyTarget::Fx { index, param }, Some(Last::Number(v))) => {
                 let fx = self.fx_mut(key.clip, index)?;
                 fx.values = (0..fx.kind.params().len()).map(|i| fx.value(i)).collect();
                 if let Some(slot) = fx.values.get_mut(param) {
                     *slot = fx.kind.params()[param].clamp(v.0);
                 }
             }
-            (KeyTarget::Graphic { layer, param }, Some((_, Some(v)))) => {
+            (KeyTarget::Mask { mask, param }, Some(last)) => {
+                if let Some(m) = self.fx_target(key.clip)?.masks.iter_mut().find(|m| m.uid == mask) {
+                    match (param, last) {
+                        (MaskParam::Path, Last::Path(path)) => m.path = path,
+                        (MaskParam::Feather, Last::Number(v)) => m.feather = v.0,
+                        (MaskParam::Opacity, Last::Number(v)) => m.opacity = v.0,
+                        (MaskParam::Expansion, Last::Number(v)) => m.expansion = v.0,
+                        _ => {}
+                    }
+                }
+            }
+            (KeyTarget::Graphic { layer, param }, Some(Last::Graphic(v))) => {
                 if let Some(l) = self
                     .graphic_target(key.clip)?
                     .layers
@@ -261,13 +321,12 @@ impl Sequence {
                         changed |= keys[i].value != v;
                         keys[i].value = v;
                     }
+                    // 마스크 패스는 수가 아니다(모니터에서 고친다).
+                    Lane::Path(_) => return Err(EditError::Unchanged),
                 }
             }
             if let Some(to) = change.at.filter(|t| t.0 != at) {
-                match lane {
-                    Lane::Intrinsic(keys) => shift(keys, &[at], to.0 - at)?,
-                    Lane::Graphic(keys) => shift(keys, &[at], to.0 - at)?,
-                }
+                lane.shift(&[at], to.0 - at)?;
                 changed = true;
             }
             Ok(changed)
@@ -300,10 +359,7 @@ impl Sequence {
             if times.iter().any(|t| !(lo..=hi).contains(&(t + media))) {
                 return Err(EditError::KeyframeOutsideClip);
             }
-            self.with_lane(clip, target, |lane| match lane {
-                Lane::Intrinsic(keys) => shift(keys, &times, media),
-                Lane::Graphic(keys) => shift(keys, &times, media),
-            })?;
+            self.with_lane(clip, target, |lane| lane.shift(&times, media))?;
         }
         Ok(())
     }

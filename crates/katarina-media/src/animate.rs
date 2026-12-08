@@ -3,9 +3,9 @@
 //! 키프레임은 원본 프레임(시퀀스 프레임 격자)마다의 값이라, 원본 프레임을 변수로 둔 식으로 쓴다.
 //! 키프레임 사이는 선형이고, 첫 키프레임 앞은 첫 값, 마지막 뒤는 마지막 값이다.
 //!
-//! - **모양**(위치·비율·회전): 화면에 맞춘 그림을 투명한 화면(출력보다 조금 크다) 가운데에 두고,
-//!   `perspective`로 그 화면의 네 모서리를 프레임마다 옮긴다. 프레임마다 크기가 바뀌는 필터 없이 같은
-//!   크기의 화면이 이어지므로 아래 층에 그대로 얹는다. 크게 키울 때는 화면에 맞춘 그림을 늘리므로,
+//! - **모양**(위치·비율·비율 너비·회전·기준점): 화면에 맞춘 그림을 투명한 화면(출력보다 조금 크다) 가운데에
+//!   두고, `perspective`로 그 화면의 네 모서리를 프레임마다 옮긴다(기준점을 위치에 놓고 그 둘레로 키우고
+//!   돌린다). 프레임마다 크기가 바뀌는 필터 없이 같은 크기의 화면이 이어지므로 아래 층에 그대로 얹는다. 크게 키울 때는 화면에 맞춘 그림을 늘리므로,
 //!   화면보다 큰 원본(4K 등)의 세부는 키프레임이 없을 때보다 덜 산다.
 //! - **불투명도**: 2×2 화면에 프레임마다의 값을 `geq`로 쓰고 늘려, 투명도를 지운 그림과 원래 그림
 //!   사이를 그 값으로 섞는다(`maskedmerge`). 프레임마다 명령을 보내는 방식과 달리 필터 문장이 키프레임
@@ -83,6 +83,8 @@ pub(crate) struct AnimatedLayer {
     pub tail: String,
     /// 불투명도가 바뀌면 그 값(0–1)의 식(`N`은 층의 첫 장부터 센 프레임 번호).
     pub opacity: Option<String>,
+    /// `prepare`가 낸 투명한 화면과, 원본 픽셀을 그 화면 픽셀로 옮기는 식: 마스크를 그릴 자리(`tail` 앞에 곱한다).
+    pub raster: crate::mask::Raster,
 }
 
 /// 키프레임이 있는 층. `first`는 층의 첫 장의 원본 프레임, `output`은 시퀀스 크기(위치의 단위),
@@ -118,29 +120,40 @@ pub(crate) fn animated_layer(
         &component(&track(animation, Property::Scale, effects, center), |(v, _)| v / 1000.0),
         &at,
     );
+    // 균일 비율이 꺼져 있으면 가로는 비율 너비다.
+    let width = if effects.uniform_scale {
+        scale.clone()
+    } else {
+        piecewise(
+            &component(&track(animation, Property::ScaleWidth, effects, center), |(v, _)| {
+                v / 1000.0
+            }),
+            &at,
+        )
+    };
+    // 기준점(원본 가운데에서 잰 자리)을 화면에 맞춘 그림의 픽셀로.
+    let (fx, fy) = (f64::from(pw) / iw, f64::from(ph) / ih);
+    let anchor = track(animation, Property::Anchor, effects, center);
+    let ax = piecewise(&component(&anchor, |(x, _)| x / 10.0 * fx), &at);
+    let ay = piecewise(&component(&anchor, |(_, y)| y / 10.0 * fy), &at);
     let angle = piecewise(
         &component(&track(animation, Property::Rotation, effects, center), |(v, _)| {
             (v / 10.0).to_radians()
         }),
         &at,
     );
-    // 투명한 화면의 네 모서리(그림 가운데에서 잰 것)가 갈 자리(여백을 더한 출력 화면 좌표).
+    // 투명한 화면의 네 모서리(그림 가운데에서 잰 것)가 갈 자리(여백을 더한 출력 화면 좌표): 기준점에서 잰 것을
+    // (가로, 세로) 비율로 키우고 돌려 위치에 더한다.
     let (pcx, pcy) = (f64::from(ox) + f64::from(pw) / 2.0, f64::from(oy) + f64::from(ph) / 2.0);
     let m = f64::from(MARGIN);
     let corner = |ux: f64, uy: f64| {
+        let (u, v) = (
+            format!("({width})*({}-({ax}))", num(ux)),
+            format!("({scale})*({}-({ay}))", num(uy)),
+        );
         (
-            format!(
-                "{}+{cx}+({scale})*({}*cos({angle})-({})*sin({angle}))",
-                num(m),
-                num(ux),
-                num(uy)
-            ),
-            format!(
-                "{}+{cy}+({scale})*({}*sin({angle})+({})*cos({angle}))",
-                num(m),
-                num(ux),
-                num(uy)
-            ),
+            format!("{}+{cx}+{u}*cos({angle})-{v}*sin({angle})", num(m)),
+            format!("{}+{cy}+{u}*sin({angle})+{v}*cos({angle})", num(m)),
         )
     };
     let (cwf, chf) = (f64::from(cw), f64::from(ch));
@@ -172,7 +185,17 @@ pub(crate) fn animated_layer(
             .collect();
         Some(piecewise(&keys, &format!("(N+{first})")))
     };
-    AnimatedLayer { prepare, tail, opacity }
+    let raster = crate::mask::Raster {
+        size: (cw, ch),
+        scale: (fx, fy),
+        offset: (f64::from(ox), f64::from(oy)),
+    };
+    AnimatedLayer {
+        prepare,
+        tail,
+        opacity,
+        raster,
+    }
 }
 
 /// 그림 `picture`(`size`)의 투명도에 프레임마다 `opacity`(0–1 식)를 곱하는 문장들. 결과 라벨을 돌려준다.

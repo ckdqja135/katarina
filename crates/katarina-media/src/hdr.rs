@@ -227,7 +227,8 @@ pub(crate) fn write_lut<T: AsRef<[u8]>>(name: &str, text: impl FnOnce() -> T) ->
     Ok(())
 }
 
-/// 한동안 쓰이지 않은 색 보정 LUT·효과 파일·그래픽 그림을 지운다(지운 것이 다시 필요하면 [`write_lut`]가 다시 만든다).
+/// 한동안 쓰이지 않은 색 보정 LUT·효과 파일·그래픽 그림·마스크 그림을 지운다(지운 것이 다시 필요하면 [`write_lut`]가
+/// 다시 만든다).
 fn prune_grades(folder: &std::path::Path) {
     let Ok(entries) = fs::read_dir(folder) else {
         return;
@@ -240,7 +241,7 @@ fn prune_grades(folder: &std::path::Path) {
             .is_ok_and(|t| now.duration_since(t).is_ok_and(|age| age > GRADE_KEEP));
         let name = entry.file_name().to_string_lossy().into_owned();
         if old
-            && [GRADE_PREFIX, GRAPHIC_PREFIX, FX_PREFIX]
+            && [GRADE_PREFIX, GRAPHIC_PREFIX, FX_PREFIX, crate::mask::PREFIX]
                 .iter()
                 .any(|p| name.starts_with(p))
         {
@@ -250,8 +251,9 @@ fn prune_grades(folder: &std::path::Path) {
 }
 
 /// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT, 효과가 구운 파일([`crate::fx`]가 쓴다), 그래픽 클립의
-/// 그림이 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서 그린다(움직이는 그래픽은 읽을 때 필요한
-/// 프레임만 그린다).
+/// 그림, 마스크 그림, 혼합 모드의 큐브·무늬가 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서
+/// 그린다(움직이는 그래픽은 읽을 때 필요한 프레임만 그린다). 마스크 그림과 혼합 모드의 파일은 그림의 크기를 아는
+/// 필터 그래프가 만들 때 쓴다.
 pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
     fn graphics(plan: &RenderPlan) -> io::Result<bool> {
         let mut any = false;
@@ -274,17 +276,24 @@ pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
             .any(|f| f.enabled && (crate::fx::bakes_files(f.kind) || f.has_keys()));
         here || plan.nests.iter().any(|(_, inner)| grades(inner))
     }
+    fn layers(plan: &RenderPlan) -> bool {
+        let here = plan
+            .stacks
+            .iter()
+            .any(|s| !s.masks.is_empty() || s.layers.iter().any(|l| l.mix.is_none() && !l.effects.blend.is_normal()));
+        here || plan.nests.iter().any(|(_, inner)| layers(inner))
+    }
     let drawn = graphics(plan)?;
     let dir = prepare(plan.media())?;
-    if dir.is_none() && (drawn || grades(plan)) {
+    if dir.is_none() && (drawn || grades(plan) || layers(plan)) {
         fs::create_dir_all(lut_dir())?;
         return Ok(Some(lut_dir()));
     }
     Ok(dir)
 }
 
-/// 층마다(마스크들, 그릴 그림) 정지 마스크(키프레임이 없는 것)의 그림을 LUT 폴더에 써 둔다. 렌더 계획에 마스크가
-/// 들어오면 [`prepare_plan`]이 부른다(움직이는 마스크는 읽을 때 필요한 프레임만 그린다). 층이 하나라도 있으면 `true`.
+/// 층마다(마스크들, 그릴 그림) 정지 마스크(키프레임이 없는 것)의 그림을 LUT 폴더에 써 둔다. 필터 그래프가 마스크가
+/// 있는 층을 그릴 때 부른다(움직이는 마스크는 읽을 때 필요한 프레임만 그린다). 층이 하나라도 있으면 `true`.
 pub fn prepare_masks<'a>(
     layers: impl IntoIterator<Item = (&'a [katarina_core::mask::Mask], crate::mask::Raster)>,
 ) -> io::Result<bool> {

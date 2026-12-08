@@ -25,6 +25,8 @@
 //!   읽는다. 그 시퀀스의 크기·프레임 레이트·길이를 가진 영상과 스테레오 소리가 든 파일처럼 다룬다. 안에
 //!   놓인 시퀀스는 클립이 없는 곳과 화면을 다 가리지 않는 곳이 검정이 아니라 투명해서
 //!   ([`RenderPlan::transparent`]) 바깥 시퀀스의 아래 트랙이 비친다.
+//! - **마스크·혼합 모드**: 불투명도의 마스크(활성인 것)가 있거나 혼합 모드가 보통이 아닌 클립은 화면을 다
+//!   가리지 않으므로 언제나 겹쳐 그린다. 층의 마스크는 [`Stack::masks`]에 한 번씩 담기고 층이 그 번호를 가리킨다.
 //! - **효과**: 클립에 켜져 있는 효과들은 [`RenderPlan::looks`]에 한 번씩 담기고 구간과 층이 그 번호를
 //!   가리킨다. 효과가 있는 클립은 화면을 다 가릴 때만 혼자 그리고, 아니면 겹쳐 그린다(효과가 투명한 곳을
 //!   만들 수 있다).
@@ -38,6 +40,7 @@ use std::sync::Arc;
 
 use crate::effects::{Effects, Property};
 use crate::fx::Fx;
+use crate::mask::{Mask, MaskMode};
 use crate::model::{AssetId, ClipId, MediaAsset};
 use crate::speed::{FULL_SPEED, Pace};
 use crate::time::{FrameRate, SeqFrame, SrcFrame, Tick};
@@ -157,7 +160,7 @@ impl Animation {
 
     /// 영상의 모양이나 불투명도가 바뀌는지.
     pub fn changes_picture(&self) -> bool {
-        self.keys.iter().any(|(p, _)| !p.is_audio())
+        self.keys.iter().any(|(p, _)| p.is_picture())
     }
 }
 
@@ -242,7 +245,7 @@ impl Animations {
         let source = |f: i64| timing.map_or_else(|| rate.frame_to_tick(f), |t| t.source_at(f, rate));
         let keys: Vec<(Property, Vec<FrameKey>)> = Property::ALL
             .into_iter()
-            .filter(|p| p.is_audio() != picture)
+            .filter(|p| if picture { p.is_picture() } else { p.is_audio() })
             .filter(|p| !clip.keyframes.of(*p).is_empty())
             .map(|p| {
                 let all = clip.keyframes.of(p);
@@ -294,6 +297,8 @@ pub struct Stack {
     pub layers: Vec<Layer>,
     /// 맨 아래 층이 화면을 다 가린다(그 아래 검은 바탕이 보이지 않는다).
     pub covered: bool,
+    /// 층들의 불투명도 마스크 목록([`Layer::masks`]·[`Layer::incoming_masks`]가 가리킨다. 같은 목록은 한 번만).
+    pub masks: Vec<Vec<Mask>>,
 }
 
 /// 겹쳐 그리는 한 층: 보이는 클립 하나.
@@ -308,6 +313,10 @@ pub struct Layer {
     pub animation: Option<usize>,
     pub timing: Option<Timing>,
     pub fx: Option<usize>,
+    /// 불투명도의 마스크([`Stack::masks`]의 번호). 활성 마스크가 없으면 `None`.
+    pub masks: Option<usize>,
+    /// 섞는 층이면 들어오는 클립의 불투명도 마스크([`Stack::masks`]의 번호).
+    pub incoming_masks: Option<usize>,
 }
 
 impl Layer {
@@ -746,7 +755,8 @@ fn flatten_video(
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         // 위 트랙부터 보이는 클립을 모은다. 화면을 다 가리는 클립이 나오면 그 아래는 보이지 않는다.
         // 쓰지 않는 클립은 없는 것처럼 아래 트랙이 보인다.
-        let mut pieces: Vec<Segment> = Vec::new();
+        // (조각, 마스크, 섞으면 들어오는 클립의 마스크).
+        let mut pieces: Vec<(Segment, Masks, Masks)> = Vec::new();
         let mut covered = false;
         for track in tracks.iter().rev() {
             let Some(clip) = track.clip_at(from).filter(|c| !c.disabled) else {
@@ -757,8 +767,14 @@ fn flatten_video(
             if let Some(mix) = piece.mix {
                 find(mix.asset)?;
             }
-            covered = covers(&piece, assets, output, animations);
-            pieces.push(piece);
+            // 불투명도의 마스크: 섞는 조각이면 나가는 클립과 들어오는 클립의 것.
+            let (outgoing, incoming) = match piece.mix.and_then(|_| mix_at(track, clip, from, rate)) {
+                Some((a, b, ..)) => (a, Some(b)),
+                None => (clip, None),
+            };
+            let (masks, incoming_masks) = (active_masks(outgoing), incoming.and_then(active_masks));
+            covered = masks.is_none() && incoming_masks.is_none() && covers(&piece, assets, output, animations);
+            pieces.push((piece, masks, incoming_masks));
             if covered {
                 break;
             }
@@ -768,7 +784,7 @@ fn flatten_video(
             // 하나만 보이고 모션·불투명도가 기본이며 바뀌지 않으면 지금처럼 그 클립만 그린다(남는 곳·
             // 페이드·투명한 부분은 검정). 투명하게 그리는 계획이거나 효과가 있으면(효과가 투명한 곳을 만들 수
             // 있다) 화면을 다 가릴 때만 그렇게 한다.
-            [only]
+            [(only, None, None)]
                 if (covered
                     || (!transparent && only.fx.is_none() && only.mix.is_none_or(|m| m.incoming_fx.is_none())))
                     && only.effects.is_plain_picture()
@@ -782,11 +798,12 @@ fn flatten_video(
                     ..*only
                 }
             }
-            [top, ..] => {
+            [(top, ..), ..] => {
+                let mut masks: Vec<Vec<Mask>> = Vec::new();
                 let layers: Vec<Layer> = pieces
                     .iter()
                     .rev()
-                    .map(|p| Layer {
+                    .map(|(p, out, incoming)| Layer {
                         asset: p.asset.expect("a clip piece has a source"),
                         shift: p.src_in.0 - top.src_in.0,
                         fade: p.fade,
@@ -795,9 +812,11 @@ fn flatten_video(
                         animation: p.animation,
                         timing: p.timing,
                         fx: p.fx,
+                        masks: out.as_ref().map(|m| mask_index(&mut masks, m)),
+                        incoming_masks: incoming.as_ref().map(|m| mask_index(&mut masks, m)),
                     })
                     .collect();
-                let stack = Stack { layers, covered };
+                let stack = Stack { layers, covered, masks };
                 // 앞 구간과 층이 같으면 그 번호를 쓴다(이어 붙는다).
                 let index = match segments.last().and_then(|l| l.stack) {
                     Some(i) if stacks[i] == stack => i,
@@ -825,6 +844,25 @@ fn flatten_video(
         push_piece(&mut segments, piece);
     }
     Ok(segments)
+}
+
+/// 층 하나의 불투명도 마스크(활성 마스크가 없으면 `None`).
+type Masks = Option<Vec<Mask>>;
+
+/// 클립의 불투명도 마스크(활성인 것이 하나라도 있을 때만, 모드가 없음인 것도 함께).
+fn active_masks(clip: &Clip) -> Masks {
+    clip.masks
+        .iter()
+        .any(|m| m.mode != MaskMode::None)
+        .then(|| clip.masks.clone())
+}
+
+/// 마스크 목록의 번호(없으면 더한다).
+fn mask_index(list: &mut Vec<Vec<Mask>>, masks: &[Mask]) -> usize {
+    list.iter().position(|m| m == masks).unwrap_or_else(|| {
+        list.push(masks.to_vec());
+        list.len() - 1
+    })
 }
 
 /// 클립 조각이 화면을 다 가리는지: 모션·불투명도가 기본이고, 원본이 투명한 부분 없이 시퀀스와 같은

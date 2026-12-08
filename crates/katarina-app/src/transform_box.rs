@@ -2,9 +2,11 @@
 //! 같다).
 //!
 //! 효과 컨트롤에서 모션을 고르거나 프로그램 모니터에서 클립의 화면을 두 번 누르면 그 클립의 화면 둘레에
-//! 상자와 손잡이 여덟 개를 그린다. 상자 안을 끌면 위치가, 손잡이를 끌면 가운데를 기준으로 비율이, 상자
-//! 바로 바깥을 끌면 회전이 바뀐다. 한 번 끈 것은 작업 내역 한 단계다. 상자 옆(손잡이·회전 자리가 아닌
-//! 곳)을 누르면 상자를 놓는다. 화면 밖으로 나간 손잡이는 모니터 가장자리에 붙여 잡을 수 있게 둔다.
+//! 상자와 손잡이 여덟 개, 기준점(⊕)을 그린다. 상자 안을 끌면 위치가, 손잡이를 끌면 기준점을 중심으로 비율이,
+//! 상자 바로 바깥을 끌면 회전이 바뀐다. 균일 비율을 끄면 위·아래 손잡이는 비율(세로)만, 왼쪽·오른쪽 손잡이는
+//! 비율 너비만, 모서리는 둘 다 바꾼다. 기준점을 끌면 기준점과 위치가 함께 옮겨져 그림은 그대로 있다. 한 번 끈
+//! 것은 작업 내역 한 단계다. 상자 옆(손잡이·회전 자리가 아닌 곳)을 누르면 상자를 놓는다. 화면 밖으로 나간
+//! 손잡이는 모니터 가장자리에 붙여 잡을 수 있게 둔다.
 
 use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use katarina_core::Effects;
@@ -18,6 +20,9 @@ const CORNER: f32 = 5.0;
 const EDGE: f32 = 4.0;
 /// 상자 바깥으로 이만큼 안에서 끌면 돌린다.
 const ROTATE_REACH: f32 = 24.0;
+/// 기준점 표시(원의 반지름과 팔 길이)와 잡는 거리. 손잡이보다 먼저 잡는다.
+const ANCHOR: f32 = 7.0;
+const ANCHOR_GRAB: f32 = 11.0;
 /// 손잡이를 붙여 두는 모니터 가장자리 안쪽 여백.
 const REACH_INSET: f32 = 6.0;
 
@@ -33,6 +38,8 @@ pub struct MotionTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Grab {
     Move,
+    /// 기준점(⊕).
+    Anchor,
     /// 손잡이 `n`(0–3 모서리 TL·TR·BR·BL, 4–7 위·오른쪽·아래·왼쪽 가장자리 가운데).
     Handle(usize),
     Rotate,
@@ -42,10 +49,12 @@ pub enum Grab {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotionDrag {
     grab: Grab,
-    /// 누른 자리와 그때의 상자·효과. 끄는 동안 언제나 여기서부터의 이동으로 값을 정한다.
+    /// 누른 자리와 그때의 상자·기준점·클립. 끄는 동안 언제나 여기서부터의 이동으로 값을 정한다.
     start: Pos2,
     from: Effects,
     quad: [Pos2; 4],
+    anchor_at: Pos2,
+    target: MotionTarget,
     /// 돌리기: 지난번 포인터의 각도와 지금까지 돈 각도(도, 한 바퀴를 넘을 수 있다).
     angle: f64,
     turned: f64,
@@ -60,30 +69,66 @@ pub enum MotionEvent {
     LetGo,
 }
 
-/// 클립 화면의 네 모서리(TL, TR, BR, BL)의 화면 좌표. `picture`는 시퀀스 화면이 그려진 사각형이다.
-pub fn quad(target: &MotionTarget, picture: Rect) -> [Pos2; 4] {
+/// 원본 픽셀 `p`가 놓이는 시퀀스 픽셀: 렌더와 같은 식으로 기준점을 위치에 놓고 그 둘레로 (가로, 세로) 비율만큼
+/// 키우고 돌린다(화면에 맞춘 크기 × 비율).
+pub fn to_sequence(target: &MotionTarget, p: (f64, f64)) -> (f64, f64) {
+    let e = target.effects;
+    let fit = fit(target);
+    let (sx, sy) = e.scale_xy();
+    let a = e.anchor_px(target.source);
+    let c = e.center(target.sequence.0, target.sequence.1);
+    let (sin, cos) = (f64::from(e.rotation) / 10.0).to_radians().sin_cos();
+    let (dx, dy) = ((p.0 - a.0) * fit * sx, (p.1 - a.1) * fit * sy);
+    (c.0 + dx * cos - dy * sin, c.1 + dx * sin + dy * cos)
+}
+
+/// [`to_sequence`]를 거꾸로: 시퀀스 픽셀 `q`에 보이는 원본 픽셀. 비율이 0이면 `None`.
+pub fn from_sequence(target: &MotionTarget, q: (f64, f64)) -> Option<(f64, f64)> {
+    let e = target.effects;
+    let fit = fit(target);
+    let (sx, sy) = e.scale_xy();
+    let (kx, ky) = (fit * sx, fit * sy);
+    if kx.abs() < 1e-9 || ky.abs() < 1e-9 {
+        return None;
+    }
+    let a = e.anchor_px(target.source);
+    let c = e.center(target.sequence.0, target.sequence.1);
+    let (sin, cos) = (f64::from(e.rotation) / 10.0).to_radians().sin_cos();
+    let (dx, dy) = (q.0 - c.0, q.1 - c.1);
+    Some((a.0 + (dx * cos + dy * sin) / kx, a.1 + (-dx * sin + dy * cos) / ky))
+}
+
+/// 원본 픽셀 하나가 시퀀스에서 차지하는 크기(비율 100%일 때, 화면에 맞춘 크기).
+fn fit(target: &MotionTarget) -> f64 {
     let (w, h) = (f64::from(target.sequence.0.max(1)), f64::from(target.sequence.1.max(1)));
     let (iw, ih) = (f64::from(target.source.0.max(1)), f64::from(target.source.1.max(1)));
-    let e = target.effects;
-    // 원본 픽셀 하나가 시퀀스에서 차지하는 크기(화면에 맞춘 크기 × 비율). 렌더와 같다.
-    let k = (w / iw).min(h / ih) * f64::from(e.scale) / 1000.0;
-    let (cx, cy) = e.center(target.sequence.0, target.sequence.1);
-    let (sin, cos) = (f64::from(e.rotation) / 10.0).to_radians().sin_cos();
-    let to_screen = |x: f64, y: f64| {
-        let (dx, dy) = (x * k, y * k);
-        let (sx, sy) = (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos);
-        pos2(
-            picture.min.x + (sx / w) as f32 * picture.width(),
-            picture.min.y + (sy / h) as f32 * picture.height(),
-        )
-    };
-    let (hx, hy) = (iw / 2.0, ih / 2.0);
-    [
-        to_screen(-hx, -hy),
-        to_screen(hx, -hy),
-        to_screen(hx, hy),
-        to_screen(-hx, hy),
-    ]
+    (w / iw).min(h / ih)
+}
+
+/// 원본 픽셀 `p`의 화면 좌표. `picture`는 시퀀스 화면이 그려진 사각형이다.
+pub fn to_screen(target: &MotionTarget, picture: Rect, p: (f64, f64)) -> Pos2 {
+    let (w, h) = (f64::from(target.sequence.0.max(1)), f64::from(target.sequence.1.max(1)));
+    let (x, y) = to_sequence(target, p);
+    pos2(
+        picture.min.x + (x / w) as f32 * picture.width(),
+        picture.min.y + (y / h) as f32 * picture.height(),
+    )
+}
+
+/// 화면 좌표 `p`에 보이는 원본 픽셀.
+pub fn from_screen(target: &MotionTarget, picture: Rect, p: Pos2) -> Option<(f64, f64)> {
+    let (w, h) = (f64::from(target.sequence.0.max(1)), f64::from(target.sequence.1.max(1)));
+    let q = (
+        f64::from((p.x - picture.min.x) / picture.width().max(1e-3)) * w,
+        f64::from((p.y - picture.min.y) / picture.height().max(1e-3)) * h,
+    );
+    from_sequence(target, q)
+}
+
+/// 클립 화면의 네 모서리(TL, TR, BR, BL)의 화면 좌표. `picture`는 시퀀스 화면이 그려진 사각형이다.
+pub fn quad(target: &MotionTarget, picture: Rect) -> [Pos2; 4] {
+    let (iw, ih) = (f64::from(target.source.0.max(1)), f64::from(target.source.1.max(1)));
+    [(0.0, 0.0), (iw, 0.0), (iw, ih), (0.0, ih)].map(|p| to_screen(target, picture, p))
 }
 
 /// 시퀀스 픽셀 `at`이 클립 화면 안에 있는지.
@@ -139,8 +184,16 @@ fn within(points: [Pos2; 8], view: Rect) -> [Pos2; 8] {
     points.map(|p| pos2(p.x.clamp(view.min.x, view.max.x), p.y.clamp(view.min.y, view.max.y)))
 }
 
-/// `p`를 누르면 잡는 것: 손잡이, 상자 안(옮기기), 상자 바로 바깥(돌리기).
-pub fn grab_at(quad: &[Pos2; 4], handles: &[Pos2; 8], p: Pos2) -> Option<Grab> {
+/// 기준점의 화면 자리.
+pub fn anchor_point(target: &MotionTarget, picture: Rect) -> Pos2 {
+    to_screen(target, picture, target.effects.anchor_px(target.source))
+}
+
+/// `p`를 누르면 잡는 것: 기준점, 손잡이, 상자 안(옮기기), 상자 바로 바깥(돌리기).
+pub fn grab_at(quad: &[Pos2; 4], handles: &[Pos2; 8], anchor: Pos2, p: Pos2) -> Option<Grab> {
+    if (anchor - p).length() <= ANCHOR_GRAB {
+        return Some(Grab::Anchor);
+    }
     if let Some(n) = handles.iter().position(|h| (*h - p).length() <= GRAB) {
         return Some(Grab::Handle(n));
     }
@@ -156,55 +209,102 @@ fn angle_deg(v: Vec2) -> f64 {
 }
 
 impl MotionDrag {
-    pub fn new(grab: Grab, start: Pos2, from: Effects, quad: [Pos2; 4]) -> Self {
+    /// `target`의 상자를 `picture`에서 `start`에 눌러 `grab`을 잡는다.
+    pub fn new(grab: Grab, start: Pos2, target: &MotionTarget, picture: Rect) -> Self {
+        let anchor_at = anchor_point(target, picture);
         Self {
             grab,
             start,
-            from,
-            quad,
-            angle: angle_deg(start - centre(&quad)),
+            from: target.effects,
+            quad: quad(target, picture),
+            anchor_at,
+            target: *target,
+            angle: angle_deg(start - anchor_at),
             turned: 0.0,
+        }
+    }
+
+    /// 손잡이 `n`을 `cur`로 끌었을 때 (가로, 세로) 배율: 기준점에서 포인터까지의 거리를 상자의 변 방향으로 재어
+    /// 누른 때와 견준다(FilmCraft와 같다). 균일 비율이면 둘이 같다.
+    fn scale_factors(&self, n: usize, cur: Pos2) -> (f64, f64) {
+        let [tl, tr, _, bl] = self.quad;
+        let (ux, uy) = ((tr - tl).normalized(), (bl - tl).normalized());
+        let (from, to) = (self.start - self.anchor_at, cur - self.anchor_at);
+        let along = |dir: Vec2| {
+            let a = from.dot(dir);
+            if a.abs() < 1.0 || !a.is_finite() {
+                1.0
+            } else {
+                f64::from((to.dot(dir) / a).max(0.0))
+            }
+        };
+        match (n, self.from.uniform_scale) {
+            (0..=3, true) => {
+                let f = along(from.normalized());
+                (f, f)
+            }
+            (0..=3, false) => (along(ux), along(uy)),
+            (4 | 6, true) => (along(uy), along(uy)),
+            (4 | 6, false) => (1.0, along(uy)),
+            (_, true) => (along(ux), along(ux)),
+            (_, false) => (along(ux), 1.0),
         }
     }
 
     /// 포인터가 `cur`에 있을 때의 효과. `picture`와 `sequence`로 화면의 이동을 시퀀스 픽셀로 바꾼다.
     pub fn effects_at(&mut self, cur: Pos2, picture: Rect, sequence: (u32, u32)) -> Effects {
         let from = self.from;
-        let middle = centre(&self.quad);
+        let per_point = f64::from(sequence.0) / f64::from(picture.width().max(1.0));
+        let moved = cur - self.start;
+        let shifted = |from: &Effects| {
+            let (cx, cy) = from.center(sequence.0, sequence.1);
+            let x = cx + f64::from(moved.x) * per_point;
+            let y = cy + f64::from(moved.y) * per_point;
+            Some(((x * 10.0).round() as i32, (y * 10.0).round() as i32))
+        };
         match self.grab {
-            Grab::Move => {
-                let moved = cur - self.start;
+            Grab::Move => Effects {
+                position: shifted(&from),
+                ..from
+            },
+            Grab::Anchor => {
+                // 같은 화면 이동을 원본 픽셀(기준점)과 시퀀스 픽셀(위치)로 옮겨 그림은 그대로 둔다.
                 let (cx, cy) = from.center(sequence.0, sequence.1);
-                let per_point = f64::from(sequence.0) / f64::from(picture.width().max(1.0));
-                let x = cx + f64::from(moved.x) * per_point;
-                let y = cy + f64::from(moved.y) * per_point;
+                let (dx, dy) = (f64::from(moved.x) * per_point, f64::from(moved.y) * per_point);
+                let delta = from_sequence(&self.target, (cx + dx, cy + dy))
+                    .zip(from_sequence(&self.target, (cx, cy)))
+                    .map_or((0.0, 0.0), |(b, a)| (b.0 - a.0, b.1 - a.1));
                 Effects {
-                    position: Some(((x * 10.0).round() as i32, (y * 10.0).round() as i32)),
+                    anchor: (
+                        from.anchor.0 + (delta.0 * 10.0).round() as i32,
+                        from.anchor.1 + (delta.1 * 10.0).round() as i32,
+                    ),
+                    position: shifted(&from),
                     ..from
                 }
             }
             Grab::Handle(n) => {
-                // 가운데에서 포인터까지의 거리를 상자 방향으로 재어, 누른 때와의 비로 키운다.
-                let [tl, tr, _, bl] = self.quad;
-                let (from_v, to_v) = (self.start - middle, cur - middle);
-                let dir = match n {
-                    0..=3 => from_v.normalized(),
-                    4 | 6 => (bl - tl).normalized(),
-                    _ => (tr - tl).normalized(),
-                };
-                let a = from_v.dot(dir);
-                let factor = if a.abs() < 1.0 {
-                    1.0
-                } else {
-                    f64::from((to_v.dot(dir) / a).max(0.0))
-                };
-                Effects {
-                    scale: (f64::from(from.scale) * factor).round() as i32,
-                    ..from
+                let (fx, fy) = self.scale_factors(n, cur);
+                let scaled = |v: i32, f: f64| (f64::from(v) * f).round() as i32;
+                match (n, from.uniform_scale) {
+                    (_, true) | (4 | 6, false) => Effects {
+                        scale: scaled(from.scale, fy),
+                        ..from
+                    },
+                    (5 | 7, false) => Effects {
+                        scale_width: scaled(from.scale_width, fx),
+                        ..from
+                    },
+                    _ => Effects {
+                        scale: scaled(from.scale, fy),
+                        scale_width: scaled(from.scale_width, fx),
+                        ..from
+                    },
                 }
             }
             Grab::Rotate => {
-                let off = cur - middle;
+                // 그림은 기준점을 중심으로 돈다.
+                let off = cur - self.anchor_at;
                 if off.length() >= 1.0 {
                     let a = angle_deg(off);
                     self.turned += (a - self.angle + 180.0).rem_euclid(360.0) - 180.0;
@@ -217,6 +317,13 @@ impl MotionDrag {
             }
         }
     }
+}
+
+/// 기준점 표시: 원과 십자.
+fn draw_anchor(painter: &egui::Painter, c: Pos2, r: f32, arm: f32, stroke: Stroke) {
+    painter.circle_stroke(c, r, stroke);
+    painter.line_segment([c - vec2(arm, 0.0), c + vec2(arm, 0.0)], stroke);
+    painter.line_segment([c - vec2(0.0, arm), c + vec2(0.0, arm)], stroke);
 }
 
 /// 손잡이 방향에 맞는 크기 조절 포인터.
@@ -236,6 +343,7 @@ fn resize_cursor(v: Vec2) -> CursorIcon {
 fn cursor_for(grab: Grab, quad: &[Pos2; 4]) -> CursorIcon {
     match grab {
         Grab::Move => CursorIcon::Move,
+        Grab::Anchor => CursorIcon::Default,
         Grab::Handle(n) => resize_cursor(handle_points(quad)[n] - centre(quad)),
         Grab::Rotate => CursorIcon::Alias,
     }
@@ -264,8 +372,14 @@ pub fn show(
         painter.rect_filled(r, 0.0, Color32::WHITE);
         painter.rect_stroke(r, 0.0, Stroke::new(1.0, accent), StrokeKind::Middle);
     }
+    let anchor = anchor_point(target, picture);
+    if anchor.is_finite() {
+        draw_anchor(&painter, anchor, ANCHOR, ANCHOR, Stroke::new(1.0, accent));
+    }
 
-    let bounds = Rect::from_points(&quad).union(Rect::from_points(&handles));
+    let bounds = Rect::from_points(&quad)
+        .union(Rect::from_points(&handles))
+        .union(Rect::from_center_size(anchor, vec2(2.0, 2.0) * ANCHOR_GRAB));
     let response = ui.interact(
         bounds.expand(ROTATE_REACH * 2.0).intersect(area),
         Id::unique("program-motion-box"),
@@ -278,7 +392,7 @@ pub fn show(
             .input(|i| i.pointer.press_origin())
             .or(response.interact_pointer_pos())
             .unwrap_or(centre(&quad));
-        *drag = grab_at(&quad, &handles, p).map(|grab| MotionDrag::new(grab, p, target.effects, quad));
+        *drag = grab_at(&quad, &handles, anchor, p).map(|grab| MotionDrag::new(grab, p, target, picture));
     }
     if let Some(d) = drag.as_mut()
         && response.dragged_by(left)
@@ -292,9 +406,19 @@ pub fn show(
         }
         ui.ctx().set_cursor_icon(cursor_for(d.grab, &d.quad));
     } else if let Some(p) = response.hover_pos()
-        && let Some(grab) = grab_at(&quad, &handles, p)
+        && let Some(grab) = grab_at(&quad, &handles, anchor, p)
     {
         ui.ctx().set_cursor_icon(cursor_for(grab, &quad));
+        // 기준점 위에서는 포인터 옆에 작은 ⊕.
+        if grab == Grab::Anchor {
+            draw_anchor(
+                &painter,
+                p + vec2(12.0, 12.0),
+                3.0,
+                5.0,
+                Stroke::new(1.0, Color32::WHITE),
+            );
+        }
     }
     if response.drag_stopped() {
         *drag = None;
@@ -304,7 +428,7 @@ pub fn show(
         && !double
         && response
             .interact_pointer_pos()
-            .is_some_and(|p| grab_at(&quad, &handles, p).is_none())
+            .is_some_and(|p| grab_at(&quad, &handles, anchor, p).is_none())
     {
         events.push(MotionEvent::LetGo);
     }
@@ -363,11 +487,12 @@ mod tests {
     fn presses_grab_handles_the_inside_and_just_outside() {
         let q = quad(&target(Effects::default()), picture());
         let h = handle_points(&q);
-        assert_eq!(grab_at(&q, &h, pos2(103.0, 52.0)), Some(Grab::Handle(0)));
-        assert_eq!(grab_at(&q, &h, pos2(1060.0, 320.0)), Some(Grab::Handle(5)));
-        assert_eq!(grab_at(&q, &h, pos2(500.0, 300.0)), Some(Grab::Move));
-        assert_eq!(grab_at(&q, &h, pos2(500.0, 30.0)), Some(Grab::Rotate));
-        assert_eq!(grab_at(&q, &h, pos2(500.0, 10.0)), None);
+        let a = anchor_point(&target(Effects::default()), picture());
+        assert_eq!(grab_at(&q, &h, a, pos2(103.0, 52.0)), Some(Grab::Handle(0)));
+        assert_eq!(grab_at(&q, &h, a, pos2(1060.0, 320.0)), Some(Grab::Handle(5)));
+        assert_eq!(grab_at(&q, &h, a, pos2(500.0, 300.0)), Some(Grab::Move));
+        assert_eq!(grab_at(&q, &h, a, pos2(500.0, 30.0)), Some(Grab::Rotate));
+        assert_eq!(grab_at(&q, &h, a, pos2(500.0, 10.0)), None);
     }
 
     #[test]
@@ -375,22 +500,22 @@ mod tests {
         let from = Effects::default();
         let q = quad(&target(from), picture());
         // 옮기기: 화면에서 (100, -50)점은 시퀀스에서 (200, -100)픽셀이다.
-        let mut d = MotionDrag::new(Grab::Move, pos2(500.0, 300.0), from, q);
+        let mut d = MotionDrag::new(Grab::Move, pos2(500.0, 300.0), &target(from), picture());
         let moved = d.effects_at(pos2(600.0, 250.0), picture(), (1920, 1080));
         assert_eq!(moved.position, Some((11600, 4400)));
         // 오른쪽 아래 모서리를 가운데 쪽으로 반만큼 끌면 반 크기가 된다.
         let corner = q[2];
         let mid = centre(&q);
-        let mut d = MotionDrag::new(Grab::Handle(2), corner, from, q);
+        let mut d = MotionDrag::new(Grab::Handle(2), corner, &target(from), picture());
         let halved = d.effects_at(mid + (corner - mid) * 0.5, picture(), (1920, 1080));
         assert_eq!(halved.scale, 500);
         // 오른쪽 가장자리를 바깥으로 끌면 커진다(균일 비율).
-        let mut d = MotionDrag::new(Grab::Handle(5), handle_points(&q)[5], from, q);
+        let mut d = MotionDrag::new(Grab::Handle(5), handle_points(&q)[5], &target(from), picture());
         let wider = d.effects_at(handle_points(&q)[5] + vec2(240.0, 0.0), picture(), (1920, 1080));
         assert_eq!(wider.scale, 1500);
         // 돌리기: 가운데 오른쪽 바깥에서 아래로 돌면 시계 방향(+)이다. 한 바퀴를 넘어도 이어진다.
         let start = mid + vec2(600.0, 0.0);
-        let mut d = MotionDrag::new(Grab::Rotate, start, from, q);
+        let mut d = MotionDrag::new(Grab::Rotate, start, &target(from), picture());
         let quarter = d.effects_at(mid + vec2(0.0, 600.0), picture(), (1920, 1080));
         assert_eq!(quarter.rotation, 900);
         for p in [vec2(-600.0, 0.0), vec2(0.0, -600.0), vec2(600.0, 0.0), vec2(0.0, 600.0)] {
@@ -398,5 +523,69 @@ mod tests {
         }
         let turned = d.effects_at(mid + vec2(0.0, 600.0), picture(), (1920, 1080));
         assert_eq!(turned.rotation, 4500);
+    }
+
+    #[test]
+    fn the_anchor_moves_without_moving_the_picture_and_handles_scale_about_it() {
+        let from = Effects::default();
+        let q = quad(&target(from), picture());
+        let a = anchor_point(&target(from), picture());
+        assert!(near(a, pos2(580.0, 320.0)), "{a:?}");
+        // 기준점은 손잡이보다 먼저 잡는다.
+        assert_eq!(
+            grab_at(&q, &handle_points(&q), a, a + vec2(5.0, 5.0)),
+            Some(Grab::Anchor)
+        );
+        // 화면에서 (100, 50)점: 시퀀스 (200, 100)픽셀, 원본(1.5배로 보인다) (133.3, 66.7)픽셀.
+        let mut d = MotionDrag::new(Grab::Anchor, a, &target(from), picture());
+        let moved = d.effects_at(a + vec2(100.0, 50.0), picture(), (1920, 1080));
+        assert_eq!((moved.anchor, moved.position), ((1333, 667), Some((11600, 6400))));
+        let after = quad(&target(moved), picture());
+        assert!((0..4).all(|i| near(after[i], q[i])), "the picture stays put: {after:?}");
+        assert!(near(anchor_point(&target(moved), picture()), a + vec2(100.0, 50.0)));
+
+        // 기준점을 왼쪽 위 모서리로 두면 오른쪽 아래 모서리를 그쪽으로 반만큼 끌어 반 크기가 된다.
+        let corner = Effects {
+            anchor: (-6400, -3600),
+            position: Some((9600, 5400)),
+            ..from
+        };
+        let q = quad(&target(corner), picture());
+        let a = anchor_point(&target(corner), picture());
+        assert!(near(a, q[0]) && near(a, pos2(580.0, 320.0)));
+        let mut d = MotionDrag::new(Grab::Handle(2), q[2], &target(corner), picture());
+        let half = d.effects_at(a + (q[2] - a) * 0.5, picture(), (1920, 1080));
+        assert_eq!((half.scale, half.scale_width), (500, 1000));
+    }
+
+    #[test]
+    fn without_uniform_scale_side_handles_change_one_axis() {
+        let from = Effects {
+            uniform_scale: false,
+            ..Effects::default()
+        };
+        let q = quad(&target(from), picture());
+        let h = handle_points(&q);
+        let drag = |n: usize, by: Vec2| {
+            let mut d = MotionDrag::new(Grab::Handle(n), h[n], &target(from), picture());
+            let e = d.effects_at(h[n] + by, picture(), (1920, 1080));
+            (e.scale, e.scale_width)
+        };
+        // 오른쪽 가장자리: 비율 너비만. 아래 가장자리: 비율(세로)만. 모서리: 둘 다.
+        assert_eq!(drag(5, vec2(240.0, 0.0)), (1000, 1500));
+        assert_eq!(drag(6, vec2(0.0, 135.0)), (1500, 1000));
+        assert_eq!(drag(2, vec2(-240.0, -135.0)), (500, 500));
+        // 비율 너비가 화면에 보인다: 가로만 반.
+        let narrow = quad(
+            &target(Effects {
+                scale_width: 500,
+                ..from
+            }),
+            picture(),
+        );
+        assert!(
+            near(narrow[0], pos2(340.0, 50.0)) && near(narrow[2], pos2(820.0, 590.0)),
+            "{narrow:?}"
+        );
     }
 }

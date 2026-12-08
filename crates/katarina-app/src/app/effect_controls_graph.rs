@@ -98,11 +98,13 @@ fn shown(v: i32) -> f64 {
 /// 속성의 범위(보이는 단위).
 fn hard(property: Property) -> (f64, f64) {
     use katarina_core::{
-        BALANCE_RANGE, CHANNEL_RANGE, OPACITY_RANGE, POSITION_RANGE, ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE,
+        ANTI_FLICKER_RANGE, BALANCE_RANGE, CHANNEL_RANGE, OPACITY_RANGE, POSITION_RANGE, ROTATION_RANGE, SCALE_RANGE,
+        VOLUME_RANGE,
     };
     let r = match property {
-        Property::Position => POSITION_RANGE,
-        Property::Scale => SCALE_RANGE,
+        Property::Position | Property::Anchor => POSITION_RANGE,
+        Property::Scale | Property::ScaleWidth => SCALE_RANGE,
+        Property::AntiFlicker => ANTI_FLICKER_RANGE,
         Property::Rotation => ROTATION_RANGE,
         Property::Opacity => OPACITY_RANGE,
         Property::Volume => VOLUME_RANGE,
@@ -136,7 +138,7 @@ pub(super) fn begin(ctx: &egui::Context) {
 /// (왼쪽, 오른쪽, 시작 프레임, 끝 프레임).
 pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property, lane: (f32, f32, i64, i64)) {
     let keys_src = clip.keyframes.of(property);
-    let point = property == Property::Position;
+    let point = matches!(property, Property::Position | Property::Anchor);
     let (left, right, start, end) = lane;
     let n = (((right - left) / 2.0) as usize).max(8);
     let center = (0, 0);
@@ -258,7 +260,12 @@ pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property
 /// 속성의 효과 편집 이름(작업 내역).
 fn edit_of(property: Property) -> EffectEdit {
     match property {
-        Property::Position | Property::Scale | Property::Rotation => EffectEdit::Motion,
+        Property::Position
+        | Property::Scale
+        | Property::ScaleWidth
+        | Property::Rotation
+        | Property::Anchor
+        | Property::AntiFlicker => EffectEdit::Motion,
         Property::Opacity => EffectEdit::Opacity,
         Property::Volume => EffectEdit::Volume,
         Property::ChannelLeft | Property::ChannelRight => EffectEdit::ChannelVolume,
