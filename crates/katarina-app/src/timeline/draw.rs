@@ -139,10 +139,7 @@ pub(super) fn clips(
             );
             if body.width() > 24.0 {
                 // 원본을 1:1이 아니게 읽으면 이름 뒤에 속도를 붙인다(예: `[200%]`, FilmCraft와 같다).
-                let mut name = match &clip.graphic {
-                    Some(g) => g.clip_name(),
-                    None => project.asset(clip.asset).map(|a| a.name()).unwrap_or_default(),
-                };
+                let mut name = clip.label(project.asset(clip.asset));
                 if let Some(speed) = clip.speed_label() {
                     name = format!("{name} {speed}");
                 }
@@ -353,14 +350,23 @@ fn waveform(
         return;
     };
     const MAX_BOOST: f32 = 3.981_072; // +12dB
-    let gain = (1.0 / peaks.loudest.max(1e-9)).min(MAX_BOOST);
+    let boost = (1.0 / peaks.loudest.max(1e-9)).min(MAX_BOOST);
     let per_second = f64::from(PEAK_RATE) / SAMPLES_PER_PEAK as f64;
     let width = f64::from(body.width().max(1.0));
     // 속도·역방향을 따라 원본 쪽 시각을 구한다.
-    let index_at = |x: f32| {
-        let offset = f64::from(x - body.left()) / width * clip.frames as f64;
-        (clip.source_seconds_at(offset, rate) * per_second).max(0.0) as usize
+    let offset_at = |x: f32| f64::from(x - body.left()) / width * clip.frames as f64;
+    let index_at = |x: f32| (clip.source_seconds_at(offset_at(x), rate) * per_second).max(0.0) as usize;
+    // 클립 게인과 그 자리의 볼륨 레벨만큼 키우거나 줄여 그린다(FilmCraft와 같다). 각각 −96dB 이하는 무음.
+    let level_at = |x: f32| {
+        let e = clip.effects_at(SeqFrame(clip.start.0 + offset_at(x).floor() as i64), rate);
+        let level = if e.volume_bypass { 0 } else { e.volume };
+        if e.gain <= -960 || level <= -960 {
+            0.0
+        } else {
+            10f32.powf((e.gain + level) as f32 / 200.0)
+        }
     };
+    let steady = clip.keyframes.volume.is_empty().then(|| level_at(body.left()));
     let mut mesh = eframe::egui::Mesh::default();
     for x in (visible.left().floor() as i32)..(visible.right().ceil() as i32) {
         let x = x as f32;
@@ -372,6 +378,7 @@ fn waveform(
             .skip(from)
             .take(to.max(from + 1) - from)
             .fold(0f32, |m, (lo, hi)| m.max(lo.abs()).max(hi.abs()));
+        let gain = boost * steady.unwrap_or_else(|| level_at(x));
         let db = 20.0 * (loudest * gain).max(1e-5).log10();
         let h = ((db + 48.0) / 48.0).clamp(0.0, 1.0) * area.height();
         if h > 0.3 {

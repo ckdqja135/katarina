@@ -112,6 +112,10 @@ pub enum EditError {
     NoMask,
     /// 마스크는 꼭짓점이 셋 이상이어야 한다.
     MaskVertices,
+    /// 고른 오디오 클립에 잴 수 있는 소리가 없다(정규화).
+    NoAudio,
+    /// 이름이 비어 있다.
+    EmptyName,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -491,6 +495,7 @@ impl Sequence {
                     fx: Vec::new(),
                     graphic: None,
                     masks: Vec::new(),
+                    name: None,
                 },
             )
         };

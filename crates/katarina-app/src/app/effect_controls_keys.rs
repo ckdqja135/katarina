@@ -175,7 +175,7 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
     if let Some(clip) = clips.first()
         && let Some(asset) = project.asset(clip.asset)
     {
-        let name = clip.graphic.as_ref().map_or_else(|| asset.name(), |g| g.clip_name());
+        let name = clip.label(Some(asset));
         painter.text(
             bar.left_center() + vec2(4.0, 0.0),
             egui::Align2::LEFT_CENTER,

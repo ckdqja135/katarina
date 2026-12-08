@@ -6,7 +6,8 @@
 //! - **소리**: 들리는 오디오 트랙마다 같은 방식의 구간 목록(간격은 무음)을 만든다. 재생과
 //!   내보내기는 트랙들을 더해 섞는다. 음소거·솔로·트랙 끄기를 반영한다.
 //! - **페이드**: 전환이 걸친 구간은 따로 나누고 페이드([`Fade`])를 단다. 영상은 검정에서
-//!   나타나거나 검정으로 사라지고(선형), 소리는 무음에서 커지거나 무음으로 줄어든다(일정 파워).
+//!   나타나거나 검정으로 사라지고(선형), 소리는 무음에서 커지거나 무음으로 줄어든다(전환 종류의 곡선,
+//!   [`AudioCurve`]).
 //!   맨 위에 보이는 클립의 전환만 영상에 반영한다.
 //! - **섞기**: 두 클립 사이의 교차 디졸브·크로스페이드는 구간 하나([`Mix`])로 만든다. 나가는 클립은
 //!   끝 뒤로, 들어오는 클립은 시작 앞으로 원본을 이어 읽어 전환 동안 둘을 겹쳐 섞는다.
@@ -14,7 +15,7 @@
 //!   다르거나, 투명한 부분이 있거나, 투명해지는 페이드 중이면) 그 아래 트랙의 클립을 화면을 다 가리는
 //!   클립이 나올 때까지 모아 층([`Stack`])으로 겹쳐 그린다. 다 가리는 클립 하나만 보이면 지금처럼
 //!   그 클립만 그린다.
-//! - **볼륨**: 소리 구간은 클립의 볼륨([`Effects::volume`])을 갖는다.
+//! - **볼륨**: 소리 구간은 클립의 게인·볼륨·채널 볼륨·패너([`Effects`])를 갖는다.
 //! - **키프레임**: 시간에 따라 바뀌는 클립은 [`Animation`]을 가리킨다(원본 프레임마다의 값). 영상의
 //!   모양이나 불투명도가 바뀌는 클립은 언제나 겹쳐 그린다.
 //! - **속도**: 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 구간은 원본 프레임 대신 클립
@@ -156,7 +157,7 @@ impl Animation {
 
     /// 영상의 모양이나 불투명도가 바뀌는지.
     pub fn changes_picture(&self) -> bool {
-        self.keys.iter().any(|(p, _)| *p != Property::Volume)
+        self.keys.iter().any(|(p, _)| !p.is_audio())
     }
 }
 
@@ -185,7 +186,7 @@ impl Animations {
         }))
     }
 
-    /// 클립의 키프레임 번호. `picture`면 영상(모양·불투명도), 아니면 소리(볼륨)의 키프레임만 센다.
+    /// 클립의 키프레임 번호. `picture`면 영상(모양·불투명도), 아니면 소리(볼륨·채널 볼륨·패너)의 키프레임만 센다.
     fn index(&mut self, clip: &Clip, picture: bool) -> Option<usize> {
         // 프레임 고정 클립은 한 시각만 보이므로 키프레임도 그 시각의 값에 멈춘다(구간의 고정 효과).
         if clip.pace.hold.is_some() {
@@ -197,7 +198,7 @@ impl Animations {
         let source = |f: i64| timing.map_or_else(|| rate.frame_to_tick(f), |t| t.source_at(f, rate));
         let keys: Vec<(Property, Vec<FrameKey>)> = Property::ALL
             .into_iter()
-            .filter(|p| (*p != Property::Volume) == picture)
+            .filter(|p| p.is_audio() != picture)
             .filter(|p| !clip.keyframes.of(*p).is_empty())
             .map(|p| {
                 let all = clip.keyframes.of(p);
@@ -293,6 +294,8 @@ pub struct Mix {
     pub incoming_timing: Option<Timing>,
     /// 들어오는 클립에 켜져 있는 효과들([`RenderPlan::looks`]의 번호).
     pub incoming_fx: Option<usize>,
+    /// 소리를 섞는 곡선(오디오 전환의 종류).
+    pub curve: AudioCurve,
 }
 
 impl Mix {
@@ -312,6 +315,21 @@ pub struct Fade {
     pub frames: i64,
     /// 검정을 거친다(검정으로 물들이기). 아니면 투명해져 아래 트랙이 비친다(맨 아래면 검정).
     pub black: bool,
+    /// 소리 페이드의 곡선(오디오 전환의 종류).
+    pub curve: AudioCurve,
+}
+
+/// 소리 페이드·크로스페이드의 곡선(FilmCraft `crates/render/src/transitions.rs`의 `audio_gains`). 진행 `p`에서
+/// (나가는 쪽, 들어오는 쪽)의 크기다. 영상 전환은 기본값(일정 파워)을 갖지만 쓰지 않는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AudioCurve {
+    /// 일정 파워: (cos pπ/2, sin pπ/2).
+    #[default]
+    ConstantPower,
+    /// 일정 게인: (1 − p, p).
+    ConstantGain,
+    /// 지수 페이드: ((1 − p)³, 1 − (1 − p)³).
+    Exponential,
 }
 
 /// 구간의 오디오 샘플 범위.
@@ -724,6 +742,7 @@ fn mix_at<'a>(
             incoming_animation: None,
             incoming_timing: None,
             incoming_fx: None,
+            curve: t.kind.audio_curve(),
         };
         Some((a, b, mix, start))
     })
@@ -735,13 +754,14 @@ fn fade_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<
     let source = |x: SeqFrame| SrcFrame(clip_time(clip, x, rate));
     track.transitions().iter().find_map(|t| {
         let (start, end, cut) = track.transition_span(t)?;
-        let black = t.kind == TransitionKind::DipToBlack;
+        let (black, curve) = (t.kind == TransitionKind::DipToBlack, t.kind.audio_curve());
         if t.from == Some(clip.id) && start <= at && at < cut {
             Some(Fade {
                 out: true,
                 start: source(start),
                 frames: cut.0 - start.0,
                 black,
+                curve,
             })
         } else if t.to == Some(clip.id) && cut <= at && at < end {
             Some(Fade {
@@ -749,6 +769,7 @@ fn fade_at(track: &Track, clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<
                 start: source(cut),
                 frames: end.0 - cut.0,
                 black,
+                curve,
             })
         } else {
             None

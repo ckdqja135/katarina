@@ -692,7 +692,11 @@ fn transition_menu(
     };
     let kinds: &[TransitionKind] = match track.kind {
         TrackKind::Video => &[TransitionKind::CrossDissolve, TransitionKind::DipToBlack],
-        TrackKind::Audio => &[TransitionKind::ConstantPower],
+        TrackKind::Audio => &[
+            TransitionKind::ConstantGain,
+            TransitionKind::ConstantPower,
+            TransitionKind::ExponentialFade,
+        ],
     };
     for &kind in kinds {
         let label = if current.kind == kind {

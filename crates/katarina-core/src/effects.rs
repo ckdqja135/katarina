@@ -33,6 +33,34 @@ pub struct Effects {
     pub opacity: i32,
     /// 볼륨 레벨(0.1dB 단위).
     pub volume: i32,
+    /// 클립 게인(0.1dB 단위, 클립 ▸ 오디오 옵션 ▸ 오디오 게인). 볼륨 효과와 따로 있고 키프레임이 없다
+    /// (FilmCraft `TrackItem.gain_db`).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub gain: i32,
+    /// 볼륨 바이패스: 켜면 볼륨 레벨을 듣지 않는다(키프레임이 없다).
+    #[serde(skip_serializing_if = "is_off")]
+    pub volume_bypass: bool,
+    /// 채널 볼륨(왼쪽, 오른쪽, 0.1dB 단위).
+    #[serde(skip_serializing_if = "is_unity")]
+    pub channel: (i32, i32),
+    /// 채널 볼륨 바이패스.
+    #[serde(skip_serializing_if = "is_off")]
+    pub channel_bypass: bool,
+    /// 패너 밸런스(0.1 단위, −100(왼쪽)–100(오른쪽)).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub balance: i32,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+fn is_off(v: &bool) -> bool {
+    !*v
+}
+
+fn is_unity(v: &(i32, i32)) -> bool {
+    *v == (0, 0)
 }
 
 impl Default for Effects {
@@ -43,6 +71,11 @@ impl Default for Effects {
             rotation: 0,
             opacity: 1000,
             volume: 0,
+            gain: 0,
+            volume_bypass: false,
+            channel: (0, 0),
+            channel_bypass: false,
+            balance: 0,
         }
     }
 }
@@ -53,6 +86,12 @@ pub const ROTATION_RANGE: (i32, i32) = (-360_000, 360_000);
 pub const OPACITY_RANGE: (i32, i32) = (0, 1000);
 pub const VOLUME_RANGE: (i32, i32) = (-2875, 150);
 pub const POSITION_RANGE: (i32, i32) = (-1_000_000, 1_000_000);
+/// 클립 게인의 범위(0.1dB 단위, ±96dB).
+pub const GAIN_RANGE: (i32, i32) = (-960, 960);
+/// 채널 볼륨의 범위(0.1dB 단위).
+pub const CHANNEL_RANGE: (i32, i32) = (-2875, 60);
+/// 패너 밸런스의 범위(0.1 단위).
+pub const BALANCE_RANGE: (i32, i32) = (-1000, 1000);
 
 impl Effects {
     pub fn is_default(&self) -> bool {
@@ -61,7 +100,17 @@ impl Effects {
 
     /// 모션과 불투명도가 기본값이라 영상이 화면에 맞춘 그대로 보이는지.
     pub fn is_plain_picture(&self) -> bool {
-        Self { volume: 0, ..*self }.is_default()
+        let base = Self::default();
+        Self {
+            volume: base.volume,
+            gain: base.gain,
+            volume_bypass: base.volume_bypass,
+            channel: base.channel,
+            channel_bypass: base.channel_bypass,
+            balance: base.balance,
+            ..*self
+        }
+        .is_default()
     }
 
     /// 범위 밖의 값을 범위 안으로.
@@ -75,6 +124,13 @@ impl Effects {
             rotation: clamp(self.rotation, ROTATION_RANGE),
             opacity: clamp(self.opacity, OPACITY_RANGE),
             volume: clamp(self.volume, VOLUME_RANGE),
+            gain: clamp(self.gain, GAIN_RANGE),
+            channel: (
+                clamp(self.channel.0, CHANNEL_RANGE),
+                clamp(self.channel.1, CHANNEL_RANGE),
+            ),
+            balance: clamp(self.balance, BALANCE_RANGE),
+            ..self
         }
     }
 
@@ -93,6 +149,8 @@ pub enum EffectEdit {
     Motion,
     Opacity,
     Volume,
+    ChannelVolume,
+    Panner,
     /// 효과 하나를 기본값으로 되돌린다.
     Reset,
 }
@@ -103,6 +161,8 @@ impl EffectEdit {
             EffectEdit::Motion => "모션 변경",
             EffectEdit::Opacity => "불투명도 변경",
             EffectEdit::Volume => "볼륨 변경",
+            EffectEdit::ChannelVolume => "채널 볼륨 변경",
+            EffectEdit::Panner => "패너 변경",
             EffectEdit::Reset => "효과 재설정",
         }
     }
@@ -116,15 +176,23 @@ pub enum Property {
     Rotation,
     Opacity,
     Volume,
+    /// 채널 볼륨의 왼쪽·오른쪽.
+    ChannelLeft,
+    ChannelRight,
+    /// 패너의 밸런스.
+    Balance,
 }
 
 impl Property {
-    pub const ALL: [Property; 5] = [
+    pub const ALL: [Property; 8] = [
         Property::Position,
         Property::Scale,
         Property::Rotation,
         Property::Opacity,
         Property::Volume,
+        Property::ChannelLeft,
+        Property::ChannelRight,
+        Property::Balance,
     ];
 
     /// 효과 컨트롤의 이름.
@@ -135,12 +203,23 @@ impl Property {
             Property::Rotation => "회전",
             Property::Opacity => "불투명도",
             Property::Volume => "레벨",
+            Property::ChannelLeft => "왼쪽",
+            Property::ChannelRight => "오른쪽",
+            Property::Balance => "밸런스",
         }
     }
 
     /// 영상의 모양(모션)을 바꾸는 속성인지.
     pub fn moves(self) -> bool {
         matches!(self, Property::Position | Property::Scale | Property::Rotation)
+    }
+
+    /// 소리를 바꾸는 속성인지(볼륨, 채널 볼륨, 패너).
+    pub fn is_audio(self) -> bool {
+        matches!(
+            self,
+            Property::Volume | Property::ChannelLeft | Property::ChannelRight | Property::Balance
+        )
     }
 
     /// 효과의 이 속성 값. 위치는 (x, y)이고 `None`(화면 가운데)이면 `center`, 나머지는 (값, 0)이다.
@@ -151,6 +230,9 @@ impl Property {
             Property::Rotation => (e.rotation, 0),
             Property::Opacity => (e.opacity, 0),
             Property::Volume => (e.volume, 0),
+            Property::ChannelLeft => (e.channel.0, 0),
+            Property::ChannelRight => (e.channel.1, 0),
+            Property::Balance => (e.balance, 0),
         }
     }
 
@@ -161,6 +243,9 @@ impl Property {
             Property::Rotation => e.rotation = v.0,
             Property::Opacity => e.opacity = v.0,
             Property::Volume => e.volume = v.0,
+            Property::ChannelLeft => e.channel.0 = v.0,
+            Property::ChannelRight => e.channel.1 = v.0,
+            Property::Balance => e.balance = v.0,
         }
     }
 
@@ -223,6 +308,12 @@ pub struct Keyframes {
     pub opacity: Vec<Keyframe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub volume: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channel_left: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub channel_right: Vec<Keyframe>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub balance: Vec<Keyframe>,
 }
 
 impl Keyframes {
@@ -237,6 +328,9 @@ impl Keyframes {
             Property::Rotation => &self.rotation,
             Property::Opacity => &self.opacity,
             Property::Volume => &self.volume,
+            Property::ChannelLeft => &self.channel_left,
+            Property::ChannelRight => &self.channel_right,
+            Property::Balance => &self.balance,
         }
     }
 
@@ -247,14 +341,15 @@ impl Keyframes {
             Property::Rotation => &mut self.rotation,
             Property::Opacity => &mut self.opacity,
             Property::Volume => &mut self.volume,
+            Property::ChannelLeft => &mut self.channel_left,
+            Property::ChannelRight => &mut self.channel_right,
+            Property::Balance => &mut self.balance,
         }
     }
 
     /// 영상의 모양이나 불투명도가 시간에 따라 바뀌는지.
     pub fn changes_picture(&self) -> bool {
-        Property::ALL
-            .iter()
-            .any(|p| *p != Property::Volume && !self.of(*p).is_empty())
+        Property::ALL.iter().any(|p| !p.is_audio() && !self.of(*p).is_empty())
     }
 
     /// 원본 시각 `at`의 값: 앞뒤 키프레임 사이를 그 구간의 보간으로(홀드는 앞 값, 베지어 종류는 시간 곡선).
@@ -384,6 +479,12 @@ impl Sequence {
                 changed = true;
             }
         }
+        // 바이패스는 키프레임이 없는 켜기·끄기다.
+        let bypass = (effects.volume_bypass, effects.channel_bypass);
+        if bypass != (target.effects.volume_bypass, target.effects.channel_bypass) {
+            (target.effects.volume_bypass, target.effects.channel_bypass) = bypass;
+            changed = true;
+        }
         if changed { Ok(()) } else { Err(EditError::Unchanged) }
     }
 
@@ -452,6 +553,74 @@ impl Sequence {
         }
         Ok(())
     }
+
+    /// 클립 ▸ 오디오 옵션 ▸ 오디오 게인(FilmCraft `crates/engine/src/mixer.rs`의 `audio_gain`): 고른 클립 가운데
+    /// 오디오 트랙의 클립(잠긴 트랙은 빼고)의 게인을 바꾼다. 결과는 ±96dB 안으로 맞춘다. 오디오 클립이 없으면
+    /// [`EditError::NothingSelected`], 정규화할 피크가 하나도 없으면 [`EditError::NoAudio`], 바뀐 게인이 없으면
+    /// [`EditError::Unchanged`].
+    pub fn audio_gain(&mut self, clips: &[ClipId], mode: &GainMode) -> Result<(), EditError> {
+        let audio: Vec<(ClipId, i32)> = clips
+            .iter()
+            .filter_map(|c| {
+                self.clip(*c)
+                    .filter(|(t, _)| t.kind == crate::timeline::TrackKind::Audio && !t.locked)
+                    .map(|(_, clip)| (*c, clip.effects.gain))
+            })
+            .collect();
+        if audio.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        // 피크는 0.01dB, 게인은 0.1dB 단위다. 계산은 0.1dB 단위의 실수로 한다.
+        let measured: Vec<(ClipId, f64, f64)> = match mode {
+            GainMode::NormalizeMax { peaks, .. } | GainMode::NormalizeAll { peaks, .. } => peaks
+                .iter()
+                .filter_map(|(c, peak)| {
+                    let gain = audio.iter().find(|(a, _)| a == c)?.1;
+                    Some((*c, f64::from(*peak) / 10.0, f64::from(gain)))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let new: Vec<(ClipId, f64)> = match mode {
+            GainMode::Set(db) => audio.iter().map(|(c, _)| (*c, f64::from(*db))).collect(),
+            GainMode::Adjust(db) => audio.iter().map(|(c, g)| (*c, f64::from(g + db))).collect(),
+            GainMode::NormalizeMax { target, .. } => {
+                // 가장 큰 피크가 목표에 닿게 모두 같은 만큼 바꾼다(서로의 차이는 그대로).
+                let loudest = measured.iter().map(|(_, p, g)| p + g).fold(f64::NEG_INFINITY, f64::max);
+                let delta = f64::from(*target) - loudest;
+                measured.iter().map(|(c, _, g)| (*c, g + delta)).collect()
+            }
+            // 클립마다 피크가 목표에 닿게(지금 게인은 버린다).
+            GainMode::NormalizeAll { target, .. } => {
+                measured.iter().map(|(c, p, _)| (*c, f64::from(*target) - p)).collect()
+            }
+        };
+        if new.is_empty() {
+            return Err(EditError::NoAudio);
+        }
+        let mut changed = false;
+        for (id, gain) in new {
+            let gain = (gain.round() as i32).clamp(GAIN_RANGE.0, GAIN_RANGE.1);
+            let c = self.effects_target(id)?;
+            changed |= c.effects.gain != gain;
+            c.effects.gain = gain;
+        }
+        if changed { Ok(()) } else { Err(EditError::Unchanged) }
+    }
+}
+
+/// 오디오 게인의 방식(대화상자의 네 줄). 값은 0.1dB 단위, 피크는 클립마다 원본 구간의 샘플 피크(0.01dB
+/// 단위, 게인을 더하기 전)다. 피크가 없는 클립(소리가 없는 원본)은 정규화하지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GainMode {
+    /// 게인 설정: 게인을 이 값으로.
+    Set(i32),
+    /// 게인 조정: 게인에 이 값을 더한다.
+    Adjust(i32),
+    /// 최대 피크 정규화: 가장 큰 (피크 + 게인)이 이 값이 되게 모든 클립에 같은 만큼 더한다.
+    NormalizeMax { target: i32, peaks: Vec<(ClipId, i32)> },
+    /// 모든 피크 정규화: 클립마다 (피크 + 게인)이 이 값이 되게.
+    NormalizeAll { target: i32, peaks: Vec<(ClipId, i32)> },
 }
 
 /// 프레임 크기의 범위(짝수만).

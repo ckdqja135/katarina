@@ -30,8 +30,8 @@ pub use captions::{
 };
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use effects::{
-    EffectEdit, Effects, FRAME_SIZE_RANGE, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property,
-    ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE, fill_scale,
+    BALANCE_RANGE, CHANNEL_RANGE, EffectEdit, Effects, FRAME_SIZE_RANGE, GAIN_RANGE, GainMode, Keyframe, Keyframes,
+    OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE, fill_scale,
 };
 pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key};
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
@@ -43,7 +43,9 @@ pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     RelinkError, TrackChange, playhead_after_removal,
 };
-pub use render::{Animation, AudioSpan, Fade, Layer, Mix, RenderError, RenderPlan, Segment, Stack, Timing, tail_of};
+pub use render::{
+    Animation, AudioCurve, AudioSpan, Fade, Layer, Mix, RenderError, RenderPlan, Segment, Stack, Timing, tail_of,
+};
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{

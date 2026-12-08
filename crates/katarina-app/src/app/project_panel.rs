@@ -317,6 +317,7 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
     }
     let asset = item.asset;
     let path = path.to_path_buf();
+    let has_audio = item.has_audio && !matches!(item.kind, MediaKind::Sequence | MediaKind::Graphic);
     response.context_menu(|ui| {
         theme::menu_style(ui.style_mut());
         if ui.button("소스 모니터에서 열기").clicked() {
@@ -330,6 +331,11 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
             }
         } else if ui.button(reveal_label()).clicked() {
             reveal(&path);
+            ui.close();
+        }
+        // 소리가 있는 파일은 소리만 따로 WAV로 뽑아 더할 수 있다(클립 ▸ 오디오 옵션 ▸ 오디오 추출).
+        if has_audio && ui.button(Command::ExtractAudio.label()).clicked() {
+            actions.push(Action::Command(Command::ExtractAudio));
             ui.close();
         }
     });

@@ -71,7 +71,14 @@ fn tree() -> Vec<Folder> {
         ("오디오 효과", effects("오디오 효과")),
         (
             "오디오 전환",
-            vec![("크로스페이드", vec![Entry::Transition(TransitionKind::ConstantPower)])],
+            vec![(
+                "크로스페이드",
+                vec![
+                    Entry::Transition(TransitionKind::ConstantGain),
+                    Entry::Transition(TransitionKind::ConstantPower),
+                    Entry::Transition(TransitionKind::ExponentialFade),
+                ],
+            )],
         ),
         ("비디오 효과", effects("비디오 효과")),
         (

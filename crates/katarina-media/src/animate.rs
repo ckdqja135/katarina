@@ -10,7 +10,8 @@
 //! - **불투명도**: 2×2 화면에 프레임마다의 값을 `geq`로 쓰고 늘려, 투명도를 지운 그림과 원래 그림
 //!   사이를 그 값으로 섞는다(`maskedmerge`). 프레임마다 명령을 보내는 방식과 달리 필터 문장이 키프레임
 //!   수만큼만 길어진다.
-//! - **볼륨**: `volume`을 프레임마다 식으로 계산한다.
+//! - **소리**: 클립 게인·볼륨·채널 볼륨·패너를 곱한다([`sound`]). 레벨만 바뀌면 `volume`을 프레임마다,
+//!   채널 볼륨이나 밸런스가 바뀌면 `aeval`로 표본마다 계산한다.
 
 use katarina_core::{Animation, Effects, FrameRate, Property, VideoStreamInfo};
 
@@ -206,19 +207,114 @@ pub(crate) fn fade_alpha(
     out
 }
 
-/// 소리의 볼륨 필터(앞에 쉼표). `t`(초)에 `rate`를 곱하고 `first`를 더한 값이 원본 프레임이다. 키프레임이
-/// 없으면 고정값(0dB면 비어 있다).
-pub(crate) fn volume(effects: &Effects, animation: Option<&Animation>, rate: FrameRate, first: i64) -> String {
-    let keys = animation.map_or(&[][..], |a| a.of(Property::Volume));
-    if keys.is_empty() {
-        if effects.volume == 0 {
-            return String::new();
-        }
-        return format!(",volume={}dB", f64::from(effects.volume) / 10.0);
+/// 이 값(dB) 이하의 게인은 정확히 0(무음)이다(FilmCraft `crates/render/src/audio.rs`의 `db_to_gain`).
+const SILENT_DB: f64 = -96.0;
+
+/// dB 식 `db`를 배율 식으로: −96dB 이하는 0. `extra`(dB)는 그 뒤에 더하는 고정 게인이다.
+fn gain_expr(db: &str, extra: f64) -> String {
+    format!("if(lte({db},{SILENT_DB}),0,pow(10,(({db})+({extra}))/20))")
+}
+
+/// 0.1dB 값의 배율(−96dB 이하는 0).
+fn factor(tenths: i32) -> f64 {
+    let db = f64::from(tenths) / 10.0;
+    if db <= SILENT_DB { 0.0 } else { 10f64.powf(db / 20.0) }
+}
+
+/// 배율 숫자(소수 아홉 자리: −96dB 가까이도 정확하다).
+fn coef(v: f64) -> String {
+    format!("{v:.9}")
+}
+
+/// 패너 밸런스 `p`(−1–1)의 (왼쪽, 오른쪽) 배율(FilmCraft `crates/render/src/audio.rs`의 `pan_gains`): 가운데는
+/// 둘 다 1이고, 한쪽으로 돌리면 다른 쪽이 −3dB 일정 파워 곡선으로 줄어 끝에서 0이 된다. 효과 패널의
+/// 밸런스(`balance_a`)와는 다른 곡선이다.
+fn pan_gains(p: f64) -> (f64, f64) {
+    let a = (p + 1.0) * std::f64::consts::FRAC_PI_4;
+    let k = std::f64::consts::SQRT_2;
+    ((a.cos() * k).min(1.0), (a.sin() * k).min(1.0))
+}
+
+/// 소리 클립의 고정 효과 필터(앞에 쉼표, FilmCraft `crates/render/src/audio.rs`의 `mix_item`): 클립 게인 × 볼륨
+/// 레벨(바이패스면 빼고) × 채널 볼륨(왼쪽·오른쪽, 바이패스면 빼고) × 패너(밸런스). dB 값은 저마다 −96dB
+/// 이하면 무음이다. `t`(초)에 `rate`를 곱하고 `first`를 더한 값이 원본 프레임이다.
+///
+/// - 시간에 따라 바뀌는 것이 없으면: 양쪽이 같으면 `volume`(0dB면 비어 있다), 다르면 `pan`.
+/// - 레벨만 바뀌면: `volume` 식을 프레임마다 계산하고, 채널 볼륨·패너는 고정값으로 곱한다.
+/// - 채널 볼륨이나 밸런스가 바뀌면: `aeval`로 표본마다 양쪽을 계산한다(FilmCraft는 64표본마다).
+pub(crate) fn sound(effects: &Effects, animation: Option<&Animation>, rate: FrameRate, first: i64) -> String {
+    let gain = f64::from(effects.gain) / 10.0;
+    if gain <= SILENT_DB {
+        return ",volume=0".to_string();
     }
-    let keys: Vec<(i64, f64)> = keys.iter().map(|(f, (v, _))| (*f, f64::from(*v) / 10.0)).collect();
-    let at = format!("(t*{}/{}+{first})", rate.num(), rate.den());
-    format!(",volume='pow(10,({})/20)':eval=frame", piecewise(&keys, &at))
+    let keys = |p: Property| animation.map_or(&[][..], |a| a.of(p));
+    // 속성의 키프레임을 잇는 식(0.1 단위를 1 단위로).
+    let tree = |p: Property| {
+        let keys: Vec<(i64, f64)> = keys(p).iter().map(|(f, (v, _))| (*f, f64::from(*v) / 10.0)).collect();
+        piecewise(&keys, &format!("(t*{}/{}+{first})", rate.num(), rate.den()))
+    };
+    let level = if effects.volume_bypass { 0 } else { effects.volume };
+    let (cl, cr) = if effects.channel_bypass {
+        (0, 0)
+    } else {
+        effects.channel
+    };
+    let level_moves = !effects.volume_bypass && !keys(Property::Volume).is_empty();
+    let channel_moves = |p: Property| !effects.channel_bypass && !keys(p).is_empty();
+    let balance_moves = !keys(Property::Balance).is_empty();
+    let (pl, pr) = pan_gains(f64::from(effects.balance) / 1000.0);
+
+    if channel_moves(Property::ChannelLeft) || channel_moves(Property::ChannelRight) || balance_moves {
+        let g = if level_moves {
+            gain_expr(&tree(Property::Volume), gain)
+        } else {
+            coef(factor(effects.gain) * factor(level))
+        };
+        let side = |p: Property, fixed: i32, pan: f64, trig: &str| {
+            let c = if channel_moves(p) {
+                gain_expr(&tree(p), 0.0)
+            } else {
+                coef(factor(fixed))
+            };
+            let pan = if balance_moves {
+                format!("min(1,sqrt(2)*{trig}((({})/100+1)*PI/4))", tree(Property::Balance))
+            } else {
+                coef(pan)
+            };
+            format!("({g})*({c})*({pan})")
+        };
+        let (left, right) = (
+            side(Property::ChannelLeft, cl, pl, "cos"),
+            side(Property::ChannelRight, cr, pr, "sin"),
+        );
+        return format!(",aeval='val(0)*{left}|val(1)*{right}':c=same");
+    }
+    let (l, r) = (factor(cl) * pl, factor(cr) * pr);
+    if level_moves {
+        let expr = gain_expr(&tree(Property::Volume), gain);
+        return match (l == r, l == 1.0) {
+            (true, true) => format!(",volume='{expr}':eval=frame"),
+            (true, false) => format!(",volume='({expr})*{}':eval=frame", coef(l)),
+            (false, _) => format!(
+                ",volume='{expr}':eval=frame,pan=stereo|c0={}*c0|c1={}*c1",
+                coef(l),
+                coef(r)
+            ),
+        };
+    }
+    let g = factor(effects.gain) * factor(level);
+    if l != r {
+        return format!(",pan=stereo|c0={}*c0|c1={}*c1", coef(g * l), coef(g * r));
+    }
+    if g * l == 0.0 {
+        return ",volume=0".to_string();
+    }
+    // 가운데(채널 볼륨도 양쪽이 같다)면 dB를 0.1dB의 합으로 정확히 쓴다.
+    match (effects.balance, effects.gain + level + cl) {
+        (0, 0) => String::new(),
+        (0, tenths) => format!(",volume={}dB", f64::from(tenths) / 10.0),
+        _ => format!(",volume={}", coef(g * l)),
+    }
 }
 
 #[cfg(test)]

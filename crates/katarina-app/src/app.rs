@@ -18,9 +18,11 @@ mod effect_controls_keys;
 mod effects_panel;
 mod export_page;
 mod export_queue;
+mod extract_audio;
 mod file_export;
 mod fonts_dialog;
 mod frame_export;
+mod gain_dialog;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
@@ -31,6 +33,7 @@ mod panels;
 mod preset_manager;
 mod project_panel;
 mod quick_export;
+mod rename_dialog;
 mod scopes_panel;
 mod sequence_dialog;
 mod source;
@@ -428,6 +431,12 @@ pub struct KatarinaApp {
     speed_dialog: Option<speed_dialog::SpeedDraft>,
     /// 중첩 시퀀스 이름 대화상자의 입력.
     nest_dialog: Option<String>,
+    /// 오디오 게인 대화상자(입력과 잰 피크는 닫아도 남는다).
+    gain: gain_dialog::GainState,
+    /// 클립 이름 바꾸기 대화상자의 입력.
+    rename_dialog: Option<rename_dialog::RenameDraft>,
+    /// 진행 중인 오디오 추출.
+    extracting: Option<extract_audio::Extraction>,
     /// 그래픽 ▸ 프로젝트 글꼴 바꾸기… 대화상자.
     fonts_dialog: Option<fonts_dialog::FontsDialog>,
     /// 프레임 내보내기 대화상자.
@@ -552,6 +561,9 @@ impl KatarinaApp {
             sequence_dialog: None,
             speed_dialog: None,
             nest_dialog: None,
+            gain: Default::default(),
+            rename_dialog: None,
+            extracting: None,
             fonts_dialog: None,
             frame_dialog: None,
             frame_folder: None,
@@ -874,6 +886,11 @@ impl KatarinaApp {
             Command::ClearMarkers => self.project.sequence().is_some_and(|s| !s.markers().is_empty()),
             Command::Link => self.link_change().is_some(),
             Command::SpeedDuration => self.selected_clips().iter().any(|c| c.pace.hold.is_none()),
+            Command::AudioGain => !self.project.selection().is_empty(),
+            Command::ExtractAudio => {
+                self.tools.is_ok() && self.extracting.is_none() && !self.extract_targets().is_empty()
+            }
+            Command::RenameClip => self.rename_target().is_some(),
             Command::Nest => has_sequence && !self.project.selection().is_empty(),
             Command::RevealNested => self.project.nested_clip().is_some(),
             Command::AddFrameHold | Command::InsertFrameHoldSegment => !self.video_clips_at_playhead().is_empty(),
@@ -956,6 +973,7 @@ impl KatarinaApp {
     /// 백그라운드 작업의 결과를 받고, 플레이어 상태를 읽어 화면에 반영한다. 기다리지 않는다.
     fn pump(&mut self) {
         self.overview.pump();
+        self.pump_extraction();
         if let Some(result) = self.encoder_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.encoder_check = None;
             self.encoders = Some(result);
@@ -1792,6 +1810,9 @@ impl KatarinaApp {
                 }
             }
             Command::SpeedDuration => self.open_speed_dialog(),
+            Command::AudioGain => self.open_gain_dialog(),
+            Command::ExtractAudio => self.extract_audio(),
+            Command::RenameClip => self.open_rename_dialog(),
             Command::Nest => self.nest_dialog = Some(self.project.next_nested_name()),
             Command::RevealNested => {
                 if let Some(clip) = self.project.nested_clip() {
@@ -2316,6 +2337,7 @@ impl KatarinaApp {
             || self.duration_dialog.is_some()
             || self.frame_dialog.is_some()
             || self.caption_dialog.is_some()
+            || self.gain.is_open()
         {
             return;
         }
@@ -2683,6 +2705,8 @@ impl eframe::App for KatarinaApp {
         self.tracks_dialog(ui.ctx(), &mut actions);
         self.sequence_dialog(ui.ctx(), &mut actions);
         self.speed_dialog(ui.ctx(), &mut actions);
+        self.gain_dialog(ui.ctx(), &mut actions);
+        self.rename_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
         self.text_properties_dialog(ui.ctx());
         self.fonts_dialog(ui.ctx());

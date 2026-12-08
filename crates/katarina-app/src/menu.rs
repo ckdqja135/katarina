@@ -68,6 +68,12 @@ pub enum Command {
     Link,
     MatchFrame,
     SpeedDuration,
+    /// 클립 ▸ 오디오 옵션 ▸ 오디오 게인…(고른 오디오 클립의 게인).
+    AudioGain,
+    /// 클립 ▸ 오디오 옵션 ▸ 오디오 추출(고른 원본의 소리를 WAV로 써서 프로젝트에 더한다).
+    ExtractAudio,
+    /// 클립 ▸ 이름 바꾸기…(타임라인 클립의 이름).
+    RenameClip,
     Nest,
     RevealNested,
     AddFrameHold,
@@ -186,6 +192,9 @@ impl Command {
             Command::Link => "연결".into(),
             Command::MatchFrame => "프레임 일치".into(),
             Command::SpeedDuration => "속도/지속 시간…".into(),
+            Command::AudioGain => "오디오 게인…".into(),
+            Command::ExtractAudio => "오디오 추출".into(),
+            Command::RenameClip => "이름 바꾸기…".into(),
             Command::Nest => "중첩…".into(),
             Command::RevealNested => "중첩 시퀀스 표시".into(),
             Command::AddFrameHold => "프레임 고정 추가".into(),
@@ -327,6 +336,8 @@ impl Command {
             Command::Link => key(Modifiers::COMMAND, Key::L),
             Command::MatchFrame => key(Modifiers::NONE, Key::F),
             Command::SpeedDuration => key(Modifiers::COMMAND, Key::R),
+            Command::AudioGain => key(Modifiers::NONE, Key::G),
+            Command::ExtractAudio | Command::RenameClip => None,
             Command::Nest => key(Modifiers::ALT, Key::G),
             Command::RevealNested => key(Modifiers::COMMAND | Modifiers::ALT, Key::F),
             Command::AddFrameHold | Command::InsertFrameHoldSegment | Command::FitToFrame | Command::FillFrame => None,
@@ -608,6 +619,8 @@ pub const MENUS: &[Menu] = &[
     Menu {
         title: "클립",
         items: &[
+            Item::Command(Command::RenameClip),
+            Item::Separator,
             Item::Submenu(
                 "비디오 옵션",
                 &[
@@ -617,6 +630,10 @@ pub const MENUS: &[Menu] = &[
                     Item::Command(Command::FitToFrame),
                     Item::Command(Command::FillFrame),
                 ],
+            ),
+            Item::Submenu(
+                "오디오 옵션",
+                &[Item::Command(Command::AudioGain), Item::Command(Command::ExtractAudio)],
             ),
             Item::Separator,
             Item::Command(Command::SpeedDuration),

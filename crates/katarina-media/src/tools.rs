@@ -97,6 +97,34 @@ impl FfmpegTools {
         }
         Ok(encoders)
     }
+
+    /// 클립 ▸ 오디오 옵션 ▸ 오디오 추출(FilmCraft `crates/engine/src/clip_ops/audio_options.rs`): 원본
+    /// `source`의 오디오 스트림 `stream`(컨테이너 안의 번호, 모든 채널)을 16비트 WAV `out`으로 쓴다. `out`이
+    /// 이미 있으면 덮어쓰지 않고 실패한다. 실패하면 FFmpeg의 오류 문장을 돌려준다.
+    pub fn extract_audio(&self, source: &Path, stream: u32, out: &Path) -> Result<(), String> {
+        let output = command(&self.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-n",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+            ])
+            .arg(source)
+            .args(["-map", &format!("0:{stream}"), "-vn", "-c:a", "pcm_s16le"])
+            .arg(out)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        }
+    }
 }
 
 /// FFmpeg 빌드에 있는 인코더 이름들(`ffmpeg -encoders`). 내보내기 형식을 고를 수 있는지 본다.

@@ -408,6 +408,18 @@ pub enum EditCommand {
         clips: Vec<ClipId>,
         delta: i32,
     },
+    /// 클립 ▸ 오디오 옵션 ▸ 오디오 게인: 고른 클립 가운데 오디오 클립들의 게인을 `mode`대로.
+    AudioGain {
+        clips: Vec<ClipId>,
+        mode: crate::effects::GainMode,
+    },
+    /// 클립 ▸ 오디오 옵션 ▸ 오디오 추출: 원본의 소리를 따로 쓴 WAV 파일들을 프로젝트에 더한다(한 단계).
+    ExtractAudio(Vec<MediaInfo>),
+    /// 클립 ▸ 이름 바꾸기…: 클립들(연결된 영상과 소리)의 이름을 바꾼다.
+    RenameClips {
+        clips: Vec<ClipId>,
+        name: String,
+    },
     /// 키프레임 하나를 지운다(마지막이면 그 값이 고정 값으로 남는다).
     DeleteKeyframe {
         key: crate::keyframe_edit::KeyRef,
@@ -549,6 +561,8 @@ impl EditCommand {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
                 TransitionKind::ConstantPower => "일정 파워 적용",
+                TransitionKind::ConstantGain => "일정 게인 적용",
+                TransitionKind::ExponentialFade => "지수 페이드 적용",
             },
             EditCommand::RippleDelete { .. } | EditCommand::CloseGap { .. } => "리플 삭제",
             EditCommand::CloseGaps => "빈 구간 제거",
@@ -586,6 +600,9 @@ impl EditCommand {
             EditCommand::UpgradeToSourceGraphic { .. } => "소스 그래픽으로 변환",
             EditCommand::AdjustClipVolume { delta, .. } if *delta > 0 => "클립 볼륨 높이기",
             EditCommand::AdjustClipVolume { .. } => "클립 볼륨 낮추기",
+            EditCommand::AudioGain { .. } => "오디오 게인",
+            EditCommand::ExtractAudio(_) => "오디오 추출",
+            EditCommand::RenameClips { .. } => "이름 바꾸기",
             EditCommand::DeleteKeyframe { .. } => "키프레임 지우기",
             EditCommand::MoveKeyframes { .. } => "키프레임 이동",
             EditCommand::SetInterpolation { .. } => "키프레임 보간",
@@ -1522,6 +1539,18 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         }
         return Ok(effect);
     }
+    if let EditCommand::ExtractAudio(infos) = command {
+        if infos.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        for info in infos {
+            assets.push(MediaAsset {
+                id: AssetId(ids.fresh()),
+                info,
+            });
+        }
+        return Ok(Effect::default());
+    }
     if let EditCommand::NewSequence {
         name,
         width,
@@ -1582,6 +1611,7 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     let seq = Arc::make_mut(&mut sequences[index]);
     match command {
         EditCommand::Import(_)
+        | EditCommand::ExtractAudio(_)
         | EditCommand::NewSequence { .. }
         | EditCommand::Nest { .. }
         | EditCommand::ReplaceFonts { .. } => {
@@ -1684,6 +1714,8 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             effect.select = Some(vec![clip]);
         }
         EditCommand::AdjustClipVolume { clips, delta } => seq.adjust_clip_volume(&clips, delta)?,
+        EditCommand::AudioGain { clips, mode } => seq.audio_gain(&clips, &mode)?,
+        EditCommand::RenameClips { clips, name } => seq.rename_clips(&clips, &name)?,
         EditCommand::DeleteKeyframe { key } => seq.delete_keyframe(key)?,
         EditCommand::MoveKeyframes { keys, delta } => seq.move_keyframes(&keys, delta)?,
         EditCommand::SetInterpolation { keys, interp } => seq.set_interpolation(&keys, interp)?,

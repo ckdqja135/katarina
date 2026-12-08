@@ -15,6 +15,7 @@ pub mod hdr;
 pub mod loudness;
 pub mod mask;
 pub mod overview;
+pub mod peak;
 mod player;
 pub mod probe;
 pub mod process;

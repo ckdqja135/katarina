@@ -62,6 +62,9 @@ pub struct Clip {
     /// 불투명도의 마스크(위에서 아래로 합친다): 클립을 오려 낸다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<crate::mask::Mask>,
+    /// 클립 ▸ 이름 바꾸기…로 붙인 이름. 없으면 원본(그래픽은 글자)의 이름이 보인다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 impl Clip {
@@ -87,6 +90,17 @@ impl Clip {
 
     pub fn end(&self) -> SeqFrame {
         SeqFrame(self.start.0 + self.frames)
+    }
+
+    /// 타임라인에 보이는 이름: 붙인 이름(이름 바꾸기), 그래픽이면 그 글자, 아니면 원본 `asset`의 이름.
+    pub fn label(&self, asset: Option<&crate::model::MediaAsset>) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        match &self.graphic {
+            Some(g) => g.clip_name(),
+            None => asset.map(crate::model::MediaAsset::name).unwrap_or_default(),
+        }
     }
 
     /// `at`이 클립 안에 있는지(끝은 제외).
@@ -131,6 +145,10 @@ pub enum TransitionKind {
     DipToBlack,
     /// 일정 파워: 소리가 사인 곡선으로 엇갈려 줄고 커진다(두 클립 사이면 겹쳐 더한다).
     ConstantPower,
+    /// 일정 게인: 소리가 직선으로 줄고 커진다(나가는 쪽 1 − p, 들어오는 쪽 p).
+    ConstantGain,
+    /// 지수 페이드: 나가는 쪽 (1 − p)³, 들어오는 쪽 1 − (1 − p)³(FilmCraft `crates/render/src/transitions.rs`).
+    ExponentialFade,
 }
 
 impl TransitionKind {
@@ -146,13 +164,24 @@ impl TransitionKind {
     pub fn track(self) -> TrackKind {
         match self {
             TransitionKind::CrossDissolve | TransitionKind::DipToBlack => TrackKind::Video,
-            TransitionKind::ConstantPower => TrackKind::Audio,
+            TransitionKind::ConstantPower | TransitionKind::ConstantGain | TransitionKind::ExponentialFade => {
+                TrackKind::Audio
+            }
         }
     }
 
     /// 두 클립 사이에서 두 클립을 겹쳐 섞는지(아니면 검정·무음을 거친다).
     pub fn mixes(self) -> bool {
-        matches!(self, TransitionKind::CrossDissolve | TransitionKind::ConstantPower)
+        !matches!(self, TransitionKind::DipToBlack)
+    }
+
+    /// 소리 페이드의 곡선. 영상 전환은 쓰지 않는다(기본값).
+    pub fn audio_curve(self) -> crate::render::AudioCurve {
+        match self {
+            TransitionKind::ConstantGain => crate::render::AudioCurve::ConstantGain,
+            TransitionKind::ExponentialFade => crate::render::AudioCurve::Exponential,
+            _ => crate::render::AudioCurve::ConstantPower,
+        }
     }
 
     /// 이름(FilmCraft 한국어 용어).
@@ -161,6 +190,8 @@ impl TransitionKind {
             TransitionKind::CrossDissolve => "교차 디졸브",
             TransitionKind::DipToBlack => "검정으로 물들이기",
             TransitionKind::ConstantPower => "일정 파워",
+            TransitionKind::ConstantGain => "일정 게인",
+            TransitionKind::ExponentialFade => "지수 페이드",
         }
     }
 }
@@ -292,6 +323,7 @@ impl Track {
             fx: left.fx.clone(),
             graphic: left.graphic.clone(),
             masks: left.masks.clone(),
+            name: left.name.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;
@@ -653,6 +685,35 @@ impl Sequence {
             Some(link) => self.clips().filter(|c| c.link == Some(link)).map(|c| c.id).collect(),
             None if self.clip(id).is_some() => vec![id],
             None => Vec::new(),
+        }
+    }
+
+    /// 클립 ▸ 이름 바꾸기…(FilmCraft `clip.rename`): 클립들(연결된 영상과 소리를 함께)의 이름을 `name`(앞뒤
+    /// 공백을 뺀 것)으로. 빈 이름은 [`EditError::EmptyName`], 모두 이미 그 이름이면 [`EditError::Unchanged`],
+    /// 잠긴 트랙의 클립이 있으면 [`EditError::TrackLocked`].
+    pub fn rename_clips(&mut self, clips: &[ClipId], name: &str) -> Result<(), crate::edit::EditError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(crate::edit::EditError::EmptyName);
+        }
+        if clips.is_empty() {
+            return Err(crate::edit::EditError::NothingSelected);
+        }
+        let mut changed = false;
+        for id in clips {
+            let track = self.clip(*id).ok_or(crate::edit::EditError::ClipNotFound(*id))?.0.id;
+            self.unlocked(track)?;
+            let clip = self
+                .track_mut(track)
+                .and_then(|t| t.clip_mut(*id))
+                .ok_or(crate::edit::EditError::ClipNotFound(*id))?;
+            changed |= clip.name.as_deref() != Some(name);
+            clip.name = Some(name.to_string());
+        }
+        if changed {
+            Ok(())
+        } else {
+            Err(crate::edit::EditError::Unchanged)
         }
     }
 

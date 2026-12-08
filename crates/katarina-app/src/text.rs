@@ -66,6 +66,59 @@ pub fn parse_smpte(text: &str, rate: FrameRate) -> Option<i64> {
     Some(numbered - drop * (total_minutes - total_minutes / 10))
 }
 
+/// 숫자 칸에 친 계산(`1.5*2`, `(1+2)*-3`): 사칙 연산과 괄호, 부호(FilmCraft `widgets.rs`의 숫자 칸과 같다).
+/// 끝에 붙은 단위(`dB`, `%`)는 무시한다. 계산이 아니면 `None`(값은 그대로 남는다).
+pub fn calc(text: &str) -> Option<f64> {
+    /// 덧셈·뺄셈 > 곱셈·나눗셈 > 부호 > 숫자·괄호 순으로 읽는다.
+    fn sum(s: &mut &[u8]) -> Option<f64> {
+        let mut v = product(s)?;
+        while let Some(&op @ (b'+' | b'-')) = s.first() {
+            *s = &s[1..];
+            let r = product(s)?;
+            v = if op == b'+' { v + r } else { v - r };
+        }
+        Some(v)
+    }
+    fn product(s: &mut &[u8]) -> Option<f64> {
+        let mut v = unary(s)?;
+        while let Some(&op @ (b'*' | b'/')) = s.first() {
+            *s = &s[1..];
+            let r = unary(s)?;
+            v = if op == b'*' { v * r } else { v / r };
+        }
+        Some(v)
+    }
+    fn unary(s: &mut &[u8]) -> Option<f64> {
+        match s.first()? {
+            b'-' => {
+                *s = &s[1..];
+                Some(-unary(s)?)
+            }
+            b'+' => {
+                *s = &s[1..];
+                unary(s)
+            }
+            b'(' => {
+                *s = &s[1..];
+                let v = sum(s)?;
+                (s.first() == Some(&b')')).then(|| *s = &s[1..])?;
+                Some(v)
+            }
+            _ => {
+                let len = s.iter().take_while(|c| c.is_ascii_digit() || **c == b'.').count();
+                let v = std::str::from_utf8(&s[..len]).ok()?.parse::<f64>().ok()?;
+                *s = &s[len..];
+                Some(v)
+            }
+        }
+    }
+    let text = text.trim().trim_end_matches(['%']).trim_end_matches("dB").trim();
+    let compact: Vec<u8> = text.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let mut rest = compact.as_slice();
+    let value = sum(&mut rest)?;
+    (rest.is_empty() && value.is_finite()).then_some(value)
+}
+
 /// 프레임레이트 표기. 정수가 아니면 소수 둘째 자리까지와 원래 분수를 함께 보여 준다.
 pub fn frame_rate(rate: FrameRate) -> String {
     if rate.den() == 1 {
@@ -163,6 +216,8 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::EmptyFontName => "글꼴 이름이 비어 있습니다.".into(),
         EditError::TrackOccupied => "그 트랙의 그 자리는 비어 있지 않습니다.".into(),
         EditError::AlreadySourceGraphic => "이미 소스 그래픽입니다.".into(),
+        EditError::NoAudio => "고른 클립 가운데 소리가 있는 오디오 클립이 없습니다.".into(),
+        EditError::EmptyName => "이름을 입력하세요.".into(),
         EditError::NoKeyframe => "그 자리에 키프레임이 없습니다.".into(),
         EditError::KeyframeOutsideClip => "키프레임을 클립 밖으로 옮길 수 없습니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
@@ -222,6 +277,18 @@ pub fn export_error(error: &ExportError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_fields_take_calculations() {
+        assert_eq!(calc("1.5*2"), Some(3.0));
+        assert_eq!(calc(" (1+2)*-3 "), Some(-9.0));
+        assert_eq!(calc("-6 dB"), Some(-6.0));
+        assert_eq!(calc("10/4-1"), Some(1.5));
+        // 계산이 아니면 값이 그대로 남는다.
+        for bad in ["2*", "", "abc", "(1+2", "1/0"] {
+            assert_eq!(calc(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn smpte_timecode_counts_frames_and_drops_numbers_at_29_97() {

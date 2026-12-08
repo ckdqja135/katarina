@@ -25,31 +25,33 @@
 //!   프레임 레이트가 다르면 가장 가까운 프레임을 고르거나 되풀이한다(변환).
 //! - **크기**: 묶음마다 출력 크기 안에 비율을 지켜 맞추고 남는 곳은 검게 채운다.
 //! - **샘플 레이트·채널**: 조각마다 시퀀스의 샘플 레이트, 스테레오로 바꾼다. 레이트가 다르면
-//!   변환한 뒤 출력 샘플 수에 정확히 맞춘다.
+//!   변환한 뒤 출력 샘플 수에 정확히 맞춘다. 채널은 FilmCraft처럼 고른다: 모노는 두 쪽에 그대로,
+//!   5.1은 BS.775로 접고, 그 밖은 0·1번 채널만([`channel_map`]).
 //! - **간격**: 영상은 검은 화면, 소리는 무음을 정확한 길이만큼 만든다.
 //! - **트랙**: 들리는 오디오 트랙들을 정규화 없이 더한다(프리미어와 같다).
 //!
 //! # 페이드
 //!
-//! 페이드가 걸친 조각은 자른 뒤(타임스탬프를 0으로 되돌리기 전) 영상은 `fade`, 소리는
-//! `afade`(`curve=qsin`, 일정 파워)를 거친다. 두 필터 모두 원본 쪽 타임스탬프로 계산하므로
-//! 조각이 페이드 중간부터 시작해도(재생 위치에서 자른 조각) 같은 값이 나온다. 페이드 인은
+//! 페이드가 걸친 조각은 자른 뒤(타임스탬프를 0으로 되돌리기 전) 영상은 `fade`, 소리는 전환 종류의
+//! 곡선(일정 파워 `afade curve=qsin`, 일정 게인 `tri`, 지수 페이드 `cub`·`aeval`)을 거친다. 두 필터
+//! 모두 원본 쪽 타임스탬프로 계산하므로 조각이 페이드 중간부터 시작해도(재생 위치에서 자른 조각) 같은
+//! 값이 나온다. 페이드 인은
 //! `k/n`, 페이드 아웃은 `1 − k/n`(`k`는 페이드 안의 프레임·샘플 번호)이다.
 //!
 //! # 섞기(교차 디졸브·크로스페이드)
 //!
 //! 섞는 구간은 입력 둘로 따로 만든다. 영상은 두 원본을 전환 시작부터 전환 길이만큼 읽어
 //! `xfade=transition=fade`로 섞고 구간에 해당하는 장만 남긴다. 소리는 두 원본을 구간만큼 읽어
-//! 전환 시작 기준의 타임스탬프로 나가는 쪽은 `afade=t=out`, 들어오는 쪽은 `afade=t=in`(둘 다
-//! `qsin`)을 건 뒤 더한다. 원본 앞은 첫 프레임·무음, 원본 끝 뒤는 마지막 프레임·무음이다.
+//! 전환 시작 기준의 타임스탬프로 나가는 쪽은 줄이고 들어오는 쪽은 키운 뒤(전환 종류의 곡선)
+//! 더한다. 원본 앞은 첫 프레임·무음, 원본 끝 뒤는 마지막 프레임·무음이다.
 
 use std::ffi::OsString;
 use std::path::Path;
 
 use crate::animate;
 use katarina_core::{
-    AssetId, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset, MediaKind, Mix, RenderPlan,
-    Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, VideoStreamInfo,
+    AssetId, AudioCurve, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset, MediaKind, Mix,
+    RenderPlan, Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, VideoStreamInfo,
 };
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
@@ -186,10 +188,26 @@ fn audio_fade(fade: Option<Fade>, rate: FrameRate, source_rate: u32) -> String {
     let Some(fade) = fade else { return String::new() };
     let start = rate.sample_at_frame(fade.start.0, source_rate);
     let end = rate.sample_at_frame(fade.start.0 + fade.frames, source_rate);
+    fade_filter(fade.out, fade.curve, start, end - start, source_rate)
+}
+
+/// 소리 페이드 필터(앞에 쉼표): 표본 번호 `start`(`sample_rate`Hz)부터 `n`표본 동안 `curve`대로 커지거나
+/// (`out`이면) 줄어든다. 진행은 `p = (k − start)/n`이다(FilmCraft `audio_gains`). 일정 파워·일정 게인·지수
+/// 페이드 아웃은 `afade`의 `qsin`·`tri`·`cub`과 같고, 지수 페이드 인(1 − (1 − p)³)은 `afade`에 없어
+/// `aeval`로 표본마다 계산한다(스테레오).
+fn fade_filter(out: bool, curve: AudioCurve, start: i64, n: i64, sample_rate: u32) -> String {
+    let shape = match curve {
+        AudioCurve::ConstantPower => "qsin",
+        AudioCurve::ConstantGain => "tri",
+        AudioCurve::Exponential if out => "cub",
+        AudioCurve::Exponential => {
+            let g = format!("(1-pow(1-clip((t*{sample_rate}-({start}))/{},0,1),3))", n.max(1));
+            return format!(",aeval='val(0)*{g}|val(1)*{g}':c=same");
+        }
+    };
     format!(
-        ",afade=t={}:ss={start}:ns={}:curve=qsin",
-        if fade.out { "out" } else { "in" },
-        end - start,
+        ",afade=t={}:ss={start}:ns={n}:curve={shape}",
+        if out { "out" } else { "in" }
     )
 }
 
@@ -847,10 +865,18 @@ impl Graph {
                         let keep = (span.src_start, span.src_start + span.src_len);
                         Self::sound(plan, s.fx, stream.sample_rate, early.src_start, keep)
                             + &audio_fade(s.fade, rate, stream.sample_rate)
-                            + &animate::volume(&s.effects, animation, rate, 0)
+                            + &animate::sound(&s.effects, animation, rate, 0)
                     })
                     .collect();
-                let part = audio_part(&input, &prefix, &spans, &fades, stream.sample_rate, output_rate);
+                let part = audio_part(
+                    &input,
+                    &prefix,
+                    &spans,
+                    &fades,
+                    stream.sample_rate,
+                    output_rate,
+                    stream.channels,
+                );
                 self.statements.extend(part.statements);
                 labels.extend(part.outputs);
             }
@@ -973,8 +999,9 @@ impl Graph {
         let (fade, effects, animation, fx) = sound;
         let animation = animation.and_then(|i| plan.animations.get(i));
         self.statements.push(format!(
-            "[{input}]aresample=async=1:first_pts={first},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
+            "[{input}]aresample=async=1:first_pts={first}{},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
              apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
+            channel_map(stream.channels),
             last - first,
             if timing.pace.reverse { ",areverse" } else { "" },
             tempo(
@@ -986,7 +1013,7 @@ impl Graph {
             rate.sample_at_frame(t0, output_rate),
             Self::sound(plan, fx, output_rate, rate.sample_at_frame(t0, output_rate), keep),
             audio_fade(fade, rate, output_rate),
-            animate::volume(effects, animation, rate, 0),
+            animate::sound(effects, animation, rate, 0),
         ));
         out
     }
@@ -1403,7 +1430,7 @@ impl Graph {
     }
 
     /// 크로스페이드 구간: 두 원본을 이 구간만큼 읽어 전환 시작 기준으로 나가는 쪽은 줄이고
-    /// 들어오는 쪽은 키운 뒤(일정 파워) 더한다. 출력 라벨을 돌려준다.
+    /// 들어오는 쪽은 키운 뒤(전환 종류의 곡선) 더한다. 출력 라벨을 돌려준다.
     fn audio_mix(&mut self, plan: &RenderPlan, segment: &Segment, mix: Mix, prefix: &str) -> String {
         let rate = plan.output.frame_rate;
         let output_rate = plan.sample_rate;
@@ -1456,11 +1483,11 @@ impl Graph {
                 shift + segment.audio_span(rate, output_rate, output_rate).out_len,
             );
             self.statements.push(format!(
-                "[{read}]asetpts=(N+{ahead})/SR/TB{},afade=t={kind}:ss=0:ns={total}:curve=qsin{},\
-                 asetpts=PTS-STARTPTS[{faded}]",
+                "[{read}]asetpts=(N+{ahead})/SR/TB{}{}{},asetpts=PTS-STARTPTS[{faded}]",
                 Self::sound(plan, fx, output_rate, ahead, keep),
+                fade_filter(kind == "out", mix.curve, 0, total, output_rate),
                 // 전환 시작부터의 시각(초)에 원본 프레임을 맞춘다.
-                animate::volume(&effects, animation.and_then(|i| plan.animations.get(i)), rate, start)
+                animate::sound(&effects, animation.and_then(|i| plan.animations.get(i)), rate, start)
             ));
             sides.push(faded);
         }
@@ -1539,6 +1566,7 @@ impl Graph {
             &[],
             stream.sample_rate,
             output_rate,
+            stream.channels,
         );
         self.statements.extend(part.statements);
         let label = part.outputs.last().expect("one piece").clone();
@@ -1554,9 +1582,9 @@ impl Graph {
     }
 }
 
-/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터. 조각마다 `output_rate`Hz
-/// 스테레오로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에 정확히 맞춘다. `fades`는 조각마다
-/// 자른 뒤 붙일 페이드 필터다(없으면 빈 문자열).
+/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터. 원본의 `channels`채널을 먼저 스테레오로
+/// 고르고([`channel_map`]), 조각마다 `output_rate`Hz로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에
+/// 정확히 맞춘다. `fades`는 조각마다 자른 뒤 붙일 페이드 필터다(없으면 빈 문자열).
 pub fn audio_part(
     input: &str,
     prefix: &str,
@@ -1564,10 +1592,14 @@ pub fn audio_part(
     fades: &[String],
     source_rate: u32,
     output_rate: u32,
+    channels: u16,
 ) -> Part {
     // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
     let first = spans.iter().map(|s| s.src_start).min().unwrap_or(0);
-    let head = format!("[{input}]aresample=async=1:first_pts={first},apad");
+    let head = format!(
+        "[{input}]aresample=async=1:first_pts={first}{},apad",
+        channel_map(channels)
+    );
     let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.src_len)).collect();
     let tails: Vec<String> = spans
         .iter()
@@ -1585,6 +1617,22 @@ pub fn audio_part(
 
 /// 섞기 전에 모든 소리 조각을 맞추는 형식.
 const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=stereo";
+
+/// 원본의 채널을 스테레오 트랙의 왼쪽·오른쪽으로 고르는 필터(앞에 쉼표, FilmCraft
+/// `crates/render/src/audio.rs`의 `raw_channels`). 효과·페이드·볼륨보다 앞에 둔다(FilmCraft와 같은 순서).
+///
+/// - 모노: 두 쪽에 그대로 낸다(듀얼 모노, 크기 그대로). `aformat`에 맡기면 양쪽이 −3dB가 된다.
+/// - 6채널(5.1): BS.775로 접는다. `Lo = L + 0.7071·C + 0.7071·Ls`, LFE는 버리고 정규화하지 않는다.
+/// - 그 밖(3–5채널, 7채널 이상): 0·1번 채널만 쓴다(나머지를 섞지 않는다).
+/// - 스테레오: 그대로(필터 없음).
+fn channel_map(channels: u16) -> &'static str {
+    match channels {
+        0 | 2 => "",
+        1 => ",pan=stereo|c0=c0|c1=c0",
+        6 => ",pan=stereo|c0=c0+0.70711*c2+0.70711*c4|c1=c1+0.70711*c2+0.70711*c5",
+        _ => ",pan=stereo|c0=c0|c1=c1",
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn cut(
@@ -1807,7 +1855,7 @@ mod tests {
     fn audio_uses_sample_positions() {
         let segs = segments(&[(100, 121), (241, 300)]);
         let spans: Vec<AudioSpan> = segs.iter().map(|s| s.audio_span(ntsc(), 48_000, 48_000)).collect();
-        let part = audio_part("0:1", "g0", &spans, &[], 48_000, 48_000);
+        let part = audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, 2);
         assert_eq!(
             part.statements,
             [
@@ -1822,7 +1870,7 @@ mod tests {
             .iter()
             .map(|s| s.audio_span(fps30(), 44_100, 48_000))
             .collect();
-        let part = audio_part("0:1", "g0", &spans, &[], 44_100, 48_000);
+        let part = audio_part("0:1", "g0", &spans, &[], 44_100, 48_000, 2);
         assert_eq!(
             part.statements,
             [
@@ -1830,6 +1878,22 @@ mod tests {
               aresample=48000,apad,atrim=end_sample=33600,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at0]"
             ]
         );
+    }
+
+    #[test]
+    fn source_channels_are_picked_before_anything_else() {
+        let spans: Vec<AudioSpan> = segments(&[(0, 30)])
+            .iter()
+            .map(|s| s.audio_span(fps30(), 48_000, 48_000))
+            .collect();
+        let head = |channels| audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, channels).statements[0].clone();
+        // 모노는 두 쪽에 그대로(FilmCraft와 같이 −3dB로 나누지 않는다).
+        assert!(head(1).starts_with("[0:1]aresample=async=1:first_pts=0,pan=stereo|c0=c0|c1=c0,apad,"));
+        // 5.1은 BS.775로 접는다(LFE는 버린다).
+        assert!(head(6).contains(",pan=stereo|c0=c0+0.70711*c2+0.70711*c4|c1=c1+0.70711*c2+0.70711*c5,apad,"));
+        // 4채널은 앞 두 채널만.
+        assert!(head(4).contains(",pan=stereo|c0=c0|c1=c1,apad,"));
+        assert!(!head(2).contains("pan="));
     }
 
     #[test]

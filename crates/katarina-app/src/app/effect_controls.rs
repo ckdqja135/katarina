@@ -1,11 +1,13 @@
-//! 효과 컨트롤의 고정 효과: 고른 클립의 모션(위치·비율·회전), 불투명도, 볼륨(FilmCraft
-//! `crates/ui-egui/src/panels/effect_controls.rs`, 프리미어와 같다).
+//! 효과 컨트롤의 고정 효과: 고른 클립의 모션(위치·비율·회전), 불투명도, 볼륨(바이패스·레벨), 채널
+//! 볼륨(바이패스·왼쪽·오른쪽), 패너(밸런스)(FilmCraft `crates/ui-egui/src/panels/effect_controls.rs`, 프리미어와
+//! 같다).
 //!
 //! 값은 좌우로 끌거나 눌러서 입력한다. 끄는 동안의 변경은 작업 내역의 한 단계로 합쳐진다. ↺는 그
-//! 효과를 기본값으로 되돌린다. 영상 클립에는 모션과 불투명도가, 소리 클립에는 볼륨이 있고, 연결된
-//! 영상과 소리를 고르면 모두 보인다. 잠긴 트랙의 클립은 바꿀 수 없다.
+//! 효과를 기본값으로 되돌린다. 영상 클립에는 모션과 불투명도가, 소리 클립에는 볼륨·채널 볼륨·패너가 있고,
+//! 연결된 영상과 소리를 고르면 모두 보인다. 바이패스는 켜고 끄는 값이라 시계가 없다. 잠긴 트랙의 클립은 바꿀
+//! 수 없다.
 //!
-//! 고정 효과 아래에는 효과 패널에서 적용한 효과가 적용 순서대로 보인다(영상은 불투명도 아래, 소리는 볼륨
+//! 고정 효과 아래에는 효과 패널에서 적용한 효과가 적용 순서대로 보인다(영상은 불투명도 아래, 소리는 패너
 //! 아래). 효과마다 fx 단추(켜기·끄기), 이름, ↺(기본값으로)가 있고, 이름 줄의 오른쪽 클릭 메뉴로 지운다. 매개변수는 숫자를 끌거나 입력하고, 색은 색 견본을 눌러 고르고, 켜고 끄기와 고르기가 있다.
 //!
 //! 줄마다 왼쪽의 시계를 누르면 그 값이 시간에 따라 바뀐다(키프레임). 보이는 값은 재생 헤드 자리의
@@ -15,8 +17,8 @@
 
 use eframe::egui::{self, Color32, DragValue, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
 use katarina_core::{
-    Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx, OPACITY_RANGE, POSITION_RANGE, Property,
-    ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
+    BALANCE_RANGE, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx, OPACITY_RANGE,
+    POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
 };
 
 use super::{Action, KatarinaApp};
@@ -159,8 +161,21 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             playhead,
         };
         let e = clip.effects_at(playhead, rate);
-        let reset = Effects { volume: 0, ..e };
+        // 볼륨: 바이패스, 레벨.
+        let reset = Effects {
+            volume: 0,
+            volume_bypass: false,
+            ..e
+        };
         heading(ui, "볼륨", None, !locked && reset != e, clip.id, reset, actions);
+        bypass_line(ui, *locked, "볼륨 바이패스", e.volume_bypass, actions, |on| {
+            Action::SetEffects {
+                clip: clip.id,
+                effects: Effects { volume_bypass: on, ..e },
+                edit: EffectEdit::Volume,
+                dragging: false,
+            }
+        });
         property_line(ui, &line, Property::Volume, actions, |ui, actions| {
             let mut level = f64::from(e.volume) / 10.0;
             let r = number(ui, &mut level, 0.1, VOLUME_RANGE, " dB", "레벨");
@@ -169,6 +184,56 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
                 ..e
             };
             report(clip.id, louder, EffectEdit::Volume, &r, actions);
+        });
+        // 채널 볼륨: 바이패스, 왼쪽, 오른쪽(FilmCraft와 같이 끌기 한 점에 0.165dB).
+        let reset = Effects {
+            channel: (0, 0),
+            channel_bypass: false,
+            ..e
+        };
+        heading(ui, "채널 볼륨", None, !locked && reset != e, clip.id, reset, actions);
+        bypass_line(
+            ui,
+            *locked,
+            "채널 볼륨 바이패스",
+            e.channel_bypass,
+            actions,
+            |on| Action::SetEffects {
+                clip: clip.id,
+                effects: Effects {
+                    channel_bypass: on,
+                    ..e
+                },
+                edit: EffectEdit::ChannelVolume,
+                dragging: false,
+            },
+        );
+        for (property, side) in [(Property::ChannelLeft, 0), (Property::ChannelRight, 1)] {
+            property_line(ui, &line, property, actions, |ui, actions| {
+                let mut db = f64::from(if side == 0 { e.channel.0 } else { e.channel.1 }) / 10.0;
+                let r = number(ui, &mut db, 0.165, CHANNEL_RANGE, " dB", property.name());
+                let mut channel = e.channel;
+                *(if side == 0 { &mut channel.0 } else { &mut channel.1 }) = tenths(db);
+                report(
+                    clip.id,
+                    Effects { channel, ..e },
+                    EffectEdit::ChannelVolume,
+                    &r,
+                    actions,
+                );
+            });
+        }
+        // 패너: 밸런스(바이패스가 없다).
+        let reset = Effects { balance: 0, ..e };
+        heading(ui, "패너", None, !locked && reset != e, clip.id, reset, actions);
+        property_line(ui, &line, Property::Balance, actions, |ui, actions| {
+            let mut balance = f64::from(e.balance) / 10.0;
+            let r = number(ui, &mut balance, 0.5, BALANCE_RANGE, "", "밸런스");
+            let panned = Effects {
+                balance: tenths(balance),
+                ..e
+            };
+            report(clip.id, panned, EffectEdit::Panner, &r, actions);
         });
         applied(ui, clip, *locked, actions);
     }
@@ -351,6 +416,36 @@ fn parameter(ui: &mut Ui, form: Form, value: &mut i32, label: &str) -> (egui::Re
         }
         Form::Curve { .. } | Form::Wheel | Form::Lut => (ui.label(""), false),
     }
+}
+
+/// 바이패스 줄: 이름("바이패스")과 값 칸의 체크 상자. 시계가 없다(키프레임이 없다, FilmCraft와 같다).
+/// 누르면 `make`가 만든 동작을 넣는다.
+fn bypass_line(
+    ui: &mut Ui,
+    locked: bool,
+    label: &str,
+    on: bool,
+    actions: &mut Vec<Action>,
+    make: impl FnOnce(bool) -> Action,
+) {
+    ui.add_enabled_ui(!locked, |ui| {
+        ui.horizontal(|ui| {
+            let gap = ui.spacing().item_spacing.x;
+            ui.add_space(ICON + gap);
+            super::panels::cell(
+                ui,
+                NAME_W - ICON - gap,
+                RichText::new("바이패스").color(theme::TEXT_DIM),
+            );
+            let mut value = on;
+            let response = ui.checkbox(&mut value, "");
+            let enabled = ui.is_enabled();
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, value, label));
+            if response.changed() {
+                actions.push(make(value));
+            }
+        });
+    });
 }
 
 /// 속성 한 줄: 시계, 이름, 값(`values`), 시계가 켜졌으면 ◀ ◆ ▶, 오른쪽에 키프레임 타임라인.

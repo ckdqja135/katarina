@@ -1,0 +1,150 @@
+//! 클립 ▸ 오디오 옵션 ▸ 오디오 추출(FilmCraft `crates/engine/src/clip_ops/audio_options.rs`의 `extract_audio`).
+//!
+//! 고른 원본마다 소리(모든 채널)를 16비트 WAV로 쓰고 프로젝트 패널에 더한다(한 번의 편집, 오디오 추출). 고른
+//! 원본은 프로젝트 패널에 포커스가 있으면 거기서 고른 항목, 아니면 타임라인에서 고른 클립들의 원본(없으면
+//! 프로젝트 패널에서 고른 항목)이다. 소리가 없는 원본과 중첩 시퀀스·그래픽은 뺀다. 파일 이름은
+//! "<원본 이름> 오디오 추출.wav"(있으면 " 2", " 3"…)이고, 프로젝트 파일 옆(저장하지 않았으면 원본 옆)에 쓴다.
+//! 쓰기와 검사는 작업 스레드에서 하고, 끝나면 새 항목을 고른다.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use katarina_core::{AssetId, EditCommand, MediaInfo, MediaKind};
+
+use super::{KatarinaApp, MessageKind};
+use crate::dock::Panel;
+
+/// 진행 중인 오디오 추출의 결과.
+pub(super) type Extraction = Receiver<Result<Vec<MediaInfo>, String>>;
+
+/// `dir`에 아직 없는 "<stem> 오디오 추출[ N].wav".
+fn free_path(dir: &Path, stem: &str) -> PathBuf {
+    (1..)
+        .map(|n| match n {
+            1 => dir.join(format!("{stem} 오디오 추출.wav")),
+            n => dir.join(format!("{stem} 오디오 추출 {n}.wav")),
+        })
+        .find(|p| !p.exists())
+        .expect("some name is free")
+}
+
+impl KatarinaApp {
+    /// 소리를 추출할 원본들(순서대로, 겹치지 않게).
+    pub(super) fn extract_targets(&self) -> Vec<AssetId> {
+        let chosen = || self.chosen_item().into_iter().collect::<Vec<_>>();
+        let mut ids: Vec<AssetId> = if self.focused_panel() == Some(Panel::Project) {
+            chosen()
+        } else {
+            let from_timeline: Vec<AssetId> = self
+                .project
+                .sequence()
+                .map(|s| {
+                    self.project
+                        .selection()
+                        .iter()
+                        .filter_map(|id| s.clip(*id).map(|(_, c)| c.asset))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if from_timeline.is_empty() {
+                chosen()
+            } else {
+                from_timeline
+            }
+        };
+        let mut seen = Vec::new();
+        ids.retain(|id| {
+            let usable = self.project.assets().iter().any(|a| {
+                a.id == *id
+                    && a.info.audio.is_some()
+                    && !matches!(a.info.kind, MediaKind::Sequence | MediaKind::Graphic)
+            });
+            let fresh = !seen.contains(id);
+            seen.push(*id);
+            usable && fresh
+        });
+        ids
+    }
+
+    /// 고른 원본들의 소리를 작업 스레드에서 추출한다.
+    pub(super) fn extract_audio(&mut self) {
+        let Ok(tools) = self.tools.clone() else { return };
+        let jobs: Vec<(PathBuf, u32, PathBuf, String)> = self
+            .extract_targets()
+            .into_iter()
+            .filter_map(|id| {
+                let asset = self.project.assets().iter().find(|a| a.id == id)?;
+                let source = asset.info.path.clone();
+                let dir = self
+                    .project_path
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .or(source.parent())?
+                    .to_path_buf();
+                let stem = source.file_stem()?.to_string_lossy().into_owned();
+                Some((source, asset.info.audio.as_ref()?.index, dir, stem))
+            })
+            .collect();
+        if jobs.is_empty() || self.extracting.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = self.ctx.clone();
+        thread::spawn(move || {
+            let mut made = Vec::new();
+            let result = jobs.into_iter().try_for_each(|(source, stream, dir, stem)| {
+                let out = free_path(&dir, &stem);
+                tools.extract_audio(&source, stream, &out)?;
+                let info = katarina_media::probe(&tools, &out).map_err(|e| crate::text::probe_error(&e))?;
+                made.push(info);
+                Ok::<(), String>(())
+            });
+            let _ = tx.send(result.map(|()| made));
+            ctx.request_repaint();
+        });
+        self.extracting = Some(rx);
+    }
+
+    /// 끝난 추출을 프로젝트에 더한다.
+    pub(super) fn pump_extraction(&mut self) {
+        let Some(result) = self.extracting.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return;
+        };
+        self.extracting = None;
+        match result {
+            Ok(infos) => {
+                let names: Vec<String> = infos
+                    .iter()
+                    .filter_map(|i| i.path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                    .collect();
+                let steps = self.project.history().len();
+                self.edit(EditCommand::ExtractAudio(infos));
+                if self.project.history().len() != steps {
+                    self.chosen_asset = self.project.assets().last().map(|a| a.id);
+                    self.say(
+                        MessageKind::Success,
+                        format!("오디오를 추출했습니다: {}", names.join(", ")),
+                    );
+                }
+            }
+            Err(error) => {
+                log::warn!("could not extract the audio: {error}");
+                self.say(MessageKind::Error, "오디오를 추출하지 못했습니다.");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracted_files_never_overwrite() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(free_path(dir.path(), "a"), dir.path().join("a 오디오 추출.wav"));
+        std::fs::write(dir.path().join("a 오디오 추출.wav"), b"").unwrap();
+        assert_eq!(free_path(dir.path(), "a"), dir.path().join("a 오디오 추출 2.wav"));
+    }
+}

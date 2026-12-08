@@ -1874,6 +1874,7 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
             start: SrcFrame(start),
             frames,
             black: false,
+            curve: Default::default(),
         })
     };
     // 처음은 검정에서 나타나고, 컷에서는 두 클립을 30프레임 동안 섞는다(들어오는 클립은 시작
@@ -1887,6 +1888,7 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
         incoming_animation: None,
         incoming_timing: None,
         incoming_fx: None,
+        curve: Default::default(),
     };
     let mix = Some(mixed);
     type Shape = (i64, i64, i64, Option<Fade>, Option<Mix>);
