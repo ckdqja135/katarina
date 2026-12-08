@@ -42,6 +42,7 @@ mod nest_dialog;
 mod panels;
 mod preferences;
 mod preset_manager;
+mod project_items;
 mod project_panel;
 mod quick_export;
 mod recovery;
@@ -361,6 +362,12 @@ enum Action {
     ChooseAsset(AssetId),
     /// 프로젝트 패널에서 원본을 끌기 시작했다(타임라인에 놓을 수 있다).
     DragAsset(AssetId),
+    /// 프로젝트 패널 항목의 이름 바꾸기 대화상자를 연다.
+    RenameItem(AssetId),
+    /// 프로젝트 패널 항목을 복제한다(사본을 고른다).
+    DuplicateItem(AssetId),
+    /// 프로젝트 패널 항목을 지운다. 시퀀스에서 쓰이면 먼저 묻는다.
+    ClearItem(AssetId),
     /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
     HistoryTo(usize),
     /// 마커 편집 대화상자를 연다.
@@ -399,6 +406,8 @@ enum Prompt {
     Unsaved(Then),
     /// 열어 본 프로젝트의 원본 파일이 없다.
     Missing(Vec<AssetId>),
+    /// 지우려는 프로젝트 항목을 시퀀스가 쓴다(지우면 그 클립도 빠진다).
+    ClearUsed(Vec<AssetId>),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -408,6 +417,7 @@ enum Answer {
     Cancel,
     Locate(AssetId),
     SkipMissing,
+    ClearAnyway,
 }
 
 /// 진행 중인 영상 확인(ffprobe) 작업.
@@ -994,6 +1004,7 @@ impl KatarinaApp {
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
+            Command::Clear if self.project_item_to_clear().is_some() => true,
             Command::Clear | Command::RippleDelete => {
                 self.project.can_delete()
                     || self.project.can_close_gap()
@@ -1061,6 +1072,10 @@ impl KatarinaApp {
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
             Command::AddTracks | Command::DeleteTracks | Command::SequenceSettings => self.project.sequence().is_some(),
+            Command::MakeSubsequence => self
+                .project
+                .sequence()
+                .is_some_and(|s| !self.project.selection().is_empty() || !s.marks().is_empty()),
             Command::ApplyVideoTransition | Command::ApplyAudioTransition => has_sequence,
             // 자막은 C1에 넣는다. 재생 헤드에 이미 자막이 있으면 쓸 수 없다(FilmCraft와 같다).
             Command::AddCaption => self.project.sequence().is_some_and(|s| {
@@ -1892,6 +1907,8 @@ impl KatarinaApp {
                     self.say(MessageKind::Info, format!("{what}: {label}"));
                 }
             }
+            // 프로젝트 패널에서는 고른 항목을 지운다(타임라인의 선택보다 먼저).
+            Command::Clear if let Some(item) = self.project_item_to_clear() => self.ask_clear_items(vec![item]),
             // 고른 자막은 지우기나 리플 삭제로 지운다.
             Command::Clear | Command::RippleDelete
                 if self.project.selection().is_empty() && !self.project.selected_captions().is_empty() =>
@@ -2118,6 +2135,7 @@ impl KatarinaApp {
             }),
             Command::AddTracks => self.open_add_tracks(),
             Command::SequenceSettings => self.open_sequence_settings(),
+            Command::MakeSubsequence => self.make_subsequence(),
             Command::DeleteTracks => self.open_delete_tracks(),
             Command::ToggleSnap => self.timeline.toggle_snapping(),
             Command::ToggleLinkedSelection => self.timeline.toggle_linked_selection(),
@@ -2401,6 +2419,9 @@ impl KatarinaApp {
             Action::Edit(command) => self.edit(*command),
             Action::EditDrag(command, first) => self.edit_with(*command, !first),
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
+            Action::RenameItem(item) => self.open_item_rename(item),
+            Action::DuplicateItem(item) => self.duplicate_item(item),
+            Action::ClearItem(item) => self.ask_clear_items(vec![item]),
             Action::DragAsset(asset) => {
                 self.chosen_asset = Some(asset);
                 self.asset_drag = Some(AssetDrag {
@@ -2441,6 +2462,10 @@ impl KatarinaApp {
                     MessageKind::Info,
                     "원본 파일을 찾지 못한 클립은 재생하거나 내보낼 수 없습니다.",
                 );
+            }
+            (Some(Prompt::ClearUsed(items)), Answer::ClearAnyway) => {
+                self.prompt = None;
+                self.clear_items(items);
             }
             (_, Answer::Cancel) => self.prompt = None,
             _ => {}
@@ -2951,6 +2976,28 @@ impl KatarinaApp {
                         if ui.button("건너뛰기").clicked() {
                             actions.push(Action::Answer(Answer::SkipMissing));
                         }
+                    }
+                    Prompt::ClearUsed(items) => {
+                        let names: Vec<String> = items
+                            .iter()
+                            .filter_map(|id| self.project.asset(*id))
+                            .map(|a| format!("‘{}’", a.name()))
+                            .collect();
+                        ui.label(RichText::new("시퀀스에서 사용 중인 항목입니다").font(theme::semibold(15.0)));
+                        ui.add_space(6.0);
+                        ui.label(format!(
+                            "{}을(를) 지우면 이 항목을 쓰는 클립도 모든 시퀀스에서 빠집니다. 파일은 지우지 않습니다.",
+                            names.join(", ")
+                        ));
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if ui.button("지우기").clicked() {
+                                actions.push(Action::Answer(Answer::ClearAnyway));
+                            }
+                            if ui.button("취소").clicked() {
+                                actions.push(Action::Answer(Answer::Cancel));
+                            }
+                        });
                     }
                 }
             });

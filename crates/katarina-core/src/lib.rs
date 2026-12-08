@@ -13,6 +13,7 @@ mod fx;
 pub mod grade;
 pub mod graphic;
 pub mod graphic_design;
+mod items;
 pub mod keyframe;
 pub mod keyframe_edit;
 mod label;

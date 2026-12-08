@@ -1,19 +1,29 @@
 //! 클립 ▸ 이름 바꾸기… 대화상자(FilmCraft `crates/ui-egui/src/panels/clip_dialogs.rs`의 "Rename").
 //!
-//! 타임라인에서 클립 하나(또는 연결된 영상과 소리 한 묶음)를 고르면 쓸 수 있다. 이름 칸에는 지금 이름이 들어
-//! 있고 바로 고쳐 쓸 수 있다(Enter는 확인, Esc는 취소). 확인하면 고른 클립들의 이름이 한 번의 편집(이름
-//! 바꾸기)으로 바뀐다. 빈 이름은 받지 않고, 이름이 그대로면 작업 내역에 남지 않는다.
+//! 타임라인에서 클립 하나(또는 연결된 영상과 소리 한 묶음)를 고르면 쓸 수 있다. 프로젝트 패널 항목의 오른쪽 클릭
+//! 메뉴 ▸ 이름 바꾸기…도 이 대화상자다. 이름 칸에는 지금 이름이 들어 있고 바로 고쳐 쓸 수 있다(Enter는 확인,
+//! Esc는 취소). 확인하면 이름이 한 번의 편집(이름 바꾸기)으로 바뀐다. 빈 이름은 받지 않고, 이름이 그대로면
+//! 작업 내역에 남지 않는다.
 
 use eframe::egui::{self, Key, RichText};
-use katarina_core::{ClipId, EditCommand};
+use katarina_core::{AssetId, ClipId, EditCommand};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
 
+/// 이름을 바꿀 것.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    /// 타임라인의 클립들(연결된 한 묶음).
+    Clips(Vec<ClipId>),
+    /// 프로젝트 패널의 항목(원본, 시퀀스, 소스 그래픽).
+    Item(AssetId),
+}
+
 /// 대화상자의 입력.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RenameDraft {
-    clips: Vec<ClipId>,
+    target: Target,
     /// 열 때의 이름(그대로면 바꾸지 않는다).
     before: String,
     name: String,
@@ -38,7 +48,20 @@ impl KatarinaApp {
     pub(super) fn open_rename_dialog(&mut self) {
         if let Some((clips, name)) = self.rename_target() {
             self.rename_dialog = Some(RenameDraft {
-                clips,
+                target: Target::Clips(clips),
+                before: name.clone(),
+                name,
+                focused: false,
+            });
+        }
+    }
+
+    /// 프로젝트 패널 항목의 이름 바꾸기.
+    pub(super) fn open_item_rename(&mut self, item: AssetId) {
+        if let Some(asset) = self.project.asset(item) {
+            let name = asset.name();
+            self.rename_dialog = Some(RenameDraft {
+                target: Target::Item(item),
                 before: name.clone(),
                 name,
                 focused: false,
@@ -88,10 +111,14 @@ impl KatarinaApp {
         match done {
             Some(true) => {
                 if draft.name.trim() != draft.before {
-                    actions.push(Action::Edit(Box::new(EditCommand::RenameClips {
-                        clips: draft.clips,
-                        name: draft.name,
-                    })));
+                    let command = match draft.target {
+                        Target::Clips(clips) => EditCommand::RenameClips {
+                            clips,
+                            name: draft.name,
+                        },
+                        Target::Item(item) => EditCommand::RenameItem { item, name: draft.name },
+                    };
+                    actions.push(Action::Edit(Box::new(command)));
                 }
                 self.rename_dialog = None;
             }

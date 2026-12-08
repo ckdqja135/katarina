@@ -626,6 +626,24 @@ pub enum EditCommand {
         clips: Vec<ClipId>,
         name: String,
     },
+    /// 프로젝트 항목(원본, 시퀀스, 소스 그래픽)의 이름을 바꾼다([`crate::items`]).
+    RenameItem {
+        item: AssetId,
+        name: String,
+    },
+    /// 프로젝트 항목들을 "이름 복사본"으로 복제한다.
+    DuplicateItems {
+        items: Vec<AssetId>,
+    },
+    /// 프로젝트 항목들을 지운다. 그 항목을 쓰던 클립도 모든 시퀀스에서 빠진다.
+    ClearItems {
+        items: Vec<AssetId>,
+    },
+    /// 시퀀스 ▸ 하위 시퀀스 만들기: 고른 클립(비면 대상 트랙의 클립)을 시작·끝 표시 구간으로 잘라 새 시퀀스에
+    /// 복사한다. 보는 시퀀스는 그대로다.
+    MakeSubsequence {
+        clips: Vec<ClipId>,
+    },
     /// 기본 사운드: 고른 오디오 클립들의 오디오 유형을 지정한다(이미 그 유형인 클립은 설정을 지킨다). 바뀐 값은 재생
     /// 헤드 `at`에 쓴다.
     SetAudioType {
@@ -785,6 +803,10 @@ impl EditCommand {
             EditCommand::Mask { edit, .. } => edit.label(),
             EditCommand::NewSequence { .. } => "새 시퀀스",
             EditCommand::Nest { .. } => "중첩",
+            EditCommand::RenameItem { .. } => "이름 바꾸기",
+            EditCommand::DuplicateItems { .. } => "복제",
+            EditCommand::ClearItems { .. } => "지우기",
+            EditCommand::MakeSubsequence { .. } => "하위 시퀀스 만들기",
             EditCommand::SetAudioType { kind, .. } => kind.assign_label(),
             EditCommand::ClearAudioType { .. } => "오디오 유형 지우기",
             EditCommand::SetEssential { .. } => "기본 사운드",
@@ -1946,6 +1968,31 @@ fn execute(
         return Ok(effect);
     }
 
+    // 프로젝트 항목(보는 시퀀스가 아니어도 된다).
+    let mut items = crate::items::Items {
+        assets,
+        sequences,
+        source_graphics,
+        source_marks: doc_marks,
+        source_markers,
+        ids,
+    };
+    match &command {
+        EditCommand::RenameItem { item, name } => {
+            items.rename(*item, name)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::DuplicateItems { items: chosen } => {
+            items.duplicate(chosen)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::ClearItems { items: chosen } => {
+            items.clear(chosen)?;
+            return Ok(Effect::default());
+        }
+        _ => {}
+    }
+
     // 주인을 밝힌 마커 편집(보는 시퀀스가 아니어도 된다)과 소스 마커.
     match command {
         EditCommand::EditMarkers {
@@ -1988,6 +2035,13 @@ fn execute(
     let assets = &sources;
     let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(|a| a.info.duration());
     let mut effect = Effect::default();
+    if let EditCommand::MakeSubsequence { clips } = command {
+        // `assets`에는 시퀀스와 소스 그래픽도 원본처럼 들어 있다.
+        let taken = |name: &str| assets.iter().any(|a| a.name() == name);
+        let made = crate::items::subsequence(&sequences[index], &clips, taken, ids)?;
+        sequences.push(Arc::new(made));
+        return Ok(effect);
+    }
     if let EditCommand::Nest { clips, name } = command {
         let inner = crate::nest::nest(sequences, index, &clips, &name, ids)?;
         sequences.push(Arc::new(inner));
@@ -2005,6 +2059,10 @@ fn execute(
         | EditCommand::BreakoutToMono { .. }
         | EditCommand::NewSequence { .. }
         | EditCommand::Nest { .. }
+        | EditCommand::RenameItem { .. }
+        | EditCommand::DuplicateItems { .. }
+        | EditCommand::ClearItems { .. }
+        | EditCommand::MakeSubsequence { .. }
         | EditCommand::ReplaceFonts { .. }
         | EditCommand::EditMarkers { .. }
         | EditCommand::DeleteMarkers { .. }

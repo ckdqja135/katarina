@@ -265,3 +265,108 @@ fn nesting_moves_clips_into_a_sequence_that_opens_on_a_double_click() {
     assert_eq!(e.source_shown_at(80), 200);
     common::check_names(&e.harness);
 }
+
+impl Editor {
+    /// 프로젝트 패널 항목을 오른쪽 단추로 눌러 메뉴를 열고 `item`을 누른다.
+    fn item_menu(&mut self, name: &str, item: &str) {
+        use eframe::egui::{Event, PointerButton};
+        let rect = self.harness.get_by_role_and_label(Role::ListItem, name).rect();
+        let p = Pos2::new(rect.left() + 40.0, rect.center().y);
+        let button = |pressed| Event::PointerButton {
+            pos: p,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.harness.hover_at(p);
+        self.steps(1);
+        self.harness.event(button(true));
+        self.steps(1);
+        self.harness.event(button(false));
+        self.steps(3);
+        common::check_names(&self.harness);
+        self.screenshot("item-menu");
+        self.harness.get_by_role_and_label(Role::Button, item).click();
+        self.steps(3);
+    }
+
+    /// `KATARINA_UI_SCREENSHOTS`가 있으면 창을 그려 `ui-screenshots/sequences-{name}.png`로 남긴다.
+    fn screenshot(&mut self, name: &str) {
+        if std::env::var_os("KATARINA_UI_SCREENSHOTS").is_some() {
+            let shots = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+            std::fs::create_dir_all(&shots).unwrap();
+            self.harness
+                .render()
+                .unwrap()
+                .save(shots.join(format!("sequences-{name}.png")))
+                .unwrap();
+        }
+    }
+
+    fn sequence_names(&self) -> Vec<String> {
+        self.app().project().sequences().map(|s| s.name.clone()).collect()
+    }
+}
+
+#[test]
+fn project_items_are_renamed_duplicated_and_cleared_and_a_subsequence_opens_in_the_source_monitor() {
+    let mut e = editor();
+    let first = e.app().project().active_sequence().unwrap();
+    // ⇧U: 고른 클립(연결된 소리와 함께)의 하위 시퀀스. 소스 모니터에 열리고 타임라인은 그대로다.
+    e.press(Modifiers::SHIFT, Key::U);
+    assert_eq!(e.labels().last(), Some(&"하위 시퀀스 만들기"));
+    assert_eq!(e.sequence_names(), ["시퀀스 01", "시퀀스 01_Sub_01"]);
+    let sub = e.app().project().sequences().last().unwrap().clone();
+    assert_eq!(sub.duration(), 360);
+    assert_eq!(sub.clips().count(), 2);
+    assert_eq!(e.app().project().active_sequence(), Some(first));
+    assert_eq!(e.app().source_monitor().map(|s| s.0), Some(sub.id()));
+
+    // 이름 바꾸기…: 이름 칸에 지금 이름이 있다.
+    e.item_menu("시퀀스 01_Sub_01", "이름 바꾸기…");
+    let field = e.harness.get_by_role_and_label(Role::TextInput, "이름");
+    assert_eq!(field.value().as_deref(), Some("시퀀스 01_Sub_01"));
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.steps(1);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "이름")
+        .type_text("하이라이트");
+    e.steps(1);
+    e.harness.key_press(Key::Enter);
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"이름 바꾸기"));
+    assert_eq!(e.sequence_names(), ["시퀀스 01", "하이라이트"]);
+
+    // 복제: 사본이 생기고 그것을 고른다.
+    e.item_menu("하이라이트", "복제");
+    assert_eq!(e.labels().last(), Some(&"복제"));
+    assert_eq!(e.sequence_names(), ["시퀀스 01", "하이라이트", "하이라이트 복사본"]);
+
+    // 쓰이지 않는 항목은 Delete로 바로 지운다(프로젝트 패널에 포커스가 있을 때). 사본이 골라져 있다.
+    e.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(e.labels().last(), Some(&"지우기"));
+    assert_eq!(e.sequence_names(), ["시퀀스 01", "하이라이트"]);
+    // 타임라인의 클립은 그대로다.
+    assert_eq!(e.clips("V1").len(), 1);
+
+    // 시퀀스가 쓰는 원본은 먼저 묻는다. 취소하면 그대로다.
+    let steps = e.labels().len();
+    e.item_menu("원본.mp4", "지우기");
+    common::check_names(&e.harness);
+    assert!(e.harness.query_by_label("시퀀스에서 사용 중인 항목입니다").is_some());
+    e.screenshot("clear-used");
+    e.harness.get_by_role_and_label(Role::Button, "취소").click();
+    e.steps(3);
+    assert_eq!(e.labels().len(), steps);
+    // 지우면 모든 시퀀스에서 그 클립이 빠지고, 비게 된 하위 시퀀스는 소스 모니터에서 닫힌다.
+    e.item_menu("원본.mp4", "지우기");
+    e.harness.get_by_role_and_label(Role::Button, "지우기").click();
+    e.steps(3);
+    assert!(e.app().project().assets().is_empty());
+    assert!(e.app().project().sequences().all(|s| s.clips().next().is_none()));
+    assert_eq!(e.app().source_monitor(), None);
+    // ⌘Z로 돌아온다.
+    e.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(e.app().project().assets().len(), 1);
+    assert_eq!(e.clips("V1").len(), 1);
+}

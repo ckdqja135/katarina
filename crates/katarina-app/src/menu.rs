@@ -143,6 +143,8 @@ pub enum Command {
     AddCaptionTrack,
     NextCaption,
     PreviousCaption,
+    /// 시퀀스 ▸ 하위 시퀀스 만들기: 고른 클립(없으면 시작~끝 표시의 대상 트랙)을 새 시퀀스로 복사한다.
+    MakeSubsequence,
     /// 트랙 추가·삭제 대화상자를 연다.
     AddTracks,
     SequenceSettings,
@@ -274,6 +276,7 @@ impl Command {
             Command::AddCaptionTrack => "새 자막 트랙 추가".into(),
             Command::NextCaption => "다음 자막 세그먼트로 이동".into(),
             Command::PreviousCaption => "이전 자막 세그먼트로 이동".into(),
+            Command::MakeSubsequence => "하위 시퀀스 만들기".into(),
             Command::AddTracks => "트랙 추가…".into(),
             Command::SequenceSettings => "시퀀스 설정…".into(),
             Command::DeleteTracks => "트랙 삭제…".into(),
@@ -427,6 +430,7 @@ impl Command {
             Command::ClearOut => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::O),
             Command::ClearInOut => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::X),
             Command::ToggleSnap => key(Modifiers::NONE, Key::S),
+            Command::MakeSubsequence => key(Modifiers::SHIFT, Key::U),
             Command::ToggleLinkedSelection | Command::AddTracks | Command::DeleteTracks | Command::SequenceSettings => {
                 None
             }
@@ -772,6 +776,8 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Check(Command::ToggleSnap),
             Item::Check(Command::ToggleLinkedSelection),
+            Item::Separator,
+            Item::Command(Command::MakeSubsequence),
             Item::Separator,
             Item::Command(Command::AddTracks),
             Item::Command(Command::DeleteTracks),

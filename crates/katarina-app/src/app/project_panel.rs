@@ -338,6 +338,26 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
             actions.push(Action::Command(Command::ExtractAudio));
             ui.close();
         }
+        ui.separator();
+        if ui.button("이름 바꾸기…").clicked() {
+            actions.push(Action::RenameItem(asset));
+            ui.close();
+        }
+        // 시퀀스 설정은 보는 시퀀스를 고치므로 먼저 연다(FilmCraft·프리미어와 같다).
+        if sequence && ui.button(Command::SequenceSettings.label()).clicked() {
+            actions.push(Action::OpenSequence(asset));
+            actions.push(Action::Command(Command::SequenceSettings));
+            ui.close();
+        }
+        if ui.button("복제").clicked() {
+            actions.push(Action::DuplicateItem(asset));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("지우기").clicked() {
+            actions.push(Action::ClearItem(asset));
+            ui.close();
+        }
     });
 }
 
