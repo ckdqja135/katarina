@@ -60,8 +60,6 @@ pub const TRIM_ROLL: Color32 = Color32::from_rgb(0xf2, 0xc4, 0x3d);
 /// 시퀀스 시작·끝 표시: 트랙 음영과 눈금자 띠.
 pub const IN_OUT_SHADE: Color32 = Color32::from_rgb(0x3f, 0x3f, 0x3f);
 pub const IN_OUT_RULER: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x5c);
-/// 시퀀스 마커(FilmCraft 기본 마커 색인 초록 라벨).
-pub const MARKER: Color32 = Color32::from_rgb(0x29, 0x5c, 0x2d);
 /// 타임라인에서 고른 빈 구간.
 pub const GAP_SELECTED: Color32 = Color32::from_gray(224);
 /// 가로 스크롤 막대의 손잡이.

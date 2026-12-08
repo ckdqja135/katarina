@@ -37,6 +37,7 @@ Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://
 | 삭제 키 배치(Delete는 지우기, Shift+Delete는 리플 삭제) | `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
 | 사진 기본 길이(5초)와 처음 가져온 원본으로 만드는 시퀀스(사진은 29.97fps, 소리 파일은 1920×1080 23.976fps) | `crates/engine/src/settings/prefs.rs`, `crates/engine/src/autosave.rs`, `crates/engine/src/commands.rs`, `crates/project/src/sequence.rs` | `crates/katarina-core/src/model.rs`, `crates/katarina-core/src/project.rs` |
 | HDR → SDR 변환 방식과 기준값(HLG OOTF, PQ BT.2390, 색역 맞춤, 기준 흰색 203cd/m²) | `crates/color/README.md`, `crates/color/src/transform.rs` | `crates/katarina-media/src/hdr.rs` |
+| 마커(종류 다섯 가지, 범위·챕터·Flash 큐 마커, 마커 편집 대화상자, 마커 패널, 눈금자와 모니터의 깃발, 소스 마커, 시퀀스 마커 리플·복사 토글, 라벨 색 16가지, CSV 칸과 EDL 색 이름, 기본 이름과 한국어 문구) | `crates/project/src/sequence.rs`, `crates/project/src/label.rs`, `crates/project/src/marker_color.rs`, `crates/engine/src/marker_edit.rs`, `crates/engine/src/marker_export.rs`, `crates/interchange/src/edl.rs`, `crates/ui-egui/src/panels/marker_properties.rs`, `crates/ui-egui/src/panels/markers_panel.rs`, `crates/ui-egui/src/panels/timeline/ruler.rs`, `crates/ui-egui/src/i18n/ko.tsv` | `crates/katarina-core/src/marker.rs`, `crates/katarina-core/src/label.rs`, `crates/katarina-app/src/markers.rs`, `crates/katarina-app/src/app/marker_dialog.rs`, `crates/katarina-app/src/app/markers_panel.rs`, `crates/katarina-app/src/interchange.rs`, `crates/katarina-app/src/timeline/draw.rs` |
 
 ArtCraft와 FilmCraft의 이름과 로고는 쓰지 않는다.
 

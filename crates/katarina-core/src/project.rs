@@ -19,8 +19,10 @@ use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::effects::{EffectEdit, Effects, Property, fill_scale};
 use crate::essential::{AudioType, DuckKeys, EssentialSound, LoudnessMatch, Setting};
 use crate::fx::{Extra, FxKind};
+use crate::marker::{Marker, MarkerChange, MarkerKind, MarkerOwner};
 use crate::model::{
-    AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MediaAsset, MediaInfo, MediaKind, TrackId, TransitionId,
+    AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MarkerId, MediaAsset, MediaInfo, MediaKind, TrackId,
+    TransitionId,
 };
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -55,6 +57,9 @@ pub struct Document {
     /// 소스 그래픽: 여러 그래픽 클립이 함께 쓰는 그래픽(프로젝트 패널의 항목).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     source_graphics: Vec<crate::graphic::SourceGraphic>,
+    /// 원본마다 소스 모니터에서 찍은 소스 마커(원본 시각, 시간순). 시퀀스의 소스 마커는 그 시퀀스 마커다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    source_markers: BTreeMap<AssetId, Vec<Marker<Tick>>>,
 }
 
 impl Document {
@@ -129,6 +134,42 @@ pub enum EditCommand {
     },
     /// 모든 마커를 지운다.
     ClearMarkers,
+    /// 마커 ▸ 범위 마커 추가·시작/끝에 범위 마커 추가: `at`부터 `len`프레임인 마커.
+    AddRangeMarker {
+        at: SeqFrame,
+        len: i64,
+    },
+    /// 마커 ▸ 챕터 마커 추가…: `at`에 "챕터 n" 챕터 마커(대화상자는 열지 않는다, FilmCraft와 같다).
+    AddChapterMarker {
+        at: SeqFrame,
+    },
+    /// 마커 ▸ 플래시 큐 마커 추가…: `at`에 플래시 큐 마커. 이름이 비면 "큐 포인트 n".
+    AddFlashCueMarker {
+        at: SeqFrame,
+        name: String,
+        comment: String,
+    },
+    /// 마커 편집: 주인의 마커 `ids`를 한 단계로 고친다(시간과 길이는 마커 하나만).
+    EditMarkers {
+        owner: MarkerOwner,
+        ids: Vec<MarkerId>,
+        change: Box<MarkerChange>,
+    },
+    /// 주인의 마커 `ids`를 지운다.
+    DeleteMarkers {
+        owner: MarkerOwner,
+        ids: Vec<MarkerId>,
+    },
+    /// 소스 모니터의 마커 추가: 원본 시각 `at`(원본 안)에 소스 마커.
+    AddSourceMarker {
+        asset: AssetId,
+        at: Tick,
+    },
+    /// 소스 모니터의 선택한 마커 지우기(`at`의 마커)·마커 지우기(`None`이면 모두).
+    ClearSourceMarkers {
+        asset: AssetId,
+        at: Option<Tick>,
+    },
     /// 클립을 쓰거나 쓰지 않게 뒤집는다.
     Enable {
         clips: Vec<ClipId>,
@@ -687,6 +728,13 @@ impl EditCommand {
             EditCommand::AddMarker { .. } => "마커 추가",
             EditCommand::ClearMarker { .. } => "선택한 마커 지우기",
             EditCommand::ClearMarkers => "마커 지우기",
+            EditCommand::AddRangeMarker { .. } => "범위 마커 추가",
+            EditCommand::AddChapterMarker { .. } => "챕터 마커 추가",
+            EditCommand::AddFlashCueMarker { .. } => "플래시 큐 마커 추가",
+            EditCommand::EditMarkers { .. } => "마커 편집",
+            EditCommand::DeleteMarkers { .. } => "마커 삭제",
+            EditCommand::AddSourceMarker { .. } => "소스 마커 추가",
+            EditCommand::ClearSourceMarkers { .. } => "소스 마커 지우기",
             EditCommand::Paste { insert: false, .. } => "붙여넣기",
             EditCommand::Paste { insert: true, .. } => "삽입 붙여넣기",
             EditCommand::Place { .. } => "클립 놓기",
@@ -807,6 +855,11 @@ pub struct Project {
     transitions: Vec<TransitionId>,
     /// 고른 자막. 다른 선택과 함께 있지 않다.
     captions: Vec<CaptionId>,
+    /// 마커 ▸ 시퀀스 마커 리플: 리플 편집이 시퀀스 마커를 옮긴다. 문서가 아니라 이 프로젝트를 여는 동안의
+    /// 설정이라 저장하지 않고 되돌리기에도 들어가지 않는다(FilmCraft와 같이 꺼진 채 시작한다).
+    ripple_markers: bool,
+    /// 마커 ▸ 복사/붙여넣기 시 시퀀스 마커 포함(위와 같은 세션 설정).
+    copy_markers: bool,
 }
 
 /// 타임라인에서 고른 빈 구간: 한 트랙의 `[start, end)`.
@@ -862,6 +915,8 @@ impl Project {
             gap: None,
             transitions: Vec::new(),
             captions: Vec::new(),
+            ripple_markers: false,
+            copy_markers: false,
         };
         let mut seen = Vec::new();
         project.open.retain(|id| {
@@ -1003,7 +1058,7 @@ impl Project {
     /// 편집 명령을 실행했을 때의 시퀀스. 프로젝트는 바뀌지 않는다(끌기 중 미리 보기에 쓴다).
     pub fn preview(&self, command: EditCommand) -> Result<Sequence, EditError> {
         let mut doc = self.doc.clone();
-        execute(&mut doc, self.active, command)?;
+        execute(&mut doc, self.active, command, self.ripple_markers)?;
         self.active
             .and_then(|id| doc.sequence(id))
             .cloned()
@@ -1018,6 +1073,51 @@ impl Project {
     /// 원본의 시작·끝 표시(소스 모니터).
     pub fn source_marks(&self, asset: AssetId) -> Marks<Tick> {
         self.doc.source_marks.get(&asset).copied().unwrap_or_default()
+    }
+
+    /// 마커 ▸ 시퀀스 마커 리플이 켜져 있는지.
+    pub fn ripple_markers(&self) -> bool {
+        self.ripple_markers
+    }
+
+    pub fn set_ripple_markers(&mut self, on: bool) {
+        self.ripple_markers = on;
+    }
+
+    /// 마커 ▸ 복사/붙여넣기 시 시퀀스 마커 포함이 켜져 있는지.
+    pub fn copy_markers(&self) -> bool {
+        self.copy_markers
+    }
+
+    pub fn set_copy_markers(&mut self, on: bool) {
+        self.copy_markers = on;
+    }
+
+    /// 주인의 마커(시간순)를 원본 시각으로 본 것. 시퀀스 마커는 그 시퀀스의 프레임 레이트로 바꾼다. 없는 주인이면
+    /// `None`(그래픽처럼 마커가 없는 원본도).
+    pub fn markers_of(&self, owner: MarkerOwner) -> Option<Vec<Marker<Tick>>> {
+        let id = match owner {
+            MarkerOwner::Sequence(id) | MarkerOwner::Source(id) => id,
+        };
+        if let Some(seq) = self.doc.sequence(id) {
+            let rate = seq.frame_rate();
+            let ticks = |f: i64| rate.frame_to_tick(f);
+            return Some(
+                seq.markers()
+                    .iter()
+                    .map(|m| m.retimed(ticks(m.at.0), ticks(m.at.0 + m.len).0 - ticks(m.at.0).0))
+                    .collect(),
+            );
+        }
+        match owner {
+            MarkerOwner::Sequence(_) => None,
+            MarkerOwner::Source(id) => self
+                .doc
+                .assets
+                .iter()
+                .any(|a| a.id == id && a.info.kind != MediaKind::Graphic)
+                .then(|| self.doc.source_markers.get(&id).cloned().unwrap_or_default()),
+        }
     }
 
     /// 고른 클립을 그대로 정한다(연결 클립을 더하지 않는다). 시퀀스에 없는 클립은 뺀다.
@@ -1243,7 +1343,7 @@ impl Project {
         }
         let label = command.label();
         let mut doc = self.doc.clone();
-        let effect = execute(&mut doc, self.active, command)?;
+        let effect = execute(&mut doc, self.active, command, self.ripple_markers)?;
         let before = std::mem::replace(&mut self.doc, doc);
         self.past.push(Step {
             label,
@@ -1266,7 +1366,7 @@ impl Project {
             return self.apply(command);
         }
         let mut doc = self.doc.clone();
-        let effect = execute(&mut doc, self.active, command)?;
+        let effect = execute(&mut doc, self.active, command, self.ripple_markers)?;
         self.doc = doc;
         self.after_edit(effect);
         Ok(())
@@ -1502,10 +1602,26 @@ impl Project {
         for seq in &doc.sequences {
             doc.ids.at_least(seq.largest_id().max(seq.id.0));
         }
+        for m in doc.source_markers.values().flatten() {
+            doc.ids.at_least(m.id.0);
+        }
+        // 번호가 없는 옛 마커(0)와 번호가 겹치는 마커에는 새 번호를 준다. 목록은 시간순으로 맞춘다.
+        let bad_marker = || ProjectFileError::Damaged("marker with a negative or overflowing time".into());
+        for list in doc.source_markers.values_mut() {
+            if !crate::marker::settle_loaded(list, || doc.ids.fresh()) {
+                return Err(bad_marker());
+            }
+        }
+        doc.source_markers.retain(|_, list| !list.is_empty());
         for seq in &mut doc.sequences {
             let seq = Arc::make_mut(seq);
             if seq.id == crate::timeline::no_id() {
                 seq.id = AssetId(doc.ids.fresh());
+            }
+            if !crate::marker::settle_loaded(&mut seq.markers, || doc.ids.fresh())
+                || seq.markers.iter().any(|m| m.len > crate::marker::MARKER_FRAMES_MAX)
+            {
+                return Err(bad_marker());
             }
             // 맞지 않는 전환(없는 클립, 떨어진 클립)은 버린다.
             seq.settle_transitions();
@@ -1628,14 +1744,20 @@ fn source_range<'a>(
     })
 }
 
-/// `active`(지금 보는 시퀀스)에 명령을 실행한다.
-fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) -> Result<Effect, EditError> {
+/// `active`(지금 보는 시퀀스)에 명령을 실행한다. `marker_ripple`이면 리플 편집이 시퀀스 마커를 옮긴다.
+fn execute(
+    doc: &mut Document,
+    active: Option<AssetId>,
+    command: EditCommand,
+    marker_ripple: bool,
+) -> Result<Effect, EditError> {
     let Document {
         assets,
         sequences,
         ids,
         source_marks: doc_marks,
         source_graphics,
+        source_markers,
         ..
     } = doc;
     if let EditCommand::ReplaceFonts { from, to } = &command {
@@ -1794,6 +1916,31 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         return Ok(effect);
     }
 
+    // 주인을 밝힌 마커 편집(보는 시퀀스가 아니어도 된다)과 소스 마커.
+    match command {
+        EditCommand::EditMarkers {
+            owner,
+            ids: chosen,
+            change,
+        } => {
+            owned_markers(assets, sequences, source_markers, owner, &chosen, Some(&change))?;
+            return Ok(Effect::default());
+        }
+        EditCommand::DeleteMarkers { owner, ids: chosen } => {
+            owned_markers(assets, sequences, source_markers, owner, &chosen, None)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::AddSourceMarker { asset, at } => {
+            add_source_marker(assets, sequences, source_markers, ids, asset, at)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::ClearSourceMarkers { asset, at } => {
+            clear_source_markers(assets, sequences, source_markers, asset, at)?;
+            return Ok(Effect::default());
+        }
+        _ => {}
+    }
+
     let active = active.ok_or(EditError::NoSequence)?;
     let index = sequences
         .iter()
@@ -1819,6 +1966,8 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         return Ok(effect);
     }
     let seq = Arc::make_mut(&mut sequences[index]);
+    // 삽입·리플 다듬기가 시퀀스를 민 자리와 양(시퀀스 마커 리플).
+    let mut pushed: Option<(i64, i64)> = None;
     match command {
         EditCommand::Import(_)
         | EditCommand::ExtractAudio(_)
@@ -1826,7 +1975,11 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         | EditCommand::BreakoutToMono { .. }
         | EditCommand::NewSequence { .. }
         | EditCommand::Nest { .. }
-        | EditCommand::ReplaceFonts { .. } => {
+        | EditCommand::ReplaceFonts { .. }
+        | EditCommand::EditMarkers { .. }
+        | EditCommand::DeleteMarkers { .. }
+        | EditCommand::AddSourceMarker { .. }
+        | EditCommand::ClearSourceMarkers { .. } => {
             unreachable!("handled above")
         }
         EditCommand::AddEdit { at } => {
@@ -1843,7 +1996,51 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             if at.0 < 0 {
                 return Err(EditError::BeforeStart);
             }
-            seq.add_marker(at);
+            seq.add_marker(new_marker(at, ids));
+        }
+        EditCommand::AddRangeMarker { at, len } => {
+            if at.0 < 0 {
+                return Err(EditError::BeforeStart);
+            }
+            if !(1..=crate::marker::MARKER_FRAMES_MAX).contains(&len) {
+                return Err(EditError::BadMarker);
+            }
+            seq.add_marker(Marker {
+                len,
+                ..new_marker(at, ids)
+            });
+        }
+        EditCommand::AddChapterMarker { at } => {
+            if at.0 < 0 {
+                return Err(EditError::BeforeStart);
+            }
+            // FilmCraft의 "Chapter {n}"(n = 시퀀스의 챕터 마커 수 + 1).
+            let n = seq.markers.iter().filter(|m| m.kind == MarkerKind::Chapter).count() + 1;
+            seq.add_marker(Marker {
+                name: format!("챕터 {n}"),
+                kind: MarkerKind::Chapter,
+                ..new_marker(at, ids)
+            });
+        }
+        EditCommand::AddFlashCueMarker { at, name, comment } => {
+            if at.0 < 0 {
+                return Err(EditError::BeforeStart);
+            }
+            if name.len() > crate::marker::MARKER_TEXT_MAX || comment.len() > crate::marker::MARKER_TEXT_MAX {
+                return Err(EditError::BadMarker);
+            }
+            // FilmCraft의 "Cue Point {n}"(n = 시퀀스의 플래시 큐 마커 수 + 1).
+            let n = seq.markers.iter().filter(|m| m.kind == MarkerKind::FlashCue).count() + 1;
+            seq.add_marker(Marker {
+                name: if name.is_empty() {
+                    format!("큐 포인트 {n}")
+                } else {
+                    name
+                },
+                comment,
+                kind: MarkerKind::FlashCue,
+                ..new_marker(at, ids)
+            });
         }
         EditCommand::ClearMarker { at } => {
             if !seq.clear_marker(at) {
@@ -1863,7 +2060,22 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::Paste { clipboard, at, insert } => {
             let placed = seq.paste(&clipboard, at, insert, ids)?;
             // 붙여 넣은 클립이 선택되고 재생 헤드는 그 끝으로 간다(FilmCraft와 같다).
-            effect.playhead = placed.iter().filter_map(|id| seq.clip(*id).map(|(_, c)| c.end())).max();
+            let end = placed.iter().filter_map(|id| seq.clip(*id).map(|(_, c)| c.end())).max();
+            if insert
+                && marker_ripple
+                && let Some(end) = end
+            {
+                crate::marker::ripple_markers(&mut seq.markers, at.0, end.0 - at.0);
+            }
+            // 함께 복사한 마커는 붙여 넣는 자리에 새 번호로 더한다(있던 마커는 그대로 둔다).
+            for m in clipboard.markers {
+                seq.add_marker(Marker {
+                    id: MarkerId(ids.fresh()),
+                    at: SeqFrame(m.at.0 + at.0),
+                    ..m
+                });
+            }
+            effect.playhead = end;
             effect.select = Some(placed);
         }
         EditCommand::RippleDelete { clips } => {
@@ -2067,6 +2279,7 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             let insert = matches!(command, EditCommand::Insert { .. });
             let source = source_range(assets, seq, asset, source_in, frames)?;
             let placed = if insert {
+                pushed = Some((at.0, frames));
                 seq.insert(&source, at, ids)?
             } else {
                 seq.overwrite(&source, at, ids)?
@@ -2095,6 +2308,9 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             let audio = resolve(audio, TrackKind::Audio, source.info.audio.is_some());
             // 놓은 클립이 선택되고 재생 헤드는 그대로다(FilmCraft와 같다).
             effect.select = Some(seq.place(&source, at, (video, audio), insert, true, ids)?);
+            if insert {
+                pushed = Some((at.0, frames));
+            }
         }
         EditCommand::Lift { start, end } => seq.lift(start, end, ids)?,
         EditCommand::Extract { start, end } => {
@@ -2149,7 +2365,18 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             delta,
             ripple,
             linked,
-        } => seq.trim(clip, edge, delta, ripple, linked, &lengths)?,
+        } => {
+            let before = seq.clip(clip).map(|(_, c)| (c.start.0, c.end().0));
+            seq.trim(clip, edge, delta, ripple, linked, &lengths)?;
+            // 리플 다듬기가 민 자리(FilmCraft `timeline.trim`과 같다).
+            if ripple && let Some((start, end)) = before {
+                pushed = Some(match edge {
+                    Edge::In if delta > 0 => (start + delta, -delta),
+                    Edge::In => (start, -delta),
+                    Edge::Out => (end, delta),
+                });
+            }
+        }
         EditCommand::Roll { clip, delta } => seq.roll(clip, delta, &lengths)?,
         EditCommand::Slip { clip, delta } => seq.slip(clip, delta, &lengths)?,
         EditCommand::Slide { clip, delta } => seq.slide(clip, delta, &lengths)?,
@@ -2186,6 +2413,16 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             }
         }
     }
+    // 마커 ▸ 시퀀스 마커 리플: 리플 삭제·빈 구간 닫기·구간 삭제(간격 닫기)가 당긴 구간(뒤 구간부터)과 삽입·리플
+    // 다듬기가 민 자리를 따라 마커를 옮긴다.
+    if marker_ripple {
+        for r in &effect.removed {
+            crate::marker::ripple_markers(&mut seq.markers, r.start.0 + r.len, -r.len);
+        }
+        if let Some((from, shift)) = pushed {
+            crate::marker::ripple_markers(&mut seq.markers, from, shift);
+        }
+    }
     // 전환은 클립을 따라간다(지워진 클립의 전환은 사라진다).
     seq.settle_transitions();
     // 시퀀스가 자기 자신을 (다른 시퀀스를 거쳐서라도) 품을 수는 없다.
@@ -2194,6 +2431,127 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     }
     sync_source_graphics(sequences, source_graphics, edited.map(|c| (index, c)));
     Ok(effect)
+}
+
+/// 번호를 받은 새 초록 점 주석 마커.
+fn new_marker(at: SeqFrame, ids: &mut Ids) -> Marker {
+    Marker {
+        id: MarkerId(ids.fresh()),
+        ..Marker::new(at)
+    }
+}
+
+/// 주인의 마커를 고치거나(`change`) 지운다. 원본이 시퀀스면 그 시퀀스 마커를 고치고, 바꿀 시간(틱)은 그 시퀀스의
+/// 프레임으로 바꾼다. 소스 마커는 원본 안(`[0, 길이)`)에 있어야 한다.
+fn owned_markers(
+    assets: &[MediaAsset],
+    sequences: &mut [Arc<Sequence>],
+    source_markers: &mut BTreeMap<AssetId, Vec<Marker<Tick>>>,
+    owner: MarkerOwner,
+    chosen: &[MarkerId],
+    change: Option<&MarkerChange>,
+) -> Result<(), EditError> {
+    let (id, source) = match owner {
+        MarkerOwner::Sequence(id) => (id, false),
+        MarkerOwner::Source(id) => (id, true),
+    };
+    if let Some(slot) = sequences.iter_mut().find(|s| s.id == id) {
+        let (rate, duration) = (slot.frame_rate(), slot.duration());
+        let change = change.map(|c| {
+            let mut c = c.clone();
+            if source {
+                c.at = c.at.map(|t| rate.tick_to_frame(Tick(t)));
+                c.len = c.len.map(|t| rate.tick_to_frame(Tick(t)));
+            }
+            c
+        });
+        let list = &mut Arc::make_mut(slot).markers;
+        return match change {
+            Some(c) => crate::marker::edit(list, chosen, &c, source.then_some(duration)),
+            None => crate::marker::delete(list, chosen),
+        };
+    }
+    if !source {
+        return Err(EditError::NoSequence);
+    }
+    let asset = assets
+        .iter()
+        .find(|a| a.id == id && a.info.kind != MediaKind::Graphic)
+        .ok_or(EditError::UnknownAsset(id))?;
+    let list = source_markers.entry(id).or_default();
+    let done = match change {
+        Some(c) => crate::marker::edit(list, chosen, c, Some(asset.info.duration().0)),
+        None => crate::marker::delete(list, chosen),
+    };
+    if list.is_empty() {
+        source_markers.remove(&id);
+    }
+    done
+}
+
+/// 소스 마커를 더한다: 원본 시각 `at`(원본 안)에 초록 점 주석 마커. 시퀀스면 그 시퀀스의 프레임에 시퀀스 마커로.
+fn add_source_marker(
+    assets: &[MediaAsset],
+    sequences: &mut [Arc<Sequence>],
+    source_markers: &mut BTreeMap<AssetId, Vec<Marker<Tick>>>,
+    ids: &mut Ids,
+    asset: AssetId,
+    at: Tick,
+) -> Result<(), EditError> {
+    if let Some(slot) = sequences.iter_mut().find(|s| s.id == asset) {
+        let frame = slot.frame_rate().tick_to_frame(at);
+        if at.0 < 0 || frame >= slot.duration() {
+            return Err(EditError::BadMarker);
+        }
+        Arc::make_mut(slot).add_marker(new_marker(SeqFrame(frame), ids));
+        return Ok(());
+    }
+    let found = assets
+        .iter()
+        .find(|a| a.id == asset && a.info.kind != MediaKind::Graphic)
+        .ok_or(EditError::UnknownAsset(asset))?;
+    if at.0 < 0 || at >= found.info.duration() {
+        return Err(EditError::BadMarker);
+    }
+    let list = source_markers.entry(asset).or_default();
+    list.push(Marker {
+        id: MarkerId(ids.fresh()),
+        ..Marker::new(at)
+    });
+    list.sort_by_key(|m| m.at);
+    Ok(())
+}
+
+/// 소스 마커를 지운다: `at`에 있는 것, `None`이면 모두. 지운 것이 없으면 [`EditError::NoMarker`].
+fn clear_source_markers(
+    assets: &[MediaAsset],
+    sequences: &mut [Arc<Sequence>],
+    source_markers: &mut BTreeMap<AssetId, Vec<Marker<Tick>>>,
+    asset: AssetId,
+    at: Option<Tick>,
+) -> Result<(), EditError> {
+    if let Some(slot) = sequences.iter_mut().find(|s| s.id == asset) {
+        let frame = at.map(|t| SeqFrame(slot.frame_rate().tick_to_frame(t)));
+        let kept = |m: &Marker| frame.is_some_and(|f| m.at != f);
+        if slot.markers.iter().all(kept) {
+            return Err(EditError::NoMarker);
+        }
+        Arc::make_mut(slot).markers.retain(kept);
+        return Ok(());
+    }
+    if !assets.iter().any(|a| a.id == asset) {
+        return Err(EditError::UnknownAsset(asset));
+    }
+    let list = source_markers.get_mut(&asset).ok_or(EditError::NoMarker)?;
+    let before = list.len();
+    list.retain(|m| at.is_some_and(|t| m.at != t));
+    if list.len() == before {
+        return Err(EditError::NoMarker);
+    }
+    if list.is_empty() {
+        source_markers.remove(&asset);
+    }
+    Ok(())
 }
 
 /// 소스 그래픽 맞추기: 고친 클립(`edited`, 시퀀스 자리와 클립)이 소스 그래픽의 것이면 그 그래픽이 원본이 되고,

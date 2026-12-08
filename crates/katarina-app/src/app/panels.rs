@@ -53,6 +53,7 @@ impl PanelBody for Body<'_> {
             Panel::EssentialGraphics => super::graphics_panel::essential(self.app, ui, self.actions),
             Panel::AudioTrackMixer => super::mixer::show(self.app, ui, self.actions),
             Panel::EssentialSound => super::essential_sound::show(self.app, ui, self.actions),
+            Panel::Markers => super::markers_panel::show(self.app, ui, self.actions),
         }
     }
 }
@@ -217,10 +218,19 @@ impl Body<'_> {
             playing: app.playing(),
             error: error.as_deref(),
             empty: "(시퀀스 없음)",
-            enabled: &|command| app.enabled(command),
+            // 프로그램 모니터의 마커 추가 단추는 포커스와 상관없이 시퀀스 마커를 더한다.
+            enabled: &|command| match command {
+                Command::AddMarker => app.project.duration() > 0,
+                _ => app.enabled(command),
+            },
             drag: None,
             captions,
             motion: app.motion_target(),
+            markers: app
+                .project
+                .active_sequence()
+                .map(|id| app.ruler_markers(katarina_core::MarkerOwner::Sequence(id)))
+                .unwrap_or_default(),
         };
         let mut events = view.show(ui, &input);
         let picture = view.picture_rect();
@@ -261,6 +271,12 @@ impl Body<'_> {
                 Command::Insert | Command::Overwrite => app.project.sequence().is_some(),
                 // 그림이 없는 원본(소리만)은 내보낼 프레임이 없다.
                 Command::ExportFrame => source.is_some_and(|s| s.picture.is_some()),
+                // 그래픽처럼 소스 마커가 없는 항목에는 더할 수 없다(FilmCraft와 같다).
+                Command::AddMarker => source.is_some_and(|s| {
+                    app.project
+                        .markers_of(katarina_core::MarkerOwner::Source(s.asset))
+                        .is_some()
+                }),
                 _ => true,
             },
             drag: source
@@ -269,6 +285,9 @@ impl Body<'_> {
                 .map(|a| (a.info.video.is_some(), a.info.audio.is_some())),
             captions: Vec::new(),
             motion: None,
+            markers: source
+                .map(|s| app.ruler_markers(katarina_core::MarkerOwner::Source(s.asset)))
+                .unwrap_or_default(),
         };
         let events = view.show(ui, &input);
         self.app.source_view = view;
@@ -308,6 +327,7 @@ impl Body<'_> {
 
         let playing = self.app.playing();
         let dropping = self.app.asset_drag.and_then(|drag| self.app.dropping(drag));
+        let owner = active.map(katarina_core::MarkerOwner::Sequence);
         let events = self.app.timeline.show(
             ui,
             TimelineInput {
@@ -321,19 +341,22 @@ impl Body<'_> {
                 template: self.app.templates.drag.is_some(),
             },
         );
-        self.actions.extend(events.into_iter().map(|event| match event {
-            TimelineEvent::Seek(to) => Action::Seek(to),
-            TimelineEvent::Select(clips) => Action::Select(clips),
-            TimelineEvent::SelectGap(track, at) => Action::SelectGap(track, at),
-            TimelineEvent::SelectTransition(id, add) => Action::SelectTransition(id, add),
-            TimelineEvent::Command(command) => Action::Command(command),
-            TimelineEvent::TransitionDuration(id) => Action::TransitionDuration(id),
-            TimelineEvent::SelectCaption(id, add) => Action::SelectCaption(id, add),
-            TimelineEvent::EditCaption(id) => Action::EditCaption(id),
-            TimelineEvent::Edit(command) => Action::Edit(command),
-            TimelineEvent::EditDrag(command, first) => Action::EditDrag(command, first),
-            TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
-            TimelineEvent::DropTemplate(at, track) => Action::DropTemplate(at, track),
+        self.actions.extend(events.into_iter().filter_map(|event| {
+            Some(match event {
+                TimelineEvent::EditMarker(id) => Action::EditMarker(owner?, id),
+                TimelineEvent::Seek(to) => Action::Seek(to),
+                TimelineEvent::Select(clips) => Action::Select(clips),
+                TimelineEvent::SelectGap(track, at) => Action::SelectGap(track, at),
+                TimelineEvent::SelectTransition(id, add) => Action::SelectTransition(id, add),
+                TimelineEvent::Command(command) => Action::Command(command),
+                TimelineEvent::TransitionDuration(id) => Action::TransitionDuration(id),
+                TimelineEvent::SelectCaption(id, add) => Action::SelectCaption(id, add),
+                TimelineEvent::EditCaption(id) => Action::EditCaption(id),
+                TimelineEvent::Edit(command) => Action::Edit(command),
+                TimelineEvent::EditDrag(command, first) => Action::EditDrag(command, first),
+                TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
+                TimelineEvent::DropTemplate(at, track) => Action::DropTemplate(at, track),
+            })
         }));
     }
 

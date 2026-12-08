@@ -15,6 +15,8 @@ pub mod graphic;
 pub mod graphic_design;
 pub mod keyframe;
 pub mod keyframe_edit;
+mod label;
+mod marker;
 pub mod mask;
 mod model;
 mod nest;
@@ -40,9 +42,14 @@ pub use effects::{
 pub use essential::{AudioType, EssentialSound, Section, Setting, SlotId};
 pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key};
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
+pub use label::{HexColor, Label};
+pub use marker::{
+    MARKER_AUTHOR_MAX, MARKER_FRAMES_MAX, MARKER_TEXT_MAX, MARKER_URL_MAX, Marker, MarkerChange, MarkerColor,
+    MarkerKind, MarkerOwner, ripple_markers, web_url,
+};
 pub use model::{
-    AssetId, AudioChannels, AudioStreamInfo, CaptionId, ChannelMap, ClipId, Hdr, LinkId, MediaAsset, MediaInfo,
-    MediaKind, MediaNotice, STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
+    AssetId, AudioChannels, AudioStreamInfo, CaptionId, ChannelMap, ClipId, Hdr, LinkId, MarkerId, MediaAsset,
+    MediaInfo, MediaKind, MediaNotice, STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
 };
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
@@ -55,7 +62,7 @@ pub use render::{
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{
-    AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marker, Marks, MixStrip, OutputSettings, Sequence,
-    Strip, Track, TrackChannels, TrackKind, TrackLanes, Transition, TransitionKind, lane_value_at,
+    AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marks, MixStrip, OutputSettings, Sequence, Strip,
+    Track, TrackChannels, TrackKind, TrackLanes, Transition, TransitionKind, lane_value_at,
 };
 pub use transition::Align;

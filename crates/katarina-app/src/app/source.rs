@@ -288,6 +288,8 @@ impl KatarinaApp {
             Command::Insert => self.place_source(true),
             Command::Overwrite => self.place_source(false),
             Command::ExportFrame => self.open_frame_export(MonitorKind::Source),
+            // 소스 모니터의 마커 추가 단추는 포커스와 상관없이 소스 마커를 더한다.
+            Command::AddMarker => self.run_source_marker(command),
             _ => return false,
         }
         true
@@ -336,6 +338,7 @@ impl KatarinaApp {
             Command::ClearInOut => self.set_sequence_marks(Marks::default()),
             Command::MarkClip => self.mark_clip(),
             Command::ExportFrame => self.open_frame_export(MonitorKind::Program),
+            Command::AddMarker => self.edit(EditCommand::AddMarker { at: SeqFrame(position) }),
             Command::Lift | Command::Extract => {
                 if marks.is_empty() {
                     self.say(MessageKind::Error, "시작 표시나 끝 표시를 먼저 찍으세요.");

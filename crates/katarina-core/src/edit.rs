@@ -56,8 +56,10 @@ pub enum EditError {
     SourceRange(AssetId),
     /// 붙여 넣을 클립이 없다.
     EmptyClipboard,
-    /// 그 자리에 마커가 없다.
+    /// 그 자리에 마커가 없다(고칠 마커가 목록에 없다).
     NoMarker,
+    /// 마커 값이 한도를 벗어났다(글 길이, 주소, 시간, 길이, 원본 밖).
+    BadMarker,
     /// 닫을 빈 구간이 없다.
     NoGap,
     /// 추가하거나 지울 트랙이 없다(종류마다 한 트랙은 남는다).
@@ -135,6 +137,8 @@ pub enum EditError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Clipboard {
     pub clips: Vec<(TrackKind, usize, Clip)>,
+    /// 함께 복사한 시퀀스 마커(마커 ▸ 복사/붙여넣기 시 시퀀스 마커 포함). 시작은 클립처럼 잰다.
+    pub markers: Vec<crate::marker::Marker>,
 }
 
 impl Clipboard {
@@ -816,7 +820,31 @@ impl Sequence {
         for (_, _, clip) in &mut copied {
             clip.start.0 -= first;
         }
-        Clipboard { clips: copied }
+        Clipboard {
+            clips: copied,
+            markers: Vec::new(),
+        }
+    }
+
+    /// 클립들이 차지한 구간 `[첫 시작, 마지막 끝)`의 시퀀스 마커(시작은 첫 시작에서 잰다, FilmCraft와 같다).
+    pub fn copy_markers(&self, clips: &[ClipId]) -> Vec<crate::marker::Marker> {
+        let found = clips
+            .iter()
+            .filter_map(|c| self.clip(*c).map(|(_, c)| (c.start, c.end())));
+        let Some((first, last)) = found.fold(None, |span: Option<(SeqFrame, SeqFrame)>, (s, e)| {
+            Some(span.map_or((s, e), |(a, b)| (a.min(s), b.max(e))))
+        }) else {
+            return Vec::new();
+        };
+        self.markers
+            .iter()
+            .filter(|m| m.at >= first && m.at < last)
+            .map(|m| {
+                let mut m = m.clone();
+                m.at.0 -= first.0;
+                m
+            })
+            .collect()
     }
 
     /// 붙여넣기: 복사한 클립을 `at`부터 같은 순번의 트랙(없으면 그 종류의 마지막 트랙)에 놓는다.

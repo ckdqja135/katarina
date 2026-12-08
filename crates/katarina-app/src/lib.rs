@@ -14,6 +14,7 @@ mod fader;
 mod header;
 mod icons;
 mod interchange;
+pub mod markers;
 pub mod menu;
 mod meters;
 pub mod monitor;

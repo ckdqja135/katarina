@@ -105,16 +105,33 @@ pub enum Command {
     MarkIn,
     MarkOut,
     MarkClip,
+    /// 고른 클립들의 처음과 끝을 시작·끝으로 표시한다.
+    MarkSelection,
     GoToIn,
     GoToOut,
     ClearIn,
     ClearOut,
     ClearInOut,
     AddMarker,
+    /// 재생 헤드에 1초짜리 범위 마커.
+    AddRangeMarker,
+    /// 시작 표시부터 끝 표시까지의 범위 마커.
+    AddRangeMarkerInOut,
     GoToNextMarker,
     GoToPreviousMarker,
     ClearMarker,
+    /// 시퀀스 마커를 CSV 파일로 내보낸다.
+    ExportMarkersCsv,
     ClearMarkers,
+    /// 마커 패널의 색 거르기를 모두 푼다.
+    ShowAllMarkerColors,
+    /// 재생 헤드에 챕터 마커(대화상자를 열지 않는다).
+    AddChapterMarker,
+    /// 이름과 설명을 물어 재생 헤드에 플래시 큐 마커.
+    AddFlashCueMarker,
+    /// 켜고 끄는 항목: 리플 편집이 시퀀스 마커를 옮긴다, 복사·붙여넣기에 시퀀스 마커가 함께 간다.
+    RippleSequenceMarkers,
+    CopyPasteMarkers,
     ToggleSnap,
     ToggleLinkedSelection,
     /// 재생 헤드 위치에 자막을 더하고(⌘⌥C), 새 자막 트랙을 더하고, 다음·이전 자막으로 간다.
@@ -195,10 +212,18 @@ impl Command {
             Command::DeselectAll => "모두 선택 해제".into(),
             Command::Enable => "사용".into(),
             Command::AddMarker => "마커 추가".into(),
+            Command::AddRangeMarker => "범위 마커 추가".into(),
+            Command::AddRangeMarkerInOut => "시작/끝에 범위 마커 추가".into(),
             Command::GoToNextMarker => "다음 마커로 이동".into(),
             Command::GoToPreviousMarker => "이전 마커로 이동".into(),
             Command::ClearMarker => "선택한 마커 지우기".into(),
+            Command::ExportMarkersCsv => "마커를 CSV로 내보내기…".into(),
             Command::ClearMarkers => "마커 지우기".into(),
+            Command::ShowAllMarkerColors => "모든 마커 색상 표시".into(),
+            Command::AddChapterMarker => "챕터 마커 추가…".into(),
+            Command::AddFlashCueMarker => "플래시 큐 마커 추가…".into(),
+            Command::RippleSequenceMarkers => "시퀀스 마커 리플".into(),
+            Command::CopyPasteMarkers => "복사/붙여넣기 시 시퀀스 마커 포함".into(),
             Command::Link => "연결".into(),
             Command::MatchFrame => "프레임 일치".into(),
             Command::SpeedDuration => "속도/지속 시간…".into(),
@@ -231,6 +256,7 @@ impl Command {
             Command::MarkIn => "시작 표시".into(),
             Command::MarkOut => "끝 표시".into(),
             Command::MarkClip => "클립 표시".into(),
+            Command::MarkSelection => "선택 영역 표시".into(),
             Command::GoToIn => "시작 표시로 이동".into(),
             Command::GoToOut => "끝 표시로 이동".into(),
             Command::ClearIn => "시작 표시 지우기".into(),
@@ -348,6 +374,18 @@ impl Command {
             Command::GoToPreviousMarker => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::M),
             Command::ClearMarker => key(Modifiers::COMMAND | Modifiers::ALT, Key::M),
             Command::ClearMarkers => key(Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT, Key::M),
+            // Ctrl은 macOS의 ⌃다. 다른 운영체제에서는 Ctrl이 ⌘ 자리라 ⌘M(미디어 내보내기)·⌘⇧M(이전 마커로 이동)이
+            // 이기므로 키가 없다(FilmCraft와 같다).
+            Command::AddRangeMarker if cfg!(target_os = "macos") => key(Modifiers::CTRL | Modifiers::SHIFT, Key::M),
+            Command::AddRangeMarkerInOut if cfg!(target_os = "macos") => key(Modifiers::CTRL, Key::M),
+            Command::AddRangeMarker
+            | Command::AddRangeMarkerInOut
+            | Command::ExportMarkersCsv
+            | Command::ShowAllMarkerColors
+            | Command::AddChapterMarker
+            | Command::AddFlashCueMarker
+            | Command::RippleSequenceMarkers
+            | Command::CopyPasteMarkers => None,
             Command::Link => key(Modifiers::COMMAND, Key::L),
             Command::MatchFrame => key(Modifiers::NONE, Key::F),
             Command::SpeedDuration => key(Modifiers::COMMAND, Key::R),
@@ -373,6 +411,7 @@ impl Command {
             Command::MarkIn => key(Modifiers::NONE, Key::I),
             Command::MarkOut => key(Modifiers::NONE, Key::O),
             Command::MarkClip => key(Modifiers::NONE, Key::X),
+            Command::MarkSelection => key(Modifiers::NONE, Key::Slash),
             Command::GoToIn => key(Modifiers::SHIFT, Key::I),
             Command::GoToOut => key(Modifiers::SHIFT, Key::O),
             Command::ClearIn => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::I),
@@ -725,6 +764,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::MarkIn),
             Item::Command(Command::MarkOut),
             Item::Command(Command::MarkClip),
+            Item::Command(Command::MarkSelection),
             Item::Separator,
             Item::Command(Command::GoToIn),
             Item::Command(Command::GoToOut),
@@ -734,10 +774,19 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ClearInOut),
             Item::Separator,
             Item::Command(Command::AddMarker),
+            Item::Command(Command::AddRangeMarker),
+            Item::Command(Command::AddRangeMarkerInOut),
             Item::Command(Command::GoToNextMarker),
             Item::Command(Command::GoToPreviousMarker),
             Item::Command(Command::ClearMarker),
+            Item::Command(Command::ExportMarkersCsv),
             Item::Command(Command::ClearMarkers),
+            Item::Command(Command::ShowAllMarkerColors),
+            Item::Command(Command::AddChapterMarker),
+            Item::Command(Command::AddFlashCueMarker),
+            Item::Separator,
+            Item::Check(Command::RippleSequenceMarkers),
+            Item::Check(Command::CopyPasteMarkers),
         ],
     },
     Menu {
@@ -854,6 +903,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ShowPanel(Panel::EssentialSound)),
             Item::Command(Command::ShowPanel(Panel::History)),
             Item::Command(Command::ShowPanel(Panel::Info)),
+            Item::Command(Command::ShowPanel(Panel::Markers)),
             Item::Command(Command::ShowPanel(Panel::Program)),
             Item::Command(Command::ShowPanel(Panel::Project)),
             Item::Command(Command::ShowPanel(Panel::Properties)),

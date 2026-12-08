@@ -11,6 +11,7 @@ use super::interact::Outcome;
 use super::layout::{Layout, Row};
 use super::{DIVIDER, TimelineEvent, TimelineView};
 use crate::icons::{self, Icon};
+use crate::markers::{self, Part};
 use crate::overview::OverviewCache;
 use crate::text::smpte;
 use crate::theme;
@@ -509,32 +510,40 @@ pub(super) fn top(
     }
     ruler(&painter, layout, rate);
     if let Some(sequence) = project.sequence() {
-        markers(&painter, layout, sequence);
+        markers(ui, &painter, layout, sequence);
     }
 }
 
-/// 눈금자 맨 위 줄의 마커: 8×12점 오각형(FilmCraft와 같다).
-fn markers(painter: &Painter, layout: &Layout, sequence: &Sequence) {
+/// 눈금자 맨 위 줄의 마커: 마커 색의 8×12점 오각형. 범위 마커는 시작부터 끝까지 띠(색 × 0.6)를 깔고 오각형을
+/// 반씩 양 끝에 둔다. 이름이 있으면 깃발 위에서 이름을 보인다(FilmCraft `ruler.rs`와 같다).
+fn markers(ui: &Ui, painter: &Painter, layout: &Layout, sequence: &Sequence) {
     let ruler = layout.ruler;
     let p = painter.with_clip_rect(ruler);
-    let top = ruler.top() + 2.0;
-    for marker in sequence.markers() {
-        let x = layout.x_of(marker.at.0 as f64);
-        if x < ruler.left() - 4.0 || x > ruler.right() + 4.0 {
-            continue;
+    let glyph = |x: f32| Rect::from_min_size(pos2(x - 4.0, ruler.top() + 2.0), vec2(8.0, 12.0));
+    for m in sequence.markers() {
+        let color = markers::color32(m.rgb());
+        if let Some(band) = layout.marker_band(m).filter(|r| r.width() > 0.0) {
+            p.rect_filled(band, 0.0, color.gamma_multiply(0.6));
         }
-        let shoulder = top + 12.0 - 4.0;
-        p.add(Shape::convex_polygon(
-            vec![
-                pos2(x - 4.0, top),
-                pos2(x + 4.0, top),
-                pos2(x + 4.0, shoulder),
-                pos2(x, top + 12.0),
-                pos2(x - 4.0, shoulder),
-            ],
-            theme::MARKER,
-            Stroke::NONE,
-        ));
+        let x = layout.x_of(m.at.0 as f64);
+        let end = (m.len > 0).then(|| m.at.0 + m.len);
+        match end {
+            Some(end) => {
+                markers::glyph(&p, glyph(x), 4.0, Part::Left, color);
+                markers::glyph(&p, glyph(layout.x_of(end as f64)), 4.0, Part::Right, color);
+            }
+            None => markers::glyph(&p, glyph(x), 4.0, Part::Whole, color),
+        }
+        let over = |at: i64| ui.rect_contains_pointer(layout.marker_rect(at).intersect(ruler));
+        if !m.name.is_empty() && (over(m.at.0) || end.is_some_and(over)) {
+            eframe::egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                eframe::egui::Id::unique(("marker-name", m.id.0)),
+                eframe::egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| ui.label(&m.name));
+        }
     }
 }
 

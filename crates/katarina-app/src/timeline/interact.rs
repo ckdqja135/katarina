@@ -12,7 +12,8 @@
 //! - 편집점(클립 끝 안팎 7점)을 끌면 다듬는다. ⌘는 리플, ⌘⇧는 롤링, ⌥는 연결 클립 없이.
 //! - 빈 곳을 끌면 사각형으로 고르고, 누르기만 하면 선택을 풀고 두 클립 사이의 빈 구간을 고른다
 //!   (지우기·리플 삭제로 닫는다).
-//! - 눈금자를 누르거나 끌면 재생 헤드가 따라온다.
+//! - 눈금자를 누르거나 끌면 재생 헤드가 따라온다. 마커를 누르면 스냅 없이 그 시작으로 가고, 두 번 누르면 마커
+//!   편집, 오른쪽 단추는 마커 메뉴(마커가 아니면 눈금자 메뉴)다. 마커는 끌어 옮기지 않는다(FilmCraft와 같다).
 //! - Esc는 진행 중인 끌기를 취소한다.
 //! - 클립을 오른쪽으로 누르면(고르지 않았으면 먼저 고르고) 클립 메뉴가, 빈 구간이면 그 구간을 고르고
 //!   리플 삭제 메뉴가 열린다. 메뉴의 연결 해제는 누른 클립만 고른 채로 둔다.
@@ -21,8 +22,8 @@
 
 use eframe::egui::{Button, Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
 use katarina_core::{
-    Align, ClipId, Edge, EditCommand, PlaceTrack, Project, SeqFrame, Sequence, Track, TrackId, TrackKind, TransitionId,
-    TransitionKind,
+    Align, ClipId, Edge, EditCommand, MarkerChange, MarkerColor, MarkerId, MarkerOwner, PlaceTrack, Project, SeqFrame,
+    Sequence, Track, TrackId, TrackKind, TransitionId, TransitionKind,
 };
 
 use super::layout::Layout;
@@ -99,6 +100,10 @@ pub(crate) enum MenuTarget {
     Clip(ClipId),
     Gap,
     Transition(TransitionId),
+    /// 눈금자의 마커(누르면 재생 헤드가 그 시작으로 간다).
+    Marker(MarkerId),
+    /// 마커가 아닌 눈금자.
+    Ruler,
 }
 
 /// 포인터 아래에 있는 것.
@@ -229,9 +234,19 @@ pub(super) fn handle(
         click(view, layout, sequence, tool, modifiers, p, events);
     }
 
+    // 눈금자의 마커를 두 번 누르면 마커 편집을 연다(어느 도구든, FilmCraft와 같다).
+    let mut marker_double_clicked = false;
+    if response.double_clicked()
+        && let Some(p) = response.interact_pointer_pos()
+        && let Some(m) = layout.marker_at(sequence, p)
+    {
+        events.push(TimelineEvent::EditMarker(m.id));
+        marker_double_clicked = true;
+    }
     // 선택 도구로 클립을 두 번 누르면 소스 모니터에 연다(끝 말고 몸통). 전환을 두 번 누르면 길이를
     // 입력한다(전환 지속 시간 설정).
     if response.double_clicked()
+        && !marker_double_clicked
         && tool == Tool::Selection
         && let Some(p) = response.interact_pointer_pos()
     {
@@ -247,7 +262,13 @@ pub(super) fn handle(
     if response.secondary_clicked()
         && let Some(p) = response.interact_pointer_pos()
     {
+        // 눈금자: 마커 위면 재생 헤드를 그 시작으로 옮기고 마커 메뉴를, 아니면 눈금자 메뉴를 연다.
+        let marker = layout.marker_at(sequence, p);
+        if let Some(m) = marker {
+            events.push(TimelineEvent::Seek(m.at));
+        }
         view.menu = match hit(layout, sequence, p, Tool::Selection) {
+            Hit::Ruler => Some(marker.map_or(MenuTarget::Ruler, |m| MenuTarget::Marker(m.id))),
             Hit::Transition { id, .. } => {
                 if !project.selected_transitions().contains(&id) {
                     events.push(TimelineEvent::SelectTransition(id, false));
@@ -546,8 +567,12 @@ fn press(
     events: &mut Vec<TimelineEvent>,
 ) {
     match hit(layout, sequence, p, tool) {
+        // 마커를 누르면 재생 헤드가 스냅 없이 그 시작으로 간다(선택한 마커 지우기의 대상, FilmCraft와 같다).
         Hit::Ruler => {
-            let at = snapped_playhead(view, layout, sequence, p.x);
+            let at = match layout.marker_at(sequence, p) {
+                Some(m) => m.at,
+                None => snapped_playhead(view, layout, sequence, p.x),
+            };
             events.push(TimelineEvent::Seek(at));
         }
         Hit::Transition { id, .. } => events.push(TimelineEvent::SelectTransition(id, modifiers.shift)),
@@ -592,6 +617,8 @@ fn context_menu(
     ui.set_min_width(180.0);
     let clip = match target {
         MenuTarget::Transition(id) => return transition_menu(ui, project, sequence, id, events),
+        MenuTarget::Marker(id) => return marker_menu(ui, sequence, id, events),
+        MenuTarget::Ruler => return ruler_menu(ui, project, events),
         MenuTarget::Gap => {
             let ripple = Command::RippleDelete;
             if ui
@@ -718,6 +745,73 @@ fn transition_menu(
     if ui.button(Command::Clear.label()).clicked() {
         events.push(TimelineEvent::Command(Command::Clear));
         ui.close();
+    }
+}
+
+/// 눈금자 마커의 메뉴(FilmCraft `timeline/menus.rs`): 마커 편집…, 레이블 ▸, 마커 삭제, 선택한 마커 지우기, 마커
+/// 지우기. 마커는 재생 헤드 아래에 있다.
+fn marker_menu(ui: &mut Ui, sequence: &Sequence, id: MarkerId, events: &mut Vec<TimelineEvent>) {
+    let Some(marker) = sequence.marker(id) else {
+        ui.close();
+        return;
+    };
+    let owner = MarkerOwner::Sequence(sequence.id());
+    if ui.button("마커 편집…").clicked() {
+        events.push(TimelineEvent::EditMarker(id));
+        ui.close();
+    }
+    let current = marker.custom_color.is_none().then_some(marker.color);
+    if let Some(label) = crate::markers::label_menu(ui, current) {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::EditMarkers {
+            owner,
+            ids: vec![id],
+            change: Box::new(MarkerChange {
+                color: Some(MarkerColor::Preset(label)),
+                ..Default::default()
+            }),
+        })));
+        ui.close();
+    }
+    if ui.button("마커 삭제").clicked() {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::DeleteMarkers {
+            owner,
+            ids: vec![id],
+        })));
+        ui.close();
+    }
+    ui.separator();
+    for command in [Command::ClearMarker, Command::ClearMarkers] {
+        if ui.button(command.label()).clicked() {
+            events.push(TimelineEvent::Command(command));
+            ui.close();
+        }
+    }
+}
+
+/// 마커가 아닌 눈금자의 메뉴(FilmCraft `RULER_MENU`): 재생 헤드에 시작·끝 표시와 마커.
+fn ruler_menu(ui: &mut Ui, project: &Project, events: &mut Vec<TimelineEvent>) {
+    let groups: [&[Command]; 4] = [
+        &[
+            Command::MarkIn,
+            Command::MarkOut,
+            Command::MarkClip,
+            Command::MarkSelection,
+        ],
+        &[Command::GoToIn, Command::GoToOut],
+        &[Command::ClearIn, Command::ClearOut, Command::ClearInOut],
+        &[Command::AddMarker],
+    ];
+    for (n, group) in groups.into_iter().enumerate() {
+        if n > 0 {
+            ui.separator();
+        }
+        for &command in group {
+            let enabled = command != Command::MarkSelection || !project.selection().is_empty();
+            if ui.add_enabled(enabled, Button::new(command.label())).clicked() {
+                events.push(TimelineEvent::Command(command));
+                ui.close();
+            }
+        }
     }
 }
 

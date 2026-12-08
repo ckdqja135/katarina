@@ -10,6 +10,7 @@ use eframe::egui::{
 use katarina_core::{FrameRate, Marks};
 
 use crate::icons::{self, Icon};
+use crate::markers::{self, MarkerAction, Part, RulerMarker};
 use crate::menu::Command;
 use crate::text::smpte;
 use crate::theme;
@@ -86,6 +87,8 @@ pub struct MonitorInput<'a> {
     pub captions: Vec<(String, katarina_core::CaptionStyle)>,
     /// 모션 상자를 그릴 클립(프로그램 모니터에서 모션을 고른 클립).
     pub motion: Option<MotionTarget>,
+    /// 작은 눈금자에 그릴 마커: 프로그램은 시퀀스 마커, 소스는 연 원본의 소스 마커(화면 프레임).
+    pub markers: Vec<RulerMarker>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,6 +106,8 @@ pub enum MonitorEvent {
     Motion(MotionEvent),
     /// 화면을 두 번 눌렀다(시퀀스 픽셀 위치).
     PictureDoubleClicked(Pos2),
+    /// 눈금자의 마커를 두 번 눌렀거나 마커 메뉴에서 골랐다(누름은 [`MonitorEvent::Seek`]).
+    Marker(katarina_core::MarkerId, MarkerAction),
 }
 
 impl MonitorView {
@@ -435,6 +440,38 @@ impl MonitorView {
             }
         }
 
+        // 마커: 7×10점 오각형(범위 마커는 7점 띠와 양 끝의 반쪽). 재생 헤드가 그 위를 덮는다(FilmCraft와 같다).
+        // 자리는 보이는 구간 안으로 자른다. 확대한 눈금자 밖의 마커는 그리지 않고, 확대하지 않은 쪽 끝을 넘은 점
+        // 마커는 그 끝에 둔다(범위 마커의 깃발은 보이는 구간 안일 때만).
+        let marker_x = |frame: i64| x_of((frame as f64).clamp(v0, v1));
+        let within = |frame: i64| (v0..=v1).contains(&(frame as f64));
+        let total = input.total.max(1) as f64;
+        let shows = |frame: i64| {
+            let f = frame as f64;
+            (f >= v0 || v0 <= 0.0) && (f <= v1 || v1 >= total)
+        };
+        let glyph = |frame: i64| Rect::from_min_size(pos2(marker_x(frame) - 3.5, ruler.top()), vec2(7.0, 10.0));
+        for m in &input.markers {
+            if m.len > 0 {
+                let end = m.at + m.len;
+                let band = Rect::from_min_max(
+                    pos2(marker_x(m.at), ruler.top()),
+                    pos2(marker_x(end), ruler.top() + 7.0),
+                );
+                if band.width() > 0.0 {
+                    painter.rect_filled(band, 0.0, m.color.gamma_multiply(0.6));
+                }
+                if within(m.at) {
+                    markers::glyph(&painter, glyph(m.at), 3.0, Part::Left, m.color);
+                }
+                if within(end) {
+                    markers::glyph(&painter, glyph(end), 3.0, Part::Right, m.color);
+                }
+            } else if shows(m.at) {
+                markers::glyph(&painter, glyph(m.at), 3.0, Part::Whole, m.color);
+            }
+        }
+
         // 재생 헤드.
         let px = x_of(input.position as f64);
         painter.add(Shape::convex_polygon(
@@ -457,6 +494,32 @@ impl MonitorView {
         let id = Id::unique(("monitor-ruler", self.kind));
         let response = ui.interact(ruler, id, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "재생 헤드"));
+        // 마커 깃발(8×10점, 범위 마커는 끝에도): 누르면 시작으로 가고, 두 번 누르면 마커 편집, 오른쪽 단추는 마커
+        // 메뉴. 눈금자보다 나중에 두어 눈금자보다 먼저 누름을 받는다.
+        for m in &input.markers {
+            let end = (m.len > 0).then_some(m.at + m.len);
+            for (n, at) in std::iter::once(m.at).chain(end).enumerate() {
+                if !(if end.is_some() { within(at) } else { shows(at) }) {
+                    continue;
+                }
+                let x = marker_x(at);
+                let rect = Rect::from_min_max(pos2(x - 4.0, ruler.top()), pos2(x + 4.0, ruler.top() + 10.0));
+                let flag = ui.interact(rect, Id::unique(("monitor-marker", self.kind, m.id, n)), Sense::click());
+                let name = if m.name.is_empty() { "마커" } else { m.name.as_str() };
+                flag.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                if flag.clicked() && m.at != input.position {
+                    events.push(MonitorEvent::Seek(m.at));
+                }
+                if flag.double_clicked() {
+                    events.push(MonitorEvent::Marker(m.id, MarkerAction::Edit));
+                }
+                flag.context_menu(|ui| {
+                    if let Some(action) = markers::owned_menu(ui, m.label) {
+                        events.push(MonitorEvent::Marker(m.id, action));
+                    }
+                });
+            }
+        }
         let near = |p: Pos2, x: f32| (p.x - x).abs() <= HANDLE_PX / 2.0;
         if has_marks
             && let Some(p) = response.hover_pos()
@@ -614,7 +677,8 @@ impl MonitorView {
     /// 프레임 내보내기.
     fn transport(&self, ui: &mut Ui, row: Rect, input: &MonitorInput<'_>, events: &mut Vec<MonitorEvent>) {
         let play = if input.playing { Icon::Pause } else { Icon::Play };
-        let common: [(Icon, Command, &str); 7] = [
+        let common: [(Icon, Command, &str); 8] = [
+            (Icon::Marker, Command::AddMarker, "마커 추가(M)"),
             (Icon::MarkIn, Command::MarkIn, "시작 표시(I)"),
             (Icon::MarkOut, Command::MarkOut, "끝 표시(O)"),
             (Icon::GoToIn, Command::GoToIn, "시작 표시로 이동(Shift+I)"),

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use katarina_core::{FrameRate, MediaAsset, MediaKind, Sequence, TransitionKind};
+use katarina_core::{FrameRate, Label, MediaAsset, MediaKind, Sequence, TransitionKind};
 
 /// `frame`을 `HH:MM:SS:FF`로 쓴다. `drop`이면 29.97·59.94의 드롭 프레임 번호(`;`)다.
 pub fn timecode(frame: i64, rate: FrameRate, drop: bool) -> String {
@@ -403,10 +403,94 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
         // 마커는 그 자리 앞의 마지막 이벤트 뒤에.
         let end = events.get(n + 1).map_or(i64::MAX, |next| next.rec_in);
         for m in markers.iter().filter(|m| m.at.0 >= event.rec_in && m.at.0 < end) {
-            text.push_str(&format!("* LOC: {} {:<7} {}\n", tc(m.at.0), "RED", clean(&m.name)));
+            text.push_str(&format!(
+                "* LOC: {} {:<7} {}\n",
+                tc(m.at.0),
+                color_word(m.color),
+                clean(&m.name)
+            ));
         }
     }
     (text, warnings)
+}
+
+/// EDL 위치 표시의 색 이름(FilmCraft `edl.rs`와 같다). 사용자 지정 색 마커도 기본 색으로 쓴다.
+fn color_word(label: Label) -> &'static str {
+    match label {
+        Label::Rose => "RED",
+        Label::Green | Label::Forest => "GREEN",
+        Label::Blue | Label::Iris | Label::Cerulean => "BLUE",
+        Label::Teal | Label::Caribbean => "CYAN",
+        Label::Magenta | Label::Purple | Label::Violet => "MAGENTA",
+        Label::Lavender => "WHITE",
+        Label::Brown => "BLACK",
+        Label::Yellow | Label::Mango | Label::Tan => "YELLOW",
+    }
+}
+
+/// 마커 보고서의 최대 마커 수와 크기(FilmCraft와 같다).
+const CSV_MARKERS_MAX: usize = 100_000;
+const CSV_BYTES_MAX: usize = 16 * 1024 * 1024;
+
+/// 마커 ▸ 마커를 CSV로 내보내기…: 시퀀스의 모든 시퀀스 마커(숨긴 색, 시작·끝 표시 밖도)를 시작, 번호 순으로 쓴
+/// 보고서(FilmCraft `marker_export.rs`와 같은 칸). UTF-8(BOM 없음), 모든 칸을 큰따옴표로 감싸고(안의 `"`는
+/// 두 번), 줄은 CRLF로 끝난다. 타임코드는 드롭 프레임이면 `;`로 쓰고, 끝은 마커 다음 프레임이다(점 마커는 시작과
+/// 같다). 사용자가 쓴 글 칸이 `=`, `+`, `-`, `@`로 시작하면 수식이 되지 않게 앞에 `'`를 붙인다. 너무 크면 그 까닭.
+pub fn write_marker_csv(sequence: &Sequence) -> Result<String, String> {
+    if sequence.markers().len() > CSV_MARKERS_MAX {
+        return Err("마커가 너무 많습니다(최대 100000개).".into());
+    }
+    let rate = sequence.frame_rate();
+    let drop = is_drop_frame(rate);
+    let tc = |frame: i64| {
+        let text = timecode(frame, rate, drop);
+        if drop { text.replace(':', ";") } else { text }
+    };
+    let mut markers: Vec<&katarina_core::Marker> = sequence.markers().iter().collect();
+    markers.sort_by_key(|m| (m.at, m.id));
+    let mut csv = String::from(
+        "Sequence,Marker ID,Name,Comment,Kind,Color,Start Timecode,End Timecode,Duration Frames,Start Ticks,Duration Ticks,Frame Rate,Author,URL\r\n",
+    );
+    for m in markers {
+        let fields = [
+            sequence.name.clone(),
+            m.id.0.to_string(),
+            m.name.clone(),
+            m.comment.clone(),
+            m.kind.name().to_string(),
+            m.color_name(),
+            tc(m.at.0),
+            tc(m.at.0 + m.len),
+            m.len.to_string(),
+            rate.frame_to_tick(m.at.0).0.to_string(),
+            rate.frame_to_tick(m.len).0.to_string(),
+            format!("{}/{}", rate.num(), rate.den()),
+            m.author.clone(),
+            m.url.clone(),
+        ];
+        for (i, field) in fields.iter().enumerate() {
+            if i > 0 {
+                csv.push(',');
+            }
+            csv.push('"');
+            // 따옴표만으로는 표 계산 프로그램의 수식을 막지 못한다. 사용자가 쓴 글 칸만 막는다.
+            if matches!(i, 0 | 2 | 3 | 5 | 12 | 13) && field.trim_start().starts_with(['=', '+', '-', '@']) {
+                csv.push('\'');
+            }
+            for ch in field.chars() {
+                if ch == '"' {
+                    csv.push('"');
+                }
+                csv.push(ch);
+            }
+            csv.push('"');
+        }
+        csv.push_str("\r\n");
+        if csv.len() > CSV_BYTES_MAX {
+            return Err("마커 보고서가 16MiB를 넘습니다.".into());
+        }
+    }
+    Ok(csv)
 }
 
 #[cfg(test)]
@@ -524,7 +608,7 @@ mod tests {
              * FROM CLIP NAME: Beach Day.mov\n* SOURCE FILE: /media/Beach Day.mov\n\
              \n002  BEACH_DA B     C        00:00:02:00 00:00:04:00 00:00:02:00 00:00:04:00\n\
              * FROM CLIP NAME: Beach Day.mov\n* SOURCE FILE: /media/Beach Day.mov\n\
-             * LOC: 00:00:02:10 RED     \n"
+             * LOC: 00:00:02:10 GREEN   \n"
         );
         // 같은 폴더 안의 원본은 상대 경로로 쓴다.
         let (edl, _) = write_edl(project.sequence().unwrap(), project.assets(), Path::new("/media"));
@@ -563,5 +647,178 @@ mod tests {
             .unwrap();
         let (edl, _) = write_edl(project.sequence().unwrap(), project.assets(), Path::new("/edl"));
         assert!(edl.contains("M2   BEACH_DA        012.5"), "{edl}");
+    }
+
+    /// 이름이 `name`이고 레이트가 `rate`인 빈 시퀀스 하나와, 그 시퀀스에 마커를 더하고 고치는 함수.
+    fn review(name: &str, rate: FrameRate) -> katarina_core::Project {
+        let mut project = katarina_core::Project::new();
+        project
+            .apply(katarina_core::EditCommand::NewSequence {
+                name: name.into(),
+                width: 1920,
+                height: 1080,
+                frame_rate: rate,
+                sample_rate: 48_000,
+            })
+            .unwrap();
+        project
+    }
+
+    fn mark(project: &mut katarina_core::Project, at: i64, change: katarina_core::MarkerChange) {
+        use katarina_core::{EditCommand, MarkerOwner, SeqFrame};
+        project.apply(EditCommand::AddMarker { at: SeqFrame(at) }).unwrap();
+        let seq = project.sequence().unwrap();
+        let id = seq.markers().iter().map(|m| m.id).max().unwrap();
+        let owner = MarkerOwner::Sequence(seq.id());
+        project
+            .apply(EditCommand::EditMarkers {
+                owner,
+                ids: vec![id],
+                change: Box::new(change),
+            })
+            .unwrap();
+    }
+
+    fn chapter(name: &str, len: i64) -> katarina_core::MarkerChange {
+        katarina_core::MarkerChange {
+            name: Some(name.into()),
+            comment: Some("First line\r\nSecond, \"quoted\"".into()),
+            kind: Some(katarina_core::MarkerKind::Chapter),
+            color: Some(katarina_core::MarkerColor::Preset(Label::Iris)),
+            len: Some(len),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn marker_csv_writes_sorted_unicode_review_notes_with_filmcrafts_columns() {
+        let fps24 = FrameRate::new(24, 1).unwrap();
+        let mut project = review("Review, 日本語", fps24);
+        mark(&mut project, 48, chapter("Later", 24));
+        mark(&mut project, 24, chapter("早い", 0));
+        let before = project.to_json();
+        let csv = write_marker_csv(project.sequence().unwrap()).unwrap();
+        assert!(csv.starts_with(
+            "Sequence,Marker ID,Name,Comment,Kind,Color,Start Timecode,End Timecode,Duration Frames,Start Ticks,Duration Ticks,Frame Rate,Author,URL\r\n"
+        ));
+        assert!(csv.contains("\"Review, 日本語\","), "{csv}");
+        assert!(
+            csv.contains("\"早い\",\"First line\r\nSecond, \"\"quoted\"\"\",\"Chapter\",\"Iris\""),
+            "{csv}"
+        );
+        assert!(
+            csv.find("早い").unwrap() < csv.find("Later").unwrap(),
+            "sorted by start"
+        );
+        assert!(
+            csv.contains(
+                "\"00:00:02:00\",\"00:00:03:00\",\"24\",\"508032000000\",\"254016000000\",\"24/1\",\"\",\"\"\r\n"
+            ),
+            "{csv}"
+        );
+        // 점 마커의 끝은 시작과 같다.
+        assert!(csv.contains("\"00:00:01:00\",\"00:00:01:00\",\"0\""), "{csv}");
+        assert_eq!(
+            csv.matches("\r\n").count(),
+            1 + 2 + 2,
+            "header, two records, two notes with a line break"
+        );
+        // 쓰기만 하고 프로젝트는 그대로다.
+        assert_eq!(project.to_json(), before);
+    }
+
+    #[test]
+    fn marker_csv_keeps_custom_colours_authors_and_drop_frame() {
+        use katarina_core::{HexColor, MarkerChange, MarkerColor};
+        let ntsc = FrameRate::new(30_000, 1001).unwrap();
+        let mut project = review("DF", ntsc);
+        mark(
+            &mut project,
+            1800,
+            MarkerChange {
+                name: Some("Note".into()),
+                author: Some("Editor 日本語".into()),
+                url: Some("https://example.com/review?q=1,2&take=\"B\"".into()),
+                color: Some(MarkerColor::Custom(HexColor::parse("#ffffff").unwrap())),
+                len: Some(30),
+                ..Default::default()
+            },
+        );
+        let csv = write_marker_csv(project.sequence().unwrap()).unwrap();
+        assert!(csv.contains("\"Comment\",\"#FFFFFF\""), "{csv}");
+        assert!(csv.contains("\"00;01;00;02\",\"00;01;01;02\",\"30\""), "{csv}");
+        assert!(csv.contains("\"30000/1001\""), "{csv}");
+        assert!(
+            csv.ends_with("\"Editor 日本語\",\"https://example.com/review?q=1,2&take=\"\"B\"\"\"\r\n"),
+            "{csv}"
+        );
+    }
+
+    #[test]
+    fn marker_csv_escapes_spreadsheet_formulas_in_user_text_and_writes_only_a_header_when_empty() {
+        use katarina_core::MarkerChange;
+        let fps24 = FrameRate::new(24, 1).unwrap();
+        for text in ["=1+1", "+1+1", "-1+1", "@SUM(1)", "\t =1+1"] {
+            let mut project = review(text, fps24);
+            mark(
+                &mut project,
+                0,
+                MarkerChange {
+                    name: Some(text.into()),
+                    comment: Some(text.into()),
+                    author: Some(text.replace('\t', " ")),
+                    ..Default::default()
+                },
+            );
+            let csv = write_marker_csv(project.sequence().unwrap()).unwrap();
+            // 시퀀스 이름은 앞뒤 공백 없이 저장된다.
+            let quoted = |t: &str| format!("\"'{t}\"");
+            assert!(csv.contains(&quoted(text.trim())), "{csv}");
+            assert!(csv.matches(&quoted(text)).count() >= 2, "name and notes: {csv}");
+            assert!(csv.contains(&quoted(&text.replace('\t', " "))), "{csv}");
+            assert!(!csv.contains("\"'00:"), "timecodes stay as they are");
+        }
+        let empty = review("Empty", fps24);
+        let csv = write_marker_csv(empty.sequence().unwrap()).unwrap();
+        assert_eq!(csv.lines().count(), 1);
+    }
+
+    #[test]
+    fn edl_locators_use_the_marker_colour_word() {
+        use katarina_core::{EditCommand, MarkerChange, MarkerColor, SeqFrame};
+        let mut project = project();
+        project.apply(EditCommand::AddMarker { at: SeqFrame(10) }).unwrap();
+        mark(
+            &mut project,
+            20,
+            MarkerChange {
+                name: Some("Fix".into()),
+                color: Some(MarkerColor::Preset(Label::Rose)),
+                ..Default::default()
+            },
+        );
+        mark(
+            &mut project,
+            30,
+            MarkerChange {
+                color: Some(MarkerColor::Preset(Label::Mango)),
+                ..Default::default()
+            },
+        );
+        let (edl, _) = write_edl(project.sequence().unwrap(), project.assets(), Path::new("/edl"));
+        assert!(edl.contains("* LOC: 00:00:00:10 GREEN   \n"), "{edl}");
+        assert!(edl.contains("* LOC: 00:00:00:20 RED     Fix\n"), "{edl}");
+        assert!(edl.contains("* LOC: 00:00:01:05 YELLOW  \n"), "{edl}");
+        for (label, word) in [
+            (Label::Forest, "GREEN"),
+            (Label::Cerulean, "BLUE"),
+            (Label::Caribbean, "CYAN"),
+            (Label::Violet, "MAGENTA"),
+            (Label::Lavender, "WHITE"),
+            (Label::Brown, "BLACK"),
+            (Label::Tan, "YELLOW"),
+        ] {
+            assert_eq!(color_word(label), word);
+        }
     }
 }

@@ -3,9 +3,9 @@
 //!
 //! ```text
 //! 편집  위 57% : [소스, 효과 컨트롤] 36% | [프로그램] 36% | [속성] 28%
-//!       아래 43%: [프로젝트, 정보, 작업 내역] 29% | [도구] 64 | [타임라인] | [오디오 미터] 116
+//!       아래 43%: [프로젝트, 정보, 효과, 마커, 작업 내역] 29% | [도구] 64 | [타임라인] | [오디오 미터] 116
 //! 색상  왼쪽 79%: 위 58% [비디오 스코프, 소스, 효과 컨트롤] 42% | [프로그램]
-//!                 아래 42% [프로젝트, 정보, 작업 내역] 30% | [도구] | [타임라인] | [오디오 미터]
+//!                 아래 42% [프로젝트, 정보, 마커, 작업 내역] 30% | [도구] | [타임라인] | [오디오 미터]
 //!       오른쪽 21%: [색 보정, 효과]
 //! ```
 //!
@@ -41,6 +41,7 @@ pub enum Panel {
     EssentialGraphics,
     AudioTrackMixer,
     EssentialSound,
+    Markers,
 }
 
 /// 작업 영역.
@@ -71,6 +72,7 @@ impl Panel {
             Panel::EssentialGraphics => "기본 그래픽",
             Panel::AudioTrackMixer => "오디오 트랙 믹서",
             Panel::EssentialSound => "기본 사운드",
+            Panel::Markers => "마커",
         }
     }
 
@@ -99,9 +101,13 @@ impl Panel {
             Panel::Source | Panel::EffectControls => &[Panel::Source, Panel::EffectControls],
             // 프리미어·FilmCraft처럼 소스 패널 묶음에 탭으로 열린다.
             Panel::AudioTrackMixer => &[Panel::Source, Panel::EffectControls],
-            Panel::Project | Panel::Info | Panel::Effects | Panel::History => {
-                &[Panel::Project, Panel::Info, Panel::Effects, Panel::History]
-            }
+            Panel::Project | Panel::Info | Panel::Effects | Panel::Markers | Panel::History => &[
+                Panel::Project,
+                Panel::Info,
+                Panel::Effects,
+                Panel::Markers,
+                Panel::History,
+            ],
             Panel::Program => &[Panel::Program],
             Panel::Properties | Panel::Text => &[Panel::Properties, Panel::Text],
             Panel::Tools => &[Panel::Tools],
@@ -164,7 +170,13 @@ fn editing() -> DockState<Panel> {
     let [top, bottom] = tree.split_below(
         NodeIndex::root(),
         0.57,
-        vec![Panel::Project, Panel::Info, Panel::Effects, Panel::History],
+        vec![
+            Panel::Project,
+            Panel::Info,
+            Panel::Effects,
+            Panel::Markers,
+            Panel::History,
+        ],
     );
     let [monitors, _properties] = tree.split_right(
         top,
@@ -184,7 +196,11 @@ fn color() -> DockState<Panel> {
     let mut state = DockState::new(vec![Panel::VideoScopes, Panel::Source, Panel::EffectControls]);
     let tree = state.main_surface_mut();
     let [left, _grading] = tree.split_right(NodeIndex::root(), 0.79, vec![Panel::ColorGrading, Panel::Effects]);
-    let [top, bottom] = tree.split_below(left, 0.58, vec![Panel::Project, Panel::Info, Panel::History]);
+    let [top, bottom] = tree.split_below(
+        left,
+        0.58,
+        vec![Panel::Project, Panel::Info, Panel::Markers, Panel::History],
+    );
     let [_scopes, _program] = tree.split_right(top, 0.42, vec![Panel::Program]);
     let [_project, tools] = tree.split_right(bottom, 0.3, vec![Panel::Tools]);
     let [_tools, timeline] = tree.split_right(tools, 0.08, vec![Panel::Timeline]);

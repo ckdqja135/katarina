@@ -32,6 +32,11 @@ pub struct CaptionId(pub u64);
 #[serde(transparent)]
 pub struct TransitionId(pub u64);
 
+/// 마커 식별자(프로젝트의 ID 발급기에서 받는다). 옛 파일의 마커는 0이고, 읽을 때 새로 받는다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MarkerId(pub u64);
+
 /// 함께 움직이는 클립 묶음(같은 원본의 영상과 소리)의 식별자.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]

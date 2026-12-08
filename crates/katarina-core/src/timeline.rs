@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::effects::{Effects, Keyframes};
 use crate::fx::Fx;
+use crate::marker::Marker;
 use crate::model::{AssetId, CaptionId, ClipId, LinkId, TrackId, TransitionId};
 use crate::speed::Pace;
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -697,7 +698,7 @@ pub struct Sequence {
     /// 시퀀스의 시작·끝 표시(구간 삭제와 3점 편집에 쓴다).
     #[serde(default)]
     pub(crate) marks: Marks<SeqFrame>,
-    /// 시퀀스 마커(시간순). 삽입·리플 삭제로 밀리지 않는다(FilmCraft의 기본값과 같다).
+    /// 시퀀스 마커(시간순). 마커 ▸ 시퀀스 마커 리플이 켜져 있을 때만 리플 편집을 따라간다(FilmCraft와 같다).
     #[serde(default)]
     pub(crate) markers: Vec<Marker>,
     /// 자막 트랙(C1부터, 타임라인 맨 위부터).
@@ -753,14 +754,6 @@ impl CaptionTrack {
     pub fn caption_at(&self, at: SeqFrame) -> Option<&Caption> {
         self.captions.iter().find(|c| c.start <= at && at < c.end())
     }
-}
-
-/// 시퀀스 마커: 눈금자 위의 표시.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Marker {
-    pub at: SeqFrame,
-    #[serde(default)]
-    pub name: String,
 }
 
 /// 새 시퀀스의 트랙 수(프리미어·FilmCraft와 같다).
@@ -957,13 +950,15 @@ impl Sequence {
         &self.markers
     }
 
-    /// `at`에 마커를 더한다. 같은 자리에도 여러 개를 둘 수 있다(FilmCraft와 같다).
-    pub(crate) fn add_marker(&mut self, at: SeqFrame) {
-        self.markers.push(Marker {
-            at,
-            name: String::new(),
-        });
+    /// 마커를 더한다. 같은 자리에도 여러 개를 둘 수 있다(FilmCraft와 같다).
+    pub(crate) fn add_marker(&mut self, marker: Marker) {
+        self.markers.push(marker);
         self.markers.sort_by_key(|m| m.at);
+    }
+
+    /// 마커 하나.
+    pub fn marker(&self, id: crate::model::MarkerId) -> Option<&Marker> {
+        self.markers.iter().find(|m| m.id == id)
     }
 
     /// `at`에 있는 마커를 지운다. 지운 것이 없으면 `false`.
@@ -1227,6 +1222,7 @@ impl Sequence {
                     .iter()
                     .flat_map(|t| std::iter::once(t.id.0).chain(t.captions.iter().map(|c| c.id.0))),
             )
+            .chain(self.markers.iter().map(|m| m.id.0))
             .max()
             .unwrap_or(0)
     }

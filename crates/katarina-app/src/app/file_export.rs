@@ -11,7 +11,7 @@ use eframe::egui::{self, ComboBox, Key, RichText};
 
 use super::export_page::SidecarFormat;
 use super::{KatarinaApp, MessageKind};
-use crate::interchange::{loggable, write_ale, write_edl};
+use crate::interchange::{loggable, write_ale, write_edl, write_marker_csv};
 use crate::theme;
 
 /// 자막 내보내기 설정 대화상자의 입력.
@@ -96,6 +96,18 @@ impl KatarinaApp {
         self.save_text("EDL", "edl", &name, |path| {
             write_edl(&sequence, &assets, path.parent().unwrap_or(Path::new("")))
         });
+    }
+
+    /// 마커 ▸ 마커를 CSV로 내보내기…: 지금 시퀀스의 시퀀스 마커 보고서. 파일 이름은 시퀀스 이름이다.
+    pub(super) fn export_markers_csv(&mut self) {
+        let Some(sequence) = self.project.sequence() else {
+            return;
+        };
+        let name = format!("{}.csv", stem(&sequence.name));
+        match write_marker_csv(sequence) {
+            Ok(text) => self.save_text("마커 보고서 (CSV)", "csv", &name, |_| (text, Vec::new())),
+            Err(error) => self.say(MessageKind::Error, error),
+        }
     }
 
     /// 파일 ▸ 내보내기 ▸ Avid Log Exchange…: 프로젝트 패널에서 고른 클립, 없으면 모든 클립의 기록.

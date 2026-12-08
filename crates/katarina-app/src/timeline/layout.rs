@@ -4,8 +4,8 @@
 //! 아래에 V1부터 위로 쌓고(맨 위 트랙 위에 빈 줄 하나), 오디오 트랙은 아래쪽 칸의 위에 A1부터
 //! 쌓는다. 두 칸은 따로 세로로 스크롤한다.
 
-use eframe::egui::{Pos2, Rect, pos2};
-use katarina_core::{FrameRate, SeqFrame, TrackId, TrackKind};
+use eframe::egui::{Pos2, Rect, pos2, vec2};
+use katarina_core::{FrameRate, Marker, SeqFrame, Sequence, TrackId, TrackKind};
 
 /// 트랙 한 줄.
 #[derive(Clone, Copy, Debug)]
@@ -102,6 +102,35 @@ impl Layout {
         } else {
             None
         }
+    }
+
+    /// 눈금자에서 프레임 경계 `at`에 있는 마커 깃발을 누르는 칸(10×13점, FilmCraft `timeline_hit.rs`와 같다).
+    pub fn marker_rect(&self, at: i64) -> Rect {
+        Rect::from_center_size(pos2(self.x_of(at as f64), self.ruler.top() + 8.0), vec2(10.0, 13.0))
+    }
+
+    /// 범위 마커의 띠: 시작부터 끝까지, 눈금자 위쪽 2–10점(눈금자 안으로 자른다).
+    pub fn marker_band(&self, marker: &Marker) -> Option<Rect> {
+        (marker.len > 0).then(|| {
+            let y = self.ruler.top() + 2.0;
+            Rect::from_min_max(
+                pos2(self.x_of(marker.at.0 as f64), y),
+                pos2(self.x_of((marker.at.0 + marker.len) as f64), y + 8.0),
+            )
+            .intersect(self.ruler)
+        })
+    }
+
+    /// 포인터 아래의 마커: 시작 깃발, 범위 마커의 끝 깃발과 띠. 겹치면 나중에 그린(위에 있는) 것.
+    pub fn marker_at<'a>(&self, sequence: &'a Sequence, p: Pos2) -> Option<&'a Marker> {
+        if !self.ruler.contains(p) {
+            return None;
+        }
+        sequence.markers().iter().rev().find(|m| {
+            self.marker_rect(m.at.0).contains(p)
+                || (m.len > 0 && self.marker_rect(m.at.0 + m.len).contains(p))
+                || self.marker_band(m).is_some_and(|r| r.contains(p))
+        })
     }
 
     /// 줄 안에서 전환을 그리고 누르는 칸의 위쪽(줄이 50점 이상이면 이름 띠 아래, FilmCraft와 같다).

@@ -222,6 +222,7 @@ pub fn edit_error(error: &EditError) -> Option<String> {
             format!("오디오 클립마다 채널 1–{channels} 가운데 하나 이상을 고르세요.")
         }
         EditError::NoKeyframe => "그 자리에 키프레임이 없습니다.".into(),
+        EditError::BadMarker => "마커 시간이나 길이가 소스 또는 지원 범위를 벗어났습니다.".into(),
         EditError::NoAudioType => "오디오 유형이 없는 클립입니다. 먼저 오디오 유형을 지정하세요.".into(),
         EditError::UnknownPreset => "그런 사전 설정이 없습니다.".into(),
         EditError::NothingToMatch => "선택 항목에 오디오 유형이 있고 소리가 들리는 클립이 없습니다.".into(),

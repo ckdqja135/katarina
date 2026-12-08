@@ -195,6 +195,8 @@ pub enum TimelineEvent {
     EditDrag(Box<EditCommand>, bool),
     /// 끌어 온 그래픽 템플릿을 놓는다(트랙이 없으면 자동으로 고른다).
     DropTemplate(SeqFrame, Option<TrackId>),
+    /// 시퀀스 마커의 마커 편집을 연다(눈금자의 마커를 두 번 누름, 마커 메뉴).
+    EditMarker(katarina_core::MarkerId),
 }
 
 /// 타임라인에 그릴 내용.
@@ -441,6 +443,11 @@ impl TimelineView {
     pub fn ruler_point(&self, frame: i64) -> Option<Pos2> {
         let layout = self.layout.as_ref()?;
         Some(pos2(layout.x_of(frame as f64 + 0.5), layout.ruler.center().y + 8.0))
+    }
+
+    /// 눈금자에서 프레임 경계 `frame`에 있는 마커 깃발의 가운데.
+    pub fn marker_point(&self, frame: i64) -> Option<Pos2> {
+        Some(self.layout.as_ref()?.marker_rect(frame).center())
     }
 
     fn zoom_about_playhead(&mut self, factor: f64, playhead: SeqFrame) {

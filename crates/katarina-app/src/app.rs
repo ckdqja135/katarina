@@ -30,6 +30,8 @@ mod gain_dialog;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
+mod marker_dialog;
+mod markers_panel;
 mod mask_overlay;
 mod mixer;
 mod modes;
@@ -59,8 +61,8 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use katarina_core::{
-    AssetId, CaptionId, ClipId, Clipboard, EditCommand, EffectEdit, Effects, MediaAsset, MediaInfo, Project, SeqFrame,
-    TrackId, TrackKind, TransitionId, TransitionKind,
+    AssetId, CaptionId, ClipId, Clipboard, EditCommand, EffectEdit, Effects, MarkerId, MarkerOwner, MediaAsset,
+    MediaInfo, Project, SeqFrame, TrackId, TrackKind, TransitionId, TransitionKind,
 };
 use katarina_export::{ExportJob, ExportSettings, ExportStatus};
 use katarina_media::{
@@ -356,6 +358,8 @@ enum Action {
     DragAsset(AssetId),
     /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
     HistoryTo(usize),
+    /// 마커 편집 대화상자를 연다.
+    EditMarker(MarkerOwner, MarkerId),
     Answer(Answer),
     DismissMessage,
     RetryTools,
@@ -526,6 +530,12 @@ pub struct KatarinaApp {
     caption_edit: Option<(CaptionId, String)>,
     /// 텍스트 패널에서 입력란으로 갈 자막(타임라인에서 두 번 누름).
     focus_caption: Option<CaptionId>,
+    /// 마커 편집 대화상자.
+    marker_dialog: Option<marker_dialog::MarkerDraft>,
+    /// 플래시 큐 마커 대화상자의 이름과 설명.
+    flash_cue_dialog: Option<(String, String)>,
+    /// 마커 패널의 보기 상태(숨긴 색 포함).
+    markers_panel: markers_panel::MarkersPanel,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
     /// 설정(최근 프로젝트).
@@ -650,6 +660,9 @@ impl KatarinaApp {
             masks: Default::default(),
             caption_edit: None,
             focus_caption: None,
+            marker_dialog: None,
+            flash_cue_dialog: None,
+            markers_panel: Default::default(),
             closing: false,
             prefs,
             export_form,
@@ -952,15 +965,28 @@ impl KatarinaApp {
                     || !self.project.selected_captions().is_empty()
             }
             Command::Enable => self.project.can_delete(),
-            // 마커는 시퀀스에만 둔다(소스 모니터에 포커스가 있으면 쓰지 않는다).
-            Command::AddMarker => has_sequence && !self.source_focused(),
+            // 소스 모니터에 포커스가 있으면 소스 마커에, 아니면 시퀀스 마커에 쓴다(FilmCraft와 같다).
+            Command::AddMarker => match self.source_marker_owner() {
+                Some(owner) => self.project.markers_of(owner).is_some(),
+                None => has_sequence,
+            },
             Command::GoToNextMarker => self.next_marker(true).is_some(),
             Command::GoToPreviousMarker => self.next_marker(false).is_some(),
-            Command::ClearMarker => self.project.sequence().is_some_and(|s| {
-                let at = self.project.playhead();
-                s.markers().iter().any(|m| m.at == at)
-            }),
-            Command::ClearMarkers => self.project.sequence().is_some_and(|s| !s.markers().is_empty()),
+            Command::ClearMarker => self.marker_at_playhead(),
+            Command::ClearMarkers => match self.source_marker_owner() {
+                Some(owner) => self.project.markers_of(owner).is_some_and(|m| !m.is_empty()),
+                None => self.project.sequence().is_some_and(|s| !s.markers().is_empty()),
+            },
+            Command::AddRangeMarker
+            | Command::AddChapterMarker
+            | Command::AddFlashCueMarker
+            | Command::ExportMarkersCsv => self.project.sequence().is_some(),
+            Command::AddRangeMarkerInOut => {
+                let marks = self.project.sequence_marks();
+                marks.mark_in.is_some() && marks.mark_out.is_some()
+            }
+            Command::ShowAllMarkerColors => self.markers_panel.hides_colors(),
+            Command::MarkSelection => !self.project.selection().is_empty(),
             Command::Link => self.link_change().is_some(),
             Command::SpeedDuration => self.selected_clips().iter().any(|c| c.pace.hold.is_none()),
             Command::AudioGain => !self.project.selection().is_empty(),
@@ -1033,6 +1059,8 @@ impl KatarinaApp {
             Command::WorkspaceCaptions => self.layout.workspace() == dock::Workspace::CaptionsAndGraphics,
             Command::ToggleSnap => self.timeline.snapping(),
             Command::ToggleLinkedSelection => self.timeline.linked_selection(),
+            Command::RippleSequenceMarkers => self.project.ripple_markers(),
+            Command::CopyPasteMarkers => self.project.copy_markers(),
             // 고른 클립이 모두 쓰이고 있으면 표시한다.
             Command::Enable => self.project.sequence().is_some_and(|s| {
                 let selection = self.project.selection();
@@ -1247,6 +1275,9 @@ impl KatarinaApp {
         self.timeline_sequence = None;
         self.timeline_views.clear();
         self.message = None;
+        // 숨긴 마커 색, 마커 패널의 선택, 열린 마커 편집은 프로젝트마다다(FilmCraft와 같다).
+        self.markers_panel.new_project();
+        self.marker_dialog = None;
         self.mode = Mode::Edit;
         self.timeline.fit();
         self.sync_player();
@@ -1417,7 +1448,9 @@ impl KatarinaApp {
     /// 솔로, 트랙 키프레임, 믹스 볼륨)은 재생을 멈추지 않고 지금 자리부터 새 소리로 이어 재생한다.
     fn edit_with(&mut self, command: EditCommand, continuing: bool) {
         let live = mixer_edit(&command);
-        if !live {
+        // 마커는 화면과 소리를 바꾸지 않으므로 재생을 멈추지 않고 플레이어도 건드리지 않는다(FilmCraft와 같다).
+        let marker = marker_edit(&command);
+        if !live && !marker {
             self.pause();
         }
         let label = command.label();
@@ -1432,7 +1465,9 @@ impl KatarinaApp {
                 if label == "중첩" {
                     self.chosen_asset = self.project.sequences().last().map(|s| s.id());
                 }
-                if live {
+                if marker {
+                    // 플레이어의 계획은 그대로 둔다.
+                } else if live {
                     if let Some(player) = &self.player {
                         player.replace_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
                     }
@@ -1860,11 +1895,18 @@ impl KatarinaApp {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::Cut { clips });
             }
-            Command::Paste | Command::PasteInsert => self.edit(EditCommand::Paste {
-                clipboard: self.clipboard.clone(),
-                at: self.project.playhead(),
-                insert: command == Command::PasteInsert,
-            }),
+            Command::Paste | Command::PasteInsert => {
+                // 시퀀스 마커는 붙여 넣을 때도 복사/붙여넣기 시 시퀀스 마커 포함이 켜져 있어야 따라간다(FilmCraft와 같다).
+                let mut clipboard = self.clipboard.clone();
+                if !self.project.copy_markers() {
+                    clipboard.markers.clear();
+                }
+                self.edit(EditCommand::Paste {
+                    clipboard,
+                    at: self.project.playhead(),
+                    insert: command == Command::PasteInsert,
+                });
+            }
             Command::SelectAll => {
                 let all = self
                     .project
@@ -1878,18 +1920,63 @@ impl KatarinaApp {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::Enable { clips });
             }
+            Command::AddMarker
+            | Command::GoToNextMarker
+            | Command::GoToPreviousMarker
+            | Command::ClearMarker
+            | Command::ClearMarkers
+                if self.source_marker_owner().is_some() =>
+            {
+                self.run_source_marker(command)
+            }
             Command::AddMarker => self.edit(EditCommand::AddMarker {
                 at: self.project.playhead(),
             }),
             Command::GoToNextMarker | Command::GoToPreviousMarker => {
                 if let Some(at) = self.next_marker(command == Command::GoToNextMarker) {
-                    self.seek(at);
+                    self.seek(SeqFrame(at));
                 }
             }
             Command::ClearMarker => self.edit(EditCommand::ClearMarker {
                 at: self.project.playhead(),
             }),
             Command::ClearMarkers => self.edit(EditCommand::ClearMarkers),
+            // 1초(타임코드의 1초 프레임 수)짜리 범위 마커.
+            Command::AddRangeMarker => {
+                let len = self
+                    .project
+                    .sequence()
+                    .map_or(1, |s| (s.frame_rate().as_f64().round() as i64).max(1));
+                self.edit(EditCommand::AddRangeMarker {
+                    at: self.project.playhead(),
+                    len,
+                });
+            }
+            // 끝 표시는 그 프레임까지다.
+            Command::AddRangeMarkerInOut => {
+                let marks = self.project.sequence_marks();
+                if let (Some(start), Some(last)) = (marks.mark_in, marks.mark_out) {
+                    self.edit(EditCommand::AddRangeMarker {
+                        at: start,
+                        len: last.0 + 1 - start.0,
+                    });
+                }
+            }
+            Command::AddChapterMarker => self.edit(EditCommand::AddChapterMarker {
+                at: self.project.playhead(),
+            }),
+            Command::AddFlashCueMarker => self.flash_cue_dialog = Some(Default::default()),
+            Command::ExportMarkersCsv => self.export_markers_csv(),
+            Command::ShowAllMarkerColors => self.markers_panel.show_all_colors(),
+            Command::RippleSequenceMarkers => {
+                let on = !self.project.ripple_markers();
+                self.project.set_ripple_markers(on);
+            }
+            Command::CopyPasteMarkers => {
+                let on = !self.project.copy_markers();
+                self.project.set_copy_markers(on);
+            }
+            Command::MarkSelection => self.mark_selection(),
             Command::Link => {
                 if let Some(command) = self.link_change() {
                     self.edit(command);
@@ -2228,6 +2315,15 @@ impl KatarinaApp {
                         self.layout.show_panel(Panel::EffectControls);
                     }
                 }
+                MonitorEvent::Marker(id, action) => {
+                    let owner = match kind {
+                        MonitorKind::Source => self.source.as_ref().map(|s| MarkerOwner::Source(s.asset)),
+                        MonitorKind::Program => self.project.active_sequence().map(MarkerOwner::Sequence),
+                    };
+                    if let Some(owner) = owner {
+                        self.monitor_marker(owner, id, action);
+                    }
+                }
                 MonitorEvent::Resolution(divisor) => {
                     let player = match kind {
                         MonitorKind::Source => self.source.as_ref().and_then(|s| s.player.as_ref()),
@@ -2255,6 +2351,7 @@ impl KatarinaApp {
                 self.project.go_to_history(applied);
                 self.sync_player();
             }
+            Action::EditMarker(owner, id) => self.open_marker_dialog(owner, id),
             Action::Answer(answer) => self.answer(answer),
             Action::DismissMessage => self.message = None,
             Action::RetryTools => self.find_tools(),
@@ -2301,16 +2398,79 @@ impl KatarinaApp {
         }
     }
 
-    /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 마커.
-    fn next_marker(&self, forward: bool) -> Option<SeqFrame> {
-        let sequence = self.project.sequence()?;
-        let now = self.project.playhead();
-        let mut at = sequence.markers().iter().map(|m| m.at);
+    /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 마커 시작(프레임). 소스 모니터에 포커스가 있으면 소스 마커다.
+    /// 범위 마커의 끝은 서는 곳이 아니고, 끝에서 처음으로 돌아가지 않는다(FilmCraft와 같다).
+    fn next_marker(&self, forward: bool) -> Option<i64> {
+        let (starts, now): (Vec<i64>, i64) = match self.source_marker_owner() {
+            Some(owner) => {
+                let shown = self.owner_markers(owner)?;
+                let now = self.source.as_ref()?.position();
+                (shown.markers.iter().map(|m| shown.frames(m).0).collect(), now)
+            }
+            None => {
+                let sequence = self.project.sequence()?;
+                let now = self.project.playhead().0;
+                (sequence.markers().iter().map(|m| m.at.0).collect(), now)
+            }
+        };
         if forward {
-            at.find(|m| *m > now)
+            starts.into_iter().filter(|m| *m > now).min()
         } else {
-            at.rev().find(|m| *m < now)
+            starts.into_iter().filter(|m| *m < now).max()
         }
+    }
+
+    /// 마커 명령이 소스 마커에 쓰일 때(소스 모니터에 포커스가 있다) 그 주인.
+    fn source_marker_owner(&self) -> Option<MarkerOwner> {
+        self.source_focused()
+            .then(|| self.source.as_ref().map(|s| MarkerOwner::Source(s.asset)))
+            .flatten()
+    }
+
+    /// 재생 헤드에 마커가 있는지(선택한 마커 지우기).
+    fn marker_at_playhead(&self) -> bool {
+        match self.source_marker_owner() {
+            Some(owner) => self.owner_markers(owner).is_some_and(|shown| {
+                let now = self.source.as_ref().map_or(-1, |s| s.position());
+                shown.markers.iter().any(|m| shown.frames(m).0 == now)
+            }),
+            None => self.project.sequence().is_some_and(|s| {
+                let at = self.project.playhead();
+                s.markers().iter().any(|m| m.at == at)
+            }),
+        }
+    }
+
+    /// 소스 모니터의 마커 명령(마커 추가, 다음·이전 마커, 선택한 마커 지우기, 마커 지우기).
+    fn run_source_marker(&mut self, command: Command) {
+        let Some(source) = &self.source else { return };
+        let (asset, at) = (source.asset, source.rate.frame_to_tick(source.position()));
+        match command {
+            Command::AddMarker => self.edit(EditCommand::AddSourceMarker { asset, at }),
+            Command::GoToNextMarker | Command::GoToPreviousMarker => {
+                if let Some(frame) = self.next_marker(command == Command::GoToNextMarker) {
+                    self.seek_source(frame);
+                }
+            }
+            Command::ClearMarker => self.edit(EditCommand::ClearSourceMarkers { asset, at: Some(at) }),
+            Command::ClearMarkers => self.edit(EditCommand::ClearSourceMarkers { asset, at: None }),
+            _ => {}
+        }
+    }
+
+    /// 마커 ▸ 선택 영역 표시: 고른 클립들의 첫 시작과 마지막 끝(그 앞 프레임)을 시작·끝으로.
+    fn mark_selection(&mut self) {
+        let clips = self.selected_clips();
+        let (Some(start), Some(end)) = (
+            clips.iter().map(|c| c.start.0).min(),
+            clips.iter().map(|c| c.end().0).max(),
+        ) else {
+            return;
+        };
+        self.set_sequence_marks(katarina_core::Marks {
+            mark_in: Some(start),
+            mark_out: Some(end - 1),
+        });
     }
 
     /// 재생 헤드 뒤(`forward`)나 앞의 가장 가까운 빈 구간 시작. `in_track`이면 대상 트랙의 빈
@@ -2447,9 +2607,13 @@ impl KatarinaApp {
         let Some(sequence) = self.project.sequence() else {
             return;
         };
-        let clipboard = sequence.copy(self.project.selection());
+        let mut clipboard = sequence.copy(self.project.selection());
         if clipboard.is_empty() {
             return;
+        }
+        // 마커 ▸ 복사/붙여넣기 시 시퀀스 마커 포함: 복사한 구간의 시퀀스 마커도 함께.
+        if self.project.copy_markers() {
+            clipboard.markers = sequence.copy_markers(self.project.selection());
         }
         let names: Vec<String> = clipboard
             .clips
@@ -2471,6 +2635,8 @@ impl KatarinaApp {
             || self.caption_dialog.is_some()
             || self.gain.is_open()
             || self.channels_dialog.is_some()
+            || self.marker_dialog.is_some()
+            || self.flash_cue_dialog.is_some()
         {
             return;
         }
@@ -2742,6 +2908,23 @@ fn mixer_edit(command: &EditCommand) -> bool {
     }
 }
 
+/// 마커만 바꾸는 편집인지(재생을 멈추지 않는다).
+fn marker_edit(command: &EditCommand) -> bool {
+    matches!(
+        command,
+        EditCommand::AddMarker { .. }
+            | EditCommand::AddRangeMarker { .. }
+            | EditCommand::AddChapterMarker { .. }
+            | EditCommand::AddFlashCueMarker { .. }
+            | EditCommand::EditMarkers { .. }
+            | EditCommand::DeleteMarkers { .. }
+            | EditCommand::ClearMarker { .. }
+            | EditCommand::ClearMarkers
+            | EditCommand::AddSourceMarker { .. }
+            | EditCommand::ClearSourceMarkers { .. }
+    )
+}
+
 fn text_field_command(command: Command) -> bool {
     matches!(
         command,
@@ -2886,6 +3069,8 @@ impl eframe::App for KatarinaApp {
         self.template_export_dialog(ui.ctx());
         self.transition_duration_dialog(ui.ctx(), &mut actions);
         self.frame_export_dialog(ui.ctx());
+        self.marker_dialog(ui.ctx());
+        self.flash_cue_dialog(ui.ctx(), &mut actions);
         self.preset_manager(ui.ctx());
         self.quick_export_popup(ui.ctx());
         self.caption_export_dialog(ui.ctx());

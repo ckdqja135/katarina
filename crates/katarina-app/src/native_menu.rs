@@ -209,6 +209,10 @@ fn accelerator(command: Command) -> Option<Accelerator> {
     }
     let shortcut = command.shortcut()?;
     let mut text = String::new();
+    // ⌃(Control). ⌘와 함께 쓰는 단축키는 없다.
+    if shortcut.modifiers.ctrl {
+        text.push_str("Ctrl+");
+    }
     if shortcut.modifiers.command {
         text.push_str("CmdOrCtrl+");
     }
