@@ -48,13 +48,14 @@ fn a_stuck_import_can_be_cancelled_and_retried() {
     let clip = dir.path().join("영상.mp4");
     kit::make_clip(&real, &clip, &ClipSpec::standard());
 
-    // 가짜 ffprobe: `fast` 파일이 없으면 PID만 남기고 멈춰 있고, 있으면 진짜 ffprobe를 실행한다.
+    // 가짜 ffprobe: `fast` 파일이 없으면 PID만 남기고 멈춰 있고, 있으면 진짜 ffprobe를 실행한다. PID는 다른
+    // 이름으로 다 쓴 뒤 옮긴다(파일이 보이는 순간 내용이 비어 있지 않게).
     let tools_dir = dir.path().join("tools");
     std::fs::create_dir(&tools_dir).unwrap();
     std::os::unix::fs::symlink(&real.ffmpeg, tools_dir.join("ffmpeg")).unwrap();
     let (fast, pid_file) = (dir.path().join("fast"), dir.path().join("pid"));
     let script = format!(
-        "#!/bin/sh\nif [ -e '{}' ]; then exec '{}' \"$@\"; fi\necho $$ > '{}'\nexec sleep 30\n",
+        "#!/bin/sh\nif [ -e '{}' ]; then exec '{}' \"$@\"; fi\necho $$ > '{2}.tmp'\nmv '{2}.tmp' '{2}'\nexec sleep 30\n",
         fast.display(),
         real.ffprobe.display(),
         pid_file.display()
