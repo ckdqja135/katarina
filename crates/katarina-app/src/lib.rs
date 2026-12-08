@@ -33,3 +33,4 @@ mod update;
 
 pub use app::{CheckUpdate, KatarinaApp, Message, MessageKind, Services};
 pub use header::Mode;
+pub use prefs::{BarStyle, MeterPrefs};

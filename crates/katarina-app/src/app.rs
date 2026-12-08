@@ -646,7 +646,7 @@ impl KatarinaApp {
             message: None,
             timeline: TimelineView::default(),
             overview: OverviewCache::new(cc.egui_ctx.clone()),
-            meters: AudioMeters::default(),
+            meters: AudioMeters::new(prefs.meters),
             update_check: Some(update_check),
             new_version: None,
             mode: Mode::Edit,
@@ -776,6 +776,11 @@ impl KatarinaApp {
     /// 오디오 미터의 채널별 (레벨, 최고점) dB.
     pub fn meter_levels(&self) -> [[f32; 2]; 2] {
         self.meters.levels()
+    }
+
+    /// 오디오 미터의 표시(설정 파일에 남는 값).
+    pub fn meter_prefs(&self) -> crate::prefs::MeterPrefs {
+        self.prefs.meters
     }
 
     /// 오디오 미터의 음량: (순간, 단기, 통합 LUFS, 트루 피크 dBTP).

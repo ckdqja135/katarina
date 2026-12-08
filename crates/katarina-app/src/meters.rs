@@ -7,16 +7,26 @@
 //! - 막대는 새 레벨로 짧게(시간 상수 [`ATTACK`]) 따라 오르고, 초당 20dB 내려온다. 최고점 표시는 바로 오르고 초당
 //!   6dB 내려온다. 멈추면 빨리 내린다. FilmCraft는 막대도 바로 오르지만, 화면마다 튀어 보여 부드럽게 했다.
 //! - 오른쪽에 0~−57dB 눈금, 막대 아래에 "S"와 "dB", 패널이 충분히 길면 맨 아래에 M·S·I·TP 수치.
+//! - 미터를 클릭하면 막대 모양이 차례로 바뀐다(매끄러운 막대, LED 칸, 가는 막대, 둥근 막대, FilmCraft에는 없다).
+//! - 오른쪽 클릭 메뉴(막대 모양 말고는 Premiere와 같은 항목, FilmCraft에는 없다): 막대 모양, 최저점 표시, 색
+//!   그라디언트, 최고점 움직임·고정, 표시 초기화, 보이는 범위(120~24dB). 고른 것은 설정 파일에 남는다
+//!   ([`MeterPrefs`]).
 
-use eframe::egui::{Align2, Color32, FontId, Painter, Rect, Stroke, Ui, Vec2, pos2, vec2};
+use eframe::egui::{Align2, Color32, FontId, Id, Painter, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use katarina_media::Player;
 use katarina_media::loudness::Loudness;
 
+use crate::prefs::{BarStyle, MeterPrefs};
 use crate::theme;
 
-const FLOOR: f32 = -90.0;
+/// 막대의 바닥(dB): 가장 넓은 범위(120dB)의 맨 아래여서, 어느 범위에서든 소리가 없으면 비어 보인다.
+const FLOOR: f32 = -120.0;
 /// 막대가 더 큰 소리로 오르는 시간 상수(초): 이만큼 지나면 차이의 63 %를 따라간다.
 const ATTACK: f32 = 0.03;
+/// LED 칸의 꺼진 칸과 둥근 막대의 빈 자리 색.
+const LED_OFF: Color32 = Color32::from_gray(34);
+/// 최저점 표시가 막대를 따라 오르는 빠르기(초당 dB). 최고점 표시가 내려오는 빠르기와 같다.
+const VALLEY_RISE: f32 = 6.0;
 const SCALE_FONT: f32 = 8.5;
 const READOUT_FONT: f32 = 9.5;
 
@@ -24,35 +34,60 @@ const READOUT_FONT: f32 = 9.5;
 pub struct AudioMeters {
     /// 채널마다 (레벨, 최고점) dB.
     levels: [[f32; 2]; 2],
+    /// 채널마다 최저점(재생 중 소리가 들어온 뒤에만).
+    valleys: [Option<f32>; 2],
     loudness: Option<(Loudness, u32)>,
     scratch: Vec<f32>,
     was_playing: bool,
+    prefs: MeterPrefs,
 }
 
 impl Default for AudioMeters {
     fn default() -> Self {
-        Self {
-            levels: [[FLOOR; 2]; 2],
-            loudness: None,
-            scratch: Vec::new(),
-            was_playing: false,
-        }
+        Self::new(MeterPrefs::default())
     }
 }
 
 impl AudioMeters {
+    pub fn new(prefs: MeterPrefs) -> Self {
+        Self {
+            levels: [[FLOOR; 2]; 2],
+            valleys: [None; 2],
+            loudness: None,
+            scratch: Vec::new(),
+            was_playing: false,
+            prefs,
+        }
+    }
+
     /// 재생 중 나간 소리를 반영하고 시간에 따라 내린다. 계속 다시 그려야 하면 `true`.
     pub fn update(&mut self, players: &[&Player], playing: bool, dt: f32) -> bool {
-        // 재생을 새로 시작하면 음량을 처음부터 잰다.
+        // 재생을 새로 시작하면 음량을 처음부터 재고, 머물던 최고점 표시도 지운다.
         if playing && !self.was_playing {
             self.loudness = None;
+            if self.prefs.static_peaks {
+                for m in &mut self.levels {
+                    m[1] = m[0];
+                }
+            }
+        }
+        if !playing {
+            self.valleys = [None; 2];
         }
         self.was_playing = playing;
-        let (level_fall, peak_fall) = if playing { (20.0, 6.0) } else { (360.0, 360.0) };
+        let level_fall = if playing { 20.0 } else { 360.0 };
+        let peak_fall = match (self.prefs.static_peaks, playing) {
+            (true, _) => 0.0,
+            (false, true) => 6.0,
+            (false, false) => 360.0,
+        };
         let dt = dt.min(0.1);
-        for m in &mut self.levels {
+        for (m, valley) in self.levels.iter_mut().zip(&mut self.valleys) {
             m[0] = (m[0] - level_fall * dt).max(FLOOR);
             m[1] = (m[1] - peak_fall * dt).max(FLOOR);
+            if let Some(v) = valley {
+                *v = (*v + VALLEY_RISE * dt).min(m[0]);
+            }
         }
         self.scratch.clear();
         let mut rate = None;
@@ -70,6 +105,9 @@ impl AudioMeters {
                 let db = 20.0 * peak.max(1e-6).log10();
                 m[0] = rise(m[0], db, dt);
                 m[1] = m[1].max(db);
+                // 최저점은 소리가 들어온 막대에서 시작해, 막대가 더 내려가면 따라 내려간다.
+                let valley = &mut self.valleys[ch];
+                *valley = Some(valley.map_or(m[0], |v| v.min(m[0])));
             }
             if self.loudness.as_ref().is_none_or(|(_, r)| *r != rate) {
                 self.loudness = Some((Loudness::new(rate), rate));
@@ -78,7 +116,16 @@ impl AudioMeters {
                 meter.push(&self.scratch);
             }
         }
-        playing || self.levels.iter().flatten().any(|db| *db > FLOOR)
+        let moving_peaks = !self.prefs.static_peaks && self.levels.iter().any(|m| m[1] > FLOOR);
+        playing || moving_peaks || self.levels.iter().any(|m| m[0] > FLOOR)
+    }
+
+    /// 최고점·최저점 표시를 지금 막대 자리로 되돌린다.
+    fn reset_indicators(&mut self) {
+        for m in &mut self.levels {
+            m[1] = m[0];
+        }
+        self.valleys = [None; 2];
     }
 
     /// 채널마다 (레벨, 최고점) dB.
@@ -93,11 +140,13 @@ impl AudioMeters {
         })
     }
 
-    pub fn show(&self, ui: &mut Ui) {
+    /// 패널을 그린다. 클릭이나 오른쪽 클릭 메뉴로 표시를 바꾸면 새 설정을 돌려준다(설정 파일에 남길 것).
+    pub fn show(&mut self, ui: &mut Ui) -> Option<MeterPrefs> {
         let rect = ui.max_rect();
+        let changed = self.interact(ui, rect);
         let painter = ui.painter().clone();
         let size = |text: &str, font: FontId| painter.layout_no_wrap(text.to_string(), font, theme::TEXT).size();
-        let parts = parts(rect, &size);
+        let parts = parts(rect, self.prefs.range_db, &size);
         if let Some((readout, units)) = parts.readout {
             self.readout(&painter, readout, units);
         }
@@ -115,7 +164,8 @@ impl AudioMeters {
                 pos2(parts.area.left() + ch as f32 * pitch, parts.area.top()),
                 vec2(w, parts.area.height()),
             );
-            meter_bar(&painter, bar, m[0], m[1]);
+            let valley = self.valleys[ch].filter(|_| self.prefs.valleys);
+            meter_bar(&painter, bar, &self.prefs, m[0], m[1], valley);
         }
         for (db, r) in &parts.scale {
             painter.text(
@@ -138,6 +188,45 @@ impl AudioMeters {
         for r in &parts.names {
             painter.text(r.center(), Align2::CENTER_CENTER, "S", theme::ui(10.0), theme::TEXT_DIM);
         }
+        changed.then_some(self.prefs)
+    }
+
+    /// 클릭하면 다음 막대 모양, 오른쪽 클릭하면 메뉴. 표시를 바꿨으면 `true`.
+    fn interact(&mut self, ui: &mut Ui, rect: Rect) -> bool {
+        let response = ui.interact(rect, Id::unique("audio meters"), Sense::click());
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "오디오 미터"));
+        let mut changed = response.clicked();
+        if changed {
+            self.prefs.style = self.prefs.style.next();
+        }
+        response.context_menu(|ui| {
+            let prefs = &mut self.prefs;
+            for style in BarStyle::ALL {
+                changed |= ui.radio_value(&mut prefs.style, style, style.name()).changed();
+            }
+            ui.separator();
+            changed |= ui.checkbox(&mut prefs.valleys, "최저점 표시").changed();
+            changed |= ui.checkbox(&mut prefs.gradient, "색 그라디언트 표시").changed();
+            ui.separator();
+            changed |= ui
+                .radio_value(&mut prefs.static_peaks, false, "최고점 움직임")
+                .changed();
+            changed |= ui.radio_value(&mut prefs.static_peaks, true, "최고점 고정").changed();
+            let reset = ui.button("표시 초기화").clicked();
+            ui.separator();
+            for range in MeterPrefs::RANGES {
+                changed |= ui
+                    .radio_value(&mut prefs.range_db, range, format!("{range} dB 범위"))
+                    .changed();
+            }
+            if reset {
+                self.reset_indicators();
+            }
+            if changed || reset {
+                ui.close();
+            }
+        });
+        changed
     }
 
     /// 맨 아래 수치 칸: M·S·I LUFS와 TP dBTP.
@@ -203,7 +292,11 @@ struct Parts {
     readout: Option<(Rect, bool)>,
 }
 
-fn parts(rect: Rect, size: &dyn Fn(&str, FontId) -> Vec2) -> Parts {
+/// 눈금 간격 후보(dB). 범위마다 눈금이 20개를 넘지 않고 둘보다 적지 않은 것만 쓴다.
+const SCALE_STEPS: [i32; 7] = [1, 2, 3, 6, 12, 24, 48];
+
+fn parts(rect: Rect, range_db: u32, size: &dyn Fn(&str, FontId) -> Vec2) -> Parts {
+    let range = range_db as i32;
     let readout = (rect.height() > 260.0)
         .then(|| {
             let room = rect.width() - 20.0;
@@ -221,11 +314,12 @@ fn parts(rect: Rect, size: &dyn Fn(&str, FontId) -> Vec2) -> Parts {
     let top = rect.top() + 8.0;
     let bottom = (rect.bottom() - readout_h - if feet { 30.0 } else { 8.0 }).max(top);
     let h = bottom - top;
-    let widest = size("-57", theme::ui(SCALE_FONT));
+    let widest = size(&format!("-{}", range - 1), theme::ui(SCALE_FONT));
     let column = (widest.x + 10.0).max(26.0);
-    let step = [3, 6, 12, 24]
+    let step = SCALE_STEPS
         .into_iter()
-        .find(|s| h * *s as f32 / 60.0 >= widest.y)
+        .filter(|s| s * 20 >= range && s * 2 <= range)
+        .find(|s| h * *s as f32 / range as f32 >= widest.y)
         .filter(|_| rect.width() - 8.0 - column >= 2.0 * 6.0 + 4.0);
     let right = if step.is_some() {
         rect.right() - column
@@ -237,9 +331,9 @@ fn parts(rect: Rect, size: &dyn Fn(&str, FontId) -> Vec2) -> Parts {
         |text: &str, font: FontId, at: eframe::egui::Pos2, align: Align2| align.anchor_size(at, size(text, font));
     let scale: Vec<(i32, Rect)> = step
         .map(|s| {
-            (0..=57 / s)
+            (0..=(range - 1) / s)
                 .map(|k| {
-                    let y = area.top() + h * (k * s) as f32 / 60.0;
+                    let y = area.top() + h * (k * s) as f32 / range as f32;
                     let db = -(k * s);
                     (
                         db,
@@ -310,34 +404,73 @@ fn bar_pitch(area: Rect) -> (f32, f32) {
     (w, w + gap)
 }
 
-/// 막대 하나: 40칸으로 나눠 높이에 따라 색을 바꾸고, 최고점에 가로선을 긋는다.
-fn meter_bar(painter: &Painter, rect: Rect, db: f32, peak_db: f32) {
-    let norm = |d: f32| ((d + 60.0) / 60.0).clamp(0.0, 1.0);
-    let h = rect.height() * norm(db);
-    if h > 0.0 {
-        let n = 40;
-        for i in 0..n {
-            let (f0, f1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
-            if f0 * rect.height() > h {
-                break;
-            }
-            let y1 = rect.bottom() - f0 * rect.height();
-            let y0 = rect.bottom() - (f1 * rect.height()).min(h);
-            let here = -60.0 + f1 * 60.0;
-            let color = if here > -3.0 {
-                Color32::from_rgb(0xe3, 0x48, 0x50)
-            } else if here > -12.0 {
-                Color32::from_rgb(0xf0, 0xf0, 0x4f)
+/// 막대 하나와 최고점(과 최저점)의 가로선. 맨 아래는 −`range_db`dB이고, 색은 −12dB까지 초록(`gradient`면
+/// 아래에서 위로 밝아짐), −3dB까지 노랑, 그 위는 빨강이다. 모양은 `style`을 따른다: 매끄러운 막대·가는 막대는
+/// 40칸을 틈 없이, LED 칸은 틈을 두고 칸 단위로(꺼진 칸은 어둡게), 둥근 막대는 지금 높이의 색 하나로 찬다.
+fn meter_bar(painter: &Painter, rect: Rect, prefs: &MeterPrefs, db: f32, peak_db: f32, valley: Option<f32>) {
+    let range = prefs.range_db as f32;
+    let norm = |d: f32| ((d + range) / range).clamp(0.0, 1.0);
+    let green_top = norm(-12.0).max(f32::EPSILON);
+    // 막대 높이의 비율 `f`(아래 0, 위 1) 자리의 색.
+    let color_at = |f: f32| {
+        let here = -range + f * range;
+        if here > -3.0 {
+            Color32::from_rgb(0xe3, 0x48, 0x50)
+        } else if here > -12.0 {
+            Color32::from_rgb(0xf0, 0xf0, 0x4f)
+        } else {
+            let k = if prefs.gradient { (f / green_top).min(1.0) } else { 1.0 };
+            let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k) as u8;
+            Color32::from_rgb(lerp(0x57, 0x70), lerp(0x9f, 0xdc), lerp(0x51, 0x5d))
+        }
+    };
+    let level = norm(db);
+    let h = rect.height() * level;
+    let cells = 40;
+    let cell = |i: usize| (i as f32 / cells as f32, (i + 1) as f32 / cells as f32);
+    match prefs.style {
+        BarStyle::Smooth | BarStyle::Thin => {
+            let bar = if prefs.style == BarStyle::Thin {
+                Rect::from_center_size(rect.center(), vec2((rect.width() / 2.0).max(1.0), rect.height()))
             } else {
-                let k = f1 / 0.8;
-                let lerp = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * k) as u8;
-                Color32::from_rgb(lerp(0x57, 0x70), lerp(0x9f, 0xdc), lerp(0x51, 0x5d))
+                rect
             };
-            painter.rect_filled(
-                Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y1)),
-                0.0,
-                color,
-            );
+            for i in 0..cells {
+                let (f0, f1) = cell(i);
+                if h <= 0.0 || f0 * rect.height() > h {
+                    break;
+                }
+                let y1 = rect.bottom() - f0 * rect.height();
+                let y0 = rect.bottom() - (f1 * rect.height()).min(h);
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(bar.left(), y0), pos2(bar.right(), y1)),
+                    0.0,
+                    color_at(f1),
+                );
+            }
+        }
+        BarStyle::Led => {
+            let gap = (rect.height() / cells as f32 * 0.3).clamp(1.0, 2.0);
+            for i in 0..cells {
+                let (f0, f1) = cell(i);
+                let lit = h > 0.0 && (f0 + f1) / 2.0 <= level;
+                let color = if lit { color_at(f1) } else { LED_OFF };
+                let y1 = rect.bottom() - f0 * rect.height();
+                let y0 = (rect.bottom() - f1 * rect.height() + gap).min(y1);
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y1)),
+                    1.0,
+                    color,
+                );
+            }
+        }
+        BarStyle::Rounded => {
+            let radius = rect.width() / 2.0;
+            painter.rect_filled(rect, radius, LED_OFF);
+            if h > 0.0 {
+                let fill = Rect::from_min_max(pos2(rect.left(), rect.bottom() - h), rect.max);
+                painter.rect_filled(fill, radius.min(h / 2.0), color_at(level));
+            }
         }
     }
     let y = (rect.bottom() - rect.height() * norm(peak_db)).min(rect.bottom() - 1.0);
@@ -347,6 +480,13 @@ fn meter_bar(painter: &Painter, rect: Rect, db: f32, peak_db: f32) {
         Color32::from_rgb(0xf0, 0xf0, 0x4f)
     };
     painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, color));
+    if let Some(valley) = valley.filter(|v| *v > -range) {
+        let y = rect.bottom() - rect.height() * norm(valley);
+        painter.line_segment(
+            [pos2(rect.left(), y), pos2(rect.right(), y)],
+            Stroke::new(1.0, Color32::from_gray(170)),
+        );
+    }
 }
 
 #[cfg(test)]
@@ -367,5 +507,117 @@ mod tests {
         assert!(level > -12.0 && level <= -10.0, "{level}");
         // 더 작은 소리는 막대를 내리지 않는다(내리는 것은 초당 20dB).
         assert_eq!(rise(-10.0, -20.0, frame), -10.0);
+    }
+
+    /// 재생 중(플레이어 없이) `seconds`초 동안 화면마다 미터를 내린다.
+    fn run(meters: &mut AudioMeters, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            meters.update(&[], true, 1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn static_peaks_stay_until_reset_or_the_next_play() {
+        let mut meters = AudioMeters::new(MeterPrefs {
+            static_peaks: true,
+            ..MeterPrefs::default()
+        });
+        meters.update(&[], true, 0.0);
+        meters.levels = [[-6.0, -3.0]; 2];
+        run(&mut meters, 2.0);
+        // 막대는 내려가도 최고점 표시는 그 자리다.
+        assert!(
+            meters.levels.iter().all(|m| m[0] < -30.0 && m[1] == -3.0),
+            "{:?}",
+            meters.levels
+        );
+        meters.reset_indicators();
+        assert!(meters.levels.iter().all(|m| m[1] == m[0]), "{:?}", meters.levels);
+        // 멈췄다 다시 재생하면 최고점을 새로 잡는다.
+        meters.levels = [[-6.0, -3.0]; 2];
+        meters.update(&[], false, 0.0);
+        meters.update(&[], true, 0.0);
+        assert!(meters.levels.iter().all(|m| m[1] == -6.0), "{:?}", meters.levels);
+        // 움직이는 최고점(기본값)은 초당 6dB씩 내려온다.
+        let mut meters = AudioMeters::default();
+        meters.update(&[], true, 0.0);
+        meters.levels = [[-6.0, -3.0]; 2];
+        run(&mut meters, 1.0);
+        assert!(
+            meters.levels.iter().all(|m| (m[1] + 9.0).abs() < 0.2),
+            "{:?}",
+            meters.levels
+        );
+    }
+
+    #[test]
+    fn valleys_follow_the_bar_down_and_creep_back_up() {
+        let mut meters = AudioMeters::new(MeterPrefs {
+            valleys: true,
+            ..MeterPrefs::default()
+        });
+        meters.update(&[], true, 0.0);
+        meters.levels = [[-10.0, -10.0]; 2];
+        meters.valleys = [Some(-10.0); 2];
+        // 막대가 내려가면 최저점도 따라 내려간다.
+        run(&mut meters, 0.5);
+        let low = meters.levels[0][0];
+        assert_eq!(meters.valleys[0], Some(low));
+        // 소리가 다시 커져 막대가 오른 채면 최저점은 초당 6dB씩만 오른다.
+        for _ in 0..30 {
+            meters.levels = [[-10.0, -10.0]; 2];
+            meters.update(&[], true, 1.0 / 60.0);
+        }
+        let valley = meters.valleys[0].unwrap();
+        assert!((valley - (low + 3.0)).abs() < 0.2, "{valley} vs {low}");
+        // 멈추면 지운다.
+        meters.update(&[], false, 0.0);
+        assert_eq!(meters.valleys, [None; 2]);
+    }
+
+    #[test]
+    fn clicking_cycles_through_every_bar_style() {
+        let mut style = BarStyle::default();
+        let seen: Vec<BarStyle> = (0..4)
+            .map(|_| {
+                style = style.next();
+                style
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [BarStyle::Led, BarStyle::Thin, BarStyle::Rounded, BarStyle::Smooth]
+        );
+    }
+
+    #[test]
+    fn silence_draws_no_bar_in_any_range() {
+        let mut meters = AudioMeters::default();
+        meters.update(&[], false, 0.1);
+        for range in MeterPrefs::RANGES {
+            assert!((meters.levels[0][0] + range as f32) <= 0.0, "{range}");
+        }
+    }
+
+    #[test]
+    fn the_scale_spans_the_chosen_range() {
+        let size = |text: &str, _: FontId| vec2(text.len() as f32 * 6.0, 12.0);
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(116.0, 600.0));
+        for range in MeterPrefs::RANGES {
+            let parts = parts(rect, range, &size);
+            let dbs: Vec<i32> = parts.scale.iter().map(|(db, _)| *db).collect();
+            assert_eq!(dbs.first(), Some(&0), "{range}: {dbs:?}");
+            let last = *dbs.last().unwrap();
+            assert!(
+                last > -(range as i32) && dbs.len() >= 3 && dbs.len() <= 21,
+                "{range}: {dbs:?}"
+            );
+            // 0dB는 맨 위, 마지막 눈금은 그 dB만큼 아래.
+            let y = |n: usize| parts.scale[n].1.center().y;
+            let h = parts.area.height();
+            let expected = parts.area.top() + h * -last as f32 / range as f32;
+            assert!((y(dbs.len() - 1) - expected).abs() < 0.5, "{range}");
+            assert!((y(0) - parts.area.top()).abs() < 0.5, "{range}");
+        }
     }
 }

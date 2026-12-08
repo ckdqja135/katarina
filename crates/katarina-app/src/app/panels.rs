@@ -42,7 +42,12 @@ impl PanelBody for Body<'_> {
             Panel::History => self.history(ui),
             Panel::Tools => self.tools(ui),
             Panel::Timeline => self.timeline(ui),
-            Panel::AudioMeters => self.app.meters.show(ui),
+            Panel::AudioMeters => {
+                if let Some(prefs) = self.app.meters.show(ui) {
+                    self.app.prefs.meters = prefs;
+                    self.app.save_prefs();
+                }
+            }
             Panel::Source => self.source(ui),
             Panel::EffectControls => self.effect_controls(ui),
             Panel::Program => self.program(ui),

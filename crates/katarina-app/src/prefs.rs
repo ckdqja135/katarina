@@ -1,4 +1,4 @@
-//! 앱 설정 파일(`preferences.json`): 최근 프로젝트 목록과 설정 ▸ 자동 저장.
+//! 앱 설정 파일(`preferences.json`): 최근 프로젝트 목록, 설정 ▸ 자동 저장, 오디오 미터의 표시.
 //!
 //! 운영체제의 앱 데이터 폴더에 둔다(macOS `~/Library/Application Support/Katarina`, Windows
 //! `%APPDATA%\Katarina`, 그 밖은 `$XDG_DATA_HOME/katarina` 또는 `~/.local/share/katarina`).
@@ -29,6 +29,8 @@ pub struct Prefs {
     pub recent_projects: Vec<PathBuf>,
     /// 설정 ▸ 자동 저장.
     pub auto_save: AutoSavePrefs,
+    /// 오디오 미터의 표시(미터를 오른쪽 클릭해 고른다).
+    pub meters: MeterPrefs,
     /// 읽을 수 없거나 더 새 버전인 원래 파일의 사본을 남기지 못했다: 그 파일을 덮어쓰지 않는다.
     #[serde(skip)]
     keep_file: bool,
@@ -40,6 +42,7 @@ impl Default for Prefs {
             version: VERSION,
             recent_projects: Vec::new(),
             auto_save: AutoSavePrefs::default(),
+            meters: MeterPrefs::default(),
             keep_file: false,
         }
     }
@@ -93,6 +96,81 @@ impl AutoSavePrefs {
     }
 }
 
+/// 오디오 미터의 표시. 막대 모양 말고는 Premiere의 오디오 미터 메뉴와 같다(FilmCraft에는 없다).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeterPrefs {
+    /// 막대 모양(미터를 클릭할 때마다 다음 것으로).
+    pub style: BarStyle,
+    /// 보이는 범위(dB): 맨 아래가 −`range_db`dB다. [`MeterPrefs::RANGES`] 가운데 하나.
+    pub range_db: u32,
+    /// 초록 칸을 아래에서 위로 밝아지게 그린다. 끄면 칸마다 한 색이다.
+    pub gradient: bool,
+    /// 최고점 표시가 재생을 다시 시작하거나 초기화할 때까지 머문다. 끄면 천천히 내려온다.
+    pub static_peaks: bool,
+    /// 최저점 표시: 막대가 최근에 내려간 가장 낮은 자리에 선을 긋는다.
+    pub valleys: bool,
+}
+
+impl Default for MeterPrefs {
+    fn default() -> Self {
+        Self {
+            style: BarStyle::Smooth,
+            range_db: 60,
+            gradient: true,
+            static_peaks: false,
+            valleys: false,
+        }
+    }
+}
+
+/// 오디오 미터의 막대 모양.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BarStyle {
+    /// 틈 없이 차오르는 막대.
+    #[default]
+    Smooth,
+    /// 틈을 둔 칸이 하나씩 켜진다(꺼진 칸도 어둡게 보인다).
+    Led,
+    /// 절반 굵기의 막대.
+    Thin,
+    /// 끝이 둥근 막대가 지금 높이의 색 하나로 찬다.
+    Rounded,
+}
+
+impl BarStyle {
+    /// 클릭할 때 바뀌는 차례.
+    pub const ALL: [BarStyle; 4] = [BarStyle::Smooth, BarStyle::Led, BarStyle::Thin, BarStyle::Rounded];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BarStyle::Smooth => "매끄러운 막대",
+            BarStyle::Led => "LED 칸",
+            BarStyle::Thin => "가는 막대",
+            BarStyle::Rounded => "둥근 막대",
+        }
+    }
+
+    /// 다음 모양(마지막 다음은 처음).
+    pub fn next(self) -> BarStyle {
+        let at = Self::ALL.iter().position(|s| *s == self).unwrap_or(0);
+        Self::ALL[(at + 1) % Self::ALL.len()]
+    }
+}
+
+impl MeterPrefs {
+    /// 고를 수 있는 범위(dB).
+    pub const RANGES: [u32; 6] = [120, 96, 72, 60, 48, 24];
+
+    /// 모르는 범위는 기본값으로 둔다.
+    pub fn clamp(&mut self) {
+        if !Self::RANGES.contains(&self.range_db) {
+            self.range_db = Self::default().range_db;
+        }
+    }
+}
+
 impl Prefs {
     /// 파일에서 읽는다. 없거나 읽을 수 없으면 기본값이고, 더 새 버전의 파일이면 아는 항목만 읽는다. 둘 다
     /// 원래 파일을 사본으로 남긴다(나중에 저장하면 그 파일을 덮어쓰므로).
@@ -122,6 +200,7 @@ impl Prefs {
         }
         prefs.version = VERSION;
         prefs.auto_save.clamp();
+        prefs.meters.clamp();
         prefs
     }
 
@@ -294,6 +373,31 @@ mod tests {
         let mut prefs = Prefs::default();
         prefs.auto_save.interval_minutes = 12;
         prefs.auto_save.recovery_journal = false;
+        prefs.save(&path).unwrap();
+        assert_eq!(Prefs::load(&path), prefs);
+    }
+
+    #[test]
+    fn meter_prefs_default_load_from_old_files_and_unknown_ranges_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        fs::write(&path, r#"{"recent_projects": []}"#).unwrap();
+        assert_eq!(Prefs::load(&path).meters, MeterPrefs::default());
+        fs::write(&path, r#"{"meters": {"range_db": 50, "static_peaks": true}}"#).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.meters.range_db, 60);
+        assert!(prefs.meters.static_peaks && prefs.meters.gradient && !prefs.meters.valleys);
+        assert_eq!(prefs.meters.style, BarStyle::Smooth);
+        let prefs = Prefs {
+            meters: MeterPrefs {
+                style: BarStyle::Led,
+                range_db: 96,
+                gradient: false,
+                static_peaks: true,
+                valleys: true,
+            },
+            ..Prefs::default()
+        };
         prefs.save(&path).unwrap();
         assert_eq!(Prefs::load(&path), prefs);
     }
