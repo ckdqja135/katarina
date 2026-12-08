@@ -31,6 +31,44 @@ fn free_path(dir: &Path, stem: &str) -> PathBuf {
 
 impl KatarinaApp {
     /// 소리를 추출할 원본들(순서대로, 겹치지 않게).
+    /// 편집 ▸ 원본 편집이 열 파일들: 프로젝트 패널에 포커스가 있으면 고른 항목, 아니면 타임라인에서 고른 클립의
+    /// 원본(없으면 고른 항목). 시퀀스와 그래픽처럼 파일이 없는 것, 디스크에 없거나 가져올 수 없는 형식의 파일은
+    /// 뺀다([`super::openable`]). 같은 파일은 한 번만.
+    pub(super) fn original_files(&self) -> Vec<std::path::PathBuf> {
+        let chosen = || self.chosen_item().into_iter().collect::<Vec<_>>();
+        let ids: Vec<AssetId> = if self.focused_panel() == Some(Panel::Project) {
+            chosen()
+        } else {
+            let from_timeline: Vec<AssetId> = self
+                .project
+                .sequence()
+                .map(|s| {
+                    self.project
+                        .selection()
+                        .iter()
+                        .filter_map(|id| s.clip(*id).map(|(_, c)| c.asset))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if from_timeline.is_empty() {
+                chosen()
+            } else {
+                from_timeline
+            }
+        };
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        for id in ids {
+            if let Some(asset) = self.project.assets().iter().find(|a| a.id == id)
+                && !matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic)
+                && !paths.contains(&asset.info.path)
+                && super::openable(&asset.info.path)
+            {
+                paths.push(asset.info.path.clone());
+            }
+        }
+        paths
+    }
+
     pub(super) fn extract_targets(&self) -> Vec<AssetId> {
         let chosen = || self.chosen_item().into_iter().collect::<Vec<_>>();
         let mut ids: Vec<AssetId> = if self.focused_panel() == Some(Panel::Project) {

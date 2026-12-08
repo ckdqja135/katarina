@@ -130,6 +130,31 @@ pub struct Services {
     pub native_menu: bool,
     /// 설정 파일(최근 프로젝트). `None`이면 파일에 남기지 않는다(테스트).
     pub preferences: Option<PathBuf>,
+    /// 파일을 그 종류의 기본 앱으로 연다(편집 ▸ 원본 편집).
+    pub open_path: OpenPath,
+}
+
+/// 파일을 기본 앱으로 여는 것.
+pub type OpenPath = Box<dyn FnMut(&Path)>;
+
+/// 파일을 운영체제가 정한 기본 앱으로 연다. 셸을 거치지 않는다(파일 이름의 `&`·`%` 같은 글자가 명령이 되지 않게).
+fn open_in_default_app(path: &Path) {
+    #[cfg(target_os = "windows")]
+    let result = {
+        use std::os::windows::process::CommandExt;
+        // 탐색기는 쉼표를 옵션 구분으로 읽으므로 경로를 따옴표로 감싼다(Windows 경로에는 따옴표가 없다).
+        let mut quoted = std::ffi::OsString::from("\"");
+        quoted.push(path);
+        quoted.push("\"");
+        std::process::Command::new("explorer").raw_arg(quoted).spawn()
+    };
+    #[cfg(target_os = "macos")]
+    let result = std::process::Command::new("open").arg(path).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let result = std::process::Command::new("xdg-open").arg(path).spawn();
+    if let Err(error) = result {
+        log::warn!("could not open {}: {error}", path.display());
+    }
 }
 
 /// 가져오기 대화상자에서 고를 수 있는 파일(받는 형식은 FilmCraft와 같다).
@@ -141,6 +166,16 @@ const IMPORT_EXTENSIONS: &[&str] = &[
     "wav", "mp3", "flac", "m4a", "aif", "aiff", "ogg", "oga", "opus", // 자막
     "srt",
 ];
+
+/// 원본 편집으로 열어도 되는 파일: 디스크에 있고 가져올 수 있는 형식인 것. 프로젝트 파일이 가리키는 실행 파일이나
+/// 주소는 열지 않는다.
+fn openable(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| IMPORT_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
 
 impl Services {
     /// 운영체제의 파일 대화상자, 기본 오디오 장치, 메뉴 막대.
@@ -208,6 +243,7 @@ impl Services {
             export: ExportSettings::default(),
             export_folder: movies_folder(),
             check_update: update::check,
+            open_path: Box::new(open_in_default_app),
             native_menu: cfg!(target_os = "macos"),
             preferences: crate::prefs::default_path(),
         }
@@ -928,6 +964,7 @@ impl KatarinaApp {
             Command::Link => self.link_change().is_some(),
             Command::SpeedDuration => self.selected_clips().iter().any(|c| c.pace.hold.is_none()),
             Command::AudioGain => !self.project.selection().is_empty(),
+            Command::EditOriginal => !self.original_files().is_empty(),
             Command::ExtractAudio => {
                 self.tools.is_ok() && self.extracting.is_none() && !self.extract_targets().is_empty()
             }
@@ -1982,6 +2019,11 @@ impl KatarinaApp {
             Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
             Command::Tool(tool) => self.tool = tool,
             Command::Deselect => self.project.select(None),
+            Command::EditOriginal => {
+                for path in self.original_files() {
+                    (self.services.open_path)(&path);
+                }
+            }
             Command::MaximizeFrame => {
                 if let Some(panel) = self.layout.maximized().or_else(|| self.layout.focused()) {
                     self.layout.toggle_maximize(panel);
@@ -2895,6 +2937,18 @@ fn movies_folder() -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_original_opens_only_media_files_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let (clip, script) = (dir.path().join("a&calc&.MP4"), dir.path().join("run.command"));
+        std::fs::write(&clip, b"").unwrap();
+        std::fs::write(&script, b"").unwrap();
+        assert!(openable(&clip));
+        assert!(!openable(&script));
+        assert!(!openable(&dir.path().join("gone.mp4")));
+        assert!(!openable(dir.path()));
+    }
 
     #[test]
     fn shortcuts_with_more_modifiers_win() {

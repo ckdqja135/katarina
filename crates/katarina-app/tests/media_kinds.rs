@@ -96,3 +96,38 @@ fn a_sound_file_then_a_still() {
         harness.render().unwrap().save(shots.join("media-kinds.png")).unwrap();
     }
 }
+
+#[test]
+fn edit_original_opens_the_chosen_clips_file_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("원본.mp4");
+    kit::make_clip(&kit::tools(), &source, &ClipSpec::standard());
+    let mut queue = Some(source.clone());
+    let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+    let services = Services {
+        pick_import: Box::new(move || queue.take()),
+        open_path: Box::new({
+            let opened = opened.clone();
+            move |path: &std::path::Path| opened.borrow_mut().push(path.to_path_buf())
+        }),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    // 아무것도 고르지 않았으면 열 것이 없다.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    harness.step();
+    assert!(opened.borrow().is_empty());
+
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    until(&mut harness, "the clip to load", |app| app.project().duration() > 0);
+    // 모두 선택(영상과 소리 클립)해도 같은 파일은 한 번만 연다.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::E);
+    for _ in 0..3 {
+        harness.step();
+    }
+    assert_eq!(*opened.borrow(), [source]);
+    common::check_names(&harness);
+}

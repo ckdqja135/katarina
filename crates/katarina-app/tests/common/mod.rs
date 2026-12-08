@@ -30,6 +30,7 @@ pub fn services() -> Services {
         check_update: |_| None,
         native_menu: false,
         preferences: None,
+        open_path: Box::new(|_: &Path| {}),
     }
 }
 

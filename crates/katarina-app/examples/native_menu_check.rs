@@ -229,6 +229,8 @@ mod mac {
             native_menu: true,
             // 사용자의 설정 파일은 건드리지 않는다.
             preferences: None,
+            // 확인 중에 다른 앱을 열지 않는다.
+            open_path: Box::new(|_: &Path| {}),
         };
 
         let saved = project_file.clone();

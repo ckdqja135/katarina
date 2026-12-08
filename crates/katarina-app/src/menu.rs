@@ -162,6 +162,8 @@ pub enum Command {
     MaximizeFrame,
     /// 포인터 아래의 패널을 최대화하거나 배치를 되돌린다(`, 메뉴 없음).
     MaximizeFrameUnderCursor,
+    /// 고른 항목(프로젝트 패널, 아니면 타임라인 클립)의 원본 파일을 기본 앱으로 연다.
+    EditOriginal,
     /// 모니터의 지금 프레임을 그림 파일로 내보낸다(모니터의 카메라 단추). FilmCraft처럼 메뉴와 기본 단축키가
     /// 없다(Shift+E는 클립 ▸ 사용).
     ExportFrame,
@@ -313,6 +315,7 @@ impl Command {
             Command::Deselect => "모두 선택 해제".into(),
             Command::MaximizeFrame => "활성 프레임 최대화/복원".into(),
             Command::MaximizeFrameUnderCursor => "커서 아래 프레임 최대화/복원".into(),
+            Command::EditOriginal => "원본 편집".into(),
             Command::ExportFrame => "프레임 내보내기".into(),
         }
     }
@@ -451,6 +454,7 @@ impl Command {
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
             Command::MaximizeFrame => key(Modifiers::SHIFT, Key::Backtick),
             Command::MaximizeFrameUnderCursor => key(Modifiers::NONE, Key::Backtick),
+            Command::EditOriginal => key(Modifiers::COMMAND, Key::E),
             Command::ExportFrame => None,
         }
     }
@@ -629,6 +633,8 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::SelectAll),
             Item::Command(Command::DeselectAll),
+            Item::Separator,
+            Item::Command(Command::EditOriginal),
         ],
     },
     Menu {
