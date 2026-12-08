@@ -488,6 +488,8 @@ fn assemble(
     if audio {
         args.extend(audio_codec(plan, settings));
     }
+    // 원본 파일의 태그(제목·설명 등)와 챕터는 옮기지 않는다: FFmpeg는 기본으로 첫 입력의 것을 복사한다.
+    args.extend(["-map_metadata", "-1", "-map_chapters", "-1"].map(OsString::from));
     if settings.format.has_metadata() {
         args.extend(metadata(&settings.metadata));
     }
@@ -989,6 +991,10 @@ mod tests {
                 "48000",
                 "-ac",
                 "2",
+                "-map_metadata",
+                "-1",
+                "-map_chapters",
+                "-1",
                 "-movflags",
                 "+faststart",
                 "-progress",

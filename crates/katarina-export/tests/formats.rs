@@ -576,3 +576,73 @@ fn audio_only_progress_is_reported_as_size() {
     assert_eq!(expected, 48_000 * 2 * 2);
     assert!(last >= expected && last - expected < 200, "{last} {expected}");
 }
+
+#[test]
+fn exports_do_not_copy_the_source_files_chapters_or_tags() {
+    let fx = Fixture::new();
+    // 제목·설명 태그와 챕터 둘이 있는 원본.
+    let plain = fx.clip();
+    let source = fx.path("챕터.mp4");
+    let chapters = fx.path("chapters.txt");
+    fs::write(
+        &chapters,
+        ";FFMETADATA1\ntitle=원본 제목\ncomment=원본 설명\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=500\ntitle=하나\n\
+         [CHAPTER]\nTIMEBASE=1/1000\nSTART=500\nEND=1000\ntitle=둘\n",
+    )
+    .unwrap();
+    kit::run(
+        Command::new(&fx.tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&plain.path)
+            .arg("-i")
+            .arg(&chapters)
+            .args(["-map_metadata", "1", "-map_chapters", "1", "-c", "copy"])
+            .arg(&source),
+    );
+    let info = probe(&fx.tools, &source).unwrap();
+    let plan = kit::project_keeping(info, &[(0, 30)]).render_plan().unwrap();
+    for (mux, name) in [(Mux::Mp4, "결과.mp4"), (Mux::QuickTime, "결과.mov")] {
+        let out = fx.path(name);
+        let status = fx.export(
+            plan.clone(),
+            &out,
+            &ExportSettings {
+                mux,
+                ..settings(Format::H264)
+            },
+        );
+        assert!(matches!(status, ExportStatus::Succeeded(_)), "{status:?}");
+        let listed = kit::run(
+            Command::new(&fx.tools.ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-show_chapters",
+                    "-show_entries",
+                    "format_tags",
+                    "-of",
+                    "default=nw=1",
+                ])
+                .arg(&out),
+        );
+        let listed = String::from_utf8(listed).unwrap();
+        assert!(
+            !listed.contains("원본"),
+            "{name}: the source tags were copied:\n{listed}"
+        );
+        assert!(
+            !listed.contains("[CHAPTER]"),
+            "{name}: the source chapters were copied:\n{listed}"
+        );
+    }
+    // 사용자가 채운 메타데이터는 그대로 쓴다.
+    let mut filled = settings(Format::H264);
+    filled.metadata = Metadata {
+        title: "새 제목".into(),
+        ..Metadata::default()
+    };
+    let out = fx.path("채움.mp4");
+    assert!(matches!(fx.export(plan, &out, &filled), ExportStatus::Succeeded(_)));
+    assert_eq!(fx.probe(&out).1.get("title").map(String::as_str), Some("새 제목"));
+}
