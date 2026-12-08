@@ -52,6 +52,7 @@ impl PanelBody for Body<'_> {
             Panel::VideoScopes => super::scopes_panel::show(self.app, ui),
             Panel::EssentialGraphics => super::graphics_panel::essential(self.app, ui, self.actions),
             Panel::AudioTrackMixer => super::mixer::show(self.app, ui, self.actions),
+            Panel::EssentialSound => super::essential_sound::show(self.app, ui, self.actions),
         }
     }
 }

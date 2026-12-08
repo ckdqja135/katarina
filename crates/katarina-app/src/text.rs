@@ -222,6 +222,10 @@ pub fn edit_error(error: &EditError) -> Option<String> {
             format!("오디오 클립마다 채널 1–{channels} 가운데 하나 이상을 고르세요.")
         }
         EditError::NoKeyframe => "그 자리에 키프레임이 없습니다.".into(),
+        EditError::NoAudioType => "오디오 유형이 없는 클립입니다. 먼저 오디오 유형을 지정하세요.".into(),
+        EditError::UnknownPreset => "그런 사전 설정이 없습니다.".into(),
+        EditError::NothingToMatch => "선택 항목에 오디오 유형이 있고 소리가 들리는 클립이 없습니다.".into(),
+        EditError::NotDucked => "음악이나 앰비언스 클립을 선택하세요(더킹은 이 유형에만 적용됩니다).".into(),
         EditError::KeyframeOutsideClip => "키프레임을 클립 밖으로 옮길 수 없습니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
         EditError::NoSourcePatch => "소스를 놓을 트랙이 없습니다. 트랙 헤더 왼쪽에서 소스 패치를 켜세요.".into(),

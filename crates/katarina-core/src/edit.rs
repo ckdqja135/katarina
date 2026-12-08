@@ -120,6 +120,14 @@ pub enum EditError {
     BadChannels {
         channels: u16,
     },
+    /// 오디오 유형이 없는 클립이다(기본 사운드에서 먼저 유형을 지정한다).
+    NoAudioType,
+    /// 그런 사전 설정이 없다(EQ·잔향 사전 설정).
+    UnknownPreset,
+    /// 라우드니스를 맞출 클립(오디오 유형이 있고 소리가 들리는 클립)이 없다.
+    NothingToMatch,
+    /// 더킹할 클립(음악·앰비언스)이 없다.
+    NotDucked,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -536,6 +544,7 @@ impl Sequence {
                     masks: Vec::new(),
                     name: None,
                     channels,
+                    essential: None,
                 },
             )
         };

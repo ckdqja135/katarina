@@ -2115,6 +2115,9 @@ pub struct Fx {
     /// 있는 매개변수는 고정 값 대신 이것을 따른다.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub keys: BTreeMap<usize, Vec<Keyframe>>,
+    /// 기본 사운드 패널이 관리하는 효과([`crate::essential`]). 효과 컨트롤에 그대로 보이고 고칠 수 있다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub essential: bool,
 }
 
 fn on() -> bool {
@@ -2134,6 +2137,7 @@ impl Fx {
             values: kind.params().iter().map(|p| p.default).collect(),
             extras: BTreeMap::new(),
             keys: BTreeMap::new(),
+            essential: false,
         }
     }
 

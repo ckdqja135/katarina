@@ -1,13 +1,17 @@
-//! 미리보기용 FFmpeg 디코딩 명령과 출력 읽기.
+//! 미리보기용 FFmpeg 디코딩 명령과 출력 읽기. 기본 사운드의 분석(계획의 소리를 끝까지 읽어 음량과 포락선을 재는 것)도
+//! 여기 있다.
 
 use std::io::{self, Read};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 
+use katarina_core::essential::{DuckProbe, Envelope};
 use katarina_core::{Effects, FrameRate, MediaAsset, RenderPlan, Segment, SeqFrame, SrcFrame, VideoStreamInfo};
 
 use crate::graph::{self, GLOBAL_ARGS};
 use crate::hdr;
-use crate::process::command;
+use crate::loudness::Loudness;
+use crate::process::{command, drain_stderr};
 use crate::tools::FfmpegTools;
 
 /// 미리보기 프레임 한 장(RGBA, 행 순서대로).
@@ -178,6 +182,84 @@ pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, from: SeqFrame, sam
         Err(e) => log::warn!("could not prepare the effect files: {e}"),
     }
     Some(cmd)
+}
+
+/// 계획의 소리 전체(처음부터 끝까지)를 `plan.sample_rate`Hz 스테레오 32비트 실수로 읽어 조각마다 `each`에 넘긴다
+/// (인터리브, 조각은 늘 왼쪽·오른쪽 쌍으로 끝난다). 기본 사운드의 분석(라우드니스 자동 일치, 더킹)이 쓴다. 들리는
+/// 소리가 없으면 아무것도 넘기지 않는다. `cancel`이 켜지면 FFmpeg를 끝내고 `Err`.
+pub fn read_audio(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    cancel: &AtomicBool,
+    mut each: impl FnMut(&[f32]),
+) -> Result<(), String> {
+    let Some(mut cmd) = audio_command(tools, plan, SeqFrame(0), plan.sample_rate) else {
+        return Ok(());
+    };
+    let mut child = cmd.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
+    let mut stdout = child.stdout.take().expect("stdout is piped");
+    let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
+    let mut buf = vec![0u8; 1 << 16];
+    let mut carry: Vec<u8> = Vec::new();
+    let mut samples: Vec<f32> = Vec::new();
+    let failed = loop {
+        if cancel.load(Ordering::Acquire) {
+            break Some("cancelled".to_string());
+        }
+        let n = match stdout.read(&mut buf) {
+            Ok(0) => break None,
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => break Some(e.to_string()),
+        };
+        carry.extend_from_slice(&buf[..n]);
+        // 스테레오 한 쌍이 8바이트다.
+        let whole = carry.len() / 8 * 8;
+        samples.clear();
+        samples.extend(carry[..whole].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)));
+        carry.drain(..whole);
+        each(&samples);
+    };
+    if let Some(error) = failed {
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = stderr.join();
+        return Err(error);
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let log = stderr.join().unwrap_or_default();
+    if status.success() { Ok(()) } else { Err(log) }
+}
+
+/// 계획 소리의 통합 음량(LUFS, BS.1770). `mono`면 두 쪽의 평균 한 채널로 잰다(모노 원본은 양쪽이 같다). 들리는 소리가
+/// 없으면 −∞.
+pub fn integrated_loudness(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    mono: bool,
+    cancel: &AtomicBool,
+) -> Result<f64, String> {
+    let mut meter = Loudness::new(plan.sample_rate);
+    let mut one: Vec<f32> = Vec::new();
+    read_audio(tools, plan, cancel, |s| {
+        if mono {
+            one.clear();
+            one.extend(s.as_chunks::<2>().0.iter().flat_map(|f| [0.5 * (f[0] + f[1]), 0.0]));
+            meter.push(&one);
+        } else {
+            meter.push(s);
+        }
+    })?;
+    Ok(meter.integrated())
+}
+
+/// 더킹할 클립의 트리거 소리 포락선(10 ms 칸의 dBFS, [`Envelope`]). 트리거가 없으면 모두 무음이다.
+pub fn ducking_envelope(tools: &FfmpegTools, probe: &DuckProbe, cancel: &AtomicBool) -> Result<Vec<f32>, String> {
+    let mut envelope = Envelope::new(probe.sample_rate);
+    if let Some(plan) = &probe.plan {
+        read_audio(tools, plan, cancel, |s| envelope.push(s))?;
+    }
+    Ok(envelope.finish(probe.samples))
 }
 
 /// 미리보기 소리에서 같은 입력으로 디코딩해 건너뛰는 최대 간격(밀리초)과 트랙마다의 입력 수.

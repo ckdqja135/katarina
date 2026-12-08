@@ -70,6 +70,9 @@ pub struct Clip {
     /// 그 여섯을 5.1로 보고 스테레오로 접는다.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels: Vec<u16>,
+    /// 기본 사운드 패널의 오디오 유형과 설정([`crate::essential`]). 없으면 유형이 없는 클립이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub essential: Option<crate::essential::EssentialSound>,
 }
 
 impl Clip {
@@ -591,6 +594,7 @@ impl Track {
             masks: left.masks.clone(),
             name: left.name.clone(),
             channels: left.channels.clone(),
+            essential: left.essential.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;

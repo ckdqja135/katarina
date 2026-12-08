@@ -40,6 +40,7 @@ pub enum Panel {
     VideoScopes,
     EssentialGraphics,
     AudioTrackMixer,
+    EssentialSound,
 }
 
 /// 작업 영역.
@@ -69,6 +70,7 @@ impl Panel {
             Panel::VideoScopes => "비디오 스코프",
             Panel::EssentialGraphics => "기본 그래픽",
             Panel::AudioTrackMixer => "오디오 트랙 믹서",
+            Panel::EssentialSound => "기본 사운드",
         }
     }
 
@@ -108,6 +110,8 @@ impl Panel {
             Panel::ColorGrading => &[Panel::ColorGrading, Panel::Properties, Panel::Effects],
             Panel::VideoScopes => &[Panel::VideoScopes, Panel::Source, Panel::EffectControls],
             Panel::EssentialGraphics => &[Panel::Properties, Panel::EssentialGraphics, Panel::Text],
+            // FilmCraft의 오디오 작업 영역처럼 오른쪽 묶음에 탭으로 열린다(편집 작업 영역에는 없다).
+            Panel::EssentialSound => &[Panel::Properties, Panel::EssentialGraphics, Panel::Text],
         }
     }
 }

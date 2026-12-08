@@ -797,6 +797,7 @@ impl crate::timeline::Sequence {
             masks: Vec::new(),
             name: None,
             channels: Vec::new(),
+            essential: None,
         };
         self.track_mut(track).expect("found or made").place(clip);
         Ok(id)

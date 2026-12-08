@@ -706,7 +706,8 @@ fn flatten_audio(
     let mut segments: Vec<Segment> = Vec::new();
     for pair in edges(&[track], duration).windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
-        let piece = match track.clip_at(from).filter(|c| !c.disabled) {
+        // 기본 사운드에서 음소거한 클립은 간격처럼 무음이다(FilmCraft와 같다).
+        let piece = match track.clip_at(from).filter(|c| !c.disabled && !c.is_sound_muted()) {
             Some(clip) if usable(find(clip.source(rate))?) => {
                 let mixing = mix_at(track, clip, from, rate);
                 for id in mixing
@@ -901,7 +902,8 @@ fn mix_at<'a>(
 ) -> Option<(&'a Clip, &'a Clip, Mix, SeqFrame)> {
     track.transitions().iter().find_map(|t| {
         let (a, b) = (track.clip(t.from?)?, track.clip(t.to?)?);
-        if !t.kind.mixes() || a.disabled || b.disabled {
+        // 기본 사운드에서 음소거한 소리 클립도 쓰지 않는 클립처럼 섞지 않는다.
+        if !t.kind.mixes() || a.disabled || b.disabled || a.is_sound_muted() || b.is_sound_muted() {
             return None;
         }
         let (start, end, cut) = track.transition_span(t)?;

@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::effects::{EffectEdit, Effects, Property, fill_scale};
+use crate::essential::{AudioType, DuckKeys, EssentialSound, LoudnessMatch, Setting};
 use crate::fx::{Extra, FxKind};
 use crate::model::{
     AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MediaAsset, MediaInfo, MediaKind, TrackId, TransitionId,
@@ -584,6 +585,45 @@ pub enum EditCommand {
         clips: Vec<ClipId>,
         name: String,
     },
+    /// 기본 사운드: 고른 오디오 클립들의 오디오 유형을 지정한다(이미 그 유형인 클립은 설정을 지킨다). 바뀐 값은 재생
+    /// 헤드 `at`에 쓴다.
+    SetAudioType {
+        clips: Vec<ClipId>,
+        kind: AudioType,
+        at: SeqFrame,
+    },
+    /// 기본 사운드: 오디오 유형을 지운다(그 효과·일치 게인·클립 볼륨을 되돌린다, 더킹 키프레임은 남는다).
+    ClearAudioType {
+        clips: Vec<ClipId>,
+        at: SeqFrame,
+    },
+    /// 기본 사운드의 설정 하나를 고른 오디오 클립 모두에 바꾼다(슬라이더를 끄는 동안은 한 단계로 합친다).
+    SetEssential {
+        clips: Vec<ClipId>,
+        setting: Setting,
+        at: SeqFrame,
+    },
+    /// 사운드 사전 설정(유형과 설정, 이름은 `preset.preset`)을 적용한다.
+    ApplySoundPreset {
+        clips: Vec<ClipId>,
+        preset: Box<EssentialSound>,
+        at: SeqFrame,
+    },
+    /// 사운드 사전 설정을 저장한 뒤 그 유형인 고른 클립들이 저장한 이름을 보이게 한다(사전 설정은 앱 설정에 남는다).
+    NameSoundPreset {
+        clips: Vec<ClipId>,
+        kind: AudioType,
+        name: String,
+    },
+    /// 라우드니스 자동 일치: 클립마다 잰 값으로 일치 게인을 쓴다.
+    MatchLoudness {
+        matches: Vec<LoudnessMatch>,
+        at: SeqFrame,
+    },
+    /// 더킹 키프레임 생성: 클립마다 볼륨 키프레임을 바꾼다.
+    GenerateDucking {
+        keys: Vec<DuckKeys>,
+    },
 }
 
 impl EditCommand {
@@ -697,6 +737,13 @@ impl EditCommand {
             EditCommand::Mask { edit, .. } => edit.label(),
             EditCommand::NewSequence { .. } => "새 시퀀스",
             EditCommand::Nest { .. } => "중첩",
+            EditCommand::SetAudioType { kind, .. } => kind.assign_label(),
+            EditCommand::ClearAudioType { .. } => "오디오 유형 지우기",
+            EditCommand::SetEssential { .. } => "기본 사운드",
+            EditCommand::ApplySoundPreset { .. } => "사운드 사전 설정 적용",
+            EditCommand::NameSoundPreset { .. } => "사운드 사전 설정 저장",
+            EditCommand::MatchLoudness { .. } => "라우드니스 자동 일치",
+            EditCommand::GenerateDucking { .. } => "더킹 키프레임 생성",
             EditCommand::AddTracks { .. } => "트랙 추가",
             EditCommand::DeleteTracks { .. } => "트랙 삭제",
             EditCommand::Link { .. } => "연결",
@@ -1091,6 +1138,17 @@ impl Project {
     /// 지금 보는 시퀀스의 스냅샷(그 안에 놓인 다른 시퀀스들의 계획 포함).
     pub fn render_plan(&self) -> Result<RenderPlan, RenderError> {
         let sequence = self.sequence().ok_or(RenderError::Empty)?;
+        crate::nest::plan(
+            sequence,
+            &self.doc.assets,
+            &self.doc.sequences,
+            &mut HashMap::new(),
+            false,
+        )
+    }
+
+    /// 프로젝트의 원본과 시퀀스로 `sequence`(프로젝트에 없는 것이어도 된다)의 계획을 만든다.
+    pub(crate) fn plan_of(&self, sequence: &Sequence) -> Result<RenderPlan, RenderError> {
         crate::nest::plan(
             sequence,
             &self.doc.assets,
@@ -1869,6 +1927,13 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         }
         EditCommand::AdjustClipVolume { clips, delta } => seq.adjust_clip_volume(&clips, delta)?,
         EditCommand::AudioGain { clips, mode } => seq.audio_gain(&clips, &mode)?,
+        EditCommand::SetAudioType { clips, kind, at } => seq.set_audio_type(&clips, kind, at)?,
+        EditCommand::ClearAudioType { clips, at } => seq.clear_audio_type(&clips, at)?,
+        EditCommand::SetEssential { clips, setting, at } => seq.set_essential(&clips, &setting, at)?,
+        EditCommand::ApplySoundPreset { clips, preset, at } => seq.apply_sound_preset(&clips, &preset, at)?,
+        EditCommand::NameSoundPreset { clips, kind, name } => seq.name_sound_preset(&clips, kind, &name)?,
+        EditCommand::MatchLoudness { matches, at } => seq.match_loudness(&matches, at)?,
+        EditCommand::GenerateDucking { keys } => seq.write_ducking(&keys)?,
         EditCommand::RenameClips { clips, name } => seq.rename_clips(&clips, &name)?,
         EditCommand::SetClipChannels { clips, channels } => seq.set_clip_channels(&clips, &channels)?,
         EditCommand::SetStripValue { strip, lane, value, at } => seq.set_strip_value(strip, lane, value, at)?,

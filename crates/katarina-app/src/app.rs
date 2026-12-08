@@ -19,6 +19,7 @@ mod effect_controls_graph;
 mod effect_controls_keys;
 mod effect_controls_masks;
 mod effects_panel;
+mod essential_sound;
 mod export_page;
 mod export_queue;
 mod extract_audio;
@@ -446,6 +447,8 @@ pub struct KatarinaApp {
     channels_dialog: Option<audio_channels_dialog::ChannelsDraft>,
     /// 오디오 트랙 믹서 패널의 보기 상태.
     mixer: mixer::MixerUi,
+    /// 기본 사운드 패널의 화면 상태, 사용자 사운드 사전 설정, 진행 중인 분석.
+    sound: essential_sound::SoundUi,
     /// 진행 중인 오디오 추출.
     extracting: Option<extract_audio::Extraction>,
     /// 그래픽 ▸ 프로젝트 글꼴 바꾸기… 대화상자.
@@ -536,6 +539,14 @@ impl KatarinaApp {
                 .and_then(Path::parent)
                 .map(|folder| folder.join(crate::export_presets::FILE_NAME)),
         );
+        // 사용자 사운드 사전 설정도 설정 파일 옆에 둔다.
+        let sound = essential_sound::SoundUi::new(
+            services
+                .preferences
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|folder| folder.join(essential_sound::PRESETS_FILE)),
+        );
         let mut app = Self {
             services,
             ctx: cc.egui_ctx.clone(),
@@ -578,6 +589,7 @@ impl KatarinaApp {
             rename_dialog: None,
             channels_dialog: None,
             mixer: Default::default(),
+            sound,
             extracting: None,
             fonts_dialog: None,
             frame_dialog: None,
@@ -2808,6 +2820,7 @@ impl eframe::App for KatarinaApp {
         self.sequence_dialog(ui.ctx(), &mut actions);
         self.speed_dialog(ui.ctx(), &mut actions);
         self.gain_dialog(ui.ctx(), &mut actions);
+        self.poll_sound_analysis(&mut actions);
         self.rename_dialog(ui.ctx(), &mut actions);
         self.audio_channels_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);

@@ -837,6 +837,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ShowPanel(Panel::EffectControls)),
             Item::Command(Command::ShowPanel(Panel::Effects)),
             Item::Command(Command::ShowPanel(Panel::EssentialGraphics)),
+            Item::Command(Command::ShowPanel(Panel::EssentialSound)),
             Item::Command(Command::ShowPanel(Panel::History)),
             Item::Command(Command::ShowPanel(Panel::Info)),
             Item::Command(Command::ShowPanel(Panel::Program)),
