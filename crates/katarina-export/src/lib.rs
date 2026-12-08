@@ -10,12 +10,14 @@ mod format;
 mod job;
 mod overlay;
 mod presets;
+mod still;
 
-pub use args::{ExportSettings, Pass, build_args, build_pass_args, transparent_plan};
+pub use args::{ExportSettings, Pass, build_args, build_pass_args, build_still_args, transparent_plan};
 pub use format::{
     AudioCodec, BitrateMode, DnxhrProfile, ExrCompression, Format, Metadata, Mux, PixelAspect, ProResProfile, Profile,
     SampleSize, Scaling,
 };
 pub use job::{ExportError, ExportJob, ExportStatus};
 pub use overlay::{Overlay, Picture, write_overlay};
-pub use presets::{DEFAULT_PRESET, Preset, presets};
+pub use presets::{DEFAULT_PRESET, Preset, find_preset, preset_key, presets};
+pub use still::{Still, StillFormat, export_still};

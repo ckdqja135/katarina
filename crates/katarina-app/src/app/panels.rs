@@ -254,6 +254,8 @@ impl Body<'_> {
             empty: "(클립 없음)",
             enabled: &|command| match command {
                 Command::Insert | Command::Overwrite => app.project.sequence().is_some(),
+                // 그림이 없는 원본(소리만)은 내보낼 프레임이 없다.
+                Command::ExportFrame => source.is_some_and(|s| s.picture.is_some()),
                 _ => true,
             },
             drag: source

@@ -17,7 +17,10 @@ mod effect_controls;
 mod effect_controls_keys;
 mod effects_panel;
 mod export_page;
+mod export_queue;
+mod file_export;
 mod fonts_dialog;
+mod frame_export;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
@@ -25,7 +28,9 @@ mod modes;
 mod motion_path;
 mod nest_dialog;
 mod panels;
+mod preset_manager;
 mod project_panel;
+mod quick_export;
 mod scopes_panel;
 mod sequence_dialog;
 mod source;
@@ -76,6 +81,8 @@ pub type PickExport = Box<dyn FnMut(&Path) -> Option<PathBuf>>;
 pub type PickProject = Box<dyn FnMut() -> Option<PathBuf>>;
 /// 프로젝트를 저장할 곳을 사용자가 고른다. 인자는 제안하는 파일 이름.
 pub type PickProjectDestination = Box<dyn FnMut(&str) -> Option<PathBuf>>;
+/// 내보낼 파일을 쓸 곳을 사용자가 고른다. 인자는 파일 종류 이름, 확장자, 제안하는 파일 이름.
+pub type PickSaveFile = Box<dyn FnMut(&str, &str, &str) -> Option<PathBuf>>;
 /// 새 버전이 있으면 그 태그를 돌려준다. 시작할 때 작업 스레드에서 한 번 부른다.
 /// 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
 pub type CheckUpdate = fn(&AtomicBool) -> Option<String>;
@@ -96,6 +103,12 @@ pub struct Services {
     pub pick_lut: PickProject,
     /// 설치할 그래픽 템플릿 파일(.kgt)을 고른다.
     pub pick_template: PickProject,
+    /// 가져올 내보내기 사전 설정 파일(.json)을 고른다.
+    pub pick_preset_import: PickProject,
+    /// 내보낼 사전 설정 파일을 쓸 곳을 고른다. 인자는 제안하는 파일 이름.
+    pub pick_preset_export: PickProjectDestination,
+    /// 파일 ▸ 내보내기의 EDL·ALE·자막 파일을 쓸 곳을 고른다.
+    pub pick_save_file: PickSaveFile,
     /// 사용자 그래픽 템플릿 폴더. `None`이면 내장 템플릿만 쓴다(테스트).
     pub templates: Option<PathBuf>,
     pub audio: AudioBackend,
@@ -161,6 +174,26 @@ impl Services {
                     .add_filter("Katarina 그래픽 템플릿", &[katarina_core::template::EXTENSION])
                     .pick_file()
             }),
+            pick_preset_import: Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title("내보내기 사전 설정 가져오기")
+                    .add_filter("내보내기 사전 설정", &["json"])
+                    .pick_file()
+            }),
+            pick_preset_export: Box::new(|name| {
+                rfd::FileDialog::new()
+                    .set_title("내보내기 사전 설정 내보내기")
+                    .add_filter("내보내기 사전 설정", &["json"])
+                    .set_file_name(name)
+                    .save_file()
+            }),
+            pick_save_file: Box::new(|kind, ext, name| {
+                rfd::FileDialog::new()
+                    .set_title("내보내기")
+                    .add_filter(kind, &[ext])
+                    .set_file_name(name)
+                    .save_file()
+            }),
             templates: crate::prefs::default_path().and_then(|p| p.parent().map(|d| d.join("Graphics Templates"))),
             audio: AudioBackend::Device,
             export: ExportSettings::default(),
@@ -191,6 +224,10 @@ enum Action {
     Command(Command),
     Mode(Mode),
     StartExport,
+    /// 지금 입력의 내보내기를 대기열 끝에 더한다.
+    SendToQueue,
+    /// 빠른 내보내기 창을 열거나 닫는다(창의 왼쪽 위).
+    QuickExport(eframe::egui::Pos2),
     CancelImport,
     CancelExport,
     Seek(SeqFrame),
@@ -325,6 +362,8 @@ struct Import {
     relink: Option<AssetId>,
     /// 그래픽 ▸ 새 레이어 ▸ 파일에서…: 가져오면 재생 헤드에 놓는다.
     place: bool,
+    /// 가져온 뒤 알릴 말(내보낸 프레임을 가져올 때).
+    announce: Option<String>,
 }
 
 /// 진행 중인 새 버전 확인.
@@ -349,8 +388,12 @@ pub struct KatarinaApp {
     shown: Option<Arc<VideoFrame>>,
     importing: Option<Import>,
     export: Option<ExportJob>,
-    /// 내보내는 동안의 자막 일(번인 그림 폴더, 사이드카 범위).
+    /// 내보내는 동안의 자막 일(번인 그림 폴더, 따로 쓸 자막 파일).
     export_captions: export_page::CaptionJob,
+    /// 내보내기 대기열.
+    queue: export_queue::ExportQueue,
+    /// 지금 내보내는 작업(바로 내보내기나 대기열)의 속도 기록. 남은 시간을 어림한다.
+    export_pace: export_queue::Pace,
     message: Option<Message>,
     timeline: TimelineView,
     /// 타임라인 클립의 썸네일과 파형.
@@ -387,6 +430,13 @@ pub struct KatarinaApp {
     nest_dialog: Option<String>,
     /// 그래픽 ▸ 프로젝트 글꼴 바꾸기… 대화상자.
     fonts_dialog: Option<fonts_dialog::FontsDialog>,
+    /// 프레임 내보내기 대화상자.
+    frame_dialog: Option<frame_export::FrameDialog>,
+    /// 이번 실행에서 마지막으로 프레임을 내보낸 폴더.
+    frame_folder: Option<PathBuf>,
+    /// 파일 ▸ 내보내기 ▸ 자막… 대화상자와 지난번에 고른 형식.
+    caption_dialog: Option<file_export::CaptionDialog>,
+    caption_format: export_page::SidecarFormat,
     /// 그래픽 템플릿 라이브러리와 찾아보기·내보내기 상태.
     templates: templates::Templates,
     /// 타임라인이 지금 그리는 시퀀스와, 시퀀스마다 기억한 확대·스크롤(탭을 오갈 때 되살린다).
@@ -419,6 +469,14 @@ pub struct KatarinaApp {
     prefs: Prefs,
     /// 내보내기 화면의 입력.
     export_form: export_page::ExportForm,
+    /// 내장·사용자 내보내기 사전 설정과 즐겨찾기.
+    presets: crate::export_presets::PresetLibrary,
+    /// 사전 설정 관리자 창.
+    preset_manager: Option<preset_manager::PresetManager>,
+    /// 빠른 내보내기 창.
+    quick: Option<quick_export::QuickExport>,
+    /// 이번 실행에서 빠른 내보내기에 마지막으로 쓴 사전 설정.
+    quick_preset: Option<String>,
     #[cfg(target_os = "macos")]
     native_menu: Option<crate::native_menu::NativeMenu>,
 }
@@ -448,6 +506,14 @@ impl KatarinaApp {
             .then(|| crate::native_menu::NativeMenu::install(cc.egui_ctx.clone()));
         let prefs = services.preferences.as_deref().map(Prefs::load).unwrap_or_default();
         let export_form = export_page::ExportForm::new(services.export.clone());
+        // 사용자 사전 설정은 설정 파일 옆에 둔다.
+        let presets = crate::export_presets::PresetLibrary::load(
+            services
+                .preferences
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|folder| folder.join(crate::export_presets::FILE_NAME)),
+        );
         let mut app = Self {
             services,
             ctx: cc.egui_ctx.clone(),
@@ -462,6 +528,8 @@ impl KatarinaApp {
             importing: None,
             export: None,
             export_captions: Default::default(),
+            queue: Default::default(),
+            export_pace: Default::default(),
             message: None,
             timeline: TimelineView::default(),
             overview: OverviewCache::new(cc.egui_ctx.clone()),
@@ -485,6 +553,10 @@ impl KatarinaApp {
             speed_dialog: None,
             nest_dialog: None,
             fonts_dialog: None,
+            frame_dialog: None,
+            frame_folder: None,
+            caption_dialog: None,
+            caption_format: Default::default(),
             templates: templates::Templates::default(),
             timeline_sequence: None,
             timeline_views: HashMap::new(),
@@ -502,6 +574,10 @@ impl KatarinaApp {
             closing: false,
             prefs,
             export_form,
+            presets,
+            preset_manager: None,
+            quick: None,
+            quick_preset: None,
             #[cfg(target_os = "macos")]
             native_menu,
         };
@@ -709,7 +785,19 @@ impl KatarinaApp {
     }
 
     fn can_export(&self) -> bool {
-        self.project.can_export() && self.export.is_none() && self.tools.is_ok() && matches!(self.encoders, Some(Ok(_)))
+        self.project.can_export()
+            && self.export.is_none()
+            && !self.queue.busy()
+            && self.tools.is_ok()
+            && matches!(self.encoders, Some(Ok(_)))
+    }
+
+    /// 지금 내보내는 작업(바로 내보내기, 없으면 대기열의 인코딩 중인 항목)의 진행률.
+    fn export_progress(&self) -> Option<f32> {
+        match self.export.as_ref().map(ExportJob::status) {
+            Some(ExportStatus::Running { progress }) => Some(progress),
+            _ => self.queue.progress(),
+        }
     }
 
     fn can_import(&self) -> bool {
@@ -829,6 +917,10 @@ impl KatarinaApp {
             | Command::ClearOut
             | Command::ClearInOut => has_sequence || self.source_focused(),
             Command::AddEdit => self.project.can_add_edit(),
+            Command::ExportFrame => has_sequence || self.source.as_ref().is_some_and(|s| s.picture.is_some()),
+            Command::ExportEdl => self.project.sequence().is_some(),
+            Command::ExportAle => self.project.assets().iter().any(crate::interchange::loggable),
+            Command::ExportCaptions => self.project.sequence().is_some_and(|s| !s.caption_tracks().is_empty()),
             Command::AddEditAllTracks => self.project.can_add_edit_all_tracks(),
             Command::ZoomIn | Command::ZoomToSequence => has_sequence,
             Command::ZoomOut => has_sequence && self.timeline.can_zoom_out(),
@@ -883,14 +975,19 @@ impl KatarinaApp {
             .as_ref()
             .and_then(|import| import.result.try_recv().ok().map(|r| (r, import.relink, import.place)))
         {
-            self.importing = None;
+            let announce = self.importing.take().and_then(|import| import.announce);
             match (result, relink) {
                 (Err(ProbeError::Cancelled), _) => {}
                 // 실패하면 프로젝트는 그대로 둔다.
                 (Err(error), _) => self.say(MessageKind::Error, text::probe_error(&error)),
                 (Ok(info), Some(asset)) => self.relink(asset, info),
                 (Ok(info), None) if place => self.place_from_file(info),
-                (Ok(info), None) => self.add_media(info),
+                (Ok(info), None) => {
+                    self.add_media(info);
+                    if let Some(text) = announce {
+                        self.say(MessageKind::Success, format!("{text} · 프로젝트로 가져왔습니다."));
+                    }
+                }
             }
         }
 
@@ -901,10 +998,14 @@ impl KatarinaApp {
             .filter(|s| !matches!(s, ExportStatus::Running { .. }))
         {
             self.export = None;
-            let captions = self.finish_captions(match &status {
-                ExportStatus::Succeeded(path) => Some(path.as_path()),
-                _ => None,
-            });
+            // 성공했으면 자막 파일을 쓴다. 번인 그림 폴더는 자막 일을 버릴 때 지워진다.
+            let job = std::mem::take(&mut self.export_captions);
+            let captions = match matches!(status, ExportStatus::Succeeded(_)).then(|| job.write_sidecars()) {
+                None | Some(Ok(0)) => None,
+                Some(Ok(n)) => Some(format!("자막 파일 {n}개를 만들었습니다.")),
+                Some(Err(problem)) => Some(problem),
+            };
+            drop(job);
             match status {
                 ExportStatus::Succeeded(path) => {
                     let mut text = format!("내보내기 완료: {}", path.display());
@@ -920,6 +1021,12 @@ impl KatarinaApp {
                 ),
                 ExportStatus::Running { .. } => unreachable!("filtered above"),
             }
+        }
+        self.pump_queue();
+        // 남은 시간: 지금 내보내는 작업의 진행률을 기록한다.
+        match self.export_progress() {
+            Some(progress) => self.export_pace.observe(std::time::Instant::now(), progress),
+            None => self.export_pace = Default::default(),
         }
 
         self.snapshot = self.player.as_ref().map(Player::poll);
@@ -1379,8 +1486,7 @@ impl KatarinaApp {
     }
 
     fn start_import(&mut self, relink: Option<AssetId>) {
-        let Ok(tools) = self.tools.clone() else { return };
-        if self.importing.is_some() {
+        if self.tools.is_err() || self.importing.is_some() {
             return;
         }
         self.pause();
@@ -1390,6 +1496,16 @@ impl KatarinaApp {
         // 자막 파일(SRT)은 시퀀스에 새 자막 트랙으로 넣는다.
         if relink.is_none() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) {
             return self.import_captions(&path);
+        }
+        self.probe_import(path, relink, None);
+    }
+
+    /// `path`를 작업 스레드에서 검사해 가져오기 시작한다. 다 가져오면 `announce`를 알린다. 이미 가져오는 중이면
+    /// `false`.
+    fn probe_import(&mut self, path: PathBuf, relink: Option<AssetId>, announce: Option<String>) -> bool {
+        let Ok(tools) = self.tools.clone() else { return false };
+        if self.importing.is_some() {
+            return false;
         }
         let (tx, result) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -1404,7 +1520,9 @@ impl KatarinaApp {
             thread,
             relink,
             place: false,
+            announce,
         });
+        true
     }
 
     /// SRT 파일을 읽어 새 자막 트랙으로 넣는다.
@@ -1552,6 +1670,9 @@ impl KatarinaApp {
             }
             Command::Import => self.start_import(None),
             Command::ExportMedia => self.mode = Mode::Export,
+            Command::ExportEdl => self.export_edl(),
+            Command::ExportAle => self.export_ale(),
+            Command::ExportCaptions => self.open_caption_export(),
             Command::Undo | Command::Redo => {
                 self.pause();
                 let (done, what) = if command == Command::Undo {
@@ -1775,6 +1896,12 @@ impl KatarinaApp {
             Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
             Command::Tool(tool) => self.tool = tool,
             Command::Deselect => self.project.select(None),
+            // 단축키로 부르면 소스 모니터에 포커스가 있을 때는 소스, 아니면 프로그램(FilmCraft와 같다).
+            Command::ExportFrame => self.open_frame_export(if self.source_focused() {
+                MonitorKind::Source
+            } else {
+                MonitorKind::Program
+            }),
         }
     }
 
@@ -1789,12 +1916,13 @@ impl KatarinaApp {
             Action::Command(command) => self.run(command),
             Action::Mode(mode) => self.mode = mode,
             Action::StartExport => self.start_export(),
+            Action::SendToQueue => self.send_to_queue(),
+            Action::QuickExport(anchor) => self.toggle_quick_export(anchor),
             Action::CancelImport => self.cancel_import(),
-            Action::CancelExport => {
-                if let Some(job) = &self.export {
-                    job.cancel();
-                }
-            }
+            Action::CancelExport => match &self.export {
+                Some(job) => job.cancel(),
+                None => self.queue.cancel_current(),
+            },
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
             Action::Select(clips) => self.project.set_selection(clips),
@@ -2183,7 +2311,12 @@ impl KatarinaApp {
     /// 선택)을 건너뛰어 입력란이 받게 한다. macOS 메뉴 막대가 받는 단축키(⌘·⌥ 조합)는 메뉴가
     /// 처리한다.
     fn shortcuts(&self, ui: &Ui, actions: &mut Vec<Action>) {
-        if self.prompt.is_some() || self.track_dialog.is_some() || self.duration_dialog.is_some() {
+        if self.prompt.is_some()
+            || self.track_dialog.is_some()
+            || self.duration_dialog.is_some()
+            || self.frame_dialog.is_some()
+            || self.caption_dialog.is_some()
+        {
             return;
         }
         // 프로그램 모니터에서 그래픽 글자를 고치는 중이면 입력란처럼 다룬다.
@@ -2272,7 +2405,7 @@ impl KatarinaApp {
                     .color(theme::TEXT),
             );
         }
-        if let Some(ExportStatus::Running { progress }) = self.export.as_ref().map(ExportJob::status) {
+        if let Some(progress) = self.export_progress() {
             if row.small_button("취소").clicked() {
                 actions.push(Action::CancelExport);
             }
@@ -2283,9 +2416,12 @@ impl KatarinaApp {
                     .fill(theme::ACCENT),
             );
             row.label(
-                RichText::new(format!("내보내는 중 {:.0}%", progress * 100.0))
-                    .size(11.0)
-                    .color(theme::TEXT_DIM),
+                RichText::new(format!(
+                    "내보내는 중 {}",
+                    export_queue::progress_text(progress, self.export_pace.eta())
+                ))
+                .size(11.0)
+                .color(theme::TEXT_DIM),
             );
         }
         if self.importing.is_some() {
@@ -2516,6 +2652,7 @@ impl eframe::App for KatarinaApp {
         actions.extend(events.into_iter().map(|event| match event {
             header::Event::Mode(mode) => Action::Mode(mode),
             header::Event::Command(command) => Action::Command(command),
+            header::Event::QuickExport(anchor) => Action::QuickExport(anchor),
         }));
 
         let body = Rect::from_min_max(
@@ -2551,6 +2688,10 @@ impl eframe::App for KatarinaApp {
         self.fonts_dialog(ui.ctx());
         self.template_export_dialog(ui.ctx());
         self.transition_duration_dialog(ui.ctx(), &mut actions);
+        self.frame_export_dialog(ui.ctx());
+        self.preset_manager(ui.ctx());
+        self.quick_export_popup(ui.ctx());
+        self.caption_export_dialog(ui.ctx());
 
         for action in actions {
             self.apply(action);
@@ -2583,6 +2724,7 @@ impl eframe::App for KatarinaApp {
             let _ = check.thread.join();
         }
         self.export = None;
+        self.queue = Default::default();
         self.player = None;
         self.source = None;
     }

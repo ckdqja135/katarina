@@ -14,6 +14,7 @@ use crate::format::{
     SampleSize, Scaling,
 };
 use crate::overlay::Overlay;
+use crate::still::Still;
 
 /// 컷 사이 간격이 이보다 짧으면 같은 입력에서 디코딩으로 건너뛴다(밀리초).
 /// 더 길면 입력을 하나 더 열어 그 위치로 탐색한다.
@@ -41,8 +42,10 @@ pub struct ExportSettings {
     /// H.264 레벨(예: "4.1"). `None`이면 자동.
     pub level: Option<String>,
     pub bitrate: BitrateMode,
-    /// 목표 비트 전송률(Mbps). `None`이면 적응형(픽셀당 0.2비트).
+    /// 목표 비트 전송률(Mbps). `None`이면 적응형(픽셀당 [`ExportSettings::adaptive_bits`]비트).
     pub target_mbps: Option<f64>,
+    /// 적응형 비트 전송률의 픽셀당 비트(높은 0.2, 중간 0.1, 낮은 0.05).
+    pub adaptive_bits: f64,
     /// 최대 비트 전송률(Mbps, VBR에서 목표를 정했을 때). `None`이면 목표의 1.5배.
     pub max_mbps: Option<f64>,
     /// CRF 방식의 품질(0~51, 낮을수록 고화질).
@@ -93,6 +96,7 @@ impl Default for ExportSettings {
             level: None,
             bitrate: BitrateMode::Vbr1,
             target_mbps: None,
+            adaptive_bits: ADAPTIVE_BITS_PER_PIXEL,
             max_mbps: None,
             crf: 23,
             keyframe_distance: None,
@@ -116,7 +120,7 @@ impl Default for ExportSettings {
     }
 }
 
-/// 적응형 비트 전송률의 픽셀당 비트.
+/// 적응형 비트 전송률의 픽셀당 비트(기본, 높은 비트 전송률).
 const ADAPTIVE_BITS_PER_PIXEL: f64 = 0.2;
 /// H.264 목표 비트 전송률의 하한(bps, FilmCraft와 같다).
 const MIN_VIDEO_BPS: f64 = 100_000.0;
@@ -242,10 +246,11 @@ impl ExportSettings {
             return None;
         }
         let ((w, h), rate) = self.output(plan);
-        let bps = self.target_mbps.map_or(
-            ADAPTIVE_BITS_PER_PIXEL * f64::from(w) * f64::from(h) * rate.as_f64(),
-            |m| m * 1e6,
-        );
+        let bps = self
+            .target_mbps
+            .map_or(self.adaptive_bits * f64::from(w) * f64::from(h) * rate.as_f64(), |m| {
+                m * 1e6
+            });
         Some(bps.max(MIN_VIDEO_BPS))
     }
 
@@ -362,6 +367,24 @@ pub fn build_pass_args(
     pass: Pass,
     pass_log: Option<&Path>,
 ) -> Vec<OsString> {
+    assemble(plan, settings, output, pass, pass_log, None)
+}
+
+/// 프레임 내보내기의 FFmpeg 인자: `plan`의 첫 프레임을 그림 한 장으로 `output`에 쓴다. `overlay`는 얹을
+/// 자막이다.
+pub fn build_still_args(plan: &RenderPlan, still: Still, overlay: Option<Overlay>, output: &Path) -> Vec<OsString> {
+    assemble(plan, &still.settings(overlay), output, Pass::Only, None, Some(still))
+}
+
+/// FFmpeg 인자를 만든다. `still`이면 그림 시퀀스 대신 그림 한 장을 쓴다.
+fn assemble(
+    plan: &RenderPlan,
+    settings: &ExportSettings,
+    output: &Path,
+    pass: Pass,
+    pass_log: Option<&Path>,
+    still: Option<Still>,
+) -> Vec<OsString> {
     let rate = plan.output.frame_rate;
     let max_gap = rate.units_to_frame(MAX_GAP_MS, 1000);
     let size = (plan.output.width, plan.output.height);
@@ -441,7 +464,13 @@ pub fn build_pass_args(
         args.extend(["-map", "[a]"].map(OsString::from));
     }
     if video {
-        args.extend(video_codec(plan, settings, pass, pass_log));
+        args.extend(video_codec(
+            plan,
+            settings,
+            pass,
+            pass_log,
+            still.is_some_and(|s| s.deep()),
+        ));
         let (_, out_rate) = settings.output(plan);
         args.extend([
             "-r".into(),
@@ -462,7 +491,11 @@ pub fn build_pass_args(
     if settings.format.has_metadata() {
         args.extend(metadata(&settings.metadata));
     }
-    let (options, muxer) = container(settings);
+    let (options, muxer) = match still {
+        // 번호 없는 이름 하나에 한 장만 쓴다.
+        Some(_) => (vec!["-frames:v", "1", "-update", "1"], "image2"),
+        None => container(settings),
+    };
     args.extend(options.into_iter().map(OsString::from));
     args.extend(["-progress", "pipe:1", "-nostats", "-f", muxer].map(OsString::from));
     args.push(output.into());
@@ -542,8 +575,14 @@ fn content_size(seq: (u32, u32), out: (u32, u32), par: f64, fill: bool, even: bo
     (round(sw * s / par), round(sh * s))
 }
 
-/// 영상 인코더 인자.
-fn video_codec(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Option<&Path>) -> Vec<OsString> {
+/// 영상 인코더 인자. `deep`이면 PNG·TIFF를 16비트(알파 포함)로 쓴다(프레임 내보내기).
+fn video_codec(
+    plan: &RenderPlan,
+    settings: &ExportSettings,
+    pass: Pass,
+    pass_log: Option<&Path>,
+    deep: bool,
+) -> Vec<OsString> {
     let alpha = settings.keeps_alpha();
     let args = |list: &[&str]| list.iter().map(OsString::from).collect::<Vec<_>>();
     match settings.format {
@@ -592,12 +631,25 @@ fn video_codec(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_lo
             "-pix_fmt",
             "yuvj444p",
         ]),
-        Format::Png => args(&["-c:v", "png", "-pix_fmt", if alpha { "rgba" } else { "rgb24" }]),
+        Format::Png => args(&[
+            "-c:v",
+            "png",
+            "-pix_fmt",
+            match (deep, alpha) {
+                (true, _) => "rgba64be",
+                (false, true) => "rgba",
+                (false, false) => "rgb24",
+            },
+        ]),
         Format::Tiff => args(&[
             "-c:v",
             "tiff",
             "-pix_fmt",
-            if alpha { "rgba" } else { "rgb24" },
+            match (deep, alpha) {
+                (true, _) => "rgba64le",
+                (false, true) => "rgba",
+                (false, false) => "rgb24",
+            },
             "-compression_algo",
             "raw",
         ]),
@@ -1366,6 +1418,44 @@ mod tests {
             graph.ends_with(",format=gbrapf32le,premultiply=inplace=1[v]"),
             "{graph}"
         );
+    }
+
+    #[test]
+    fn a_still_is_one_full_size_picture_without_sound() {
+        use crate::still::StillFormat;
+        // 4초 자리의 한 프레임.
+        let plan = plan(info(300, true), &[], &[]).slice(SeqFrame(120), SeqFrame(121));
+        for (format, sixteen_bit, codec, pix_fmt) in [
+            (StillFormat::Png, false, "png", "rgba"),
+            (StillFormat::Png, true, "png", "rgba64be"),
+            (StillFormat::Tiff, false, "tiff", "rgb24"),
+            (StillFormat::Tiff, true, "tiff", "rgba64le"),
+            (StillFormat::Bmp, true, "bmp", "bgr24"),
+            (StillFormat::Jpeg, false, "mjpeg", "yuvj444p"),
+        ] {
+            let still = Still { format, sixteen_bit };
+            let args = strings(&build_still_args(&plan, still, None, Path::new("/out/그림.png")));
+            assert_eq!(
+                (
+                    value_after(&args, "-c:v"),
+                    value_after(&args, "-pix_fmt"),
+                    value_after(&args, "-frames:v"),
+                    value_after(&args, "-update"),
+                    value_after(&args, "-f"),
+                    args.last().unwrap().as_str(),
+                ),
+                (codec, pix_fmt, "1", "1", "image2", "/out/그림.png"),
+                "{still:?}"
+            );
+            assert!(!args.iter().any(|a| a == "-c:a" || a == "-start_number"), "{still:?}");
+        }
+        // JPEG 품질 95.
+        let jpeg = Still {
+            format: StillFormat::Jpeg,
+            sixteen_bit: false,
+        };
+        let args = strings(&build_still_args(&plan, jpeg, None, Path::new("/out/x.jpg")));
+        assert_eq!(value_after(&args, "-q:v"), "3");
     }
 
     #[test]

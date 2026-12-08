@@ -364,12 +364,12 @@ impl Drop for ExportJob {
 }
 
 /// 심볼릭 링크 자체도 "있는 것"으로 본다.
-fn exists(path: &Path) -> bool {
+pub(crate) fn exists(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok()
 }
 
 /// 두 경로가 같은 파일을 가리키는지(대소문자만 다른 이름, 링크 포함).
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (fs::canonicalize(a), fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
@@ -473,7 +473,7 @@ fn place_stills(
     Ok((Placed::Done, first))
 }
 
-fn temp_path(folder: &Path) -> PathBuf {
+pub(crate) fn temp_path(folder: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     folder.join(format!("{TEMP_PREFIX}{}-{n}{TEMP_SUFFIX}", std::process::id()))
@@ -515,13 +515,13 @@ fn remove_stale_temps(folder: &Path) {
     }
 }
 
-fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
 
 /// [`place`]의 결과.
 #[derive(Debug, PartialEq, Eq)]
-enum Placed {
+pub(crate) enum Placed {
     Done,
     /// 복사 도중 취소됐다. 목적지에는 아무것도 남지 않았다.
     Cancelled,
@@ -536,7 +536,7 @@ enum Placed {
 /// 2. 하드 링크를 쓸 수 없는 곳(exFAT·FAT, 일부 네트워크 드라이브)에서는
 ///    목적지를 "없을 때만 만들기"로 새로 만들고 거기에 내용을 복사한다.
 ///    이것도 확인과 생성이 한 동작이고, 그 뒤로는 이 작업이 만든 파일에만 쓴다.
-fn place(
+pub(crate) fn place(
     temp: &Path,
     destination: &Path,
     cancelled: &AtomicBool,

@@ -52,6 +52,10 @@ pub enum Command {
     SaveAs,
     Import,
     ExportMedia,
+    /// 파일 ▸ 내보내기 ▸ EDL…, Avid Log Exchange…, 자막….
+    ExportEdl,
+    ExportAle,
+    ExportCaptions,
     Undo,
     Redo,
     Cut,
@@ -144,6 +148,9 @@ pub enum Command {
     GoToEnd,
     Tool(Tool),
     Deselect,
+    /// 모니터의 지금 프레임을 그림 파일로 내보낸다(모니터의 카메라 단추). FilmCraft처럼 메뉴와 기본 단축키가
+    /// 없다(Shift+E는 클립 ▸ 사용).
+    ExportFrame,
 }
 
 impl Command {
@@ -159,6 +166,9 @@ impl Command {
             Command::SaveAs => "다른 이름으로 저장…".into(),
             Command::Import => "가져오기…".into(),
             Command::ExportMedia => "미디어…".into(),
+            Command::ExportEdl => "EDL…".into(),
+            Command::ExportAle => "Avid Log Exchange…".into(),
+            Command::ExportCaptions => "자막…".into(),
             Command::Undo => "실행 취소".into(),
             Command::Redo => "다시 실행".into(),
             Command::Cut => "잘라내기".into(),
@@ -282,6 +292,7 @@ impl Command {
             Command::ExportTemplate(true) => "모션 그래픽 템플릿…".into(),
             Command::InstallTemplate => "모션 그래픽 템플릿 설치…".into(),
             Command::Deselect => "모두 선택 해제".into(),
+            Command::ExportFrame => "프레임 내보내기".into(),
         }
     }
 
@@ -298,6 +309,7 @@ impl Command {
             Command::SaveAs => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Command::Import => key(Modifiers::COMMAND, Key::I),
             Command::ExportMedia => key(Modifiers::COMMAND, Key::M),
+            Command::ExportEdl | Command::ExportAle | Command::ExportCaptions => None,
             Command::Undo => key(Modifiers::COMMAND, Key::Z),
             Command::Redo => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
             Command::Cut => key(Modifiers::COMMAND, Key::X),
@@ -413,6 +425,7 @@ impl Command {
                 Tool::Rectangle | Tool::Ellipse | Tool::VerticalType => None,
             },
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
+            Command::ExportFrame => None,
         }
     }
 
@@ -565,7 +578,10 @@ pub const MENUS: &[Menu] = &[
             Item::Submenu(
                 "내보내기",
                 &[
+                    Item::Command(Command::ExportEdl),
+                    Item::Command(Command::ExportAle),
                     Item::Command(Command::ExportMedia),
+                    Item::Command(Command::ExportCaptions),
                     Item::Command(Command::ExportTemplate(true)),
                 ],
             ),

@@ -13,11 +13,12 @@ use eframe::egui::{
 use katarina_core::{FrameRate, RenderPlan, SeqFrame};
 use katarina_export::{
     AudioCodec, BitrateMode, DEFAULT_PRESET, DnxhrProfile, ExportJob, ExportSettings, ExportStatus, ExrCompression,
-    Format, Mux, Overlay, Picture, PixelAspect, ProResProfile, Profile, SampleSize, Scaling, presets, transparent_plan,
-    write_overlay,
+    Format, Mux, Overlay, Picture, PixelAspect, ProResProfile, Profile, SampleSize, Scaling, preset_key,
+    transparent_plan, write_overlay,
 };
 
 use super::{Action, KatarinaApp};
+use crate::export_presets::ExportPreset;
 use crate::icons::{self, Icon};
 use crate::menu::Command;
 use crate::text::{self, smpte};
@@ -79,14 +80,14 @@ pub enum SidecarFormat {
 }
 
 impl SidecarFormat {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             SidecarFormat::Srt => "SubRip 자막(.srt)",
             SidecarFormat::Vtt => "WebVTT(.vtt)",
         }
     }
 
-    fn extension(self) -> &'static str {
+    pub(super) fn extension(self) -> &'static str {
         match self {
             SidecarFormat::Srt => "srt",
             SidecarFormat::Vtt => "vtt",
@@ -94,19 +95,47 @@ impl SidecarFormat {
     }
 }
 
-/// 내보내는 동안 기억할 자막 일: 번인 그림을 둔 임시 폴더, 따로 쓸 자막 파일.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// 내보내는 동안 기억할 자막 일: 번인 그림을 둔 임시 폴더, 성공하면 따로 쓸 자막 파일(경로와 내용, 시작할 때
+/// 만들어 둔다). 버리면 임시 폴더를 지운다.
+#[derive(Debug, Default)]
 pub(super) struct CaptionJob {
     pub burned: Option<PathBuf>,
-    pub sidecar: Option<Sidecar>,
+    pub sidecar: Vec<(PathBuf, String)>,
 }
 
-/// 내보내기가 끝나면 쓸 자막 파일: 범위, 목적지(확장자를 바꿔 자막 파일 이름으로 쓴다), 형식.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Sidecar {
-    pub span: (SeqFrame, SeqFrame),
+impl Drop for CaptionJob {
+    fn drop(&mut self) {
+        if let Some(dir) = self.burned.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+impl CaptionJob {
+    /// 내보내기가 성공했으면 자막 파일을 쓰고 그 수를 돌려준다(있는 파일은 덮어쓰지 않는다).
+    pub(super) fn write_sidecars(&self) -> Result<usize, String> {
+        for (path, text) in &self.sidecar {
+            if path.exists() || std::fs::write(path, text).is_err() {
+                return Err(format!(
+                    "자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {}",
+                    path.display()
+                ));
+            }
+        }
+        Ok(self.sidecar.len())
+    }
+}
+
+/// 내보내기 한 번에 필요한 것: 범위로 자른 계획, 목적지, 설정(번인 자막 포함), 자막 일. 시작할 때의 스냅샷이라
+/// 이후의 편집과 상관없다(대기열은 이것을 담아 두었다가 차례로 내보낸다).
+pub(super) struct Prepared {
+    pub plan: RenderPlan,
     pub destination: PathBuf,
-    pub format: SidecarFormat,
+    pub settings: ExportSettings,
+    pub captions: CaptionJob,
+    /// 시퀀스 이름과, 고른 사전 설정(사용자 정의면 `None`).
+    pub sequence: String,
+    pub preset: Option<String>,
 }
 
 /// 내보낼 범위.
@@ -123,7 +152,7 @@ pub struct ExportForm {
     pub location: String,
     pub settings: ExportSettings,
     /// 마지막으로 고른 사전 설정의 이름.
-    pub preset: &'static str,
+    pub preset: String,
     /// 사전 설정에서 바꾼 것이 있다(사전 설정이 "사용자 정의"로 보인다).
     pub custom: bool,
     pub range: ExportRange,
@@ -149,7 +178,7 @@ impl ExportForm {
             file_name: String::new(),
             location: String::new(),
             settings,
-            preset: DEFAULT_PRESET,
+            preset: DEFAULT_PRESET.to_string(),
             custom: false,
             range: ExportRange::Entire,
             custom_range: (0.0, 0.0),
@@ -161,6 +190,21 @@ impl ExportForm {
             captions: CaptionExport::default(),
             sidecar: SidecarFormat::default(),
             range_for: None,
+        }
+    }
+
+    /// 빠른 내보내기의 입력: 사전 설정, 파일 이름과 폴더, 범위는 시작·끝 표시를 따른다(`marked`면 소스 시작/끝).
+    pub(super) fn quick(preset: &ExportPreset, file_name: String, location: String, marked: bool) -> Self {
+        Self {
+            file_name,
+            location,
+            preset: preset.name.clone(),
+            range: if marked {
+                ExportRange::InOut
+            } else {
+                ExportRange::Entire
+            },
+            ..Self::new(preset.settings.clone())
         }
     }
 }
@@ -181,7 +225,7 @@ pub fn file_safe(name: &str) -> String {
     if safe.is_empty() { "시퀀스".to_string() } else { safe }
 }
 
-fn bytes_text(bytes: u64) -> String {
+pub(super) fn bytes_text(bytes: u64) -> String {
     let b = bytes as f64;
     if b >= 1e9 {
         format!("{:.2} GB", b / 1e9)
@@ -257,7 +301,7 @@ impl KatarinaApp {
 
     /// 범위 안의 자막을 시퀀스 크기로 그려 임시 폴더에 두고, 얹을 그림 흐름을 돌려준다. 그림은 모두
     /// 자막 칸들을 다 덮는 같은 크기의 칸에 그린다(FFmpeg 입력 하나로 얹기 위해).
-    fn burn_captions(&self, start: SeqFrame, end: SeqFrame) -> std::io::Result<Option<(PathBuf, Overlay)>> {
+    pub(super) fn burn_captions(&self, start: SeqFrame, end: SeqFrame) -> std::io::Result<Option<(PathBuf, Overlay)>> {
         let Some(sequence) = self.project.sequence() else {
             return Ok(None);
         };
@@ -312,40 +356,31 @@ impl KatarinaApp {
         }
     }
 
-    /// 내보내기가 끝났을 때: 번인 그림을 지우고, 성공했으면(`video`가 있으면) 자막 파일을 쓴다. 알릴 말을
-    /// 돌려준다. 자막 파일 이름은 고른 목적지의 것이다(그림 시퀀스는 첫 그림이 아니라 고른 이름).
-    pub(super) fn finish_captions(&mut self, video: Option<&Path>) -> Option<String> {
-        let job = std::mem::take(&mut self.export_captions);
-        if let Some(dir) = job.burned {
-            let _ = std::fs::remove_dir_all(dir);
-        }
-        let (sidecar, _, sequence) = (job.sidecar?, video?, self.project.sequence()?);
-        let ((start, end), ext) = (sidecar.span, sidecar.format.extension());
-        let rate = sequence.frame_rate();
-        let mut written = Vec::new();
+    /// 따로 쓸 자막 파일들: `[start, end)`의 자막을 트랙마다. 이름은 고른 목적지의 것이다(그림 시퀀스는 첫 그림이
+    /// 아니라 고른 이름). 첫 자막 트랙은 영상과 같은 이름, 나머지는 트랙 이름을 붙인다.
+    fn sidecar_files(&self, (start, end): (SeqFrame, SeqFrame), destination: &Path) -> Vec<(PathBuf, String)> {
+        let Some(sequence) = self.project.sequence() else {
+            return Vec::new();
+        };
+        let (format, rate) = (self.export_form.sidecar, sequence.frame_rate());
+        let ext = format.extension();
+        let mut files = Vec::new();
         for (k, track) in sequence.caption_tracks().iter().enumerate() {
-            let text = match sidecar.format {
+            let text = match format {
                 SidecarFormat::Srt => katarina_core::write_srt_range(track, rate, start, end),
                 SidecarFormat::Vtt => katarina_core::write_vtt_range(track, rate, start, end),
             };
             if text.is_empty() {
                 continue;
             }
-            // 첫 자막 트랙은 영상과 같은 이름, 나머지는 트랙 이름을 붙인다. 있는 파일은 덮어쓰지 않는다.
             let path = if k == 0 {
-                sidecar.destination.with_extension(ext)
+                destination.with_extension(ext)
             } else {
-                sidecar.destination.with_extension(format!("{}.{ext}", track.name))
+                destination.with_extension(format!("{}.{ext}", track.name))
             };
-            if path.exists() || std::fs::write(&path, text).is_err() {
-                return Some(format!(
-                    "자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {}",
-                    path.display()
-                ));
-            }
-            written.push(path);
+            files.push((path, text));
         }
-        (!written.is_empty()).then(|| format!("자막 파일 {}개를 만들었습니다.", written.len()))
+        files
     }
 
     /// 내보낼 파일 경로. 이름이 형식의 확장자로 끝나지 않으면 붙인다(AAC 오디오는 .aac로 끝나면 그대로 두어
@@ -368,19 +403,14 @@ impl KatarinaApp {
         matches!(&self.encoders, Some(Ok(encoders)) if !encoders.has(format.encoder()))
     }
 
-    pub(super) fn start_export(&mut self) {
-        if !self.can_export() {
-            return;
-        }
+    /// 지금 입력으로 내보낼 것을 준비한다(번인할 자막은 여기서 그린다). 할 수 없으면 알릴 말.
+    pub(super) fn prepare_export(&self) -> Result<Prepared, String> {
         if self.format_missing(self.export_form.settings.format) {
-            self.say(super::MessageKind::Error, format!("{NO_ENCODER}."));
-            return;
+            return Err(format!("{NO_ENCODER}."));
         }
-        let (Ok(tools), Some(plan)) = (self.tools.clone(), self.export_plan()) else {
-            self.say(super::MessageKind::Error, "내보낼 범위가 비어 있습니다.");
-            return;
+        let (Some(plan), Some(sequence)) = (self.export_plan(), self.project.sequence()) else {
+            return Err("내보낼 범위가 비어 있습니다.".into());
         };
-        self.pause();
         let destination = self.export_destination();
         let mut settings = self.export_form.settings.clone();
         let mut captions = CaptionJob::default();
@@ -393,32 +423,55 @@ impl KatarinaApp {
                     captions.burned = Some(dir);
                 }
                 Ok(None) => {}
-                Err(e) => {
-                    self.say(super::MessageKind::Error, format!("자막을 그리지 못했습니다: {e}"));
-                    return;
-                }
+                Err(e) => return Err(format!("자막을 그리지 못했습니다: {e}")),
             },
-            (CaptionExport::Sidecar, Some(span)) => {
-                captions.sidecar = Some(Sidecar {
-                    span,
-                    destination: destination.clone(),
-                    format: self.export_form.sidecar,
-                });
-            }
+            (CaptionExport::Sidecar, Some(span)) => captions.sidecar = self.sidecar_files(span, &destination),
             _ => {}
         }
+        Ok(Prepared {
+            plan,
+            destination,
+            settings,
+            captions,
+            sequence: sequence.name.clone(),
+            preset: (!self.export_form.custom).then(|| self.export_form.preset.clone()),
+        })
+    }
+
+    pub(super) fn start_export(&mut self) {
+        if !self.can_export() {
+            return;
+        }
+        match self.prepare_export() {
+            Ok(prepared) => {
+                self.start_prepared(prepared);
+            }
+            Err(error) => self.say(super::MessageKind::Error, error),
+        }
+    }
+
+    /// 준비한 내보내기를 바로 시작한다. 시작했으면 `true`(못 하면 까닭을 알린다).
+    pub(super) fn start_prepared(&mut self, prepared: Prepared) -> bool {
+        let Ok(tools) = self.tools.clone() else { return false };
+        self.pause();
         let ctx = self.ctx.clone();
+        let Prepared {
+            plan,
+            destination,
+            settings,
+            captions,
+            ..
+        } = prepared;
         match ExportJob::start(&tools, plan, &destination, &settings, move || ctx.request_repaint()) {
             Ok(job) => {
                 self.export = Some(job);
                 self.export_captions = captions;
                 self.message = None;
+                true
             }
             Err(error) => {
-                if let Some(dir) = captions.burned {
-                    let _ = std::fs::remove_dir_all(dir);
-                }
                 self.say(super::MessageKind::Error, text::export_error(&error));
+                false
             }
         }
     }
@@ -465,8 +518,10 @@ impl KatarinaApp {
             theme::ui(12.5),
             theme::TEXT,
         );
+        self.queue_column(ui, Rect::from_min_max(pos2(left.left(), row.bottom() + 4.0), left.max));
 
-        let running = self.export.is_some();
+        // 내보내는 동안(대기열 포함)은 설정을 바꿀 수 없다.
+        let running = self.export.is_some() || self.queue.busy();
         let mut column = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(middle.shrink2(vec2(14.0, 10.0)))
@@ -517,31 +572,60 @@ impl KatarinaApp {
         if pick && let Some(folder) = (self.services.pick_export_folder)(Path::new(&self.export_form.location)) {
             self.export_form.location = folder.display().to_string();
         }
+        // 사전 설정 목록: 즐겨찾기, 분류마다의 사전 설정, 사전 설정 더 보기…(FilmCraft와 같다).
+        let all = self.presets.all();
+        let favorites: Vec<&ExportPreset> = all.iter().filter(|p| self.presets.is_favorite(&p.name)).collect();
+        let mut more = false;
         let form = &mut self.export_form;
         field(ui, "사전 설정", |ui| {
-            let shown = if form.custom { "사용자 정의" } else { form.preset };
+            let shown = if form.custom {
+                "사용자 정의".to_string()
+            } else {
+                form.preset.clone()
+            };
             let width = ui.available_width();
             combo(ui, "사전 설정", shown, Some(width), |ui| {
-                let mut category = "";
-                for preset in presets() {
-                    if preset.category != category {
-                        category = preset.category;
-                        ui.label(RichText::new(category).size(11.0).color(theme::TEXT_FAINT));
-                    }
-                    let selected = !form.custom && form.preset == preset.name;
-                    if option(ui, selected, preset.name, unavailable(preset.settings.format)) {
-                        // 사전 설정은 모든 설정을 바꾼다(숨은 x264 속도만 그대로 둔다).
-                        form.settings = ExportSettings {
-                            preset: form.settings.preset.clone(),
-                            ..preset.settings
-                        };
-                        form.preset = preset.name;
-                        form.custom = false;
+                let mut pick = |ui: &mut Ui, preset: &ExportPreset| {
+                    let selected = !form.custom && preset_key(&form.preset) == preset_key(&preset.name);
+                    let response = ui.add_enabled(
+                        unavailable(preset.settings.format).is_none(),
+                        egui::Button::selectable(selected, preset.name.as_str()),
+                    );
+                    let response = match unavailable(preset.settings.format) {
+                        Some(why) => response.on_disabled_hover_text(why),
+                        None => response.on_hover_text(&preset.description),
+                    };
+                    if response.clicked() {
+                        apply_preset(form, preset);
                         chosen = true;
                     }
+                };
+                if !favorites.is_empty() {
+                    heading(ui, "즐겨찾기");
+                    for preset in &favorites {
+                        pick(ui, preset);
+                    }
+                    ui.separator();
                 }
+                let mut category = "";
+                for preset in &all {
+                    if preset.category != category {
+                        category = &preset.category;
+                        heading(ui, category);
+                    }
+                    pick(ui, preset);
+                }
+                ui.separator();
+                more |= ui.button("사전 설정 더 보기…").clicked();
             });
         });
+        field(ui, "", |ui| {
+            more |= ui.link(RichText::new("사전 설정 더 보기…").size(11.5)).clicked();
+        });
+        if more {
+            self.open_preset_manager();
+        }
+        let form = &mut self.export_form;
         let s = &mut form.settings;
         field(ui, "형식", |ui| {
             let width = ui.available_width();
@@ -743,7 +827,7 @@ impl KatarinaApp {
                 ))
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-        let running = self.export.is_some();
+        let running = self.export.is_some() || self.queue.busy();
         rows.add_enabled_ui(!running, |ui| {
             let form = &mut self.export_form;
             field(ui, "범위", |ui| {
@@ -866,14 +950,47 @@ impl KatarinaApp {
             );
         }
 
-        // 내보내기 단추(진행 중이면 취소).
+        // 대기열로 보내기(테두리 단추)와 내보내기 단추(바로 내보내는 중이면 취소, 대기열이 도는 중이면 내보내는 중).
         let button = Rect::from_min_size(pos2(column.right() - 120.0, column.bottom() - 44.0), vec2(104.0, 30.0));
+        let queue_button = Rect::from_min_size(pos2(button.left() - 130.0, button.top()), vec2(122.0, 30.0));
+        let available = plan.is_some() && !self.format_missing(settings.format);
+        let queue_enabled = self.can_queue() && available;
+        let response = ui.interact(queue_button, egui::Id::unique("send-to-queue"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, queue_enabled, "대기열로 보내기"));
+        painter.rect_stroke(
+            queue_button,
+            15.0,
+            Stroke::new(
+                1.0,
+                if queue_enabled && response.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::TEXT_DIM
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            queue_button.center(),
+            Align2::CENTER_CENTER,
+            "대기열로 보내기",
+            theme::semibold(12.5),
+            if queue_enabled { theme::TEXT } else { theme::TEXT_FAINT },
+        );
+        if response.clicked() && queue_enabled {
+            actions.push(Action::SendToQueue);
+        }
         let running = matches!(
             self.export.as_ref().map(ExportJob::status),
             Some(ExportStatus::Running { .. })
         );
-        let enabled = running || (self.can_export() && plan.is_some() && !self.format_missing(settings.format));
-        let label = if running { "취소" } else { "내보내기" };
+        let queued = !running && self.queue.busy();
+        let enabled = running || (self.can_export() && available);
+        let label = match (running, queued) {
+            (true, _) => "취소",
+            (false, true) => "내보내는 중",
+            (false, false) => "내보내기",
+        };
         let response = ui.interact(button, egui::Id::unique("export-button"), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         let fill = match (running, enabled, response.hovered()) {
@@ -898,6 +1015,21 @@ impl KatarinaApp {
             });
         }
     }
+}
+
+/// 사전 설정을 고른다: 모든 설정을 바꾼다(숨은 x264 속도만 그대로 둔다).
+pub(super) fn apply_preset(form: &mut ExportForm, preset: &ExportPreset) {
+    form.settings = ExportSettings {
+        preset: form.settings.preset.clone(),
+        ..preset.settings.clone()
+    };
+    form.preset = preset.name.clone();
+    form.custom = false;
+}
+
+/// 목록 안의 작은 머리글(즐겨찾기, 분류).
+fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(11.0).color(theme::TEXT_FAINT));
 }
 
 /// 목록 단추. 화면 읽기에는 칸 이름으로 알린다.
@@ -1136,7 +1268,7 @@ fn h264_fields(ui: &mut Ui, s: &mut ExportSettings) {
     } else {
         field(ui, "목표 비트 전송률", |ui| match &mut s.target_mbps {
             None => {
-                ui.label(RichText::new("적응형(픽셀당 0.2비트)").color(theme::TEXT_DIM));
+                ui.label(RichText::new(format!("적응형(픽셀당 {}비트)", s.adaptive_bits)).color(theme::TEXT_DIM));
                 if ui.button("설정").clicked() {
                     s.target_mbps = Some(10.0);
                 }

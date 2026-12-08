@@ -610,7 +610,8 @@ impl MonitorView {
         }
     }
 
-    /// 재생 단추 줄(28×28, 6점 간격). 소스 모니터는 삽입·덮어쓰기, 프로그램 모니터는 구간 삭제 두 가지.
+    /// 재생 단추 줄(28×28, 6점 간격). 소스 모니터는 삽입·덮어쓰기, 프로그램 모니터는 구간 삭제 두 가지, 끝에
+    /// 프레임 내보내기.
     fn transport(&self, ui: &mut Ui, row: Rect, input: &MonitorInput<'_>, events: &mut Vec<MonitorEvent>) {
         let play = if input.playing { Icon::Pause } else { Icon::Play };
         let common: [(Icon, Command, &str); 7] = [
@@ -622,14 +623,18 @@ impl MonitorView {
             (Icon::StepForward, Command::StepForward, "1프레임 앞으로(Right)"),
             (Icon::GoToOut, Command::GoToOut, "끝 표시로 이동(Shift+O)"),
         ];
-        let extra: [(Icon, Command, &str); 2] = match self.kind {
+        // 끝에 프레임 내보내기(사진기, FilmCraft와 같다).
+        let camera = (Icon::Camera, Command::ExportFrame, "프레임 내보내기");
+        let extra: [(Icon, Command, &str); 3] = match self.kind {
             MonitorKind::Source => [
                 (Icon::Insert, Command::Insert, "삽입(,)"),
                 (Icon::Overwrite, Command::Overwrite, "덮어쓰기(.)"),
+                camera,
             ],
             MonitorKind::Program => [
                 (Icon::Lift, Command::Lift, "구간 삭제 (간격 유지) (;)"),
                 (Icon::Extract, Command::Extract, "구간 삭제 (간격 닫기) (')"),
+                camera,
             ],
         };
         let buttons: Vec<_> = common.into_iter().chain(extra).collect();

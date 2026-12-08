@@ -22,6 +22,8 @@ pub enum Mode {
 pub enum Event {
     Mode(Mode),
     Command(Command),
+    /// 빠른 내보내기 단추를 눌렀다(창을 띄울 자리: 단추 아래).
+    QuickExport(egui::Pos2),
 }
 
 pub struct Header<'a> {
@@ -160,6 +162,14 @@ impl Header<'_> {
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
         let workspaces = button(ui, Icon::Workspaces, "workspaces", "작업 영역");
+        // 빠른 내보내기(FilmCraft와 같이 작업 영역 단추 왼쪽).
+        let quick = button(ui, Icon::Export, "quick-export", "빠른 내보내기");
+        if quick.clicked() {
+            events.push(Event::QuickExport(pos2(
+                (quick.rect.right() - 340.0).max(rect.left() + 8.0),
+                rect.max.y + 4.0,
+            )));
+        }
         let current = [Command::WorkspaceColor, Command::WorkspaceCaptions]
             .into_iter()
             .find(|c| (self.menu.checked)(*c))

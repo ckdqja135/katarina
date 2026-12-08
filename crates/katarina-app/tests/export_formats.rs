@@ -83,7 +83,10 @@ impl Editor {
         self.steps(2);
         let node = self.harness.get_by_label(item);
         assert!(!node.accesskit_node().is_disabled(), "{item} cannot be chosen");
-        node.click();
+        // 목록이 길어 보이는 곳 밖에 있을 수 있으므로 화면 읽기 프로그램처럼 누르고 목록을 닫는다.
+        node.click_accesskit();
+        self.steps(2);
+        eframe::egui::Popup::close_all(&self.harness.ctx);
         self.steps(2);
     }
 

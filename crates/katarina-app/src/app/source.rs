@@ -287,6 +287,7 @@ impl KatarinaApp {
             Command::ClearInOut => self.set_source_marks(Marks::default()),
             Command::Insert => self.place_source(true),
             Command::Overwrite => self.place_source(false),
+            Command::ExportFrame => self.open_frame_export(MonitorKind::Source),
             _ => return false,
         }
         true
@@ -334,6 +335,7 @@ impl KatarinaApp {
             }),
             Command::ClearInOut => self.set_sequence_marks(Marks::default()),
             Command::MarkClip => self.mark_clip(),
+            Command::ExportFrame => self.open_frame_export(MonitorKind::Program),
             Command::Lift | Command::Extract => {
                 if marks.is_empty() {
                     self.say(MessageKind::Error, "시작 표시나 끝 표시를 먼저 찍으세요.");
