@@ -317,9 +317,142 @@ pub(crate) fn sound(effects: &Effects, animation: Option<&Animation>, rate: Fram
     }
 }
 
+/// 홀드 키프레임의 식: 그 자리까지 지난 마지막 키프레임의 값(첫 키프레임 앞은 첫 값). 반씩 나누는 나무 모양이다.
+fn steps(keys: &[(i64, f64)], at: &str) -> String {
+    match keys {
+        [] => "0".to_string(),
+        [(_, v)] => num(*v),
+        _ => {
+            let mid = keys.len() / 2;
+            format!(
+                "if(lt({at},{}),{},{})",
+                keys[mid].0,
+                steps(&keys[..mid], at),
+                steps(&keys[mid..], at)
+            )
+        }
+    }
+}
+
+/// 트랙 믹서의 필터(FilmCraft `crates/render/src/mixer.rs`의 `run_strip`, 앞에 쉼표 없음). 트랙의 소리를 다 이은 뒤에
+/// 붙인다. 할 것이 없으면 `None`.
+///
+/// 순서: 모노 트랙이면 (L + R) / 2로 합치고 → 음소거 → 페이더(−96 dB 이하는 무음) → 팬(모노는 −3 dB 법칙 `cos a`·`sin a`,
+/// 스테레오·적응형은 밸런스 `min(1, √2·cos a)`·`min(1, √2·sin a)`, `a = (p + 1)·π/4`). 키프레임이 없으면 `volume`이나
+/// `pan`으로 곱하고, 있으면 `aeval`로 표본마다 계산한다(시각 `t`초는 계획의 처음부터, 키프레임과 같은 틱으로 잰다).
+pub(crate) fn strip(strip: &katarina_core::TrackStrip) -> Option<String> {
+    let tick = katarina_core::TICKS_PER_SECOND;
+    let at = format!("(t*{tick})");
+    let tree = |keys: &[katarina_core::LaneKey], hold: bool| {
+        let keys: Vec<(i64, f64)> = keys.iter().map(|k| (k.at.0, f64::from(k.value) / 10.0)).collect();
+        if hold { steps(&keys, &at) } else { piecewise(&keys, &at) }
+    };
+    let pan = f64::from(strip.pan) / 1000.0;
+    if strip.animated() {
+        let volume = if strip.volume_keys.is_empty() {
+            num(f64::from(strip.volume) / 10.0)
+        } else {
+            tree(&strip.volume_keys, false)
+        };
+        // 음소거 키프레임은 0·1이므로 0.1 단위로 나눈 값의 0.05가 반이다.
+        let mute = if strip.mute_keys.is_empty() {
+            "1".to_string()
+        } else {
+            format!("if(gte({},0.05),0,1)", tree(&strip.mute_keys, true))
+        };
+        let gain = format!("{mute}*{}", gain_expr(&volume, 0.0));
+        let p = if strip.pan_keys.is_empty() {
+            num(pan * 100.0)
+        } else {
+            tree(&strip.pan_keys, false)
+        };
+        let angle = format!("(({p})/100+1)*PI/4");
+        let (input, left, right) = if strip.mono {
+            ("(val(0)+val(1))*0.5", format!("cos({angle})"), format!("sin({angle})"))
+        } else {
+            (
+                "",
+                format!("min(1,sqrt(2)*cos({angle}))"),
+                format!("min(1,sqrt(2)*sin({angle}))"),
+            )
+        };
+        let side = |ch: &str, law: &str| {
+            let signal = if input.is_empty() { ch } else { input };
+            format!("{signal}*({gain})*({law})")
+        };
+        return Some(format!(
+            "aeval='{}|{}':c=same",
+            side("val(0)", &left),
+            side("val(1)", &right)
+        ));
+    }
+    let g = factor(strip.volume);
+    let a = (pan + 1.0) * std::f64::consts::FRAC_PI_4;
+    if strip.mono {
+        let (l, r) = (0.5 * g * a.cos(), 0.5 * g * a.sin());
+        return Some(format!(
+            "pan=stereo|c0={l}*c0+{l}*c1|c1={r}*c0+{r}*c1",
+            l = coef(l),
+            r = coef(r)
+        ));
+    }
+    let (pl, pr) = pan_gains(pan);
+    if pl != pr {
+        return Some(format!("pan=stereo|c0={}*c0|c1={}*c1", coef(g * pl), coef(g * pr)));
+    }
+    match strip.volume {
+        0 => None,
+        _ if g == 0.0 => Some("volume=0".to_string()),
+        tenths => Some(format!("volume={}dB", f64::from(tenths) / 10.0)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hold_keyframes_keep_the_last_value_until_the_next() {
+        assert_eq!(steps(&[], "F"), "0");
+        assert_eq!(steps(&[(10, 1.0)], "F"), "1.000000");
+        assert_eq!(
+            steps(&[(0, 0.0), (10, 1.0), (20, 0.0)], "F"),
+            "if(lt(F,10),0.000000,if(lt(F,20),1.000000,0.000000))"
+        );
+    }
+
+    #[test]
+    fn static_strips_use_volume_or_pan_and_animated_ones_aeval() {
+        use katarina_core::{LaneKey, Tick, TrackStrip};
+        let plain = TrackStrip::default();
+        assert_eq!(strip(&plain), None);
+        let quiet = TrackStrip {
+            volume: -60,
+            ..TrackStrip::default()
+        };
+        assert_eq!(strip(&quiet).as_deref(), Some("volume=-6dB"));
+        let silent = TrackStrip {
+            volume: -960,
+            ..TrackStrip::default()
+        };
+        assert_eq!(strip(&silent).as_deref(), Some("volume=0"));
+        // 모노 트랙은 가운데에서 양쪽 0.7071(−3 dB)이다: (L + R) / 2 × 0.7071.
+        let mono = TrackStrip {
+            mono: true,
+            ..TrackStrip::default()
+        };
+        assert_eq!(
+            strip(&mono).as_deref(),
+            Some("pan=stereo|c0=0.353553391*c0+0.353553391*c1|c1=0.353553391*c0+0.353553391*c1")
+        );
+        let keyed = TrackStrip {
+            mute_keys: vec![LaneKey { at: Tick(0), value: 0 }, LaneKey { at: Tick(5), value: 1 }],
+            ..TrackStrip::default()
+        };
+        let e = strip(&keyed).unwrap();
+        assert!(e.starts_with("aeval='val(0)*(if(gte(if(lt((t*"), "{e}");
+        assert!(e.ends_with(":c=same"));
+    }
 
     #[test]
     fn piecewise_is_linear_between_keyframes_and_flat_outside() {

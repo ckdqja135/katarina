@@ -1,12 +1,12 @@
-//! 트랙 헤더: 소스 패치, 잠금, 트랙 대상, 동기화 잠금, 눈(비디오), M·S(오디오), 이름, 그리고
+//! 트랙 헤더: 소스 패치, 잠금, 트랙 대상, 동기화 잠금, 눈(비디오), M·S·키프레임 표시 ◆(오디오), 이름, 그리고
 //! 오른쪽 클릭 메뉴(트랙 추가·삭제).
 //!
 //! 자리와 크기, 메뉴는 FilmCraft(`crates/ui-egui/src/panels/timeline/headers.rs`, `timeline/menus.rs`)와 같다. 헤더 왼쪽
 //! 끝에서 소스 패치 13–37, 잠금은 49가 가운데, 트랙 대상 61–85이고, 윗줄(위에서 16)에 동기화
-//! 잠금(102), 눈 또는 M(126)·S(146)가 있다.
+//! 잠금(102), 눈 또는 M(126)·S(146)·◆(190)가 있다.
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{EditCommand, Sequence, Track, TrackChange, TrackKind};
+use katarina_core::{EditCommand, Lane, Sequence, Track, TrackChange, TrackKind};
 
 use super::layout::{Layout, Row};
 use super::{HEADER_W, TimelineEvent};
@@ -14,7 +14,13 @@ use crate::icons::{self, Icon};
 use crate::menu::Command;
 use crate::theme;
 
-pub(super) fn show(ui: &mut Ui, layout: &Layout, sequence: &Sequence, events: &mut Vec<TimelineEvent>) {
+pub(super) fn show(
+    ui: &mut Ui,
+    layout: &Layout,
+    sequence: &Sequence,
+    events: &mut Vec<TimelineEvent>,
+    lanes: &mut super::automation::ShownLanes,
+) {
     let painter = ui.painter().clone();
     for row in &layout.rows {
         let Some(track) = sequence.track(row.track) else {
@@ -211,6 +217,38 @@ pub(super) fn show(ui: &mut Ui, layout: &Layout, sequence: &Sequence, events: &m
                 {
                     change(TrackChange::Solo(!track.solo));
                 }
+                // 키프레임 표시: 클립 키프레임과 트랙 키프레임 줄 가운데 하나(FilmCraft와 같다).
+                let shown = lanes.get(&track.id).copied();
+                let color = if shown.is_some() {
+                    super::automation::COLOR
+                } else {
+                    theme::TEXT_DIM
+                };
+                let button = icon_toggle(
+                    ui,
+                    small(190.0, upper),
+                    visible,
+                    Icon::Keyframe,
+                    color,
+                    &name("키프레임 표시"),
+                    shown.is_some(),
+                    id("keyframes"),
+                )
+                .on_hover_text("키프레임 표시");
+                egui::Popup::menu(&button).show(|ui| {
+                    theme::menu_style(ui.style_mut());
+                    ui.set_min_width(170.0);
+                    if ui.selectable_label(shown.is_none(), "클립 키프레임").clicked() {
+                        lanes.remove(&track.id);
+                    }
+                    ui.separator();
+                    ui.label(egui::RichText::new("트랙 키프레임").small().color(theme::TEXT_DIM));
+                    for lane in Lane::ALL {
+                        if ui.selectable_label(shown == Some(lane), lane.name()).clicked() {
+                            lanes.insert(track.id, lane);
+                        }
+                    }
+                });
             }
         }
         // 5. 이름(아랫줄).
@@ -250,6 +288,7 @@ fn track_menu(ui: &mut Ui, sequence: &Sequence, row: &Row, track: &Track, events
             video_after: after,
             audio,
             audio_after: after,
+            audio_channels: track.channels,
         })));
     }
     if ui.button(Command::AddTracks.label()).clicked() {

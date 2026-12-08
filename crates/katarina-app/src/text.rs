@@ -218,6 +218,9 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::AlreadySourceGraphic => "이미 소스 그래픽입니다.".into(),
         EditError::NoAudio => "고른 클립 가운데 소리가 있는 오디오 클립이 없습니다.".into(),
         EditError::EmptyName => "이름을 입력하세요.".into(),
+        EditError::BadChannels { channels } => {
+            format!("오디오 클립마다 채널 1–{channels} 가운데 하나 이상을 고르세요.")
+        }
         EditError::NoKeyframe => "그 자리에 키프레임이 없습니다.".into(),
         EditError::KeyframeOutsideClip => "키프레임을 클립 밖으로 옮길 수 없습니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),

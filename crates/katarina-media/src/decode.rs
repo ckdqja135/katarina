@@ -158,7 +158,8 @@ pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, from: SeqFrame, sam
     let lanes = plan.audio_tail_from(from);
     let mut graph = graph::Graph::default();
     let max_gap = plan.output.frame_rate.units_to_frame(AUDIO_MAX_GAP_MS, 1000);
-    if !graph.audio(plan, &lanes, max_gap, AUDIO_MAX_INPUTS, "anull", "out") {
+    let mix = plan.mix_from(from);
+    if !graph.audio(plan, &lanes, &mix, max_gap, AUDIO_MAX_INPUTS, "anull", "out") {
         return None;
     }
     let mut cmd = command(&tools.ffmpeg);

@@ -19,47 +19,11 @@ use katarina_core::{Clip, ClipId, EditCommand, EffectEdit, Effects, Property, Se
 
 use super::layout::Layout;
 use super::{TimelineEvent, TimelineView};
+use crate::fader::{RANGE, db_to_pos, pos_to_db};
 use crate::theme;
 
 /// 선을 잡는 거리(점).
 const GRAB: f32 = 4.0;
-/// 끌 때의 범위(dB).
-const RANGE: (f64, f64) = (-96.0, 15.0);
-/// 페이더 눈금: (dB, 0–1 자리).
-const TAPER: [(f64, f64); 10] = [
-    (-96.0, 0.0),
-    (-60.0, 0.05),
-    (-40.0, 0.14),
-    (-30.0, 0.24),
-    (-20.0, 0.38),
-    (-12.0, 0.52),
-    (-6.0, 0.64),
-    (0.0, 0.76),
-    (6.0, 0.88),
-    (15.0, 1.0),
-];
-
-fn db_to_pos(db: f64) -> f64 {
-    let db = db.clamp(RANGE.0, RANGE.1);
-    for w in TAPER.windows(2) {
-        let ((d0, p0), (d1, p1)) = (w[0], w[1]);
-        if db <= d1 {
-            return p0 + (db - d0) / (d1 - d0) * (p1 - p0);
-        }
-    }
-    1.0
-}
-
-fn pos_to_db(pos: f64) -> f64 {
-    let pos = pos.clamp(0.0, 1.0);
-    for w in TAPER.windows(2) {
-        let ((d0, p0), (d1, p1)) = (w[0], w[1]);
-        if pos <= p1 {
-            return d0 + (pos - p0) / (p1 - p0) * (d1 - d0);
-        }
-    }
-    RANGE.1
-}
 
 /// 끄는 중인 것.
 #[derive(Clone, Debug)]
@@ -440,26 +404,17 @@ fn tooltip(ui: &Ui, p: Pos2, db: f64) {
     } else {
         format!("{db:>+7.2} dB")
     };
+    tooltip_text(ui, p, &text);
+}
+
+/// 끄는 동안 포인터 옆에 띄우는 글.
+pub(super) fn tooltip_text(ui: &Ui, p: Pos2, text: &str) {
     let painter = ui.ctx().layer_painter(eframe::egui::LayerId::new(
         eframe::egui::Order::Tooltip,
         eframe::egui::Id::unique("volume-tooltip"),
     ));
-    let galley = painter.layout_no_wrap(text, eframe::egui::FontId::monospace(12.0), theme::TEXT);
+    let galley = painter.layout_no_wrap(text.to_string(), eframe::egui::FontId::monospace(12.0), theme::TEXT);
     let rect = Rect::from_min_size(p + vec2(12.0, -24.0), galley.size() + vec2(10.0, 6.0));
     painter.rect_filled(rect, 3.0, theme::PANEL_BG);
     painter.galley(rect.min + vec2(5.0, 3.0), galley, theme::TEXT);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_fader_taper_round_trips() {
-        for db in [-96.0, -50.0, -12.0, -3.0, 0.0, 4.5, 15.0] {
-            assert!((pos_to_db(db_to_pos(db)) - db).abs() < 1e-9, "{db}");
-        }
-        assert_eq!(db_to_pos(0.0), 0.76);
-        assert_eq!(db_to_pos(-200.0), 0.0);
-    }
 }

@@ -72,6 +72,16 @@ pub const METER_BG: Color32 = Color32::BLACK;
 pub const METER_READOUT_BG: Color32 = Color32::from_rgb(0x14, 0x14, 0x14);
 /// 모니터 화면 칸(FilmCraft와 같이 패널과 같은 색, 검은 테두리 없음).
 pub const MONITOR_BG: Color32 = Color32::from_rgb(0x1d, 0x1d, 0x1d);
+/// 오디오 트랙 믹서(FilmCraft `theme.rs`의 control 토큰): 스트립 바탕, 페이더 홈, 홈 테두리, 페이더 손잡이의 바탕과
+/// 선, 팬 노브, 스크롤 손잡이, 녹음(R).
+pub const CONTROL_SURFACE: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
+pub const CONTROL_WELL: Color32 = Color32::from_rgb(0x10, 0x10, 0x10);
+pub const CONTROL_BORDER: Color32 = Color32::from_rgb(0x50, 0x50, 0x50);
+pub const CONTROL_HANDLE_BG: Color32 = Color32::from_rgb(0x2a, 0x2a, 0x2a);
+pub const CONTROL_HANDLE: Color32 = Color32::from_rgb(0xe0, 0xe0, 0xe0);
+pub const CONTROL_HANDLE_DIM: Color32 = Color32::from_rgb(0xb0, 0xb0, 0xb0);
+pub const FADER_KNOB: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
+pub const RECORD: Color32 = Color32::from_rgb(0xd8, 0x50, 0x3f);
 
 /// 파란 타임코드와 값.
 pub const TIMECODE: Color32 = Color32::from_rgb(0x40, 0x96, 0xf3);

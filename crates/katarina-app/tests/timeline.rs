@@ -1046,9 +1046,14 @@ fn overlapping_clips_crossfade_and_transitions_can_be_changed_in_the_real_player
     common::double_click(&mut e.harness, middle);
     e.steps(2);
     e.harness.get_by_label("전환 지속 시간 설정");
-    e.harness.get_by_role(eframe::egui::Role::SpinButton).click();
+    // 타임라인의 믹스 볼륨도 숫자 칸이라 이름으로 찾는다.
+    e.harness
+        .get_by_role_and_label(eframe::egui::Role::SpinButton, "길이")
+        .click();
     e.steps(2);
-    e.harness.get_by_role(eframe::egui::Role::SpinButton).type_text("20");
+    e.harness
+        .get_by_role_and_label(eframe::egui::Role::SpinButton, "길이")
+        .type_text("20");
     e.steps(1);
     e.harness.key_press(Key::Enter);
     e.steps(2);

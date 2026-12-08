@@ -420,7 +420,7 @@ pub(super) fn divider(ui: &mut Ui, view: &mut TimelineView, layout: &Layout) {
     }
     if response.dragged() {
         // 자막 칸 아래의 트랙 칸 높이에 대한 비율.
-        let height = (layout.audio_area.bottom() - layout.video_area.top() - DIVIDER).max(1.0);
+        let height = (layout.content.bottom() - layout.video_area.top() - DIVIDER).max(1.0);
         view.split = (view.split + response.drag_delta().y / height).clamp(0.1, 0.9);
     }
 }

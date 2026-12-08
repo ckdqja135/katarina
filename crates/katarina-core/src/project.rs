@@ -18,10 +18,14 @@ use crate::captions::{Cue, NEW_CAPTION_TEXT};
 use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::effects::{EffectEdit, Effects, Property, fill_scale};
 use crate::fx::{Extra, FxKind};
-use crate::model::{AssetId, CaptionId, ClipId, MediaAsset, MediaInfo, TrackId, TransitionId};
+use crate::model::{
+    AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MediaAsset, MediaInfo, MediaKind, TrackId, TransitionId,
+};
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
-use crate::timeline::{Ids, Marks, OutputSettings, Sequence, TrackKind, TransitionKind};
+use crate::timeline::{
+    AutomationMode, Ids, Lane, Marks, OutputSettings, Sequence, Strip, TrackChannels, TrackKind, TransitionKind,
+};
 use crate::transition::Align;
 
 /// 되돌릴 수 있는 단계 수.
@@ -71,6 +75,10 @@ pub enum TrackChange {
     Target(bool),
     /// 소스 패치. 켜면 같은 종류의 다른 트랙에서는 꺼진다. 되돌리기 기록에 남지 않는다.
     Patch(bool),
+    /// 오디오 트랙의 채널 형식(트랙 유형).
+    Channels(TrackChannels),
+    /// 녹음 활성화(믹서의 R).
+    RecordArm(bool),
 }
 
 impl TrackChange {
@@ -345,6 +353,8 @@ pub enum EditCommand {
         video_after: usize,
         audio: usize,
         audio_after: usize,
+        /// 새 오디오 트랙의 유형.
+        audio_channels: TrackChannels,
     },
     /// 트랙과 그 클립을 지운다. 종류마다 한 트랙은 남는다.
     DeleteTracks {
@@ -419,6 +429,54 @@ pub enum EditCommand {
     RenameClips {
         clips: Vec<ClipId>,
         name: String,
+    },
+    /// 클립 ▸ 수정 ▸ 오디오 채널…(프로젝트 패널 항목): 원본의 채널 맵을 바꾼다(`None`이나 기본 스테레오 맵이면
+    /// 맵을 지운다). 이미 놓인 클립은 그대로다.
+    SetChannelMap {
+        asset: AssetId,
+        map: Option<ChannelMap>,
+    },
+    /// 클립 ▸ 수정 ▸ 오디오 채널…(타임라인): 고른 클립 가운데 오디오 클립들이 재생할 원본 채널(비면 기본).
+    SetClipChannels {
+        clips: Vec<ClipId>,
+        channels: Vec<u16>,
+    },
+    /// 클립 ▸ 오디오 옵션 ▸ 모노로 분리: 원본의 채널마다 그 채널만 재생하는 프로젝트 항목을 만든다.
+    BreakoutToMono {
+        assets: Vec<AssetId>,
+    },
+    /// 오디오 트랙 믹서의 컨트롤을 놓거나 값을 입력했다: 줄에 키프레임이 있고 자동화를 읽으면 `at`(시퀀스 시각)의
+    /// 키프레임, 아니면 고정 값.
+    SetStripValue {
+        strip: Strip,
+        lane: Lane,
+        value: i32,
+        at: Tick,
+    },
+    /// 믹서 줄의 자동화 모드.
+    SetAutomation {
+        strip: Strip,
+        mode: AutomationMode,
+    },
+    /// 트랙 키프레임을 넣는다(같은 시각이면 값을 바꾼다).
+    AddTrackKeyframe {
+        strip: Strip,
+        lane: Lane,
+        at: Tick,
+        value: i32,
+    },
+    /// 트랙 키프레임 `at`을 `to`로 옮기고 값을 `value`로.
+    MoveTrackKeyframe {
+        strip: Strip,
+        lane: Lane,
+        at: Tick,
+        to: Tick,
+        value: i32,
+    },
+    DeleteTrackKeyframe {
+        strip: Strip,
+        lane: Lane,
+        at: Tick,
     },
     /// 키프레임 하나를 지운다(마지막이면 그 값이 고정 값으로 남는다).
     DeleteKeyframe {
@@ -619,6 +677,13 @@ impl EditCommand {
             EditCommand::AudioGain { .. } => "오디오 게인",
             EditCommand::ExtractAudio(_) => "오디오 추출",
             EditCommand::RenameClips { .. } => "이름 바꾸기",
+            EditCommand::SetChannelMap { .. } | EditCommand::SetClipChannels { .. } => "오디오 채널 수정",
+            EditCommand::BreakoutToMono { .. } => "모노로 분리",
+            EditCommand::SetStripValue { .. } => "트랙 믹서 조정",
+            EditCommand::SetAutomation { .. } => "트랙 믹서 설정",
+            EditCommand::AddTrackKeyframe { .. } => "트랙 키프레임 추가",
+            EditCommand::MoveTrackKeyframe { .. } => "트랙 키프레임 이동",
+            EditCommand::DeleteTrackKeyframe { .. } => "트랙 키프레임 삭제",
             EditCommand::DeleteKeyframe { .. } => "키프레임 지우기",
             EditCommand::MoveKeyframes { .. } => "키프레임 이동",
             EditCommand::SetInterpolation { .. } => "키프레임 보간",
@@ -644,6 +709,7 @@ impl EditCommand {
                 TrackChange::SyncLock(_) => "동기화 잠금",
                 TrackChange::Target(_) => "트랙 대상",
                 TrackChange::Patch(_) => "소스 패치",
+                TrackChange::Channels(_) | TrackChange::RecordArm(_) => "트랙 믹서 설정",
             },
         }
     }
@@ -1500,6 +1566,7 @@ fn source_range<'a>(
         info: &found.info,
         source_in,
         frames,
+        channels: found.channel_map.as_ref().map_or(&[], |m| m.clips.as_slice()),
     })
 }
 
@@ -1529,7 +1596,12 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     }
     if let EditCommand::Import(info) = command {
         let asset = AssetId(ids.fresh());
-        assets.push(MediaAsset { id: asset, info });
+        assets.push(MediaAsset {
+            id: asset,
+            info,
+            name: None,
+            channel_map: None,
+        });
         let mut effect = Effect::default();
         if sequences.is_empty() {
             let info = &assets.last().expect("just pushed").info;
@@ -1545,6 +1617,7 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
                 info,
                 source_in: Tick(0),
                 frames: info.placement_frames(output.frame_rate),
+                channels: &[],
             };
             seq.insert(&source, SeqFrame(0), ids)?;
             seq.id = AssetId(ids.fresh());
@@ -1555,6 +1628,67 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         }
         return Ok(effect);
     }
+    if let EditCommand::SetChannelMap { asset, map } = &command {
+        let found = assets
+            .iter_mut()
+            .find(|a| a.id == *asset)
+            .ok_or(EditError::UnknownAsset(*asset))?;
+        let channels = found.info.audio.as_ref().ok_or(EditError::NoAudio)?.channels;
+        if let Some(map) = map
+            && !map.fits(channels)
+        {
+            return Err(EditError::BadChannels { channels });
+        }
+        // 기본 스테레오 맵은 맵이 없는 것과 같다(FilmCraft와 같다).
+        let map = map
+            .clone()
+            .filter(|m| *m != ChannelMap::for_format(AudioChannels::Stereo, 2));
+        if found.channel_map == map {
+            return Err(EditError::Unchanged);
+        }
+        found.channel_map = map;
+        return Ok(Effect::default());
+    }
+    if let EditCommand::BreakoutToMono { assets: chosen } = &command {
+        let mut made = Vec::new();
+        for id in chosen {
+            let Some(asset) = assets.iter().find(|a| a.id == *id) else {
+                continue;
+            };
+            let Some(audio) = asset.info.audio.as_ref() else {
+                continue;
+            };
+            if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
+                continue;
+            }
+            let n = audio.channels.max(1);
+            for c in 0..n {
+                // FilmCraft는 "Left"/"Right"/"Ch N"(번역 없음)을 붙인다.
+                let suffix = match (n, c) {
+                    (2, 0) => "왼쪽".to_string(),
+                    (2, 1) => "오른쪽".to_string(),
+                    _ => format!("채널 {}", c + 1),
+                };
+                made.push(MediaAsset {
+                    id: AssetId(0),
+                    info: asset.info.clone(),
+                    name: Some(format!("{} {suffix}", asset.name())),
+                    channel_map: Some(ChannelMap {
+                        format: AudioChannels::Mono,
+                        clips: vec![vec![c]],
+                    }),
+                });
+            }
+        }
+        if made.is_empty() {
+            return Err(EditError::NoAudio);
+        }
+        for mut asset in made {
+            asset.id = AssetId(ids.fresh());
+            assets.push(asset);
+        }
+        return Ok(Effect::default());
+    }
     if let EditCommand::ExtractAudio(infos) = command {
         if infos.is_empty() {
             return Err(EditError::NothingSelected);
@@ -1563,6 +1697,8 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             assets.push(MediaAsset {
                 id: AssetId(ids.fresh()),
                 info,
+                name: None,
+                channel_map: None,
             });
         }
         return Ok(Effect::default());
@@ -1628,6 +1764,8 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
     match command {
         EditCommand::Import(_)
         | EditCommand::ExtractAudio(_)
+        | EditCommand::SetChannelMap { .. }
+        | EditCommand::BreakoutToMono { .. }
         | EditCommand::NewSequence { .. }
         | EditCommand::Nest { .. }
         | EditCommand::ReplaceFonts { .. } => {
@@ -1732,6 +1870,18 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
         EditCommand::AdjustClipVolume { clips, delta } => seq.adjust_clip_volume(&clips, delta)?,
         EditCommand::AudioGain { clips, mode } => seq.audio_gain(&clips, &mode)?,
         EditCommand::RenameClips { clips, name } => seq.rename_clips(&clips, &name)?,
+        EditCommand::SetClipChannels { clips, channels } => seq.set_clip_channels(&clips, &channels)?,
+        EditCommand::SetStripValue { strip, lane, value, at } => seq.set_strip_value(strip, lane, value, at)?,
+        EditCommand::SetAutomation { strip, mode } => seq.set_automation(strip, mode)?,
+        EditCommand::AddTrackKeyframe { strip, lane, at, value } => seq.add_lane_key(strip, lane, at, value)?,
+        EditCommand::MoveTrackKeyframe {
+            strip,
+            lane,
+            at,
+            to,
+            value,
+        } => seq.move_lane_key(strip, lane, at, to, value)?,
+        EditCommand::DeleteTrackKeyframe { strip, lane, at } => seq.delete_lane_key(strip, lane, at)?,
         EditCommand::DeleteKeyframe { key } => seq.delete_keyframe(key)?,
         EditCommand::MoveKeyframes { keys, delta } => seq.move_keyframes(&keys, delta)?,
         EditCommand::SetInterpolation { keys, interp } => seq.set_interpolation(&keys, interp)?,
@@ -1893,12 +2043,15 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
             video_after,
             audio,
             audio_after,
+            audio_channels,
         } => {
             if video + audio == 0 {
                 return Err(EditError::NoTracks);
             }
             seq.insert_tracks(TrackKind::Video, video, video_after, ids);
-            seq.insert_tracks(TrackKind::Audio, audio, audio_after, ids);
+            for id in seq.insert_tracks(TrackKind::Audio, audio, audio_after, ids) {
+                seq.track_mut(id).expect("just made").channels = audio_channels;
+            }
         }
         EditCommand::DeleteTracks { tracks } => {
             seq.delete_tracks(&tracks)?;
@@ -1959,6 +2112,9 @@ fn execute(doc: &mut Document, active: Option<AssetId>, command: EditCommand) ->
                 TrackChange::Mute(on) => t.muted = on,
                 TrackChange::Solo(on) => t.solo = on,
                 TrackChange::SyncLock(on) => t.sync_lock = on,
+                TrackChange::Channels(c) if t.kind == TrackKind::Audio => t.channels = c,
+                TrackChange::RecordArm(on) if t.kind == TrackKind::Audio => t.record_arm = on,
+                TrackChange::Channels(_) | TrackChange::RecordArm(_) => return Err(EditError::NoSuchTrack),
                 TrackChange::Target(_) | TrackChange::Patch(_) => {
                     unreachable!("handled by Project::apply without history")
                 }

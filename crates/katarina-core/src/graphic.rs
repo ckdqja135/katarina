@@ -592,6 +592,8 @@ impl Graphic {
                 audio: None,
                 notices: Vec::new(),
             },
+            name: None,
+            channel_map: None,
         }
     }
 
@@ -624,6 +626,8 @@ pub fn canvas(width: u32, height: u32, rate: FrameRate) -> MediaAsset {
             audio: None,
             notices: Vec::new(),
         },
+        name: None,
+        channel_map: None,
     }
 }
 
@@ -792,6 +796,7 @@ impl crate::timeline::Sequence {
             graphic: Some(std::sync::Arc::new(graphic)),
             masks: Vec::new(),
             name: None,
+            channels: Vec::new(),
         };
         self.track_mut(track).expect("found or made").place(clip);
         Ok(id)

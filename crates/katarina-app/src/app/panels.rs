@@ -51,6 +51,7 @@ impl PanelBody for Body<'_> {
             Panel::ColorGrading => super::color_panel::show(self.app, ui, self.actions),
             Panel::VideoScopes => super::scopes_panel::show(self.app, ui),
             Panel::EssentialGraphics => super::graphics_panel::essential(self.app, ui, self.actions),
+            Panel::AudioTrackMixer => super::mixer::show(self.app, ui, self.actions),
         }
     }
 }

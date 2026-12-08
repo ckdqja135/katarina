@@ -36,20 +36,21 @@ pub use effects::{
 pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key};
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
 pub use model::{
-    AssetId, AudioStreamInfo, CaptionId, ClipId, Hdr, LinkId, MediaAsset, MediaInfo, MediaKind, MediaNotice,
-    STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
+    AssetId, AudioChannels, AudioStreamInfo, CaptionId, ChannelMap, ClipId, Hdr, LinkId, MediaAsset, MediaInfo,
+    MediaKind, MediaNotice, STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
 };
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     RelinkError, TrackChange, playhead_after_removal,
 };
 pub use render::{
-    Animation, AudioCurve, AudioSpan, Fade, Layer, Mix, RenderError, RenderPlan, Segment, Stack, Timing, tail_of,
+    Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,
+    Stack, Timing, TrackStrip, tail_of,
 };
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{
-    Caption, CaptionTrack, Clip, Ids, Marker, Marks, OutputSettings, Sequence, Track, TrackKind, Transition,
-    TransitionKind,
+    AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marker, Marks, MixStrip, OutputSettings, Sequence,
+    Strip, Track, TrackChannels, TrackKind, TrackLanes, Transition, TransitionKind, lane_value_at,
 };
 pub use transition::Align;

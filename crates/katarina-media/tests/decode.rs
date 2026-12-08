@@ -422,7 +422,7 @@ fn audio_is_cut_at_exact_samples() {
             // 기대값: 기준 파형에서 코어가 계산한 샘플 범위를 그대로 이어 붙인 것.
             assert_eq!(plan.audio.len(), 1);
             let mut expected: Vec<f32> = Vec::new();
-            for segment in &plan.audio[0] {
+            for segment in &plan.audio[0].segments {
                 let span = segment.audio_span(rate, 48_000, 48_000);
                 expected.extend_from_slice(
                     &reference[(span.src_start * 2) as usize..((span.src_start + span.src_len) * 2) as usize],
@@ -2444,7 +2444,7 @@ fn sound_effects_hear_the_clip_before_where_playback_starts() {
         })
         .unwrap();
     let plan = project.render_plan().unwrap();
-    assert!(plan.audio[0].iter().any(|s| s.mix.is_some()));
+    assert!(plan.audio[0].segments.iter().any(|s| s.mix.is_some()));
     let whole = fx.audio(&plan, SeqFrame(0), 48_000);
     let late = fx.audio(&plan, SeqFrame(185), 48_000);
     let from = 185 * 1600 * 2;

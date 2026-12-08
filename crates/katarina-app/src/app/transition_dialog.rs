@@ -41,7 +41,8 @@ impl KatarinaApp {
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     ui.label("길이");
-                    ui.add(DragValue::new(&mut dialog.frames).range(1..=9999).suffix(" 프레임"));
+                    ui.add(DragValue::new(&mut dialog.frames).range(1..=9999).suffix(" 프레임"))
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "길이"));
                     ui.label(RichText::new(format!("{:.2}초", dialog.frames as f64 / rate)).color(theme::TEXT_DIM));
                 });
                 ui.add_space(12.0);

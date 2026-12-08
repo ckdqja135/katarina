@@ -39,6 +39,7 @@ pub enum Panel {
     ColorGrading,
     VideoScopes,
     EssentialGraphics,
+    AudioTrackMixer,
 }
 
 /// 작업 영역.
@@ -67,6 +68,7 @@ impl Panel {
             Panel::ColorGrading => "색 보정",
             Panel::VideoScopes => "비디오 스코프",
             Panel::EssentialGraphics => "기본 그래픽",
+            Panel::AudioTrackMixer => "오디오 트랙 믹서",
         }
     }
 
@@ -78,6 +80,7 @@ impl Panel {
             Panel::Timeline => Some(egui::Key::Num3),
             Panel::Program => Some(egui::Key::Num4),
             Panel::EffectControls => Some(egui::Key::Num5),
+            Panel::AudioTrackMixer => Some(egui::Key::Num6),
             Panel::Effects => Some(egui::Key::Num7),
             _ => None,
         }
@@ -92,6 +95,8 @@ impl Panel {
     fn home(self) -> &'static [Panel] {
         match self {
             Panel::Source | Panel::EffectControls => &[Panel::Source, Panel::EffectControls],
+            // 프리미어·FilmCraft처럼 소스 패널 묶음에 탭으로 열린다.
+            Panel::AudioTrackMixer => &[Panel::Source, Panel::EffectControls],
             Panel::Project | Panel::Info | Panel::Effects | Panel::History => {
                 &[Panel::Project, Panel::Info, Panel::Effects, Panel::History]
             }

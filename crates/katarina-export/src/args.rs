@@ -413,7 +413,7 @@ fn assemble(
             // 소리는 스테레오로 섞으므로 5.1은 왼쪽·오른쪽 앞에 두고 나머지 채널은 비운다.
             tail.push_str(",pan=5.1|FL=c0|FR=c1");
         }
-        graph.audio(plan, &plan.audio, max_gap, MAX_INPUTS, &tail, "a") || {
+        graph.audio(plan, &plan.audio, &plan.mix, max_gap, MAX_INPUTS, &tail, "a") || {
             // 소리만 내보내는데 들리는 트랙이 없으면 길이만큼 무음을 쓴다.
             let samples = rate.sample_at_frame(plan.total_frames, plan.sample_rate);
             graph.statements.push(silence("as", samples, plan.sample_rate));

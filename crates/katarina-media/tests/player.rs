@@ -477,6 +477,45 @@ fn replacing_the_plan_pauses_and_shows_the_new_edit() {
 }
 
 #[test]
+fn a_mixer_edit_keeps_playing_from_where_it_is() {
+    let rig = rig(&ClipSpec::standard(), &[(0, 360)], Audio::Simulated);
+    rig.wait_for_frame(0);
+    rig.player.play();
+    let before = rig.wait("playback", |s| s.position.0 >= 10).position;
+
+    // 오디오 트랙 믹서의 페이더(−6 dB)를 놓았다: 멈추지 않고 지금 자리에서 새 소리로 이어 간다.
+    let info = rig.plan.assets[0].info.clone();
+    let mut project = kit::project_keeping(info, &[(0, 360)]);
+    let a1 = project.sequence().unwrap().audio_tracks()[0].id;
+    project
+        .apply(EditCommand::SetStripValue {
+            strip: katarina_core::Strip::Track(a1),
+            lane: katarina_core::Lane::Volume,
+            value: -60,
+            at: katarina_core::Tick(0),
+        })
+        .unwrap();
+    rig.player
+        .replace_plan(Some(Arc::new(project.render_plan().unwrap())), SeqFrame(0));
+    let after = rig.player.poll();
+    assert!(after.playing, "the edit does not stop playback");
+    assert!(after.position >= before, "{:?} < {before:?}", after.position);
+    let moving = rig.wait("playback after the edit", |s| s.position.0 >= before.0 + 45);
+    assert!(moving.playing);
+    rig.player.pause();
+    sleep(Duration::from_millis(60));
+
+    let sessions = rig.captured_mono();
+    assert_eq!(sessions.len(), 2, "the new mix starts a new audio session");
+    let peak = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    let ratio = peak(&sessions[1]) / peak(&sessions[0]);
+    assert!((ratio - 10f32.powf(-6.0 / 20.0)).abs() < 0.05, "{ratio}");
+    // 새 소리는 멈춘 자리부터 이어진다(처음으로 돌아가지 않는다).
+    let first = kit::find_bursts(&sessions[1], 48_000);
+    assert!(first.is_empty() || first[0].index() >= before.0 / 15, "{first:?}");
+}
+
+#[test]
 fn decode_failures_are_reported_instead_of_hanging() {
     // 가져온 뒤 원본이 사라진 경우.
     let rig = rig(

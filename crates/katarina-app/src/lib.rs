@@ -10,6 +10,7 @@ pub mod app;
 pub mod captions;
 pub mod dock;
 mod export_presets;
+mod fader;
 mod header;
 mod icons;
 mod interchange;

@@ -50,8 +50,9 @@ use std::path::Path;
 
 use crate::animate;
 use katarina_core::{
-    AssetId, AudioCurve, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset, MediaKind, Mix,
-    RenderPlan, Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, VideoStreamInfo,
+    AssetId, AudioCurve, AudioLane, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset,
+    MediaKind, Mix, RenderPlan, Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, TrackStrip,
+    VideoStreamInfo,
 };
 
 /// 모든 FFmpeg 실행에 공통으로 붙는 전역 인자.
@@ -674,7 +675,7 @@ impl Graph {
         let (max_gap, max_inputs) = self.limits.unwrap_or((0, usize::MAX));
         if audio {
             let stamp = format!("asetpts=(N+{})/SR/TB", rate.sample_at_frame(start, inner.sample_rate));
-            if !self.audio(&part, &part.audio, max_gap, max_inputs, &stamp, &out) {
+            if !self.audio(&part, &part.audio, &part.mix, max_gap, max_inputs, &stamp, &out) {
                 // 소리가 없는 구간: 무음 한 샘플(그 뒤는 읽는 쪽이 무음으로 채운다).
                 self.statements.push(format!(
                     "anullsrc=r={}:cl=stereo,atrim=end_sample=1,{stamp}[{out}]",
@@ -778,12 +779,15 @@ impl Graph {
         part.outputs
     }
 
-    /// 들리는 트랙들(트랙마다 간격 포함 구간)을 `plan.sample_rate`Hz 스테레오로 만들어 더하고
-    /// `tail`을 거쳐 `[out]`으로 낸다. 트랙이 없으면 아무것도 하지 않고 `false`.
+    /// 들리는 트랙들(트랙마다 간격 포함 구간)을 `plan.sample_rate`Hz 스테레오로 만들고 트랙마다 그 믹서(볼륨·팬·
+    /// 음소거)를 거쳐 더한 뒤, 믹스 페이더(`mix`)와 `tail`을 거쳐 `[out]`으로 낸다. 트랙이 없으면 아무것도 하지 않고
+    /// `false`. 믹서의 키프레임 시각은 `lanes`가 시작하는 자리부터 잰다.
+    #[allow(clippy::too_many_arguments)]
     pub fn audio(
         &mut self,
         plan: &RenderPlan,
-        lanes: &[Vec<Segment>],
+        lanes: &[AudioLane],
+        mix: &TrackStrip,
         max_gap: i64,
         max_inputs: usize,
         tail: &str,
@@ -795,7 +799,7 @@ impl Graph {
         let mut tracks = Vec::new();
         for (t, lane) in lanes.iter().enumerate() {
             let mut labels = Vec::new();
-            for (g, group) in group_segments(lane, max_gap, max_inputs).iter().enumerate() {
+            for (g, group) in group_segments(&lane.segments, max_gap, max_inputs).iter().enumerate() {
                 let prefix = format!("{out}{t}x{g}");
                 if let Some(mix) = group[0].mix {
                     labels.push(self.audio_mix(plan, &group[0], mix, &prefix));
@@ -875,15 +879,21 @@ impl Graph {
                     &fades,
                     stream.sample_rate,
                     output_rate,
-                    stream.channels,
+                    &channel_map(stream.channels, picked(asset)),
                 );
                 self.statements.extend(part.statements);
                 labels.extend(part.outputs);
             }
             let track = format!("{out}{t}");
-            self.statements.push(join(&labels, true, "anull", &track));
+            let strip = animate::strip(&lane.strip).unwrap_or_else(|| "anull".to_string());
+            self.statements.push(join(&labels, true, &strip, &track));
             tracks.push(track);
         }
+        // 믹스 페이더는 더한 뒤에 곱한다.
+        let tail = match animate::strip(mix) {
+            Some(fader) => format!("{fader},{tail}"),
+            None => tail.to_string(),
+        };
         match tracks.as_slice() {
             [] => false,
             [only] => {
@@ -1001,7 +1011,7 @@ impl Graph {
         self.statements.push(format!(
             "[{input}]aresample=async=1:first_pts={first}{},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
              apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
-            channel_map(stream.channels),
+            channel_map(stream.channels, picked(asset)),
             last - first,
             if timing.pace.reverse { ",areverse" } else { "" },
             tempo(
@@ -1566,7 +1576,7 @@ impl Graph {
             &[],
             stream.sample_rate,
             output_rate,
-            stream.channels,
+            &channel_map(stream.channels, picked(source)),
         );
         self.statements.extend(part.statements);
         let label = part.outputs.last().expect("one piece").clone();
@@ -1582,8 +1592,8 @@ impl Graph {
     }
 }
 
-/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터. 원본의 `channels`채널을 먼저 스테레오로
-/// 고르고([`channel_map`]), 조각마다 `output_rate`Hz로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에
+/// 한 입력에서 `spans`의 샘플을 정확히 골라내는 오디오 필터. 원본의 채널을 먼저 스테레오로 고르고(`channels`,
+/// [`channel_map`]의 필터), 조각마다 `output_rate`Hz로 바꾸고, 레이트가 다르면 변환한 뒤 출력 샘플 수에
 /// 정확히 맞춘다. `fades`는 조각마다 자른 뒤 붙일 페이드 필터다(없으면 빈 문자열).
 pub fn audio_part(
     input: &str,
@@ -1592,14 +1602,11 @@ pub fn audio_part(
     fades: &[String],
     source_rate: u32,
     output_rate: u32,
-    channels: u16,
+    channels: &str,
 ) -> Part {
     // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
     let first = spans.iter().map(|s| s.src_start).min().unwrap_or(0);
-    let head = format!(
-        "[{input}]aresample=async=1:first_pts={first}{},apad",
-        channel_map(channels)
-    );
+    let head = format!("[{input}]aresample=async=1:first_pts={first}{channels},apad");
     let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.src_len)).collect();
     let tails: Vec<String> = spans
         .iter()
@@ -1625,13 +1632,40 @@ const STEREO: &str = "aformat=sample_fmts=fltp:channel_layouts=stereo";
 /// - 6채널(5.1): BS.775로 접는다. `Lo = L + 0.7071·C + 0.7071·Ls`, LFE는 버리고 정규화하지 않는다.
 /// - 그 밖(3–5채널, 7채널 이상): 0·1번 채널만 쓴다(나머지를 섞지 않는다).
 /// - 스테레오: 그대로(필터 없음).
-fn channel_map(channels: u16) -> &'static str {
-    match channels {
-        0 | 2 => "",
-        1 => ",pan=stereo|c0=c0|c1=c0",
-        6 => ",pan=stereo|c0=c0+0.70711*c2+0.70711*c4|c1=c1+0.70711*c2+0.70711*c5",
-        _ => ",pan=stereo|c0=c0|c1=c1",
+///
+/// 클립이 원본 채널을 골랐으면(`pick`, FilmCraft `source_pair`·`source_51_fold`): 하나면 그 채널을 양쪽에, 둘–다섯이면
+/// 앞의 둘을 왼쪽·오른쪽에, 여섯 이상이면 앞의 여섯(L, R, C, LFE, Ls, Rs)을 위와 같이 접는다. 원본에 없는 채널은
+/// 0번이다.
+fn channel_map(channels: u16, pick: &[u16]) -> String {
+    let ok = |c: u16| if c < channels { c } else { 0 };
+    let fold = |c: [u16; 6]| {
+        format!(
+            ",pan=stereo|c0=c{}+0.70711*c{}+0.70711*c{}|c1=c{}+0.70711*c{}+0.70711*c{}",
+            c[0], c[2], c[4], c[1], c[2], c[5]
+        )
+    };
+    match pick {
+        [] => match channels {
+            0 | 2 => String::new(),
+            1 => ",pan=stereo|c0=c0|c1=c0".into(),
+            6 => fold([0, 1, 2, 3, 4, 5]),
+            _ => ",pan=stereo|c0=c0|c1=c1".into(),
+        },
+        [m] => format!(",pan=stereo|c0=c{0}|c1=c{0}", ok(*m)),
+        [l, r] | [l, r, _] | [l, r, _, _] | [l, r, _, _, _] => {
+            format!(",pan=stereo|c0=c{}|c1=c{}", ok(*l), ok(*r))
+        }
+        six => fold([ok(six[0]), ok(six[1]), ok(six[2]), ok(six[3]), ok(six[4]), ok(six[5])]),
     }
+}
+
+/// 계획의 원본이 고른 채널(없으면 비어 있다, [`katarina_core::PICKED_SOURCE`]).
+fn picked(asset: &MediaAsset) -> &[u16] {
+    asset
+        .channel_map
+        .as_ref()
+        .and_then(|m| m.clips.first())
+        .map_or(&[], Vec::as_slice)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1855,7 +1889,7 @@ mod tests {
     fn audio_uses_sample_positions() {
         let segs = segments(&[(100, 121), (241, 300)]);
         let spans: Vec<AudioSpan> = segs.iter().map(|s| s.audio_span(ntsc(), 48_000, 48_000)).collect();
-        let part = audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, 2);
+        let part = audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, "");
         assert_eq!(
             part.statements,
             [
@@ -1870,7 +1904,7 @@ mod tests {
             .iter()
             .map(|s| s.audio_span(fps30(), 44_100, 48_000))
             .collect();
-        let part = audio_part("0:1", "g0", &spans, &[], 44_100, 48_000, 2);
+        let part = audio_part("0:1", "g0", &spans, &[], 44_100, 48_000, "");
         assert_eq!(
             part.statements,
             [
@@ -1886,7 +1920,9 @@ mod tests {
             .iter()
             .map(|s| s.audio_span(fps30(), 48_000, 48_000))
             .collect();
-        let head = |channels| audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, channels).statements[0].clone();
+        let head = |channels| {
+            audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, &channel_map(channels, &[])).statements[0].clone()
+        };
         // 모노는 두 쪽에 그대로(FilmCraft와 같이 −3dB로 나누지 않는다).
         assert!(head(1).starts_with("[0:1]aresample=async=1:first_pts=0,pan=stereo|c0=c0|c1=c0,apad,"));
         // 5.1은 BS.775로 접는다(LFE는 버린다).
@@ -1894,6 +1930,21 @@ mod tests {
         // 4채널은 앞 두 채널만.
         assert!(head(4).contains(",pan=stereo|c0=c0|c1=c1,apad,"));
         assert!(!head(2).contains("pan="));
+    }
+
+    #[test]
+    fn clips_play_the_source_channels_they_picked() {
+        // 한 채널은 양쪽에, 없는 채널은 0번(FilmCraft `source_pair`).
+        assert_eq!(channel_map(2, &[1]), ",pan=stereo|c0=c1|c1=c1");
+        assert_eq!(channel_map(2, &[5]), ",pan=stereo|c0=c0|c1=c0");
+        // 둘–다섯은 앞의 둘을 왼쪽·오른쪽에.
+        assert_eq!(channel_map(4, &[3, 2, 1]), ",pan=stereo|c0=c3|c1=c2");
+        assert_eq!(channel_map(2, &[1, 0]), ",pan=stereo|c0=c1|c1=c0");
+        // 여섯 이상은 앞의 여섯을 5.1로 접는다.
+        assert_eq!(
+            channel_map(8, &[2, 3, 4, 5, 6, 7, 0]),
+            ",pan=stereo|c0=c2+0.70711*c4+0.70711*c6|c1=c3+0.70711*c4+0.70711*c7"
+        );
     }
 
     #[test]

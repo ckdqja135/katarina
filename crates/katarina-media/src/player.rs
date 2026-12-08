@@ -302,6 +302,34 @@ impl Player {
         self.notify();
     }
 
+    /// 미리볼 시퀀스를 바꾸되, 재생 중이면 멈추지 않고 지금 자리부터 새 계획으로 이어 재생한다(오디오 트랙 믹서처럼
+    /// 소리만 바꾸는 편집). 소리는 다시 채우는 동안(약 100 ms) 잠깐 끊긴다. 멈춰 있으면 [`Self::set_plan`]과 같다.
+    pub fn replace_plan(&self, plan: Option<Arc<RenderPlan>>, position: SeqFrame) {
+        let rolling = {
+            let mut s = self.shared.state.lock().unwrap();
+            let rolling = s.rolling() && plan.is_some();
+            if rolling {
+                let at = s.position(Instant::now());
+                s.plan = plan.clone();
+                s.plan_serial += 1;
+                s.epoch += 1;
+                s.transport = if at.0 < s.total() {
+                    Transport::Starting { from: at }
+                } else {
+                    Transport::Paused { at }
+                };
+                s.queue = None;
+                s.error = None;
+            }
+            rolling
+        };
+        if rolling {
+            self.notify();
+        } else {
+            self.set_plan(plan, position);
+        }
+    }
+
     /// 지난번 이후 장치로 나간 소리(스테레오 인터리브)를 `out`에 덧붙이고 그 샘플 레이트를
     /// 돌려준다. 장치가 없으면 `None`.
     pub fn drain_meter(&self, out: &mut Vec<f32>) -> Option<u32> {

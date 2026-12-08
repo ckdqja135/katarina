@@ -3,6 +3,7 @@
 //! 배치, 치수, 색, 조작은 FilmCraft의 타임라인(`crates/ui-egui/src/panels/timeline.rs`와
 //! `timeline/`)을 따른다. 그리기와 입력 해석만 하고, 바꿀 것은 [`TimelineEvent`]로 돌려준다.
 
+mod automation;
 mod captions;
 mod draw;
 mod headers;
@@ -13,7 +14,7 @@ mod volume;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
 use katarina_core::{
-    AssetId, CaptionId, ClipId, EditCommand, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind, TransitionId,
+    AssetId, CaptionId, ClipId, EditCommand, Lane, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind, TransitionId,
 };
 
 use crate::icons::Icon;
@@ -253,6 +254,12 @@ pub struct TimelineView {
     caption_drag: Option<captions::CaptionDrag>,
     /// 오디오 클립의 볼륨 선을 끄는 중.
     volume_drag: Option<volume::VolumeDrag>,
+    /// 오디오 트랙마다 클립 키프레임 대신 보이는 트랙 키프레임 줄(헤더의 ◆ 메뉴, 저장하지 않는다).
+    track_lanes: automation::ShownLanes,
+    /// 끄는 트랙 키프레임.
+    lane_drag: Option<automation::KeyDrag>,
+    /// 믹스 줄의 볼륨을 끄는 동안 잡고 있는 값(dB, 놓을 때 바꾼다).
+    mix_held: Option<f64>,
     /// 이번에 그리는 재생 헤드(스냅 자리).
     last_playhead: SeqFrame,
     /// 마지막으로 그린 시퀀스의 길이(초).
@@ -290,6 +297,9 @@ impl Default for TimelineView {
             menu: None,
             caption_drag: None,
             volume_drag: None,
+            track_lanes: Default::default(),
+            lane_drag: None,
+            mix_held: None,
             last_playhead: SeqFrame(0),
             duration_seconds: 0.0,
             layout: None,
@@ -382,7 +392,21 @@ impl TimelineView {
         self.layout.as_ref()?.point(id, frame)
     }
 
-    /// 트랙(이름)의 `frame`에 있는 오디오 클립의 볼륨 선 위 점(그 프레임의 한가운데).
+    /// 오디오 트랙에 보이는 트랙 키프레임 줄(클립 키프레임이면 `None`).
+    pub fn shown_lane(&self, track: TrackId) -> Option<Lane> {
+        self.track_lanes.get(&track).copied()
+    }
+
+    /// 트랙(이름)의 키프레임 띠에서 `frame`(소수 가능) 자리, 높이 `n`(0 아래 – 1 위)의 화면 좌표.
+    pub fn lane_band_point(&self, sequence: &Sequence, track: &str, frame: f64, n: f32) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        let layout = self.layout.as_ref()?;
+        let row = layout.row(id)?.rect;
+        let (top, bottom) = (row.top() + 17.0, row.bottom() - 4.0);
+        Some(pos2(layout.x_of(frame), bottom - n * (bottom - top)))
+    }
+
+    /// 트랙(이름)의 오디오 클립의 볼륨 선 위 점(그 프레임의 한가운데).
     pub fn volume_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
         let id = sequence.tracks().find(|t| t.name == track)?.id;
         volume::point(self.layout.as_ref()?, sequence, id, frame)
@@ -516,12 +540,15 @@ impl TimelineView {
             })
             .collect();
         let tracks_top = caption_rows.last().map_or(content.top(), |r| r.bottom() + 2.0);
-        // 트랙 줄.
+        // 트랙 줄. 오디오 칸의 아래에는 믹스 줄이 있다(나눔 비율은 믹스 줄을 포함한 높이로 잰다, FilmCraft와 같다).
         let split_y = tracks_top + (content.bottom() - tracks_top - DIVIDER).max(0.0) * self.split;
         let video_area = Rect::from_min_max(pos2(panel.left(), tracks_top), pos2(content.right(), split_y));
         let audio_area = Rect::from_min_max(
             pos2(panel.left(), split_y + DIVIDER),
-            pos2(content.right(), content.bottom()),
+            pos2(
+                content.right(),
+                (content.bottom() - automation::MIX_H).max(split_y + DIVIDER),
+            ),
         );
         let mut rows = Vec::new();
         let video = sequence.video_tracks();
@@ -614,9 +641,11 @@ impl TimelineView {
         draw::lanes(&painter, &layout, shown);
         draw::clips(&painter, &layout, shown, input.project, input.overview);
         volume::draw(&painter, &layout, shown, self);
-        headers::show(ui, &layout, shown, &mut events);
+        automation::show(self, ui, &layout, shown, input.tool, &mut events);
+        headers::show(ui, &layout, shown, &mut events, &mut self.track_lanes);
         captions::show(ui, self, &layout, shown, input.project, &mut events);
         draw::divider(ui, self, &layout);
+        automation::mix_row(self, ui, &layout, sequence, input.project.playhead(), &mut events);
         draw::top(ui, self, &layout, input.project, rate, &mut events);
         draw::playhead(&painter, &layout, input.project.playhead());
         draw::overlays(&painter, &layout, &outcome);

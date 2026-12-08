@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use katarina_core::{
     Align, AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, Fade, FrameRate, Gap,
     HISTORY_LIMIT, Marks, MediaInfo, MediaKind, Mix, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError,
-    STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange, TrackId, TransitionKind, VideoStreamInfo,
+    STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange, TrackChannels, TrackId, TransitionKind,
+    VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -396,7 +397,7 @@ fn clear_leaves_a_gap_that_plays_as_black_and_silence() {
     );
     assert_eq!(plan.to_source(SeqFrame(150)), None, "nothing shows in the gap");
     assert_eq!(plan.audio.len(), 1);
-    assert!(plan.audio[0][1].is_gap(), "the sound has the same gap");
+    assert!(plan.audio[0].segments[1].is_gap(), "the sound has the same gap");
     assert!(p.can_export());
 }
 
@@ -739,7 +740,7 @@ fn media_with_another_rate_size_or_no_sound_mixes_into_the_sequence() {
     assert_eq!(plan.to_source(SeqFrame(140)), Some((silent, SrcFrame(20))));
     assert_eq!(plan.to_source(SeqFrame(150)), Some((AssetId(1), SrcFrame(0))));
     // 소리가 없는 원본의 자리는 무음이다.
-    let sound = &plan.audio[0];
+    let sound = &plan.audio[0].segments;
     let at = |f: i64| sound.iter().find(|s| s.seq_start.0 <= f && f < s.seq_end().0).unwrap();
     assert!(at(140).is_gap());
     assert_eq!(at(30).asset, Some(film));
@@ -764,16 +765,22 @@ fn muted_solo_and_disabled_audio_tracks_decide_what_is_heard() {
             .unwrap()
             .audio
             .iter()
-            .map(|lane| lane.iter().filter(|s| !s.is_gap()).count())
+            .map(|lane| lane.segments.iter().filter(|s| !s.is_gap()).count())
             .collect::<Vec<_>>()
     };
     assert_eq!(heard(&p), [1, 1], "A1 and A2 both play");
     set(&mut p, "A1", TrackChange::Mute(true));
     assert_eq!(heard(&p), [1]);
     set(&mut p, "A1", TrackChange::Solo(true));
-    assert_eq!(heard(&p), [1], "a solo track plays even when muted, and only it");
+    // 솔로여도 음소거한 트랙은 들리지 않는다(FilmCraft `solo_and_mute_logic`).
+    assert!(
+        heard(&p).is_empty(),
+        "a soloed but muted track is silent, and so are the others"
+    );
+    set(&mut p, "A1", TrackChange::Mute(false));
+    assert_eq!(heard(&p), [1], "a solo track plays, and only it");
     let plan = p.render_plan().unwrap();
-    assert_eq!(plan.audio[0][0].frames(), 360, "it is the A1 track");
+    assert_eq!(plan.audio[0].segments[0].frames(), 360, "it is the A1 track");
     set(&mut p, "A1", TrackChange::Enable(false));
     assert_eq!(heard(&p), [1], "a disabled solo track is silent, so the others play");
     set(&mut p, "A2", TrackChange::Mute(true));
@@ -1652,7 +1659,8 @@ fn tracks_are_added_where_asked_and_named_by_their_place() {
             video: 0,
             video_after: 0,
             audio: 0,
-            audio_after: 0
+            audio_after: 0,
+            audio_channels: TrackChannels::Stereo,
         }),
         Err(EditError::NoTracks)
     );
@@ -1662,6 +1670,7 @@ fn tracks_are_added_where_asked_and_named_by_their_place() {
         video_after: 1,
         audio: 1,
         audio_after: 0,
+        audio_channels: TrackChannels::Stereo,
     })
     .unwrap();
     assert_eq!(p.history().last().unwrap().label, "트랙 추가");
@@ -1908,7 +1917,7 @@ fn the_render_plan_mixes_two_clips_and_fades_a_single_one() {
         ]
     );
     // 소리는 1초 크로스페이드.
-    assert_eq!(shape(&plan.audio[0]), video);
+    assert_eq!(shape(&plan.audio[0].segments), video);
     // 전환 중간에서 자른 구간도 같은 섞기를 가리킨다.
     let tail = plan.tail_from(SeqFrame(110));
     assert_eq!((tail[0].src_in, tail[0].mix), (SrcFrame(110), mix));

@@ -280,7 +280,7 @@ fn sound_segments_carry_the_clip_volume() {
     set(&mut p, a1, quiet, EffectEdit::Volume).unwrap();
     assert_eq!(p.history().last().unwrap().label, "볼륨 변경");
     let plan = p.render_plan().unwrap();
-    assert_eq!(plan.audio[0][0].effects.volume, -60);
+    assert_eq!(plan.audio[0].segments[0].effects.volume, -60);
     // 영상은 볼륨과 상관없이 그대로다.
     assert!(plan.stacks.is_empty());
 }
@@ -413,7 +413,7 @@ fn sound_keyframes_only_touch_the_sound() {
     assert_eq!(value(&p, a1, 150).volume, -100);
     let plan = p.render_plan().unwrap();
     assert!(plan.stacks.is_empty(), "the picture is unchanged");
-    let animation = &plan.animations[plan.audio[0][0].animation.unwrap()];
+    let animation = &plan.animations[plan.audio[0].segments[0].animation.unwrap()];
     assert_eq!(animation.of(Property::Volume), [(0, (0, 0)), (300, (-200, 0))]);
     assert!(!animation.changes_picture());
 }

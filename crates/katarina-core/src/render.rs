@@ -41,7 +41,7 @@ use crate::fx::Fx;
 use crate::model::{AssetId, ClipId, MediaAsset};
 use crate::speed::{FULL_SPEED, Pace};
 use crate::time::{FrameRate, SeqFrame, SrcFrame, Tick};
-use crate::timeline::{Clip, OutputSettings, Sequence, Track, TransitionKind};
+use crate::timeline::{Clip, Lane, LaneKey, OutputSettings, Sequence, Track, TrackChannels, TransitionKind};
 
 /// 시퀀스의 한 구간: 원본에서 연속으로 이어지는 내용이거나 간격.
 ///
@@ -171,9 +171,53 @@ struct Animations {
     rate: FrameRate,
     /// 클립들에 켜져 있는 효과 목록(같은 목록은 한 번만 담는다).
     looks: Vec<Vec<Fx>>,
+    /// 원본 채널을 골라 읽는 소리 클립의 원본: (원본, 고른 채널) → 계획 안에서만 쓰는 번호([`PICKED_SOURCE`]부터).
+    picks: Vec<(AssetId, Vec<u16>)>,
 }
 
+/// 원본 채널을 골라 읽는 소리([`Clip::channels`])의 원본 번호가 시작하는 곳. 계획은 그 원본을 이 번호의 원본으로
+/// 따로 담고, 그 [`MediaAsset::channel_map`]의 첫 클립에 고른 채널을 둔다(영상은 없다). 프로젝트의 번호(작은
+/// 수)나 그래픽의 번호(맨 위 비트)와 겹치지 않는다.
+pub const PICKED_SOURCE: u64 = 1 << 62;
+
 impl Animations {
+    /// 소리 클립이 읽는 원본: 원본 채널을 고른 클립이면 그 고름을 담은 원본의 번호.
+    fn audio_source(&mut self, clip: &Clip) -> AssetId {
+        let asset = clip.source(self.rate);
+        if clip.channels.is_empty() {
+            return asset;
+        }
+        let key = (asset, clip.channels.clone());
+        let index = self.picks.iter().position(|p| *p == key).unwrap_or_else(|| {
+            self.picks.push(key);
+            self.picks.len() - 1
+        });
+        AssetId(PICKED_SOURCE + index as u64)
+    }
+
+    /// 고른 채널을 담은 원본들(원본 정보는 원래 것에서 영상만 뺀다).
+    fn picked_sources(&self, assets: &[MediaAsset]) -> Vec<MediaAsset> {
+        self.picks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (asset, channels))| {
+                let original = assets.iter().find(|a| a.id == *asset)?;
+                Some(MediaAsset {
+                    id: AssetId(PICKED_SOURCE + i as u64),
+                    info: crate::model::MediaInfo {
+                        video: None,
+                        ..original.info.clone()
+                    },
+                    name: None,
+                    channel_map: Some(crate::model::ChannelMap {
+                        format: crate::model::AudioChannels::Adaptive,
+                        clips: vec![channels.clone()],
+                    }),
+                })
+            })
+            .collect()
+    }
+
     /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`.
     fn fx(&mut self, clip: &Clip) -> Option<usize> {
         let active = clip.active_fx();
@@ -404,6 +448,88 @@ impl Segment {
     }
 }
 
+/// 들리는 오디오 트랙 하나: 구간들(간격 포함)과 그 트랙의 믹서.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioLane {
+    pub segments: Vec<Segment>,
+    pub strip: TrackStrip,
+}
+
+/// 계획에 담는 믹서 줄(FilmCraft `crates/render/src/mixer.rs`의 트랙 스트립): 모노 트랙인지, 페이더, 팬과 자동화를
+/// 읽는 줄의 키프레임(끔이면 비어 있다). 키프레임 시각은 계획의 처음(0)부터 잰 틱이다(계획을 자르면 함께 옮긴다).
+/// 믹스(마스터)는 페이더만 쓴다.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrackStrip {
+    /// 모노 트랙: (L + R) / 2를 −3 dB 법칙으로 팬한다. 아니면 밸런스(가운데는 그대로).
+    pub mono: bool,
+    /// 0.1 dB(−96 dB 이하는 무음).
+    pub volume: i32,
+    /// 0.1 단위(±1000).
+    pub pan: i32,
+    pub volume_keys: Vec<LaneKey>,
+    pub pan_keys: Vec<LaneKey>,
+    /// 음소거 키프레임(0·1, 홀드). 고정 음소거인 트랙은 계획에 들어오지 않는다.
+    pub mute_keys: Vec<LaneKey>,
+}
+
+impl TrackStrip {
+    /// 오디오 트랙의 믹서.
+    pub fn of(track: &Track) -> Self {
+        let read = |lane: Lane| {
+            if track.reads_lane(lane) {
+                track.lanes.of(lane).to_vec()
+            } else {
+                Vec::new()
+            }
+        };
+        Self {
+            mono: track.channels == TrackChannels::Mono,
+            volume: track.volume,
+            pan: track.pan,
+            volume_keys: read(Lane::Volume),
+            pan_keys: read(Lane::Pan),
+            mute_keys: read(Lane::Mute),
+        }
+    }
+
+    /// 시퀀스의 믹스 트랙(페이더만).
+    pub fn mix(sequence: &Sequence) -> Self {
+        let mix = sequence.mix();
+        Self {
+            volume: mix.volume,
+            volume_keys: if mix.automation.reads() {
+                mix.lanes.clone()
+            } else {
+                Vec::new()
+            },
+            ..Self::default()
+        }
+    }
+
+    /// 키프레임이 있는지(표본마다 계산해야 하는지).
+    pub fn animated(&self) -> bool {
+        !(self.volume_keys.is_empty() && self.pan_keys.is_empty() && self.mute_keys.is_empty())
+    }
+
+    /// 계획의 처음을 `by`틱 뒤로 옮긴 것(키프레임 시각에서 뺀다).
+    pub fn shifted(&self, by: Tick) -> Self {
+        let shift = |keys: &[LaneKey]| {
+            keys.iter()
+                .map(|k| LaneKey {
+                    at: Tick(k.at.0 - by.0),
+                    value: k.value,
+                })
+                .collect()
+        };
+        Self {
+            volume_keys: shift(&self.volume_keys),
+            pan_keys: shift(&self.pan_keys),
+            mute_keys: shift(&self.mute_keys),
+            ..*self
+        }
+    }
+}
+
 /// 내보내기나 미리보기를 시작할 때 확정하는 시퀀스 스냅샷과 출력 설정.
 /// 이후의 편집은 이미 만든 계획에 영향을 주지 않는다.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -414,8 +540,10 @@ pub struct RenderPlan {
     pub total_frames: i64,
     /// 영상: 시퀀스 순서대로, 빈틈 없이 이어지는 구간(간격 포함).
     pub segments: Vec<Segment>,
-    /// 소리: 들리는 오디오 트랙마다 빈틈 없이 이어지는 구간(간격 포함). 섞어서 쓴다.
-    pub audio: Vec<Vec<Segment>>,
+    /// 소리: 들리는 오디오 트랙마다 빈틈 없이 이어지는 구간(간격 포함)과 그 트랙의 믹서. 섞어서 쓴다.
+    pub audio: Vec<AudioLane>,
+    /// 믹스(마스터) 트랙의 페이더.
+    pub mix: TrackStrip,
     /// 겹쳐 그리는 구간들의 층([`Segment::stack`]이 가리킨다).
     pub stacks: Vec<Stack>,
     /// 클립들의 키프레임([`Segment::animation`]·[`Layer::animation`]이 가리킨다).
@@ -571,16 +699,27 @@ fn flatten_audio(
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         let piece = match track.clip_at(from).filter(|c| !c.disabled) {
             Some(clip) if usable(find(clip.source(rate))?) => {
-                for id in mix_at(track, clip, from, rate)
+                let mixing = mix_at(track, clip, from, rate);
+                for id in mixing
+                    .as_ref()
                     .map(|m| [m.0.source(rate), m.1.source(rate)])
                     .into_iter()
                     .flatten()
                 {
                     find(id)?;
                 }
-                clip_piece(track, clip, from, to, rate, false, animations, |id| {
+                let mut piece = clip_piece(track, clip, from, to, rate, false, animations, |id| {
                     find(id).is_ok_and(&usable)
-                })
+                });
+                // 원본 채널을 고른 클립은 그 고름을 담은 원본을 읽는다.
+                match (piece.mix.as_mut(), mixing) {
+                    (Some(mix), Some((a, b, _, _))) => {
+                        piece.asset = Some(animations.audio_source(a));
+                        mix.asset = animations.audio_source(b);
+                    }
+                    _ => piece.asset = Some(animations.audio_source(clip)),
+                }
+                piece
             }
             _ => Segment::gap(from, to.0 - from.0),
         };
@@ -810,6 +949,7 @@ impl RenderPlan {
             by_clip: HashMap::new(),
             rate,
             looks: Vec::new(),
+            picks: Vec::new(),
         };
         let segments = flatten_video(
             &visible,
@@ -822,30 +962,45 @@ impl RenderPlan {
         )?;
         let transparent = nested && (segments.iter().any(Segment::is_gap) || stacks.iter().any(|s| !s.covered));
 
-        // 솔로인 트랙이 있으면 솔로 트랙만, 없으면 음소거하지 않은 트랙이 들린다.
+        // 솔로인 트랙이 있으면 솔로 트랙만 들리고, 음소거한 트랙은 솔로여도 들리지 않는다(FilmCraft와 같다). 음소거
+        // 키프레임을 읽는 트랙은 키프레임이 정한다.
         let tracks = sequence.audio_tracks();
         let any_solo = tracks.iter().any(|t| t.solo && t.enabled);
         let mut audio = Vec::new();
         for track in tracks {
-            let audible = track.enabled && if any_solo { track.solo } else { !track.muted };
+            let muted = track.muted && !track.reads_lane(Lane::Mute);
+            let audible = track.enabled && (!any_solo || track.solo) && !muted;
             if !audible || track.clips().is_empty() {
                 continue;
             }
             let lane = flatten_audio(track, duration, assets, &mut animations, |a| a.info.audio.is_some())?;
             if lane.iter().any(|s| !s.is_gap()) {
-                audio.push(lane);
+                audio.push(AudioLane {
+                    segments: lane,
+                    strip: TrackStrip::of(track),
+                });
             }
         }
+        // 계획 안의 원본은 채널 맵이 고른 채널(위)만 뜻한다. 프로젝트 항목의 맵은 놓을 때만 쓴다.
+        let mut sources: Vec<MediaAsset> = assets
+            .iter()
+            .map(|a| MediaAsset {
+                channel_map: None,
+                ..a.clone()
+            })
+            .collect();
+        sources.extend(animations.picked_sources(assets));
         Ok(RenderPlan {
             output: sequence.output(),
             sample_rate: sequence.sample_rate(),
             total_frames: duration,
             segments,
             audio,
+            mix: TrackStrip::mix(sequence),
             stacks,
             animations: animations.list,
             looks: animations.looks,
-            assets: assets.to_vec(),
+            assets: sources,
             nests: Vec::new(),
             graphics: Vec::new(),
             transparent,
@@ -860,6 +1015,7 @@ impl RenderPlan {
             total_frames: 1,
             segments: vec![Segment::gap(SeqFrame(0), 1)],
             audio: Vec::new(),
+            mix: TrackStrip::default(),
             stacks: Vec::new(),
             animations: Vec::new(),
             looks: Vec::new(),
@@ -906,10 +1062,14 @@ impl RenderPlan {
                 Segment::gap(SeqFrame(0), total)
             }],
             audio: if info.audio.is_some() {
-                vec![vec![whole]]
+                vec![AudioLane {
+                    segments: vec![whole],
+                    strip: TrackStrip::default(),
+                }]
             } else {
                 Vec::new()
             },
+            mix: TrackStrip::default(),
             stacks: Vec::new(),
             animations: Vec::new(),
             looks: Vec::new(),
@@ -992,6 +1152,7 @@ impl RenderPlan {
             SeqFrame(start.0.clamp(0, self.total_frames)),
             SeqFrame(end.0.clamp(0, self.total_frames)),
         );
+        let shift = self.output.frame_rate.frame_to_tick(start.0);
         let cut = |segments: &[Segment]| -> Vec<Segment> {
             tail_of(segments, start)
                 .into_iter()
@@ -1014,9 +1175,13 @@ impl RenderPlan {
             audio: self
                 .audio
                 .iter()
-                .map(|lane| cut(lane))
-                .filter(|lane| lane.iter().any(|s| !s.is_gap()))
+                .map(|lane| AudioLane {
+                    segments: cut(&lane.segments),
+                    strip: lane.strip.shifted(shift),
+                })
+                .filter(|lane| lane.segments.iter().any(|s| !s.is_gap()))
                 .collect(),
+            mix: self.mix.shifted(shift),
             stacks: self.stacks.clone(),
             animations: self.animations.clone(),
             looks: self.looks.clone(),
@@ -1027,9 +1192,21 @@ impl RenderPlan {
         }
     }
 
-    /// `at`부터 시퀀스 끝까지, 들리는 트랙마다의 소리 구간.
-    pub fn audio_tail_from(&self, at: SeqFrame) -> Vec<Vec<Segment>> {
-        self.audio.iter().map(|lane| tail_of(lane, at)).collect()
+    /// `at`부터 시퀀스 끝까지, 들리는 트랙마다의 소리 구간과 믹서(키프레임 시각은 `at`부터 잰다).
+    pub fn audio_tail_from(&self, at: SeqFrame) -> Vec<AudioLane> {
+        let shift = self.output.frame_rate.frame_to_tick(at.0);
+        self.audio
+            .iter()
+            .map(|lane| AudioLane {
+                segments: tail_of(&lane.segments, at),
+                strip: lane.strip.shifted(shift),
+            })
+            .collect()
+    }
+
+    /// `at`부터 시작하는 믹스 페이더(키프레임 시각은 `at`부터 잰다).
+    pub fn mix_from(&self, at: SeqFrame) -> TrackStrip {
+        self.mix.shifted(self.output.frame_rate.frame_to_tick(at.0))
     }
 }
 

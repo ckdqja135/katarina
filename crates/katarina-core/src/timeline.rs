@@ -65,6 +65,11 @@ pub struct Clip {
     /// 클립 ▸ 이름 바꾸기…로 붙인 이름. 없으면 원본(그래픽은 글자)의 이름이 보인다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// 오디오 클립이 재생하는 원본 채널(클립 수정 ▸ 오디오 채널, 모노로 분리, FilmCraft `source_channels`). 비면 첫
+    /// 두 채널(모노 원본은 양쪽에 같이), 하나면 그 채널을 양쪽에, 둘 이상이면 앞의 둘을 왼쪽·오른쪽에, 여섯 이상이면
+    /// 그 여섯을 5.1로 보고 스테레오로 접는다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels: Vec<u16>,
 }
 
 impl Clip {
@@ -133,6 +138,261 @@ pub struct Track {
     /// 이 트랙의 전환(시작 위치 순서).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) transitions: Vec<Transition>,
+    /// 오디오 트랙 믹서의 페이더(0.1 dB, −96 dB 이하는 무음).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub volume: i32,
+    /// 팬(0.1 단위, −1000 왼쪽 – 1000 오른쪽). 모노 트랙은 −3 dB 법칙, 스테레오·적응형 트랙은 밸런스다.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub pan: i32,
+    /// 오디오 트랙의 채널 형식(트랙 유형).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub channels: TrackChannels,
+    /// 트랙 키프레임(시퀀스 시각).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub lanes: TrackLanes,
+    /// 자동화 모드(끔이면 트랙 키프레임을 읽지 않고 고정 값을 쓴다).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub automation: AutomationMode,
+    /// 녹음 활성화(R).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub record_arm: bool,
+}
+
+fn is_zero(v: &i32) -> bool {
+    *v == 0
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+
+/// 오디오 트랙의 채널 형식(FilmCraft `AudioChannels` 가운데 트랙이 쓰는 것, 5.1은 아직 없다).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TrackChannels {
+    /// 표준(스테레오).
+    #[default]
+    Stereo,
+    /// 모노: 왼쪽·오른쪽을 (L + R) / 2로 합친 뒤 −3 dB 법칙으로 팬한다.
+    Mono,
+    /// 적응형: 스테레오와 똑같이 들린다.
+    Adaptive,
+}
+
+impl TrackChannels {
+    /// 트랙 추가 대화상자의 순서(FilmCraft와 같다).
+    pub const ALL: [TrackChannels; 3] = [TrackChannels::Stereo, TrackChannels::Adaptive, TrackChannels::Mono];
+
+    /// 트랙 유형 이름(FilmCraft 한국어 용어).
+    pub fn name(self) -> &'static str {
+        match self {
+            TrackChannels::Stereo => "표준",
+            TrackChannels::Mono => "모노",
+            TrackChannels::Adaptive => "적응형",
+        }
+    }
+}
+
+/// 자동화 모드(FilmCraft `AutomationMode`). 끔이 아니면 트랙 키프레임을 읽는다. 기록(래치·터치·쓰기)은 아직 없다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AutomationMode {
+    Off,
+    #[default]
+    Read,
+    Latch,
+    Touch,
+    Write,
+}
+
+impl AutomationMode {
+    pub const ALL: [AutomationMode; 5] = [
+        AutomationMode::Off,
+        AutomationMode::Read,
+        AutomationMode::Latch,
+        AutomationMode::Touch,
+        AutomationMode::Write,
+    ];
+
+    /// 이름(FilmCraft 한국어 용어).
+    pub fn name(self) -> &'static str {
+        match self {
+            AutomationMode::Off => "끔",
+            AutomationMode::Read => "읽기",
+            AutomationMode::Latch => "래치",
+            AutomationMode::Touch => "터치",
+            AutomationMode::Write => "쓰기",
+        }
+    }
+
+    /// 재생할 때 트랙 키프레임을 읽는지.
+    pub fn reads(self) -> bool {
+        self != AutomationMode::Off
+    }
+}
+
+/// 트랙 키프레임 줄(FilmCraft의 레인 `volume`·`pan`·`mute`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Lane {
+    /// 페이더(0.1 dB, −960–150). 키프레임 사이는 dB로 선형.
+    Volume,
+    /// 팬(0.1 단위, ±1000). 선형.
+    Pan,
+    /// 음소거(0·1). 다음 키프레임까지 그대로(홀드).
+    Mute,
+}
+
+impl Lane {
+    pub const ALL: [Lane; 3] = [Lane::Volume, Lane::Pan, Lane::Mute];
+
+    /// 값의 범위(0.1 단위).
+    pub fn range(self) -> (i32, i32) {
+        match self {
+            Lane::Volume => (-960, 150),
+            Lane::Pan => (-1000, 1000),
+            Lane::Mute => (0, 1),
+        }
+    }
+
+    /// 키프레임 사이에서 앞 값을 그대로 두는지.
+    pub fn hold(self) -> bool {
+        self == Lane::Mute
+    }
+
+    /// 이름(트랙 키프레임 메뉴, FilmCraft 한국어 용어).
+    pub fn name(self) -> &'static str {
+        match self {
+            Lane::Volume => "볼륨",
+            Lane::Pan => "패너",
+            Lane::Mute => "음소거",
+        }
+    }
+}
+
+/// 트랙 키프레임 하나: 시퀀스 시각과 값(0.1 단위, 음소거는 0·1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct LaneKey {
+    pub at: Tick,
+    pub value: i32,
+}
+
+/// 트랙 키프레임 줄들(시각 순서, 같은 시각에 둘은 없다).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackLanes {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub volume: Vec<LaneKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pan: Vec<LaneKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mute: Vec<LaneKey>,
+}
+
+impl TrackLanes {
+    pub fn of(&self, lane: Lane) -> &[LaneKey] {
+        match lane {
+            Lane::Volume => &self.volume,
+            Lane::Pan => &self.pan,
+            Lane::Mute => &self.mute,
+        }
+    }
+
+    pub(crate) fn of_mut(&mut self, lane: Lane) -> &mut Vec<LaneKey> {
+        match lane {
+            Lane::Volume => &mut self.volume,
+            Lane::Pan => &mut self.pan,
+            Lane::Mute => &mut self.mute,
+        }
+    }
+}
+
+/// 키프레임을 시각 순서 자리에 넣는다(같은 시각이면 값을 바꾼다). 바뀌었으면 참.
+fn put_key(keys: &mut Vec<LaneKey>, key: LaneKey) -> bool {
+    match keys.binary_search_by_key(&key.at, |k| k.at) {
+        Ok(i) => std::mem::replace(&mut keys[i], key) != key,
+        Err(i) => {
+            keys.insert(i, key);
+            true
+        }
+    }
+}
+
+/// 키프레임들의 `at` 값(FilmCraft `Param::scalar_at`): 첫 키프레임 앞은 첫 값, 마지막 뒤는 마지막 값, 사이는
+/// 선형(`hold`면 앞 값). 키프레임이 없으면 `None`.
+pub fn lane_value_at(keys: &[LaneKey], at: Tick, hold: bool) -> Option<f64> {
+    let (first, last) = (keys.first()?, keys.last()?);
+    if at <= first.at {
+        return Some(f64::from(first.value));
+    }
+    if at >= last.at {
+        return Some(f64::from(last.value));
+    }
+    let i = keys.partition_point(|k| k.at <= at) - 1;
+    let (a, b) = (keys[i], keys[i + 1]);
+    if hold || a.at == at {
+        return Some(f64::from(a.value));
+    }
+    let u = (at.0 - a.at.0) as f64 / (b.at.0 - a.at.0) as f64;
+    Some(f64::from(a.value) + f64::from(b.value - a.value) * u)
+}
+
+/// 믹스(마스터) 트랙: 페이더와 그 키프레임, 자동화 모드. 팬·음소거는 없다.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixStrip {
+    /// 0.1 dB.
+    #[serde(default)]
+    pub volume: i32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lanes: Vec<LaneKey>,
+    #[serde(default)]
+    pub automation: AutomationMode,
+}
+
+/// 믹서 줄(스트립): 오디오 트랙이나 믹스.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Strip {
+    Track(TrackId),
+    Mix,
+}
+
+impl Track {
+    /// 줄의 고정 값(0.1 단위, 음소거는 0·1).
+    pub fn lane_static(&self, lane: Lane) -> i32 {
+        match lane {
+            Lane::Volume => self.volume,
+            Lane::Pan => self.pan,
+            Lane::Mute => i32::from(self.muted),
+        }
+    }
+
+    /// 재생에서 들리는 줄의 값(FilmCraft `lane_value`): 끔이 아니고 키프레임이 있으면 그 값, 아니면 고정 값.
+    pub fn lane_value(&self, lane: Lane, at: Tick) -> f64 {
+        self.automation
+            .reads()
+            .then(|| lane_value_at(self.lanes.of(lane), at, lane.hold()))
+            .flatten()
+            .unwrap_or_else(|| f64::from(self.lane_static(lane)))
+    }
+
+    /// 트랙 키프레임이 줄에 있고 재생이 그것을 읽는지.
+    pub fn reads_lane(&self, lane: Lane) -> bool {
+        self.automation.reads() && !self.lanes.of(lane).is_empty()
+    }
+
+    /// 새 트랙이 놓는 트랙에서 물려받는 믹서 설정(FilmCraft `ensure_audio_tracks`): 채널 형식, 볼륨, 팬.
+    pub(crate) fn copy_strip(&mut self, from: &Track) {
+        self.channels = from.channels;
+        self.volume = from.volume;
+        self.pan = from.pan;
+    }
+}
+
+impl MixStrip {
+    /// 재생에서 들리는 믹스 페이더(0.1 dB 단위의 값).
+    pub fn value(&self, at: Tick) -> f64 {
+        self.automation
+            .reads()
+            .then(|| lane_value_at(&self.lanes, at, false))
+            .flatten()
+            .unwrap_or_else(|| f64::from(self.volume))
+    }
 }
 
 /// 전환의 종류.
@@ -226,6 +486,12 @@ impl Track {
             targeted: true,
             patched: false,
             transitions: Vec::new(),
+            volume: 0,
+            pan: 0,
+            channels: TrackChannels::Stereo,
+            lanes: TrackLanes::default(),
+            automation: AutomationMode::Read,
+            record_arm: false,
         }
     }
 
@@ -324,6 +590,7 @@ impl Track {
             graphic: left.graphic.clone(),
             masks: left.masks.clone(),
             name: left.name.clone(),
+            channels: left.channels.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;
@@ -432,6 +699,9 @@ pub struct Sequence {
     /// 자막 트랙(C1부터, 타임라인 맨 위부터).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) captions: Vec<CaptionTrack>,
+    /// 믹스(마스터) 트랙.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(crate) mix: MixStrip,
 }
 
 /// 아직 번호를 받지 않은 시퀀스의 식별자.
@@ -517,11 +787,161 @@ impl Sequence {
             marks: Marks::default(),
             markers: Vec::new(),
             captions: Vec::new(),
+            mix: MixStrip::default(),
         }
     }
 
     pub fn id(&self) -> AssetId {
         self.id
+    }
+
+    /// 믹스(마스터) 트랙.
+    pub fn mix(&self) -> &MixStrip {
+        &self.mix
+    }
+
+    /// 믹서 줄의 재생에서 들리는 값(믹스는 볼륨만 있다).
+    pub fn strip_value(&self, strip: Strip, lane: Lane, at: Tick) -> Option<f64> {
+        match strip {
+            Strip::Track(id) => Some(self.track(id)?.lane_value(lane, at)),
+            Strip::Mix => (lane == Lane::Volume).then(|| self.mix.value(at)),
+        }
+    }
+
+    /// 믹서 줄의 키프레임들(믹스는 볼륨만).
+    pub fn strip_keys(&self, strip: Strip, lane: Lane) -> &[LaneKey] {
+        match strip {
+            Strip::Track(id) => self.track(id).map_or(&[], |t| t.lanes.of(lane)),
+            Strip::Mix if lane == Lane::Volume => &self.mix.lanes,
+            Strip::Mix => &[],
+        }
+    }
+
+    /// 믹서 줄의 (키프레임, 고정 값, 자동화 모드)를 고친다. 오디오 트랙이나 믹스의 볼륨이 아니면
+    /// [`EditError::NoSuchTrack`](crate::edit::EditError::NoSuchTrack).
+    fn with_strip<R>(
+        &mut self,
+        strip: Strip,
+        lane: Lane,
+        f: impl FnOnce(&mut Vec<LaneKey>, &mut i32, &mut AutomationMode) -> R,
+    ) -> Result<R, crate::edit::EditError> {
+        use crate::edit::EditError;
+        match strip {
+            Strip::Track(id) => {
+                let t = self
+                    .track_mut(id)
+                    .filter(|t| t.kind == TrackKind::Audio)
+                    .ok_or(EditError::NoSuchTrack)?;
+                let mut fixed = t.lane_static(lane);
+                let out = f(t.lanes.of_mut(lane), &mut fixed, &mut t.automation);
+                match lane {
+                    Lane::Volume => t.volume = fixed,
+                    Lane::Pan => t.pan = fixed,
+                    Lane::Mute => t.muted = fixed != 0,
+                }
+                Ok(out)
+            }
+            Strip::Mix if lane == Lane::Volume => {
+                let mix = &mut self.mix;
+                Ok(f(&mut mix.lanes, &mut mix.volume, &mut mix.automation))
+            }
+            Strip::Mix => Err(EditError::NoSuchTrack),
+        }
+    }
+
+    /// 믹서의 컨트롤을 놓았을 때(FilmCraft `mixer.setValue`): 줄에 키프레임이 있고 자동화를 읽으면 `at`에 키프레임을
+    /// 넣고(있으면 바꾸고), 아니면 고정 값을 바꾼다. 값은 줄의 범위로 맞춘다. 그대로면
+    /// [`EditError::Unchanged`](crate::edit::EditError::Unchanged).
+    pub fn set_strip_value(
+        &mut self,
+        strip: Strip,
+        lane: Lane,
+        value: i32,
+        at: Tick,
+    ) -> Result<(), crate::edit::EditError> {
+        let (lo, hi) = lane.range();
+        let value = value.clamp(lo, hi);
+        let changed = self.with_strip(strip, lane, |keys, fixed, mode| {
+            if mode.reads() && !keys.is_empty() {
+                put_key(keys, LaneKey { at, value })
+            } else {
+                std::mem::replace(fixed, value) != value
+            }
+        })?;
+        if changed {
+            Ok(())
+        } else {
+            Err(crate::edit::EditError::Unchanged)
+        }
+    }
+
+    /// 믹서 줄의 자동화 모드.
+    pub fn set_automation(&mut self, strip: Strip, mode: AutomationMode) -> Result<(), crate::edit::EditError> {
+        let changed = self.with_strip(strip, Lane::Volume, |_, _, m| std::mem::replace(m, mode) != mode)?;
+        if changed {
+            Ok(())
+        } else {
+            Err(crate::edit::EditError::Unchanged)
+        }
+    }
+
+    /// 트랙 키프레임을 넣는다(FilmCraft `mixer.setKeyframe`, 펜 도구나 ⌘-클릭). 같은 시각에 있으면 값을 바꾼다.
+    pub fn add_lane_key(
+        &mut self,
+        strip: Strip,
+        lane: Lane,
+        at: Tick,
+        value: i32,
+    ) -> Result<(), crate::edit::EditError> {
+        if at.0 < 0 {
+            return Err(crate::edit::EditError::BeforeStart);
+        }
+        let (lo, hi) = lane.range();
+        let value = value.clamp(lo, hi);
+        self.with_strip(strip, lane, |keys, _, _| put_key(keys, LaneKey { at, value }))?;
+        Ok(())
+    }
+
+    /// 트랙 키프레임을 옮기고 값을 바꾼다(FilmCraft `mixer.moveKeyframe`): 시각은 이웃 키프레임 사이(한 틱 떨어진
+    /// 곳까지)와 0 이후로 맞춘다.
+    pub fn move_lane_key(
+        &mut self,
+        strip: Strip,
+        lane: Lane,
+        at: Tick,
+        to: Tick,
+        value: i32,
+    ) -> Result<(), crate::edit::EditError> {
+        use crate::edit::EditError;
+        let (lo, hi) = lane.range();
+        let value = value.clamp(lo, hi);
+        self.with_strip(strip, lane, |keys, _, _| {
+            let i = keys.iter().position(|k| k.at == at).ok_or(EditError::NoKeyframe)?;
+            let before = keys.remove(i);
+            let low = i.checked_sub(1).map_or(0, |j| keys[j].at.0 + 1);
+            let high = keys.get(i).map_or(i64::MAX, |n| n.at.0 - 1);
+            let key = LaneKey {
+                at: Tick(to.0.clamp(low, high.max(low))),
+                value,
+            };
+            // 이웃 사이로 맞추므로 순서는 그대로다.
+            keys.insert(i, key);
+            if key == before {
+                Err(EditError::Unchanged)
+            } else {
+                Ok(())
+            }
+        })?
+    }
+
+    /// 트랙 키프레임을 지운다(FilmCraft `mixer.deleteKeyframe`). 마지막 것을 지우면 고정 값이 다시 들린다.
+    pub fn delete_lane_key(&mut self, strip: Strip, lane: Lane, at: Tick) -> Result<(), crate::edit::EditError> {
+        use crate::edit::EditError;
+        self.with_strip(strip, lane, |keys, _, _| {
+            let i = keys.iter().position(|k| k.at == at).ok_or(EditError::NoKeyframe)?;
+            keys.remove(i);
+            Ok(())
+        })?
     }
 
     pub fn marks(&self) -> Marks<SeqFrame> {
@@ -715,6 +1135,34 @@ impl Sequence {
         } else {
             Err(crate::edit::EditError::Unchanged)
         }
+    }
+
+    /// 클립 수정 ▸ 오디오 채널(FilmCraft `clip.audioChannels`의 `channels`): `clips` 가운데 오디오 트랙의 클립들이
+    /// 재생할 원본 채널을 `channels`로(비면 기본). 영상 클립은 건너뛴다. 오디오 클립이 없으면
+    /// [`EditError::NothingSelected`], 모두 이미 그렇게 재생하면 [`EditError::Unchanged`].
+    pub fn set_clip_channels(&mut self, clips: &[ClipId], channels: &[u16]) -> Result<(), crate::edit::EditError> {
+        use crate::edit::EditError;
+        let mut audio = Vec::new();
+        for id in clips {
+            let (track, _) = self.clip(*id).ok_or(EditError::ClipNotFound(*id))?;
+            if track.kind == TrackKind::Audio {
+                self.unlocked(track.id)?;
+                audio.push((track.id, *id));
+            }
+        }
+        if audio.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        let mut changed = false;
+        for (track, id) in audio {
+            let clip = self
+                .track_mut(track)
+                .and_then(|t| t.clip_mut(id))
+                .ok_or(EditError::ClipNotFound(id))?;
+            changed |= clip.channels != channels;
+            clip.channels = channels.to_vec();
+        }
+        if changed { Ok(()) } else { Err(EditError::Unchanged) }
     }
 
     /// 시퀀스의 빈 구간: 어느 트랙에도 클립이나 자막이 없는 구간 중 `[start, end)` 안에 있는 것.

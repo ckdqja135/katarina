@@ -175,15 +175,87 @@ impl MediaInfo {
     }
 }
 
+/// 채널 형식(FilmCraft `AudioChannels`): 클립의 채널 맵에 쓴다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AudioChannels {
+    Mono,
+    #[default]
+    Stereo,
+    Surround51,
+    Adaptive,
+}
+
+impl AudioChannels {
+    pub const ALL: [AudioChannels; 4] = [
+        AudioChannels::Mono,
+        AudioChannels::Stereo,
+        AudioChannels::Surround51,
+        AudioChannels::Adaptive,
+    ];
+
+    /// 이름(FilmCraft 한국어 용어, 5.1은 번역이 없다).
+    pub fn name(self) -> &'static str {
+        match self {
+            AudioChannels::Mono => "모노",
+            AudioChannels::Stereo => "스테레오",
+            AudioChannels::Surround51 => "5.1",
+            AudioChannels::Adaptive => "적응형",
+        }
+    }
+}
+
+/// 클립 수정 ▸ 오디오 채널(FilmCraft `AudioChannelMap`): 채널 형식과, 원본을 놓을 때 만드는 오디오 클립마다
+/// 재생할 원본 채널(0부터). 모노 클립은 채널 하나(양쪽에 같이), 스테레오 클립은 둘이다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMap {
+    pub format: AudioChannels,
+    pub clips: Vec<Vec<u16>>,
+}
+
+impl ChannelMap {
+    /// `channels`채널 원본의 `format` 기본 맵: 모노는 채널마다 클립 하나, 스테레오는 두 채널씩(남는 마지막 채널은
+    /// 모노 클립), 5.1과 적응형은 모든 채널을 가진 클립 하나.
+    pub fn for_format(format: AudioChannels, channels: u16) -> Self {
+        let n = channels.max(1);
+        let clips = match format {
+            AudioChannels::Mono => (0..n).map(|c| vec![c]).collect(),
+            AudioChannels::Stereo => (0..n)
+                .step_by(2)
+                .map(|c| if c + 1 < n { vec![c, c + 1] } else { vec![c] })
+                .collect(),
+            AudioChannels::Surround51 | AudioChannels::Adaptive => vec![(0..n).collect()],
+        };
+        Self { format, clips }
+    }
+
+    /// 모든 클립이 채널을 하나 이상 갖고 모든 채널이 `channels`보다 작은지.
+    pub fn fits(&self, channels: u16) -> bool {
+        !self.clips.is_empty()
+            && self
+                .clips
+                .iter()
+                .all(|c| !c.is_empty() && c.iter().all(|ch| *ch < channels.max(1)))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MediaAsset {
     pub id: AssetId,
     pub info: MediaInfo,
+    /// 프로젝트 패널에 보이는 이름(모노로 분리한 항목: "<이름> Left"). 없으면 파일 이름이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 클립 수정 ▸ 오디오 채널의 맵. 없으면 첫 두 채널의 스테레오 클립 하나다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel_map: Option<ChannelMap>,
 }
 
 impl MediaAsset {
-    /// 파일 이름(폴더 제외). 중첩 시퀀스는 그 시퀀스의 이름이다.
+    /// 붙인 이름(모노로 분리), 아니면 파일 이름(폴더 제외). 중첩 시퀀스는 그 시퀀스의 이름이다.
     pub fn name(&self) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
         if matches!(self.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
             return self.info.path.to_string_lossy().into_owned();
         }

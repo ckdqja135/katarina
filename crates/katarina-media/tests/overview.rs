@@ -12,6 +12,8 @@ fn asset(path: &std::path::Path) -> MediaAsset {
     MediaAsset {
         id: AssetId(1),
         info: probe(&tools, path).expect("probe"),
+        name: None,
+        channel_map: None,
     }
 }
 

@@ -151,7 +151,7 @@ fn audio_gain_writes_only_audio_clips_and_undoes_in_one_step() {
     assert_eq!(p.history().len(), steps);
     // 게인이 다른 조각은 렌더 계획에서 합쳐지지 않는다.
     let plan = p.render_plan().unwrap();
-    let audio: Vec<i32> = plan.audio[0].iter().map(|s| s.effects.gain).collect();
+    let audio: Vec<i32> = plan.audio[0].segments.iter().map(|s| s.effects.gain).collect();
     assert_eq!(audio, [-60, 0]);
 }
 
@@ -218,7 +218,7 @@ fn constant_gain_and_exponential_fade_are_audio_crossfades() {
         set(&mut p, kind).unwrap();
         assert_eq!(p.history().last().unwrap().label, label);
         let plan = p.render_plan().unwrap();
-        let mix = plan.audio[0].iter().find_map(|s| s.mix).expect("a crossfade");
+        let mix = plan.audio[0].segments.iter().find_map(|s| s.mix).expect("a crossfade");
         assert_eq!(mix.curve, curve);
     }
     assert!(set(&mut p, TransitionKind::CrossDissolve).is_err());
@@ -232,7 +232,7 @@ fn constant_gain_and_exponential_fade_are_audio_crossfades() {
         .unwrap();
     }
     let plan = p.render_plan().unwrap();
-    assert_eq!(plan.audio[0][0].fade.unwrap().curve, AudioCurve::Exponential);
+    assert_eq!(plan.audio[0].segments[0].fade.unwrap().curve, AudioCurve::Exponential);
     assert_eq!(plan.segments[0].fade.unwrap().curve, AudioCurve::ConstantPower);
 }
 
@@ -306,7 +306,7 @@ fn bypass_channel_volume_and_panner_are_intrinsic_audio_effects() {
     assert_eq!(clip.effects_at(SeqFrame(25), fps30()).balance, 250);
     assert!(!clip.keyframes.changes_picture());
     let plan = p.render_plan().unwrap();
-    let animation = &plan.animations[plan.audio[0][0].animation.expect("sound keyframes")];
+    let animation = &plan.animations[plan.audio[0].segments[0].animation.expect("sound keyframes")];
     assert_eq!(animation.of(Property::Balance), [(0, (1000, 0)), (50, (-500, 0))]);
     assert!(!animation.changes_picture());
     assert!(plan.segments.iter().all(|s| s.animation.is_none() && s.stack.is_none()));

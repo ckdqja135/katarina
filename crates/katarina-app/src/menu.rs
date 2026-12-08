@@ -74,6 +74,10 @@ pub enum Command {
     ExtractAudio,
     /// 클립 ▸ 이름 바꾸기…(타임라인 클립의 이름).
     RenameClip,
+    /// 클립 ▸ 수정 ▸ 오디오 채널…(프로젝트 항목의 채널 맵이나 고른 오디오 클립이 재생할 채널).
+    AudioChannels,
+    /// 클립 ▸ 오디오 옵션 ▸ 모노로 분리(프로젝트 항목의 채널마다 모노 항목).
+    BreakoutToMono,
     Nest,
     RevealNested,
     AddFrameHold,
@@ -195,6 +199,8 @@ impl Command {
             Command::AudioGain => "오디오 게인…".into(),
             Command::ExtractAudio => "오디오 추출".into(),
             Command::RenameClip => "이름 바꾸기…".into(),
+            Command::AudioChannels => "오디오 채널…".into(),
+            Command::BreakoutToMono => "모노로 분리".into(),
             Command::Nest => "중첩…".into(),
             Command::RevealNested => "중첩 시퀀스 표시".into(),
             Command::AddFrameHold => "프레임 고정 추가".into(),
@@ -337,7 +343,8 @@ impl Command {
             Command::MatchFrame => key(Modifiers::NONE, Key::F),
             Command::SpeedDuration => key(Modifiers::COMMAND, Key::R),
             Command::AudioGain => key(Modifiers::NONE, Key::G),
-            Command::ExtractAudio | Command::RenameClip => None,
+            Command::AudioChannels => key(Modifiers::SHIFT, Key::G),
+            Command::ExtractAudio | Command::RenameClip | Command::BreakoutToMono => None,
             Command::Nest => key(Modifiers::ALT, Key::G),
             Command::RevealNested => key(Modifiers::COMMAND | Modifiers::ALT, Key::F),
             Command::AddFrameHold | Command::InsertFrameHoldSegment | Command::FitToFrame | Command::FillFrame => None,
@@ -620,6 +627,7 @@ pub const MENUS: &[Menu] = &[
         title: "클립",
         items: &[
             Item::Command(Command::RenameClip),
+            Item::Submenu("수정", &[Item::Command(Command::AudioChannels)]),
             Item::Separator,
             Item::Submenu(
                 "비디오 옵션",
@@ -633,7 +641,11 @@ pub const MENUS: &[Menu] = &[
             ),
             Item::Submenu(
                 "오디오 옵션",
-                &[Item::Command(Command::AudioGain), Item::Command(Command::ExtractAudio)],
+                &[
+                    Item::Command(Command::AudioGain),
+                    Item::Command(Command::BreakoutToMono),
+                    Item::Command(Command::ExtractAudio),
+                ],
             ),
             Item::Separator,
             Item::Command(Command::SpeedDuration),
@@ -820,6 +832,7 @@ pub const MENUS: &[Menu] = &[
             ),
             Item::Separator,
             Item::Command(Command::ShowPanel(Panel::AudioMeters)),
+            Item::Command(Command::ShowPanel(Panel::AudioTrackMixer)),
             Item::Command(Command::ShowPanel(Panel::ColorGrading)),
             Item::Command(Command::ShowPanel(Panel::EffectControls)),
             Item::Command(Command::ShowPanel(Panel::Effects)),

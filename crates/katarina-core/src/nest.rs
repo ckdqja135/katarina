@@ -49,6 +49,8 @@ impl Sequence {
                 }),
                 notices: Vec::new(),
             },
+            name: None,
+            channel_map: None,
         }
     }
 }
@@ -249,6 +251,7 @@ pub(crate) fn nest(
         info: &source.info,
         source_in: Tick(0),
         frames: end.0 - start.0,
+        channels: &[],
     };
     let highest_sound = audio.last().map_or(0, |a| a + 1);
     Arc::make_mut(&mut sequences[index]).transaction(|seq| {

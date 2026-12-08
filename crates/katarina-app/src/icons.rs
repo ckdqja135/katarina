@@ -60,6 +60,13 @@ pub enum Icon {
     Camera,
     /// 빠른 내보내기: 위로 나가는 화살표와 상자.
     Export,
+    /// 키프레임: 마름모.
+    Keyframe,
+    /// 펼침 단추: 오른쪽·아래 화살촉.
+    ChevronRight,
+    ChevronDown,
+    /// 패널 메뉴: 가로줄 셋.
+    Hamburger,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -431,6 +438,14 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 eframe::egui::StrokeKind::Middle,
             );
             line(&[(8.0, 12.0), (16.0, 12.0)]);
+        }
+        Icon::Keyframe => fill(&[(12.0, 3.0), (21.0, 12.0), (12.0, 21.0), (3.0, 12.0)]),
+        Icon::ChevronRight => line(&[(9.0, 5.0), (16.0, 12.0), (9.0, 19.0)]),
+        Icon::ChevronDown => line(&[(5.0, 9.0), (12.0, 16.0), (19.0, 9.0)]),
+        Icon::Hamburger => {
+            for y in [6.0, 12.0, 18.0] {
+                line(&[(4.0, y), (20.0, y)]);
+            }
         }
     }
 }

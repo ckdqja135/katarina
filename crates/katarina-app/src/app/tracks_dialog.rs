@@ -2,11 +2,11 @@
 //!
 //! 구성과 기본값은 FilmCraft(`crates/ui-egui/src/panels/dialogs.rs`, `crates/ui-egui/src/menus.rs`)와
 //! 같다. 트랙 추가는 비디오·오디오마다 수량(기본 1)과 배치(기본: 마지막 트랙 뒤)를, 트랙 삭제는
-//! 종류마다 지울지와 지울 트랙(모든 빈 트랙이나 한 트랙)을 고른다. Katarina에 아직 없는 오디오
-//! 트랙 유형과 서브믹스 트랙은 넣지 않는다.
+//! 종류마다 지울지와 지울 트랙(모든 빈 트랙이나 한 트랙)을 고른다. 오디오 트랙은 트랙 유형(표준·적응형·
+//! 모노)도 고른다. Katarina에 아직 없는 5.1 트랙과 서브믹스 트랙은 넣지 않는다.
 
 use eframe::egui::{self, Color32, ComboBox, DragValue, Key, RichText, Ui};
-use katarina_core::{EditCommand, Sequence, Track, TrackId, TrackKind};
+use katarina_core::{EditCommand, Sequence, Track, TrackChannels, TrackId, TrackKind};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -20,6 +20,8 @@ pub(super) enum TrackDialog {
         video_after: usize,
         audio: u32,
         audio_after: usize,
+        /// 새 오디오 트랙의 유형.
+        audio_type: TrackChannels,
     },
     Delete {
         video: bool,
@@ -42,6 +44,7 @@ impl KatarinaApp {
             video_after: seq.video_tracks().len(),
             audio: 1,
             audio_after: seq.audio_tracks().len(),
+            audio_type: TrackChannels::Stereo,
         });
     }
 
@@ -71,7 +74,8 @@ impl KatarinaApp {
                         video_after,
                         audio,
                         audio_after,
-                    } => add_form(ui, seq, [(video, video_after), (audio, audio_after)]),
+                        audio_type,
+                    } => add_form(ui, seq, [(video, video_after), (audio, audio_after)], audio_type),
                     TrackDialog::Delete {
                         video,
                         video_target,
@@ -111,11 +115,13 @@ fn command(seq: &Sequence, dialog: TrackDialog) -> Option<EditCommand> {
             video_after,
             audio,
             audio_after,
+            audio_type,
         } => (video + audio > 0).then_some(EditCommand::AddTracks {
             video: video as usize,
             video_after,
             audio: audio as usize,
             audio_after,
+            audio_channels: audio_type,
         }),
         TrackDialog::Delete {
             video,
@@ -154,7 +160,12 @@ pub(super) fn buttons(ui: &mut Ui, ok_enabled: bool) -> Option<bool> {
 }
 
 /// 트랙 추가: 비디오와 오디오의 수량과 배치.
-fn add_form(ui: &mut Ui, seq: &Sequence, groups: [(&mut u32, &mut usize); 2]) -> Option<bool> {
+fn add_form(
+    ui: &mut Ui,
+    seq: &Sequence,
+    groups: [(&mut u32, &mut usize); 2],
+    audio_type: &mut TrackChannels,
+) -> Option<bool> {
     ui.label(RichText::new("트랙 추가").font(theme::semibold(15.0)));
     for ((amount, after), (kind, title)) in groups.into_iter().zip([
         (TrackKind::Video, "비디오 트랙 추가"),
@@ -193,6 +204,20 @@ fn add_form(ui: &mut Ui, seq: &Sequence, groups: [(&mut u32, &mut usize); 2]) ->
                         .response;
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
                     ui.end_row();
+                    if kind == TrackKind::Audio {
+                        ui.label("트랙 유형");
+                        let response = ComboBox::from_id_salt("add-tracks-type")
+                            .selected_text(audio_type.name())
+                            .width(180.0)
+                            .show_ui(ui, |ui| {
+                                for t in TrackChannels::ALL {
+                                    ui.selectable_value(audio_type, t, t.name());
+                                }
+                            })
+                            .response;
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "트랙 유형"));
+                        ui.end_row();
+                    }
                 });
         });
     }

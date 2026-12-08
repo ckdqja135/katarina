@@ -116,6 +116,10 @@ pub enum EditError {
     NoAudio,
     /// 이름이 비어 있다.
     EmptyName,
+    /// 채널 맵의 클립마다 원본 채널(0부터 `channels` − 1)이 하나 이상 있어야 한다.
+    BadChannels {
+        channels: u16,
+    },
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -156,6 +160,9 @@ pub struct SourceRange<'a> {
     pub source_in: Tick,
     /// 시퀀스 프레임 단위 길이.
     pub frames: i64,
+    /// 원본의 채널 맵(클립 수정 ▸ 오디오 채널): 오디오 클립마다 재생할 원본 채널. 첫 클립은 소리를 놓는 트랙에,
+    /// 나머지는 그 아래 트랙들에 연결해 놓는다. 비면 기본 클립 하나다.
+    pub channels: &'a [Vec<u16>],
 }
 
 /// 리플 편집으로 사라진 시퀀스 구간 `[start, start + len)`. 재생 헤드를 옮길 때 쓴다.
@@ -449,8 +456,28 @@ impl Sequence {
         Ok(deleted)
     }
 
+    /// 채널 맵의 오디오 클립이 여럿이면 그 수만큼 오디오 트랙이 있게 한다: 소리를 놓는 트랙부터 아래로 모자란 만큼
+    /// 맨 아래에 새 트랙을 더한다(FilmCraft `ensure_audio_tracks`). 새 트랙은 놓는 트랙의 채널 형식·볼륨·팬을
+    /// 따른다.
+    fn ensure_audio_tracks(&mut self, source: &SourceRange<'_>, audio: Option<TrackId>, ids: &mut Ids) {
+        let Some(track) = audio.filter(|_| source.info.audio.is_some() && source.channels.len() > 1) else {
+            return;
+        };
+        let Some(first) = self.audio.iter().position(|t| t.id == track) else {
+            return;
+        };
+        let need = first + source.channels.len();
+        if need > self.audio.len() {
+            let template = self.audio[first].clone();
+            for id in self.insert_tracks(TrackKind::Audio, need - self.audio.len(), usize::MAX, ids) {
+                self.track_mut(id).expect("just made").copy_strip(&template);
+            }
+        }
+    }
+
     /// 소스 구간을 `tracks`(비디오, 오디오)에 놓을 클립들. 영상은 비디오 트랙에, 소리는 오디오
-    /// 트랙에 놓고, 둘 다 놓으면 연결한다. 트랙이 없는 쪽은 놓지 않는다(FilmCraft와 같다).
+    /// 트랙에 놓고, 둘 다 놓으면 연결한다. 트랙이 없는 쪽은 놓지 않는다(FilmCraft와 같다). 채널 맵에 오디오
+    /// 클립이 여럿이면 나머지는 소리를 놓는 트랙 아래 트랙들에 놓고 모두 연결한다.
     pub(crate) fn new_clips(
         &self,
         source: &SourceRange<'_>,
@@ -477,8 +504,20 @@ impl Sequence {
                 self.unlocked(track)?;
             }
         }
-        let link = (video.is_some() && audio.is_some()).then(|| LinkId(ids.fresh()));
-        let make = |track: TrackId| {
+        // 오디오 클립마다 (트랙, 재생할 채널): 첫 클립은 맵의 첫 항목, 나머지는 아래 트랙들(없는 트랙은 건너뛴다).
+        let mut sounds: Vec<(TrackId, Vec<u16>)> = Vec::new();
+        if let Some(track) = audio {
+            sounds.push((track, source.channels.first().cloned().unwrap_or_default()));
+            let first = self.audio.iter().position(|t| t.id == track).unwrap_or(0);
+            for (k, channels) in source.channels.iter().enumerate().skip(1) {
+                if let Some(t) = self.audio.get(first + k) {
+                    self.unlocked(t.id)?;
+                    sounds.push((t.id, channels.clone()));
+                }
+            }
+        }
+        let link = (usize::from(video.is_some()) + sounds.len() > 1).then(|| LinkId(ids.fresh()));
+        let mut make = |track: TrackId, channels: Vec<u16>| {
             (
                 track,
                 Clip {
@@ -496,10 +535,13 @@ impl Sequence {
                     graphic: None,
                     masks: Vec::new(),
                     name: None,
+                    channels,
                 },
             )
         };
-        Ok(video.into_iter().chain(audio).map(make).collect())
+        let mut made: Vec<(TrackId, Clip)> = video.into_iter().map(|t| make(t, Vec::new())).collect();
+        made.extend(sounds.into_iter().map(|(t, c)| make(t, c)));
+        Ok(made)
     }
 
     /// 삽입: 패치된 트랙의 `at`에 소스 구간을 넣고, 그 트랙과 동기화 잠금된 트랙의 뒤쪽을 그
@@ -531,6 +573,7 @@ impl Sequence {
         crossfade: bool,
         ids: &mut Ids,
     ) -> Result<Vec<ClipId>, EditError> {
+        self.ensure_audio_tracks(source, tracks.1, ids);
         let placed = self.new_clips(source, at, tracks, ids)?;
         let end = SeqFrame(at.0 + source.frames);
         let overlaps: Vec<_> = placed

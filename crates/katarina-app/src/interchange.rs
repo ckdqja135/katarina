@@ -441,6 +441,8 @@ mod tests {
                 }),
                 notices: Vec::new(),
             },
+            name: None,
+            channel_map: None,
         }
     }
 

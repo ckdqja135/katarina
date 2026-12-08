@@ -12,6 +12,7 @@
 //!
 //! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
 
+mod audio_channels_dialog;
 mod color_panel;
 mod effect_controls;
 mod effect_controls_graph;
@@ -27,6 +28,7 @@ mod gain_dialog;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
+mod mixer;
 mod modes;
 mod motion_path;
 mod nest_dialog;
@@ -436,6 +438,10 @@ pub struct KatarinaApp {
     gain: gain_dialog::GainState,
     /// 클립 이름 바꾸기 대화상자의 입력.
     rename_dialog: Option<rename_dialog::RenameDraft>,
+    /// 클립 수정: 오디오 채널 대화상자의 입력.
+    channels_dialog: Option<audio_channels_dialog::ChannelsDraft>,
+    /// 오디오 트랙 믹서 패널의 보기 상태.
+    mixer: mixer::MixerUi,
     /// 진행 중인 오디오 추출.
     extracting: Option<extract_audio::Extraction>,
     /// 그래픽 ▸ 프로젝트 글꼴 바꾸기… 대화상자.
@@ -564,6 +570,8 @@ impl KatarinaApp {
             nest_dialog: None,
             gain: Default::default(),
             rename_dialog: None,
+            channels_dialog: None,
+            mixer: Default::default(),
             extracting: None,
             fonts_dialog: None,
             frame_dialog: None,
@@ -892,6 +900,8 @@ impl KatarinaApp {
                 self.tools.is_ok() && self.extracting.is_none() && !self.extract_targets().is_empty()
             }
             Command::RenameClip => self.rename_target().is_some(),
+            Command::AudioChannels => self.channels_target().is_some(),
+            Command::BreakoutToMono => self.breakout_target().is_some(),
             Command::Nest => has_sequence && !self.project.selection().is_empty(),
             Command::RevealNested => self.project.nested_clip().is_some(),
             Command::AddFrameHold | Command::InsertFrameHoldSegment => !self.video_clips_at_playhead().is_empty(),
@@ -1334,9 +1344,13 @@ impl KatarinaApp {
         self.edit_with(command, false);
     }
 
-    /// 편집을 적용한다. `continuing`이면 끌기처럼 앞 단계에 합친다.
+    /// 편집을 적용한다. `continuing`이면 끌기처럼 앞 단계에 합친다. 소리만 바꾸는 믹서 편집(트랙 볼륨·팬·음소거·
+    /// 솔로, 트랙 키프레임, 믹스 볼륨)은 재생을 멈추지 않고 지금 자리부터 새 소리로 이어 재생한다.
     fn edit_with(&mut self, command: EditCommand, continuing: bool) {
-        self.pause();
+        let live = mixer_edit(&command);
+        if !live {
+            self.pause();
+        }
         let label = command.label();
         let applied = if continuing {
             self.project.apply_continuing(command)
@@ -1349,7 +1363,14 @@ impl KatarinaApp {
                 if label == "중첩" {
                     self.chosen_asset = self.project.sequences().last().map(|s| s.id());
                 }
-                self.sync_player();
+                if live {
+                    if let Some(player) = &self.player {
+                        player.replace_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
+                    }
+                    self.sync_source_sequence();
+                } else {
+                    self.sync_player();
+                }
             }
             Err(error) => {
                 log::debug!("edit {label} failed: {error:?}");
@@ -1814,6 +1835,17 @@ impl KatarinaApp {
             Command::AudioGain => self.open_gain_dialog(),
             Command::ExtractAudio => self.extract_audio(),
             Command::RenameClip => self.open_rename_dialog(),
+            Command::AudioChannels => self.open_channels_dialog(),
+            Command::BreakoutToMono => {
+                if let Some(asset) = self.breakout_target() {
+                    let before = self.project.assets().len();
+                    self.edit(EditCommand::BreakoutToMono { assets: vec![asset] });
+                    // 만든 항목(마지막 것)을 고른다.
+                    if self.project.assets().len() > before {
+                        self.chosen_asset = self.project.assets().last().map(|a| a.id);
+                    }
+                }
+            }
             Command::Nest => self.nest_dialog = Some(self.project.next_nested_name()),
             Command::RevealNested => {
                 if let Some(clip) = self.project.nested_clip() {
@@ -2341,6 +2373,7 @@ impl KatarinaApp {
             || self.frame_dialog.is_some()
             || self.caption_dialog.is_some()
             || self.gain.is_open()
+            || self.channels_dialog.is_some()
         {
             return;
         }
@@ -2581,6 +2614,23 @@ impl KatarinaApp {
 /// `=`처럼 글자판에 따라 Shift를 눌러야 나오는 기호는 Shift를 따지지 않는다. Shift+1처럼
 /// 수식 키 때문에 다른 글자가 되는 숫자 키는 물리 키로도 맞춘다.
 /// 입력란에 커서가 있을 때 그 입력란이 받는 편집 명령.
+/// 소리만 바꾸는 오디오 트랙 믹서 편집인지(재생을 멈추지 않는다).
+fn mixer_edit(command: &EditCommand) -> bool {
+    use katarina_core::TrackChange;
+    match command {
+        EditCommand::SetStripValue { .. }
+        | EditCommand::SetAutomation { .. }
+        | EditCommand::AddTrackKeyframe { .. }
+        | EditCommand::MoveTrackKeyframe { .. }
+        | EditCommand::DeleteTrackKeyframe { .. } => true,
+        EditCommand::Track { change, .. } => matches!(
+            change,
+            TrackChange::Mute(_) | TrackChange::Solo(_) | TrackChange::Channels(_) | TrackChange::RecordArm(_)
+        ),
+        _ => false,
+    }
+}
+
 fn text_field_command(command: Command) -> bool {
     matches!(
         command,
@@ -2710,6 +2760,7 @@ impl eframe::App for KatarinaApp {
         self.speed_dialog(ui.ctx(), &mut actions);
         self.gain_dialog(ui.ctx(), &mut actions);
         self.rename_dialog(ui.ctx(), &mut actions);
+        self.audio_channels_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
         self.text_properties_dialog(ui.ctx());
         self.fonts_dialog(ui.ctx());
