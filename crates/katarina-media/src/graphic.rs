@@ -346,6 +346,7 @@ pub fn write_frames(
     if frames.is_empty() {
         return Ok(());
     }
+    let _hold = crate::hdr::hold_files();
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .min(frames.len());

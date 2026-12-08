@@ -235,6 +235,7 @@ pub fn write_frames(
     timing: Option<Timing>,
     frames: Range<i64>,
 ) -> io::Result<()> {
+    let _hold = crate::hdr::hold_files();
     for frame in frames {
         let at = timing.map_or_else(|| rate.frame_to_tick(frame), |t| t.source_at(frame, rate));
         crate::hdr::write_lut(&frame_name(masks, raster, rate, timing, frame), || {

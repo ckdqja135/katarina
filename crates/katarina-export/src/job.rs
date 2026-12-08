@@ -154,6 +154,8 @@ impl ExportJob {
         if let Some(name) = names.iter().find(|name| exists(name)) {
             return Err(ExportError::DestinationExists(name.clone()));
         }
+        // 작업이 끝날 때까지 LUT 폴더의 그림(움직이는 마스크·그래픽)이 지워지지 않게 한다.
+        let hold = hdr::hold_files();
         // HDR 원본의 SDR 변환 LUT과 색 보정 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
         let lut_dir = hdr::prepare_plan(&plan)
             .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
@@ -233,6 +235,7 @@ impl ExportJob {
         });
         let (worker_shared, worker_slot) = (shared.clone(), slot.clone());
         let worker = thread::spawn(move || {
+            let _hold = hold;
             let mut current = Some(first);
             let mut result: Result<(), String> = Ok(());
             for (index, pass) in passes.iter().enumerate() {

@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use katarina_core::{Hdr, MediaAsset, RenderPlan};
@@ -198,6 +198,25 @@ pub(crate) const FX_PREFIX: &str = "fx-";
 const GRAPHIC_PREFIX: &str = "graphic-";
 /// 이만큼 쓰이지 않은 색 보정 LUT·효과 파일은 지운다(값을 끌 때마다 새 파일이 생긴다).
 const GRADE_KEEP: Duration = Duration::from_secs(60);
+/// 살아 있는 [`FileHold`]의 수.
+static HOLDS: AtomicUsize = AtomicUsize::new(0);
+
+/// 살아 있는 동안 LUT 폴더의 오래된 파일을 지우지 않는다. 움직이는 마스크·그래픽의 그림은 FFmpeg가 프레임마다
+/// 여므로, 미리 다 그려 둔 뒤 그리기나 내보내기가 오래 걸려도 다 읽기 전에 지워지면 안 된다.
+#[must_use]
+pub struct FileHold(());
+
+/// [`FileHold`]를 만든다. 내보내기는 작업이 끝날 때까지, 그림 시퀀스를 그리는 쪽은 다 그릴 때까지 쥔다.
+pub fn hold_files() -> FileHold {
+    HOLDS.fetch_add(1, Ordering::AcqRel);
+    FileHold(())
+}
+
+impl Drop for FileHold {
+    fn drop(&mut self) {
+        HOLDS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// LUT 폴더에 `name` 파일이 없으면 `text`로 만든다(다른 스레드·프로세스와 겹쳐도 완성된 파일만 보이도록 임시
 /// 이름으로 쓴 뒤 바꾼다). 이미 있으면 쓰인 시각만 새로 한다.
@@ -230,6 +249,9 @@ pub(crate) fn write_lut<T: AsRef<[u8]>>(name: &str, text: impl FnOnce() -> T) ->
 /// 한동안 쓰이지 않은 색 보정 LUT·효과 파일·그래픽 그림·마스크 그림을 지운다(지운 것이 다시 필요하면 [`write_lut`]가
 /// 다시 만든다).
 fn prune_grades(folder: &std::path::Path) {
+    if HOLDS.load(Ordering::Acquire) > 0 {
+        return;
+    }
     let Ok(entries) = fs::read_dir(folder) else {
         return;
     };
@@ -337,6 +359,24 @@ mod tests {
     use super::*;
 
     const PQ: Hdr = Hdr::Pq { peak_nits: 1000 };
+
+    #[test]
+    fn held_folders_keep_their_old_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let frame = dir.path().join(format!("{}000123.qoi", crate::mask::PREFIX));
+        fs::write(&frame, b"").unwrap();
+        let old = SystemTime::now() - GRADE_KEEP * 2;
+        fs::File::options()
+            .write(true)
+            .open(&frame)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let hold = hold_files();
+        prune_grades(dir.path());
+        assert!(frame.is_file(), "an export may still read it");
+        drop(hold);
+    }
 
     fn gray(hdr: Hdr, signal: f64) -> f64 {
         let [r, g, b] = to_sdr_linear(hdr, [signal; 3]);
