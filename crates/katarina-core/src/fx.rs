@@ -865,14 +865,25 @@ impl FxKind {
     /// 확인란) 가운데 렌더가 프레임마다 따르는 것(`katarina-media`의 `fx/follow.rs`). 나머지는 늘려 간다.
     pub fn animates(self, param: usize) -> bool {
         use FxKind::*;
-        let count = match self {
-            GaussianBlur | GaussianBlurLegacy | Noise | NoiseLegacy | Posterize => 1,
-            Amplify | Mute | Bass | Treble | Highpass | Lowpass => 1,
-            BrightnessContrast | Bandpass | SimpleNotch => 2,
-            Tint | SimpleEq => 3,
-            _ => 0,
-        };
-        param < count
+        match self {
+            GaussianBlur | GaussianBlurLegacy | Noise | NoiseLegacy | Posterize => param == 0,
+            BrightnessContrast | ProcAmp | MosaicLegacy => param < 2,
+            Tint => param < 3,
+            // 선명한 색상(확인란)은 빼고.
+            Mosaic => matches!(param, 0 | 1 | 3),
+            // 감마는 빼고.
+            Levels => param < 4,
+            Amplify | Mute | Bass | Treble | Highpass | Lowpass | Balance => param == 0,
+            Bandpass | SimpleNotch | ChannelVolume => param < 2,
+            SimpleEq => param < 3,
+            // 바이패스(확인란)는 빼고.
+            Volume => param == 1,
+            GraphicEq10 => param < 11,
+            SingleBandCompressor => param < 5,
+            // 예측 시간은 고정이다.
+            HardLimiter => matches!(param, 0 | 1 | 3),
+            _ => false,
+        }
     }
 
     pub fn params(self) -> &'static [Param] {

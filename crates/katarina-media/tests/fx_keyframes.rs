@@ -46,6 +46,78 @@ impl Fixture {
         );
         probe(&self.tools, &out).unwrap()
     }
+
+    /// 1 kHz 사인(크기 0.25, 두 채널)의 3초 소리와 회색 그림.
+    fn tone(&self) -> MediaInfo {
+        let out: PathBuf = self.dir.path().join("사인.mov");
+        kit::run(
+            Command::new(&self.tools.ffmpeg)
+                .args(["-hide_banner", "-loglevel", "error", "-y"])
+                .args(["-f", "lavfi", "-i", "color=c=gray:s=64x36:r=30:d=3"])
+                .args([
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "aevalsrc='0.25*sin(2*PI*1000*t)|0.25*sin(2*PI*1000*t)':s=48000:d=3",
+                ])
+                .args(["-c:v", "libx264", "-c:a", "pcm_f32le"])
+                .arg(&out),
+        );
+        probe(&self.tools, &out).unwrap()
+    }
+}
+
+/// 키프레임을 켜기 전에 고정 값을 바꾼다.
+fn set(project: &mut Project, clip: katarina_core::ClipId, param: usize, value: i32) {
+    let mut values = effect(project, clip).values;
+    values[param] = value;
+    project
+        .apply(EditCommand::SetFx {
+            clip,
+            index: 0,
+            values,
+            reset: false,
+            at: SeqFrame(0),
+        })
+        .unwrap();
+}
+
+/// 계획의 소리(48 kHz 스테레오 인터리브, 처음부터).
+fn sound(fixture: &Fixture, plan: &RenderPlan) -> Vec<f32> {
+    kit::f32_samples(&kit::run(
+        &mut audio_command(&fixture.tools, plan, SeqFrame(0), 48_000).unwrap(),
+    ))
+}
+
+/// `channel`(0 왼쪽, 1 오른쪽)의 `at`초 앞뒤 10 ms의 실효값(dB).
+fn level(sound: &[f32], channel: usize, at: f64) -> f64 {
+    let (a, b) = (((at - 0.01) * 48_000.0) as usize, ((at + 0.01) * 48_000.0) as usize);
+    let sum: f64 = (a..b).map(|i| f64::from(sound[2 * i + channel]).powi(2)).sum();
+    10.0 * (sum / (b - a) as f64).max(1e-12).log10()
+}
+
+/// 키프레임을 건 오디오 효과의 `seconds` 자리 레벨이 그 시각의 값으로 고정한 효과의 레벨과 `tolerance` dB 안에서
+/// 같다.
+fn sounds_like(
+    fixture: &Fixture,
+    info: &MediaInfo,
+    project: &Project,
+    clip: katarina_core::ClipId,
+    seconds: &[f64],
+    tolerance: f64,
+) {
+    let keyed = sound(fixture, &project.render_plan().unwrap());
+    for &at in seconds {
+        let fixed = sound(fixture, &frozen(info, project, clip, (at * 30.0).round() as i64));
+        for channel in 0..2 {
+            let (got, want) = (level(&keyed, channel, at), level(&fixed, channel, at));
+            assert!(
+                (got - want).abs() <= tolerance,
+                "{:?} at {at}s channel {channel}: {got:.2} dB, frozen {want:.2} dB",
+                effect(project, clip).kind
+            );
+        }
+    }
 }
 
 /// 첫 클립(효과 종류에 맞는 트랙)에 효과 하나를 건 프로젝트와 그 클립.
@@ -250,4 +322,119 @@ fn amplify_and_mute_follow_their_keyframes() {
     ));
     assert!((sound[2 * 24_000] - 0.5).abs() < 1e-3, "before the key it plays");
     assert!(sound[2 * 50_000].abs() < 1e-6, "after the key it is muted");
+}
+
+#[test]
+fn mosaic_procamp_and_levels_follow_their_keyframes() {
+    let fixture = Fixture::new();
+    let info = fixture.clip();
+    // 모자이크: 블록 수와 부드러움.
+    let (mut project, clip) = project_with(&info, FxKind::Mosaic);
+    keys(&mut project, clip, 0, &[(0, 8), (30, 64)]);
+    keys(&mut project, clip, 3, &[(0, 0), (30, 1000)]);
+    follows(&fixture, &info, &project, clip, &[0, 10, 20, 30, 45], 1);
+    let (mut project, clip) = project_with(&info, FxKind::MosaicLegacy);
+    keys(&mut project, clip, 0, &[(0, 4), (20, 40)]);
+    keys(&mut project, clip, 1, &[(0, 40), (20, 4)]);
+    follows(&fixture, &info, &project, clip, &[0, 7, 20], 1);
+
+    // ProcAmp: 밝기와 대비.
+    let (mut project, clip) = project_with(&info, FxKind::ProcAmp);
+    keys(&mut project, clip, 0, &[(0, -500), (30, 500)]);
+    keys(&mut project, clip, 1, &[(0, 500), (30, 1500)]);
+    follows(&fixture, &info, &project, clip, &[0, 10, 15, 30], 1);
+    // 색조를 돌리면 정지 효과는 밝기·대비까지 한 LUT에 굽는다: 값이 잘리는 곳 둘레가 조금 다르다.
+    let (mut project, clip) = project_with(&info, FxKind::ProcAmp);
+    set(&mut project, clip, 2, 900);
+    keys(&mut project, clip, 0, &[(0, -200), (30, 200)]);
+    follows(&fixture, &info, &project, clip, &[0, 15, 30], 6);
+
+    // 레벨: 입력 검정과 출력 흰색.
+    let (mut project, clip) = project_with(&info, FxKind::Levels);
+    keys(&mut project, clip, 0, &[(0, 0), (30, 80)]);
+    keys(&mut project, clip, 3, &[(0, 255), (30, 128)]);
+    follows(&fixture, &info, &project, clip, &[10, 20, 30], 1);
+    // 감마가 있으면 정지 효과의 식 그대로 표를 다시 만든다.
+    let (mut project, clip) = project_with(&info, FxKind::Levels);
+    set(&mut project, clip, 4, 180);
+    keys(&mut project, clip, 1, &[(0, 255), (30, 150)]);
+    follows(&fixture, &info, &project, clip, &[0, 15, 30], 0);
+}
+
+#[test]
+fn equaliser_channel_gains_and_dynamics_follow_their_keyframes() {
+    let fixture = Fixture::new();
+    let info = fixture.tone();
+    // 그래픽 EQ의 1 kHz 밴드를 +12 dB에서 −12 dB로, 마스터 게인은 그대로.
+    let (mut project, clip) = project_with(&info, FxKind::GraphicEq10);
+    set(&mut project, clip, 3, 60);
+    keys(&mut project, clip, 5, &[(0, 120), (60, -120)]);
+    sounds_like(&fixture, &info, &project, clip, &[0.5, 1.0, 1.5, 2.5], 0.3);
+    let plain = level(&sound(&fixture, &project.render_plan().unwrap()), 0, 1.0);
+    assert!(
+        (plain - (-15.05)).abs() < 0.3,
+        "at 0 dB the tone is as it was: {plain:.2} dB"
+    );
+
+    // 채널 볼륨: 왼쪽만 −20 dB에서 0 dB로.
+    let (mut project, clip) = project_with(&info, FxKind::ChannelVolume);
+    set(&mut project, clip, 1, -60);
+    keys(&mut project, clip, 0, &[(0, -200), (30, 0)]);
+    sounds_like(&fixture, &info, &project, clip, &[0.2, 0.5, 0.8, 1.5], 0.3);
+    let got = sound(&fixture, &project.render_plan().unwrap());
+    assert!((level(&got, 0, 1.5) - (-15.05)).abs() < 0.1);
+    assert!((level(&got, 1, 1.5) - (-21.05)).abs() < 0.1);
+
+    // 밸런스: 오른쪽 끝에서 왼쪽 끝으로.
+    let (mut project, clip) = project_with(&info, FxKind::Balance);
+    keys(&mut project, clip, 0, &[(0, 800), (60, -800)]);
+    sounds_like(&fixture, &info, &project, clip, &[0.3, 1.0, 1.7], 0.3);
+
+    // 볼륨 효과.
+    let (mut project, clip) = project_with(&info, FxKind::Volume);
+    keys(&mut project, clip, 1, &[(0, -300), (30, 60)]);
+    sounds_like(&fixture, &info, &project, clip, &[0.5, 1.5], 0.3);
+
+    // 압축기: 임계값이 1초에 −40 dB에서 0 dB로 바뀐다(홀드). 앞은 눌리고, 뒤는 그대로다.
+    let (mut project, clip) = project_with(&info, FxKind::SingleBandCompressor);
+    keys(&mut project, clip, 0, &[(0, -400), (30, 0)]);
+    let seq = project.sequence().unwrap();
+    let c = seq.clip(clip).unwrap().1;
+    let at = c.key_time(SeqFrame(0), seq.frame_rate());
+    project
+        .apply(EditCommand::SetInterpolation {
+            keys: vec![KeyRef {
+                clip,
+                target: KeyTarget::Fx { index: 0, param: 0 },
+                at,
+            }],
+            interp: Interp::Hold,
+        })
+        .unwrap();
+    sounds_like(&fixture, &info, &project, clip, &[0.8, 2.5], 0.5);
+    let got = sound(&fixture, &project.render_plan().unwrap());
+    assert!(level(&got, 0, 0.8) < -25.0, "compressed: {:.2} dB", level(&got, 0, 0.8));
+    assert!(
+        (level(&got, 0, 2.5) - (-15.05)).abs() < 0.3,
+        "released: {:.2} dB",
+        level(&got, 0, 2.5)
+    );
+
+    // 하드 리미터: 최대 진폭이 0 dB에서 −24 dB로(홀드).
+    let (mut project, clip) = project_with(&info, FxKind::HardLimiter);
+    keys(&mut project, clip, 0, &[(0, 0), (30, -240)]);
+    let seq = project.sequence().unwrap();
+    let c = seq.clip(clip).unwrap().1;
+    let at = c.key_time(SeqFrame(0), seq.frame_rate());
+    project
+        .apply(EditCommand::SetInterpolation {
+            keys: vec![KeyRef {
+                clip,
+                target: KeyTarget::Fx { index: 0, param: 0 },
+                at,
+            }],
+            interp: Interp::Hold,
+        })
+        .unwrap();
+    sounds_like(&fixture, &info, &project, clip, &[0.5, 2.5], 0.5);
 }

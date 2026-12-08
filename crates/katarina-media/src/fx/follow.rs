@@ -16,9 +16,10 @@
 //! 매개변수의 구조(흐림의 여백, 아무것도 하지 않는 값에서 필터를 빼는 것)는 정지 효과와 달리 키프레임의 가장
 //! 큰 값으로 정하고 필터를 늘 둔다.
 
+use katarina_core::grade;
 use katarina_core::{Fx, FxKind, TICKS_PER_SECOND, Tick};
 
-use super::{LUMA, label, num, rgb};
+use super::{GRAPHIC_EQ_10, LUMA, baked_lut, compressor_ms, hash_of, label, num, nyquist, rgb};
 
 /// 재는 간격(틱): 1/1200초(24·25·30·50·60fps의 프레임 시각이 모두 이 격자 위에 있다).
 const STEP: i64 = (TICKS_PER_SECOND / 1200) as i64;
@@ -97,7 +98,7 @@ fn commands(fx: &Fx, targets: &[Target<'_>]) -> String {
             .map_or(String::new(), |(next, _)| format!("-{next:.6}"));
         text.push_str(&format!("{seconds:.6}{end} {};\n", commands.join(", ")));
     }
-    let name = format!("{}cmd-{:016x}.txt", crate::hdr::FX_PREFIX, super::hash_of(&text));
+    let name = format!("{}cmd-{:016x}.txt", crate::hdr::FX_PREFIX, hash_of(&text));
     if let Err(e) = crate::hdr::write_lut(&name, || text) {
         log::warn!("could not write {name}: {e}");
     }
@@ -256,25 +257,192 @@ pub(super) fn video(fx: &Fx, size: (u32, u32)) -> Option<String> {
             let expr = format!("round(round(val/255*{steps})/{steps}*255)");
             vec![("r", expr.clone()), ("g", expr.clone()), ("b", expr)]
         }),
+        FxKind::Mosaic | FxKind::MosaicLegacy => {
+            // 블록 수만큼 줄였다가 그림 크기로 늘린다(정지 효과와 같다). 줄이는 크기를 바꾼다.
+            let (width, height) = (size.0 as i32, size.1 as i32);
+            let down = f.filter("scale", move |fx: &Fx| {
+                vec![
+                    ("w", fx.value(0).clamp(1, width).to_string()),
+                    ("h", fx.value(1).clamp(1, height).to_string()),
+                ]
+            });
+            let up = |flags: &str| format!("scale={}:{}:flags={flags}", size.0, size.1);
+            if fx.kind == FxKind::MosaicLegacy {
+                format!("{down}:flags=neighbor,{}", up("neighbor"))
+            } else {
+                // 부드러움: 블록 색과, 블록 격자를 부드럽게 이은 색을 그만큼 섞는다(0이면 블록 색 그대로).
+                let blend = f.filter("blend", |fx: &Fx| {
+                    let s = num((fx.real(3) / 100.0).clamp(0.0, 1.0));
+                    vec![
+                        ("c0_opacity", s.clone()),
+                        ("c1_opacity", s.clone()),
+                        ("c2_opacity", s.clone()),
+                        ("c3_opacity", s),
+                    ]
+                });
+                let p = label();
+                format!(
+                    "{down}:flags=neighbor,split=2[{p}a][{p}b];[{p}a]{}[{p}n];[{p}b]{}[{p}s];[{p}s][{p}n]{blend}",
+                    up("neighbor"),
+                    up("bilinear")
+                )
+            }
+        }
+        FxKind::ProcAmp => {
+            // 밝기·대비는 밝기 및 대비처럼 채널 믹서로 따른다. 색조·채도(키프레임이 없다)는 그 앞에서 3D LUT로 건다.
+            let mixer = f.filter("colorchannelmixer", |fx: &Fx| {
+                let k = fx.real(1) / 100.0;
+                let offset = num((127.5 - 127.5 * k + fx.real(0) / 100.0 * 0.4 * 255.0) / 255.0);
+                let k = num(k);
+                vec![
+                    ("rr", k.clone()),
+                    ("gg", k.clone()),
+                    ("bb", k),
+                    ("ra", offset.clone()),
+                    ("ga", offset.clone()),
+                    ("ba", offset),
+                ]
+            });
+            let levels = opaque_then(&mixer);
+            let (hue, saturation) = (fx.real(2).rem_euclid(360.0) / 360.0, fx.real(3) / 100.0);
+            if hue == 0.0 && saturation == 1.0 {
+                levels
+            } else {
+                let name = format!(
+                    "{}procamp-hs-{:016x}.cube",
+                    crate::hdr::FX_PREFIX,
+                    hash_of((fx.value(2), fx.value(3)))
+                );
+                let (hue, saturation) = (hue as f32, saturation as f32);
+                let turned = baked_lut(&name, 33, |c| {
+                    let mut hsl = grade::rgb_to_hsl(c[0], c[1], c[2]);
+                    hsl[0] = (hsl[0] + hue).rem_euclid(1.0);
+                    hsl[1] = (hsl[1] * saturation).clamp(0.0, 1.0);
+                    grade::hsl_to_rgb(hsl[0], hsl[1], hsl[2])
+                });
+                format!("{turned},{levels}")
+            }
+        }
+        FxKind::Levels => {
+            // 감마가 없으면 `colorlevels`가 입력 검정–흰색을 출력 검정–흰색으로 옮긴다(바꾸는 값이 거의 공짜). 감마가
+            // 있으면(키프레임이 없다) 정지 효과의 식 그대로 표를 다시 만든다: 16비트로 나눠 계산하면 FFmpeg의 비트
+            // 수 변환이 어두운 곳을 흩뜨려 감마가 그것을 키운다.
+            fn unit(v: f64) -> String {
+                num(v / 255.0)
+            }
+            fn all(names: [&'static str; 3], v: String) -> [(&'static str, String); 3] {
+                names.map(|n| (n, v.clone()))
+            }
+            let exponent = 100.0 / fx.real(4).max(1.0);
+            if exponent == 1.0 {
+                f.filter("colorlevels", |fx: &Fx| {
+                    let (black, white) = (fx.real(0), fx.real(1));
+                    let white = if white == black { black + 1e-4 } else { white };
+                    let mut options = Vec::new();
+                    options.extend(all(["rimin", "gimin", "bimin"], unit(black)));
+                    options.extend(all(["rimax", "gimax", "bimax"], unit(white)));
+                    options.extend(all(["romin", "gomin", "bomin"], unit(fx.real(2))));
+                    options.extend(all(["romax", "gomax", "bomax"], unit(fx.real(3))));
+                    options
+                })
+            } else {
+                f.filter("lutrgb", move |fx: &Fx| {
+                    let [ib, iw, ob, ow] = [0, 1, 2, 3].map(|i| fx.real(i));
+                    let span = if iw == ib { 1e-6 } else { iw - ib };
+                    let expr = format!(
+                        "{}+pow(clip((val-{})/{},0,1),{})*{}",
+                        num(ob),
+                        num(ib),
+                        num(span),
+                        num(exponent),
+                        num(ow - ob)
+                    );
+                    vec![("r", expr.clone()), ("g", expr.clone()), ("b", expr)]
+                })
+            }
+        }
         _ => return None,
     };
     Some(f.wrap(body, false))
 }
 
 /// 키프레임이 있는 오디오 효과의 필터. 따를 수 없는 효과는 `None`(정지 값으로 낸다).
-pub(super) fn audio(fx: &Fx) -> Option<String> {
+pub(super) fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
     let mut f = Follow::new(fx);
     let hz = |fx: &Fx, i: usize| num(fx.real(i));
+    // dB → 배율.
+    let linear = |db: f64| num(10f64.powf(db / 20.0));
+    // 볼륨(dB): −96 dB 이하는 무음.
+    let level = |db: f64| {
+        if db <= -96.0 {
+            "0".to_string()
+        } else {
+            format!("{}dB", num(db))
+        }
+    };
     let body = match fx.kind {
-        FxKind::Amplify => f.filter("volume", |fx: &Fx| {
-            let gain = fx.real(0);
-            let v = if gain <= -96.0 {
-                "0".to_string()
-            } else {
-                format!("{}dB", num(gain))
-            };
-            vec![("volume", v)]
+        FxKind::Amplify => f.filter("volume", move |fx: &Fx| vec![("volume", level(fx.real(0)))]),
+        // 바이패스면 정지 효과가 그대로 둔다.
+        FxKind::Volume if fx.value(0) == 0 => f.filter("volume", move |fx: &Fx| vec![("volume", level(fx.real(1)))]),
+        FxKind::ChannelVolume => {
+            let gain = |db: f64| if db <= -96.0 { 0.0 } else { 10f64.powf(db / 20.0) };
+            sides(&mut f, move |fx| (gain(fx.real(0)), gain(fx.real(1))))
+        }
+        FxKind::Balance => sides(&mut f, |fx| {
+            // 양수면 왼쪽을, 음수면 오른쪽을 일정 파워로 줄인다(정지 효과와 같다).
+            let p = (fx.real(0) / 100.0).clamp(-1.0, 1.0);
+            (
+                (p.max(0.0) * std::f64::consts::FRAC_PI_2).cos(),
+                ((-p).max(0.0) * std::f64::consts::FRAC_PI_2).cos(),
+            )
         }),
+        FxKind::GraphicEq10 => {
+            // 밴드마다 피킹 필터(Q = √2), 마지막은 마스터 게인. 키프레임이 있는 밴드는 늘 두고 게인을 바꾼다.
+            let mut filters = Vec::new();
+            for (i, band) in GRAPHIC_EQ_10.iter().enumerate() {
+                let head = if fx.is_animated(i) {
+                    f.filter("equalizer", move |fx: &Fx| vec![("g", num(fx.real(i)))])
+                } else if fx.real(i) != 0.0 {
+                    format!("equalizer=g={}", num(fx.real(i)))
+                } else {
+                    continue;
+                };
+                filters.push(format!(
+                    "{head}:f={}:t=q:w={}",
+                    num(nyquist(*band, sample_rate)),
+                    num(2f64.sqrt())
+                ));
+            }
+            if fx.is_animated(10) {
+                filters.push(f.filter("volume", move |fx: &Fx| vec![("volume", level(fx.real(10)))]));
+            } else if fx.real(10) != 0.0 {
+                filters.push(format!("volume={}dB", num(fx.real(10))));
+            }
+            filters.join(",")
+        }
+        FxKind::SingleBandCompressor => {
+            // 피크 감지, 채널 연결, 무릎 없음(정지 효과와 같다). 비율 1이면 줄이지 않는다.
+            let compressor = f.filter("acompressor", move |fx: &Fx| {
+                vec![
+                    ("threshold", linear(fx.real(0))),
+                    ("ratio", num(fx.real(1).clamp(1.0, 20.0))),
+                    ("attack", num(compressor_ms(fx.real(2), 2000.0))),
+                    ("release", num(compressor_ms(fx.real(3), 9000.0))),
+                ]
+            });
+            let gain = f.filter("volume", move |fx: &Fx| vec![("volume", level(fx.real(4)))]);
+            format!("{compressor}:knee=1:makeup=1:detection=peak:link=maximum,{gain}")
+        }
+        FxKind::HardLimiter => {
+            let limiter = f.filter("alimiter", move |fx: &Fx| {
+                vec![
+                    ("level_in", linear(fx.real(1).max(0.0))),
+                    ("limit", linear(fx.real(0).clamp(-24.0, 0.0))),
+                    ("release", num(fx.real(3).clamp(1.0, 1000.0))),
+                ]
+            });
+            format!("{limiter}:attack=5:level=0:latency=1")
+        }
         FxKind::Mute => f.filter("volume", |fx: &Fx| vec![("volume", (1 - fx.value(0)).to_string())]),
         FxKind::Bass => {
             let shelf = f.filter("lowshelf", |fx: &Fx| vec![("g", num(fx.real(0)))]);
@@ -321,5 +489,17 @@ fn opaque_then(filter: &str) -> String {
     format!(
         "split=2[{p}o][{p}e];[{p}e]lutrgb=a=255,{filter}[{p}d];[{p}d][{p}o]\
          blend=c0_opacity=1:c1_opacity=1:c2_opacity=1:c3_opacity=0"
+    )
+}
+
+/// 왼쪽·오른쪽 채널에 따로 배율(`gains`: 그 시각의 효과 → (왼쪽, 오른쪽))을 건다: 채널을 나눠 `volume`을 걸고 다시
+/// 묶는다.
+fn sides<'a>(f: &mut Follow<'a>, gains: impl Fn(&Fx) -> (f64, f64) + Copy + 'a) -> String {
+    let left = f.filter("volume", move |fx: &Fx| vec![("volume", num(gains(fx).0))]);
+    let right = f.filter("volume", move |fx: &Fx| vec![("volume", num(gains(fx).1))]);
+    let p = label();
+    format!(
+        "aformat=channel_layouts=stereo,channelsplit=channel_layout=stereo[{p}l][{p}r];[{p}l]{left}[{p}a];\
+         [{p}r]{right}[{p}b];[{p}a][{p}b]join=inputs=2:channel_layout=stereo"
     )
 }

@@ -17,6 +17,7 @@
 //! 재생 헤드가 보인다. ◆를 누르면 그 자리로 간다.
 
 use eframe::egui::{self, Color32, DragValue, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
+use katarina_core::keyframe_edit::KeyTarget;
 use katarina_core::{
     BALANCE_RANGE, Blend, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx,
     OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
@@ -376,7 +377,11 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             for (p, param) in fx.kind.params().iter().enumerate() {
                 let label = format!("{name} {}", param.name);
                 let animated = keyed.is_animated(p);
+                // 숫자 매개변수에 키프레임이 있으면 그래프를 열 수 있다.
+                let graphed = animated && matches!(param.form, Form::Number { .. });
+                let target = KeyTarget::Fx { index, param: p };
                 let row = ui.horizontal(|ui| {
+                    graph_twirl(ui, graphed, clip.id, target, &label);
                     // 시계: 렌더가 프레임마다 따르는 매개변수만.
                     let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
                     if fx.kind.animates(p) {
@@ -399,7 +404,11 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                             }));
                         }
                     }
-                    super::panels::cell(ui, FX_NAME_W, RichText::new(param.name).color(theme::TEXT_DIM));
+                    super::panels::cell(
+                        ui,
+                        FX_NAME_W - TWIRL_W - ui.spacing().item_spacing.x,
+                        RichText::new(param.name).color(theme::TEXT_DIM),
+                    );
                     // 곡선·휠·LUT은 색 보정 패널에서 바꾸고, 여기서는 상태만 보인다(FilmCraft와 같다).
                     let summary = match param.form {
                         Form::Curve { hue } => {
@@ -470,10 +479,17 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                         &label,
                         clip,
                         rate,
-                        katarina_core::keyframe_edit::KeyTarget::Fx { index, param: p },
+                        target,
                         keyed.keys[&p].iter().map(|k| (k.at, k.interp)),
                         row.response.rect.center().y,
                     );
+                }
+                // 그래프 두 줄(값, 속력).
+                if graphed
+                    && super::effect_controls_graph::is_open(ui.ctx(), clip.id, target)
+                    && let Some(lane) = super::effect_controls_keys::bounds(ui.ctx())
+                {
+                    super::effect_controls_graph::fx_rows(ui, clip, rate, (index, p), &label, lane);
                 }
             }
         });
@@ -634,29 +650,7 @@ fn property_line(
     let edit = |command| Action::Edit(Box::new(command));
     let row = ui.add_enabled_ui(!line.locked, |ui| {
         ui.horizontal(|ui| {
-            // 그래프 표시(키프레임이 있을 때만).
-            let (twirl, response) = ui.allocate_exact_size(vec2(12.0, ICON), Sense::click());
-            if graphed {
-                let open = super::effect_controls_graph::is_open(ui.ctx(), clip.id, property);
-                let enabled = ui.is_enabled();
-                response.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, enabled, open, format!("{name} 그래프 표시"))
-                });
-                let c = twirl.center();
-                let points = if open {
-                    vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
-                } else {
-                    vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
-                };
-                ui.painter().add(Shape::convex_polygon(
-                    points,
-                    tint(enabled, response.hovered()),
-                    Stroke::NONE,
-                ));
-                if response.on_hover_text("그래프 표시").clicked() {
-                    super::effect_controls_graph::toggle(ui.ctx(), clip.id, property);
-                }
-            }
+            graph_twirl(ui, graphed, clip.id, KeyTarget::Intrinsic(property), name);
             // 시계: 키프레임 켜기·끄기.
             let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
             let enabled = ui.is_enabled();
@@ -715,10 +709,39 @@ fn property_line(
     );
     // 그래프 두 줄(값, 속력).
     if graphed
-        && super::effect_controls_graph::is_open(ui.ctx(), clip.id, property)
+        && super::effect_controls_graph::is_open(ui.ctx(), clip.id, KeyTarget::Intrinsic(property))
         && let Some(lane) = super::effect_controls_keys::bounds(ui.ctx())
     {
         super::effect_controls_graph::rows(ui, clip, rate, property, lane);
+    }
+}
+
+/// 그래프 표시 단추(▸·▾)의 너비.
+const TWIRL_W: f32 = 12.0;
+
+/// 그래프 표시 단추: `shown`이면(키프레임이 있는 숫자 줄) 그린다. 자리는 늘 잡는다.
+fn graph_twirl(ui: &mut Ui, shown: bool, clip: ClipId, target: KeyTarget, name: &str) {
+    let (twirl, response) = ui.allocate_exact_size(vec2(TWIRL_W, ICON), Sense::click());
+    if !shown {
+        return;
+    }
+    let open = super::effect_controls_graph::is_open(ui.ctx(), clip, target);
+    let enabled = ui.is_enabled();
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, format!("{name} 그래프 표시")));
+    let c = twirl.center();
+    let points = if open {
+        vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+    } else {
+        vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+    };
+    ui.painter().add(Shape::convex_polygon(
+        points,
+        tint(enabled, response.hovered()),
+        Stroke::NONE,
+    ));
+    if response.on_hover_text("그래프 표시").clicked() {
+        super::effect_controls_graph::toggle(ui.ctx(), clip, target);
     }
 }
 

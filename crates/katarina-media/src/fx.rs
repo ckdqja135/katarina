@@ -1123,7 +1123,7 @@ fn color_grading(fx: &Fx, size: (u32, u32)) -> Option<String> {
 /// 오디오 효과 하나의 필터. 아무것도 바꾸지 않는 값이면 `None`. 채널을 다루는 효과는 먼저 스테레오로 맞춘다.
 fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
     if fx.has_keys()
-        && let Some(filter) = follow::audio(fx)
+        && let Some(filter) = follow::audio(fx, sample_rate)
     {
         return Some(filter);
     }
@@ -1277,10 +1277,7 @@ fn audio(fx: &Fx, sample_rate: u32) -> Option<String> {
         }
         FxKind::GraphicEq10 => {
             // 옥타브 폭의 피킹 밴드(Q = √2), 마지막은 마스터 게인.
-            const BANDS: [f64; 10] = [
-                31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16_000.0,
-            ];
-            let mut filters: Vec<String> = BANDS
+            let mut filters: Vec<String> = GRAPHIC_EQ_10
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| fx.real(*i) != 0.0)
@@ -1470,6 +1467,11 @@ fn convolved(
 
 /// 필터 주파수의 위 끝: 나이퀴스트에 닿거나 넘으면 FFmpeg 필터는 소리를 그대로 두므로, FilmCraft처럼 0.49 × 샘플
 /// 레이트로 맞춘다.
+/// 그래픽 EQ(10밴드)의 밴드 주파수(Hz).
+const GRAPHIC_EQ_10: [f64; 10] = [
+    31.5, 63.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16_000.0,
+];
+
 fn nyquist(frequency: f64, sample_rate: u32) -> f64 {
     frequency.min(0.49 * f64::from(sample_rate))
 }

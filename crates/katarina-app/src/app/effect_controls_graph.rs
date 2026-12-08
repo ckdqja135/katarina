@@ -12,7 +12,7 @@
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use katarina_core::keyframe::Interp;
 use katarina_core::keyframe_edit::{KeyChange, KeyRef, KeyTarget};
-use katarina_core::{Clip, EditCommand, EffectEdit, FrameRate, Property, SeqFrame};
+use katarina_core::{Clip, EditCommand, EffectEdit, Form, FrameRate, Property, SeqFrame, Tick};
 
 use super::Action;
 use crate::theme;
@@ -44,7 +44,14 @@ struct GraphKey {
 #[derive(Clone, Debug)]
 struct Graph {
     clip: katarina_core::ClipId,
-    property: Property,
+    /// 고정 효과의 속성이나 클립 효과의 매개변수.
+    target: KeyTarget,
+    /// 줄 이름(접근성 이름 "{이름} 값 그래프").
+    name: String,
+    /// 저장한 값이 보이는 단위의 몇 배인지(고정 효과는 10, 효과 매개변수는 10^소수 자릿수).
+    unit: f64,
+    /// 보이는 소수 자릿수.
+    decimals: usize,
     value_rows: (f32, f32),
     speed_rows: (f32, f32),
     point: bool,
@@ -79,7 +86,7 @@ enum Drag {
 
 #[derive(Clone, Debug, Default)]
 struct State {
-    open: Vec<(katarina_core::ClipId, Property)>,
+    open: Vec<(katarina_core::ClipId, KeyTarget)>,
     graphs: Vec<Graph>,
     drag: Option<Drag>,
     /// 오른쪽 클릭한 점(그 그래프에 메뉴를 연다).
@@ -115,17 +122,17 @@ fn hard(property: Property) -> (f64, f64) {
 }
 
 /// 그래프가 열려 있는지.
-pub(super) fn is_open(ctx: &egui::Context, clip: katarina_core::ClipId, property: Property) -> bool {
-    with_state(ctx, |s| s.open.contains(&(clip, property)))
+pub(super) fn is_open(ctx: &egui::Context, clip: katarina_core::ClipId, target: KeyTarget) -> bool {
+    with_state(ctx, |s| s.open.contains(&(clip, target)))
 }
 
 /// 그래프를 열거나 닫는다.
-pub(super) fn toggle(ctx: &egui::Context, clip: katarina_core::ClipId, property: Property) {
-    with_state(ctx, |s| match s.open.iter().position(|o| *o == (clip, property)) {
+pub(super) fn toggle(ctx: &egui::Context, clip: katarina_core::ClipId, target: KeyTarget) {
+    with_state(ctx, |s| match s.open.iter().position(|o| *o == (clip, target)) {
         Some(i) => {
             s.open.remove(i);
         }
-        None => s.open.push((clip, property)),
+        None => s.open.push((clip, target)),
     });
 }
 
@@ -137,23 +144,93 @@ pub(super) fn begin(ctx: &egui::Context) {
 /// 속성 줄 아래에 그래프 두 줄의 자리를 잡고(이름과 범위는 왼쪽 칸에) 영역에 알린다. `lane`은 키프레임 영역의
 /// (왼쪽, 오른쪽, 시작 프레임, 끝 프레임).
 pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property, lane: (f32, f32, i64, i64)) {
-    let keys_src = clip.keyframes.of(property);
     let point = matches!(property, Property::Position | Property::Anchor);
-    let (left, right, start, end) = lane;
-    let n = (((right - left) / 2.0) as usize).max(8);
     let center = (0, 0);
-    let value_at = |frame: f64| {
-        let at = clip.key_time(SeqFrame(frame.round() as i64), rate);
-        let v = clip.keyframes.value_at(property, at).unwrap_or_else(|| {
+    let value_at = |at: Tick| {
+        clip.keyframes.value_at(property, at).unwrap_or_else(|| {
             let (x, y) = property.read(&clip.effects, center);
             (f64::from(x), f64::from(y))
-        });
-        (v.0 / 10.0, v.1 / 10.0)
+        })
+    };
+    let keys = clip.keyframes.of(property).iter().map(|k| (k.at, k.value, *k));
+    let line = Line {
+        target: KeyTarget::Intrinsic(property),
+        name: property.name().to_string(),
+        unit: 10.0,
+        decimals: 1,
+        point,
+        hard: hard(property),
+    };
+    lay_out(ui, clip, rate, line, &value_at, keys, lane);
+}
+
+/// 클립의 `index`번째 효과의 숫자 매개변수 `param` 줄 아래에 그래프 두 줄(`name`은 줄 이름).
+pub(super) fn fx_rows(
+    ui: &mut Ui,
+    clip: &Clip,
+    rate: FrameRate,
+    (index, param): (usize, usize),
+    name: &str,
+    lane: (f32, f32, i64, i64),
+) {
+    let Some(fx) = clip.fx.get(index) else {
+        return;
+    };
+    let Some(Form::Number { min, max, decimals, .. }) = fx.kind.params().get(param).map(|p| p.form) else {
+        return;
+    };
+    let unit = 10f64.powi(i32::from(decimals));
+    let value_at = |at: Tick| (f64::from(fx.value_at(param, at)), 0.0);
+    let keys = fx.keys.get(&param).into_iter().flatten().map(|k| (k.at, k.value, *k));
+    let line = Line {
+        target: KeyTarget::Fx { index, param },
+        name: name.to_string(),
+        unit,
+        decimals: usize::from(decimals),
+        point: false,
+        hard: (f64::from(min) / unit, f64::from(max) / unit),
+    };
+    lay_out(ui, clip, rate, line, &value_at, keys, lane);
+}
+
+/// 그래프 줄의 성질.
+struct Line {
+    target: KeyTarget,
+    name: String,
+    unit: f64,
+    decimals: usize,
+    point: bool,
+    hard: (f64, f64),
+}
+
+/// 그래프 두 줄을 재고(원본 시각 → 저장 단위 값 `value_at`, 키프레임 `keys`), 자리를 잡아 그리고 영역에 알린다.
+fn lay_out(
+    ui: &mut Ui,
+    clip: &Clip,
+    rate: FrameRate,
+    line: Line,
+    value_at: &dyn Fn(Tick) -> (f64, f64),
+    keys: impl Iterator<Item = (Tick, (i32, i32), katarina_core::Keyframe)>,
+    lane: (f32, f32, i64, i64),
+) {
+    let Line {
+        target,
+        name,
+        unit,
+        decimals,
+        point,
+        hard: limits,
+    } = line;
+    let (left, right, start, end) = lane;
+    let n = (((right - left) / 2.0) as usize).max(8);
+    let shown_at = |frame: f64| {
+        let v = value_at(clip.key_time(SeqFrame(frame.round() as i64), rate));
+        (v.0 / unit, v.1 / unit)
     };
     let samples: Vec<(f64, (f64, f64))> = (0..=n)
         .map(|i| {
             let f = start as f64 + (end - start) as f64 * i as f64 / n as f64;
-            (f, value_at(f.min((end - 1) as f64)))
+            (f, shown_at(f.min((end - 1) as f64)))
         })
         .collect();
     let seconds: Vec<f64> = samples
@@ -166,16 +243,15 @@ pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property
             (b.0 - a.0).abs() as f64 / katarina_core::TICKS_PER_SECOND as f64
         })
         .collect();
-    let keys: Vec<GraphKey> = keys_src
-        .iter()
-        .map(|k| GraphKey {
+    let keys: Vec<GraphKey> = keys
+        .map(|(at, value, k)| GraphKey {
             key: KeyRef {
                 clip: clip.id,
-                target: KeyTarget::Intrinsic(property),
-                at: k.at,
+                target,
+                at,
             },
-            frame: clip.key_frame(k.at, rate).0,
-            value: (shown(k.value.0), shown(k.value.1)),
+            frame: clip.key_frame(at, rate).0,
+            value: (f64::from(value.0) / unit, f64::from(value.1) / unit),
             interp: k.interp,
             out_influence: k.out_influence,
             in_influence: k.in_influence,
@@ -195,9 +271,7 @@ pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property
         hi += 1.0;
     }
     let pad = (hi - lo) * 0.12;
-    let limits = hard(property);
     let range = ((lo - pad).max(limits.0), (hi + pad).min(limits.1));
-    let decimals = 1;
     let (value_row, _) = ui.allocate_exact_size(vec2(ui.available_width(), VALUE_H), Sense::hover());
     let (speed_row, _) = ui.allocate_exact_size(vec2(ui.available_width(), SPEED_H), Sense::hover());
     let p = ui.painter();
@@ -244,7 +318,10 @@ pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property
     );
     let graph = Graph {
         clip: clip.id,
-        property,
+        target,
+        name,
+        unit,
+        decimals,
         value_rows: (value_row.top(), value_row.bottom()),
         speed_rows: (speed_row.top(), speed_row.bottom()),
         point,
@@ -314,9 +391,7 @@ pub(super) fn finish(ui: &mut Ui, clips: &[&Clip], lane: (f32, f32, i64, i64, Fr
         }
         // 누르기.
         let response = ui.interact(plot, egui::Id::unique(("graph-plot", gi)), Sense::click_and_drag());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Canvas, true, format!("{} 값 그래프", g.property.name()))
-        });
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, format!("{} 값 그래프", g.name)));
         let seg_to = |i: usize, next: bool| -> f32 {
             let j = if next { i + 1 } else { i.wrapping_sub(1) };
             g.keys
@@ -392,7 +467,7 @@ pub(super) fn finish(ui: &mut Ui, clips: &[&Clip], lane: (f32, f32, i64, i64, Fr
                     painter.text(
                         pos + vec2(8.0, -10.0),
                         egui::Align2::LEFT_BOTTOM,
-                        format!("{v:.1}"),
+                        format!("{v:.*}", g.decimals),
                         theme::ui(10.5),
                         POINT_DRAGGED,
                     );
@@ -441,11 +516,11 @@ pub(super) fn finish(ui: &mut Ui, clips: &[&Clip], lane: (f32, f32, i64, i64, Fr
                 } if g.keys.iter().any(|k| k.key == key) => {
                     let k = g.keys.iter().find(|k| k.key == key).expect("found");
                     let v = (from + (v_at(p.y) - v_at(press))).clamp(g.hard.0, g.hard.1);
-                    let tenths = |x: f64| (x * 10.0).round() as i32;
+                    let stored = |x: f64| (x * g.unit).round() as i32;
                     let value = if coord == 0 {
-                        (tenths(v), tenths(k.value.1))
+                        (stored(v), stored(k.value.1))
                     } else {
-                        (tenths(k.value.0), tenths(v))
+                        (stored(k.value.0), stored(v))
                     };
                     actions.push(Action::Edit(Box::new(EditCommand::SetKeyframe {
                         key,
@@ -487,25 +562,43 @@ pub(super) fn finish(ui: &mut Ui, clips: &[&Clip], lane: (f32, f32, i64, i64, Fr
             && let Some(clip) = clips.iter().find(|c| c.id == g.clip)
         {
             let frame = (frame_at(p.x).round() as i64).clamp(clip.start.0, clip.end().0 - 1);
-            let mut effects = clip.effects_at(SeqFrame(frame), rate);
-            let v = (v_at(p.y).clamp(g.hard.0, g.hard.1) * 10.0).round() as i32;
-            let center = (0, 0);
-            let now = g.property.read(&effects, center);
-            let value = if g.point {
-                // 포인터에 가까운 곡선의 값만 바꾼다.
-                let sx = (y_of(shown(now.0)) - p.y).abs();
-                let sy = (y_of(shown(now.1)) - p.y).abs();
-                if sx <= sy { (v, now.1) } else { (now.0, v) }
-            } else {
-                (v, 0)
-            };
-            g.property.write(&mut effects, value);
-            actions.push(Action::Edit(Box::new(EditCommand::SetEffects {
-                clip: g.clip,
-                effects,
-                edit: edit_of(g.property),
-                at: SeqFrame(frame),
-            })));
+            let v = (v_at(p.y).clamp(g.hard.0, g.hard.1) * g.unit).round() as i32;
+            match g.target {
+                KeyTarget::Intrinsic(property) => {
+                    let mut effects = clip.effects_at(SeqFrame(frame), rate);
+                    let center = (0, 0);
+                    let now = property.read(&effects, center);
+                    let value = if g.point {
+                        // 포인터에 가까운 곡선의 값만 바꾼다.
+                        let sx = (y_of(shown(now.0)) - p.y).abs();
+                        let sy = (y_of(shown(now.1)) - p.y).abs();
+                        if sx <= sy { (v, now.1) } else { (now.0, v) }
+                    } else {
+                        (v, 0)
+                    };
+                    property.write(&mut effects, value);
+                    actions.push(Action::Edit(Box::new(EditCommand::SetEffects {
+                        clip: g.clip,
+                        effects,
+                        edit: edit_of(property),
+                        at: SeqFrame(frame),
+                    })));
+                }
+                KeyTarget::Fx { index, param } => {
+                    if let Some(fx) = clip.fx.get(index) {
+                        let mut values = fx.at(clip.key_time(SeqFrame(frame), rate)).values;
+                        values[param] = v;
+                        actions.push(Action::Edit(Box::new(EditCommand::SetFx {
+                            clip: g.clip,
+                            index,
+                            values,
+                            reset: false,
+                            at: SeqFrame(frame),
+                        })));
+                    }
+                }
+                _ => {}
+            }
         }
         // 오른쪽 클릭한 점의 키프레임 메뉴.
         if response.secondary_clicked()

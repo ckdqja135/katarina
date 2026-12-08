@@ -784,9 +784,28 @@ fn effect_parameters_take_keyframes_in_effect_controls() {
     assert_eq!(e.labels().last(), Some(&"키프레임 추가/제거"));
     press(&mut e, "가우시안 흐림 흐림 정도 이전 키프레임");
     assert_eq!(e.app().project().playhead(), SeqFrame(0));
+    // 그래프 표시: 값 그래프에서 두 번 누르면 그 자리에 키프레임이 생긴다. 흐림 방향(선택)에는 그래프가 없다.
+    assert!(
+        e.harness
+            .query_by_label("가우시안 흐림 흐림 방향 그래프 표시")
+            .is_none()
+    );
+    press(&mut e, "가우시안 흐림 흐림 정도 그래프 표시");
+    e.steps(2);
+    let plot = e
+        .harness
+        .get_by_role_and_label(Role::Canvas, "가우시안 흐림 흐림 정도 값 그래프")
+        .rect();
+    common::check_names(&e.harness);
+    let before = keys(&e);
+    let x = plot.left() + plot.width() * 45.0 / 360.0;
+    common::double_click(&mut e.harness, pos_from(x, plot.top() + plot.height() * 0.3));
+    assert_eq!(keys(&e), before + 1);
+    assert_eq!(e.labels().last(), Some(&"효과 매개변수 변경"));
     // 시계를 끄면 키프레임이 지워지고 재생 헤드의 값이 남는다.
     e.seek(30);
     press(&mut e, "가우시안 흐림 흐림 정도 애니메이션 전환");
     assert_eq!(keys(&e), 0);
     assert_eq!(e.fx().0[0].value(0), 200);
+    assert!(e.harness.query_by_label("가우시안 흐림 흐림 정도 값 그래프").is_none());
 }
