@@ -321,8 +321,17 @@ fn differ(got: &[[f64; 3]], want: &[[f64; 3]]) -> (f64, f64) {
     )
 }
 
+/// x86의 FFmpeg(같은 9.1)는 반올림이 조금 달라 Windows CI에서 차이가 더 벌어진다(평균 0.3 코드쯤). 한도는
+/// macOS(ARM)에서 원래대로 보고, x86에서는 이만큼(가장 큰 차이, 평균) 더 둔다.
+const X86_SLACK: (f64, f64) = if cfg!(target_arch = "x86_64") {
+    (1.0, 0.4)
+} else {
+    (0.0, 0.0)
+};
+
 #[track_caller]
 fn assert_close(what: &str, got: &[[f64; 3]], want: &[[f64; 3]], worst: f64, mean: f64) {
+    let (worst, mean) = (worst + X86_SLACK.0, mean + X86_SLACK.1);
     let (w, m) = differ(got, want);
     println!("{what}: worst {w}, mean {m:.3}");
     assert!(

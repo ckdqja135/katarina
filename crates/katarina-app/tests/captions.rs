@@ -262,23 +262,46 @@ fn an_srt_file_is_imported_as_a_caption_track() {
 /// 320×180에서 "새 자막" 칸의 자리(아래 가운데, 아래 여백 8%): x 144..176, y 152..166.
 const CAPTION_BOX: (std::ops::Range<usize>, std::ops::Range<usize>) = (144..176, 152..166);
 
-/// 두 영상이 크게 다른 픽셀 수: (자막 칸 안, 자막 칸 밖).
-fn difference(a: &[u8], b: &[u8]) -> (usize, usize) {
+/// 칸 가장자리 둘레(가로, 세로 픽셀): 둘레 픽셀은 플랫폼에 따라 다르게 섞여(Windows CI에서 더 많이 달라졌다) 칸
+/// 밖으로 세지 않는다.
+const CAPTION_MARGIN: (usize, usize) = (6, 3);
+
+/// 두 영상이 크게 다른 픽셀: 자막 칸 안의 수, 칸 둘레의 수, 그 밖의 수와 그 밖에서 달라진 곳의 범위(x, y).
+struct Difference {
+    inside: usize,
+    near: usize,
+    outside: usize,
+    outside_span: Option<((usize, usize), (usize, usize))>,
+}
+
+fn difference(a: &[u8], b: &[u8]) -> Difference {
     let (xs, ys) = CAPTION_BOX;
-    let mut counts = (0, 0);
+    let (mx, my) = CAPTION_MARGIN;
+    let (near_xs, near_ys) = (xs.start - mx..xs.end + mx, ys.start - my..ys.end + my);
+    let mut d = Difference {
+        inside: 0,
+        near: 0,
+        outside: 0,
+        outside_span: None,
+    };
     for y in 0..180 {
         for x in 0..320 {
             let i = y * 320 + x;
-            if a[i].abs_diff(b[i]) > 30 {
-                if xs.contains(&x) && ys.contains(&y) {
-                    counts.0 += 1;
-                } else {
-                    counts.1 += 1;
-                }
+            if a[i].abs_diff(b[i]) <= 30 {
+                continue;
+            }
+            if xs.contains(&x) && ys.contains(&y) {
+                d.inside += 1;
+            } else if near_xs.contains(&x) && near_ys.contains(&y) {
+                d.near += 1;
+            } else {
+                d.outside += 1;
+                let ((x0, x1), (y0, y1)) = d.outside_span.unwrap_or(((x, x), (y, y)));
+                d.outside_span = Some(((x0.min(x), x1.max(x)), (y0.min(y), y1.max(y))));
             }
         }
     }
-    counts
+    d
 }
 
 #[test]
@@ -350,11 +373,18 @@ fn captions_are_burned_into_the_export_or_written_beside_it() {
     // 칸 안에서는 배경이 어두워지고 흰 글자가 있다.
     let (xs, ys) = CAPTION_BOX;
     for n in [31, 60, 118] {
-        let (inside, outside) = difference(&burned[n], &plain[n]);
-        assert!(inside > 300, "frame {n}: caption not burned ({inside} pixels differ)");
+        let d = difference(&burned[n], &plain[n]);
         assert!(
-            outside < 30,
-            "frame {n}: the picture changed outside the caption ({outside} pixels)"
+            d.inside > 300,
+            "frame {n}: caption not burned ({} pixels differ)",
+            d.inside
+        );
+        assert!(
+            d.outside < 30,
+            "frame {n}: the picture changed outside the caption ({} pixels in x, y {:?}; {} near its edge)",
+            d.outside,
+            d.outside_span,
+            d.near
         );
         let frame: &[u8] = &burned[n];
         let white = ys
@@ -365,10 +395,13 @@ fn captions_are_burned_into_the_export_or_written_beside_it() {
         assert!(white > 20, "frame {n}: no white text in the caption ({white})");
     }
     for n in [10, 25, 125, 200] {
-        let (inside, outside) = difference(&burned[n], &plain[n]);
+        let d = difference(&burned[n], &plain[n]);
         assert!(
-            inside + outside < 30,
-            "frame {n}: caption outside its time ({inside} + {outside} pixels)"
+            d.inside + d.near + d.outside < 30,
+            "frame {n}: caption outside its time ({} + {} + {} pixels)",
+            d.inside,
+            d.near,
+            d.outside
         );
     }
 }

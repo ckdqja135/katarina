@@ -914,8 +914,10 @@ fn keying_utilities_set_the_alpha() {
     let pink = unit(at(&plain(&fx, &logo), 280, 90));
     let g = picture_with(&fx, &logo, FxKind::LogoCutout, &[]);
     assert!(near(at(&g, 40, 90), [0.0; 3], 0.0), "background {:?}", at(&g, 40, 90));
+    // x86의 FFmpeg는 반올림이 조금 달라 Windows CI에서 2 코드 어긋난다.
+    let slack = if cfg!(target_arch = "x86_64") { 2.0 } else { 1.0 };
     assert!(
-        near(at(&g, 280, 90), [1.0, 0.0, 0.0], 1.0),
+        near(at(&g, 280, 90), [1.0, 0.0, 0.0], slack),
         "unmultiplied {:?}",
         at(&g, 280, 90)
     );
