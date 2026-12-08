@@ -158,6 +158,10 @@ pub enum Command {
     GoToEnd,
     Tool(Tool),
     Deselect,
+    /// 포커스를 가진 패널을 최대화하거나 배치를 되돌린다(Shift+`, 메뉴 없음, FilmCraft와 같다).
+    MaximizeFrame,
+    /// 포인터 아래의 패널을 최대화하거나 배치를 되돌린다(`, 메뉴 없음).
+    MaximizeFrameUnderCursor,
     /// 모니터의 지금 프레임을 그림 파일로 내보낸다(모니터의 카메라 단추). FilmCraft처럼 메뉴와 기본 단축키가
     /// 없다(Shift+E는 클립 ▸ 사용).
     ExportFrame,
@@ -307,6 +311,8 @@ impl Command {
             Command::ExportTemplate(true) => "모션 그래픽 템플릿…".into(),
             Command::InstallTemplate => "모션 그래픽 템플릿 설치…".into(),
             Command::Deselect => "모두 선택 해제".into(),
+            Command::MaximizeFrame => "활성 프레임 최대화/복원".into(),
+            Command::MaximizeFrameUnderCursor => "커서 아래 프레임 최대화/복원".into(),
             Command::ExportFrame => "프레임 내보내기".into(),
         }
     }
@@ -443,6 +449,8 @@ impl Command {
                 Tool::Rectangle | Tool::Ellipse | Tool::VerticalType => None,
             },
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
+            Command::MaximizeFrame => key(Modifiers::SHIFT, Key::Backtick),
+            Command::MaximizeFrameUnderCursor => key(Modifiers::NONE, Key::Backtick),
             Command::ExportFrame => None,
         }
     }
@@ -901,6 +909,8 @@ pub fn shortcut_commands() -> Vec<Command> {
         Command::ClipVolume(false, false),
         Command::ClipVolume(true, true),
         Command::ClipVolume(false, true),
+        Command::MaximizeFrame,
+        Command::MaximizeFrameUnderCursor,
     ]);
     commands.extend(Tool::GROUPS.iter().flat_map(|g| g.iter()).map(|t| Command::Tool(*t)));
     // Shift+←처럼 수식 키가 더 많은 단축키를 먼저 확인해야 ←가 가로채지 않는다.

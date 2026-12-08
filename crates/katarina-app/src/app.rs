@@ -57,7 +57,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
-use eframe::egui::{self, Event, Key, Modifiers, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
+use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
 use katarina_core::{
     AssetId, CaptionId, ClipId, Clipboard, EditCommand, EffectEdit, Effects, MediaAsset, MediaInfo, Project, SeqFrame,
     TrackId, TrackKind, TransitionId, TransitionKind,
@@ -455,6 +455,8 @@ pub struct KatarinaApp {
     fonts_dialog: Option<fonts_dialog::FontsDialog>,
     /// 프레임 내보내기 대화상자.
     frame_dialog: Option<frame_export::FrameDialog>,
+    /// 이번 프레임의 포인터 자리(커서 아래 패널 최대화).
+    pointer: Option<Pos2>,
     /// 이번 실행에서 마지막으로 프레임을 내보낸 폴더.
     frame_folder: Option<PathBuf>,
     /// 파일 ▸ 내보내기 ▸ 자막… 대화상자와 지난번에 고른 형식.
@@ -593,6 +595,7 @@ impl KatarinaApp {
             extracting: None,
             fonts_dialog: None,
             frame_dialog: None,
+            pointer: None,
             frame_folder: None,
             caption_dialog: None,
             caption_format: Default::default(),
@@ -1979,6 +1982,17 @@ impl KatarinaApp {
             Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
             Command::Tool(tool) => self.tool = tool,
             Command::Deselect => self.project.select(None),
+            Command::MaximizeFrame => {
+                if let Some(panel) = self.layout.maximized().or_else(|| self.layout.focused()) {
+                    self.layout.toggle_maximize(panel);
+                }
+            }
+            Command::MaximizeFrameUnderCursor => {
+                let under = self.pointer.and_then(|p| self.layout.panel_at(p));
+                if let Some(panel) = self.layout.maximized().or(under) {
+                    self.layout.toggle_maximize(panel);
+                }
+            }
             // 단축키로 부르면 소스 모니터에 포커스가 있을 때는 소스, 아니면 프로그램(FilmCraft와 같다).
             Command::ExportFrame => self.open_frame_export(if self.source_focused() {
                 MonitorKind::Source
@@ -2767,6 +2781,7 @@ impl eframe::App for KatarinaApp {
                 }
             }
         }
+        self.pointer = ui.ctx().input(|i| i.pointer.latest_pos());
         self.shortcuts(ui, &mut actions);
 
         let full = ui.max_rect();

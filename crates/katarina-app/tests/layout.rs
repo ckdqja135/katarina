@@ -220,6 +220,58 @@ fn a_closed_panel_comes_back_from_the_window_menu() {
 }
 
 #[test]
+fn a_panel_can_be_maximised_and_restored() {
+    let mut harness = app();
+    let timeline = rect(&harness, Panel::Timeline);
+    let whole = rect(&harness, Panel::Timeline).union(rect(&harness, Panel::Program));
+
+    // `는 포인터 아래 패널(타임라인)을 최대화한다: 배치 영역을 혼자 차지한다.
+    harness.hover_at(timeline.center());
+    steps(&mut harness, 1);
+    harness.key_press(Key::Backtick);
+    steps(&mut harness, 3);
+    let big = rect(&harness, Panel::Timeline);
+    assert!(big.contains_rect(whole), "{big:?} covers the layout {whole:?}");
+    assert!(
+        harness.state().panel_rect(Panel::Program).is_none(),
+        "other panels are hidden"
+    );
+    assert_eq!(harness.state().focused_panel(), Some(Panel::Timeline));
+
+    // 다시 누르면 배치가 그대로 돌아온다.
+    harness.key_press(Key::Backtick);
+    steps(&mut harness, 3);
+    assert_eq!(rect(&harness, Panel::Timeline), timeline);
+
+    // ≡ 메뉴: 프레임 최대화와 프레임 복원.
+    harness.get_by_role_and_label(Role::Tab, "정보").click();
+    steps(&mut harness, 3);
+    let menu = |harness: &Harness<'static, KatarinaApp>| {
+        let info = tab_rect(harness, "정보");
+        egui::pos2(info.right() - 6.0, info.center().y)
+    };
+    let at = menu(&harness);
+    harness.hover_at(at);
+    harness.drag_at(at);
+    harness.drop_at(at);
+    steps(&mut harness, 3);
+    click_button(&mut harness, "프레임 최대화");
+    assert!(rect(&harness, Panel::Info).contains_rect(whole));
+    // Shift+`는 포커스를 가진 패널(정보)을 되돌리고 다시 최대화한다.
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Backtick);
+    steps(&mut harness, 3);
+    assert!(harness.state().panel_rect(Panel::Program).is_some());
+    harness.key_press_modifiers(Modifiers::SHIFT, Key::Backtick);
+    steps(&mut harness, 3);
+    assert!(harness.state().panel_rect(Panel::Program).is_none());
+    // 다른 패널을 열면(창 메뉴) 배치가 돌아온다.
+    click_button(&mut harness, "창");
+    click_button(&mut harness, "타임라인");
+    assert!(harness.state().panel_rect(Panel::Program).is_some());
+    assert_eq!(harness.state().focused_panel(), Some(Panel::Timeline));
+}
+
+#[test]
 fn header_and_help_commands_reach_the_window_and_the_browser() {
     let mut harness = app();
 

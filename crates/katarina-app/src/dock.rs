@@ -138,6 +138,8 @@ pub struct Layout {
     pinned: Vec<(NodeIndex, f32)>,
     /// 열려 있는 패널 메뉴(≡)와 그 위치.
     menu: Option<(Panel, Pos2)>,
+    /// 최대화한 패널: 배치 영역을 혼자 차지하는 묶음(FilmCraft의 "프레임 최대화"). 배치 자체는 그대로 둔다.
+    maximized: Option<DockState<Panel>>,
 }
 
 impl Default for Layout {
@@ -150,6 +152,7 @@ impl Default for Layout {
             meters_width: METERS_WIDTH,
             pinned: Vec::new(),
             menu: None,
+            maximized: None,
         }
     }
 }
@@ -223,6 +226,7 @@ impl Layout {
         self.meters_width = METERS_WIDTH;
         self.pinned.clear();
         self.menu = None;
+        self.maximized = None;
     }
 
     pub fn workspace(&self) -> Workspace {
@@ -243,6 +247,35 @@ impl Layout {
         self.workspace = workspace;
         self.pinned.clear();
         self.menu = None;
+        self.maximized = None;
+    }
+
+    /// 최대화한 패널.
+    pub fn maximized(&self) -> Option<Panel> {
+        let state = self.maximized.as_ref()?;
+        state.iter_all_tabs().map(|(_, p)| *p).next()
+    }
+
+    /// 패널을 최대화하거나, 최대화한 패널이 있으면 배치를 되돌린다(FilmCraft `toggle_maximize`). 배치에 없는
+    /// 패널은 최대화하지 않는다.
+    pub fn toggle_maximize(&mut self, panel: Panel) {
+        self.menu = None;
+        if self.maximized.take().is_some() || self.state.find_tab(&panel).is_none() {
+            return;
+        }
+        self.show_panel(panel);
+        self.maximized = Some(DockState::new(vec![panel]));
+    }
+
+    /// 지난 프레임에 `pos`가 놓인 패널(묶음에서 앞에 나온 탭).
+    pub fn panel_at(&self, pos: Pos2) -> Option<Panel> {
+        if let Some(panel) = self.maximized() {
+            return Some(panel);
+        }
+        self.state
+            .iter_leaves()
+            .find(|(_, leaf)| leaf.rect.contains(pos))
+            .and_then(|(_, leaf)| leaf.tabs.get(leaf.active.0).copied())
     }
 
     /// 배치 안의 패널들.
@@ -258,14 +291,22 @@ impl Layout {
             .map_or_else(Vec::new, |leaf| leaf.tabs.clone())
     }
 
-    /// 패널이 든 묶음이 마지막으로 그려진 자리(탭 줄 포함).
+    /// 패널이 든 묶음이 마지막으로 그려진 자리(탭 줄 포함). 다른 패널을 최대화했으면 보이지 않는다.
     pub fn rect(&self, panel: Panel) -> Option<Rect> {
+        if let Some(state) = &self.maximized {
+            let path = state.find_tab(&panel)?;
+            return Some(state.leaf(path.node_path()).ok()?.rect);
+        }
         let path = self.state.find_tab(&panel)?;
         Some(self.state.leaf(path.node_path()).ok()?.rect)
     }
 
-    /// 패널을 앞으로 가져와 포커스를 준다. 닫혀 있었으면 기본 묶음 자리로 다시 연다.
+    /// 패널을 앞으로 가져와 포커스를 준다. 닫혀 있었으면 기본 묶음 자리로 다시 연다. 다른 패널을 최대화했으면
+    /// 배치를 되돌린다(그 패널이 가려지지 않게, FilmCraft가 소스 패널을 열 때와 같다).
     pub fn show_panel(&mut self, panel: Panel) {
+        if self.maximized().is_some_and(|m| m != panel) {
+            self.maximized = None;
+        }
         if self.state.find_tab(&panel).is_none() {
             let home = panel
                 .home()
@@ -286,8 +327,11 @@ impl Layout {
         }
     }
 
-    /// 포커스를 가진 패널(그 묶음에서 앞에 있는 탭).
+    /// 포커스를 가진 패널(그 묶음에서 앞에 있는 탭). 최대화했으면 그 패널.
     pub fn focused(&self) -> Option<Panel> {
+        if let Some(panel) = self.maximized() {
+            return Some(panel);
+        }
         let node = self.state.focused_leaf()?;
         let leaf = self.state.leaf(node).ok()?;
         leaf.tabs.get(leaf.active.0).copied()
@@ -306,6 +350,38 @@ impl Layout {
             .filter_map(|(_, leaf)| leaf.tabs.get(leaf.active.0).copied())
             .collect();
         let mut menu_request = None;
+        // 최대화한 패널이 배치에서 사라졌으면(닫기) 되돌린다.
+        if self.maximized().is_some_and(|p| self.state.find_tab(&p).is_none()) {
+            self.maximized = None;
+        }
+        if let Some(state) = &mut self.maximized {
+            let active: Vec<Panel> = state.iter_all_tabs().map(|(_, p)| *p).collect();
+            let mut viewer = Viewer {
+                body,
+                active: &active,
+                menu_request: &mut menu_request,
+            };
+            DockArea::new(state)
+                .id(egui::Id::unique("katarina-dock-maximized"))
+                .style(style(ui.style()))
+                .show_close_buttons(false)
+                .show_add_buttons(false)
+                .show_leaf_close_all_buttons(false)
+                .show_leaf_collapse_buttons(false)
+                .tab_context_menus(false)
+                .draggable_tabs(false)
+                .show_inside(ui, &mut viewer);
+            if let Some(rect) = state.iter_leaves().next().map(|(_, leaf)| leaf.rect) {
+                ui.painter()
+                    .rect_stroke(rect, 0.0, Stroke::new(1.0, theme::FOCUS), StrokeKind::Inside);
+            }
+            let just_opened = menu_request.is_some();
+            if just_opened {
+                self.menu = menu_request;
+            }
+            self.panel_menu(ui, just_opened);
+            return;
+        }
         let mut viewer = Viewer {
             body,
             active: &active,
@@ -346,6 +422,8 @@ impl Layout {
     fn panel_menu(&mut self, ui: &mut Ui, just_opened: bool) {
         let Some((panel, at)) = self.menu else { return };
         let mut close_panel = false;
+        let mut maximize = false;
+        let maximized = self.maximized.is_some();
         let area = egui::Area::new(egui::Id::unique("panel-menu"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
@@ -356,9 +434,22 @@ impl Layout {
                     if ui.button("패널 닫기").clicked() {
                         close_panel = true;
                     }
+                    if ui
+                        .button(if maximized {
+                            "프레임 복원"
+                        } else {
+                            "프레임 최대화"
+                        })
+                        .clicked()
+                    {
+                        maximize = true;
+                    }
                 });
             });
-        if close_panel {
+        if maximize {
+            self.toggle_maximize(panel);
+        } else if close_panel {
+            self.maximized = None;
             if let Some(path) = self.state.find_tab(&panel) {
                 self.state.remove_tab(path);
             }
