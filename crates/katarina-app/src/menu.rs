@@ -50,6 +50,10 @@ pub enum Command {
     ClearRecent,
     Save,
     SaveAs,
+    /// 파일 ▸ 저장 안 된 변경 사항 복구…(끝난 세션이 남긴 복구 사본이 있을 때).
+    RecoverUnsaved,
+    /// 설정 창을 그 쪽으로 연다(macOS는 Katarina ▸ 설정, 그 밖에서는 편집 ▸ 설정).
+    Preferences(PrefsPage),
     Import,
     ExportMedia,
     /// 파일 ▸ 내보내기 ▸ EDL…, Avid Log Exchange…, 자막….
@@ -197,6 +201,8 @@ impl Command {
             Command::ClearRecent => "최근 파일 목록 지우기".into(),
             Command::Save => "저장".into(),
             Command::SaveAs => "다른 이름으로 저장…".into(),
+            Command::RecoverUnsaved => "저장 안 된 변경 사항 복구…".into(),
+            Command::Preferences(page) => format!("{}…", page.title()),
             Command::Import => "가져오기…".into(),
             Command::ExportMedia => "미디어…".into(),
             Command::ExportEdl => "EDL…".into(),
@@ -357,6 +363,9 @@ impl Command {
             Command::OpenRecent(_) | Command::ClearRecent => None,
             Command::Save => key(Modifiers::COMMAND, Key::S),
             Command::SaveAs => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
+            Command::RecoverUnsaved => None,
+            // ⌘,는 설정의 첫 쪽(FilmCraft는 일반).
+            Command::Preferences(PrefsPage::AutoSave) => key(Modifiers::COMMAND, Key::Comma),
             Command::Import => key(Modifiers::COMMAND, Key::I),
             Command::ExportMedia => key(Modifiers::COMMAND, Key::M),
             Command::ExportEdl | Command::ExportAle | Command::ExportCaptions => None,
@@ -528,6 +537,25 @@ pub enum NewLayer {
     Polygon,
 }
 
+/// 설정 창의 쪽(FilmCraft 설정의 범주). 쪽을 더하면 [`SETTINGS`]에도 넣는다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PrefsPage {
+    AutoSave,
+}
+
+impl PrefsPage {
+    pub const ALL: [PrefsPage; 1] = [PrefsPage::AutoSave];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PrefsPage::AutoSave => "자동 저장",
+        }
+    }
+}
+
+/// 설정 하위 메뉴의 항목.
+pub const SETTINGS: &[Item] = &[Item::Command(Command::Preferences(PrefsPage::AutoSave))];
+
 /// 정렬할 가장자리.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Edge {
@@ -622,6 +650,8 @@ pub enum Item {
     Recent,
     Submenu(&'static str, &'static [Item]),
     Separator,
+    /// 구분선과 설정 하위 메뉴([`SETTINGS`]). macOS에서는 여기 대신 Katarina 메뉴에 둔다(FilmCraft와 같다).
+    Settings,
 }
 
 /// 메뉴 막대. 순서는 FilmCraft와 같고, 항목이 없는 메뉴(그래픽)는 아직 넣지 않는다.
@@ -641,6 +671,7 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::Save),
             Item::Command(Command::SaveAs),
+            Item::Command(Command::RecoverUnsaved),
             Item::Separator,
             Item::Command(Command::Import),
             Item::Separator,
@@ -674,6 +705,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::DeselectAll),
             Item::Separator,
             Item::Command(Command::EditOriginal),
+            Item::Settings,
         ],
     },
     Menu {
@@ -930,6 +962,7 @@ pub fn menu_commands() -> Vec<Command> {
             match item {
                 Item::Command(command) | Item::Check(command) => out.push(*command),
                 Item::Submenu(_, items) => walk(items, out),
+                Item::Settings => walk(SETTINGS, out),
                 Item::Separator | Item::Recent => {}
             }
         }
@@ -1035,6 +1068,16 @@ fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Com
             }
             Item::Separator => {
                 ui.separator();
+            }
+            Item::Settings => {
+                ui.separator();
+                ui.menu_button("설정", |ui| {
+                    theme_menu(ui);
+                    if let Some(command) = self::items(ui, SETTINGS, state) {
+                        chosen = Some(command);
+                        ui.close();
+                    }
+                });
             }
             Item::Recent => {
                 for (n, name) in state.recent.iter().enumerate() {

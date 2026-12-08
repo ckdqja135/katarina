@@ -53,7 +53,7 @@ pub use model::{
 };
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
-    RelinkError, TrackChange, playhead_after_removal,
+    ProjectSnapshot, RelinkError, TrackChange, playhead_after_removal,
 };
 pub use render::{
     Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,

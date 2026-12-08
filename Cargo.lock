@@ -2295,6 +2295,7 @@ dependencies = [
  "katarina-media",
  "katarina-testkit",
  "katarina-text",
+ "libc",
  "log",
  "muda",
  "objc2 0.6.5",

@@ -1529,6 +1529,16 @@ impl Project {
         self.saved_state = self.state;
     }
 
+    /// 저장하지 않은 것으로 표시한다(복구한 변경 사항은 파일에 없다).
+    pub fn mark_unsaved(&mut self) {
+        self.saved_state = u64::MAX;
+    }
+
+    /// 지금 문서 상태의 번호. 편집하면 바뀌고, 되돌리면 그 상태의 번호로 돌아간다(같은 번호는 같은 문서).
+    pub fn revision(&self) -> u64 {
+        self.state
+    }
+
     /// 원본 파일의 새 위치를 알려 준다(파일을 옮긴 뒤 다시 찾기). 같은 원본이어야 한다:
     /// 종류, 프레임 레이트, 해상도가 같고 시퀀스가 쓰는 구간보다 짧지 않아야 한다.
     /// 되돌리기 기록에는 남지 않지만 바뀐 내용으로 친다.
@@ -1564,15 +1574,20 @@ impl Project {
 
     /// 프로젝트 파일 내용(JSON).
     pub fn to_json(&self) -> String {
-        let file = ProjectFile {
+        self.snapshot().to_json()
+    }
+
+    /// 파일에 쓸 내용만 떼어 낸 사본. 시퀀스는 `Arc`로 함께 쓰므로 편집 한 번만큼 가볍고, JSON으로 만드는
+    /// 일은 받은 쪽(자동 저장 작업 스레드)이 한다.
+    pub fn snapshot(&self) -> ProjectSnapshot {
+        ProjectSnapshot(ProjectFile {
             format: FILE_FORMAT.to_string(),
             version: FILE_VERSION,
             document: self.doc.clone(),
             playhead: self.playhead,
             open: self.open.clone(),
             active: self.active,
-        };
-        serde_json::to_string_pretty(&file).expect("a project always serializes")
+        })
     }
 
     /// 프로젝트 파일을 읽는다. 되돌리기 기록은 비어 있고, 바뀐 내용이 없는 상태로 시작한다.
@@ -1660,7 +1675,17 @@ impl Project {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+/// [`Project::snapshot`]: 어느 스레드에서든 프로젝트 파일 내용(JSON)으로 만들 수 있다.
+#[derive(Clone, Debug)]
+pub struct ProjectSnapshot(ProjectFile);
+
+impl ProjectSnapshot {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(&self.0).expect("a project always serializes")
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct ProjectFile {
     format: String,
     version: u32,

@@ -10,7 +10,7 @@ use eframe::egui;
 use muda::accelerator::Accelerator;
 use muda::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
-use crate::menu::{Command, Item, MENUS};
+use crate::menu::{Command, Item, MENUS, SETTINGS};
 
 pub struct NativeMenu {
     events: Receiver<Command>,
@@ -93,8 +93,20 @@ impl NativeMenu {
         };
 
         let app = Submenu::new("Katarina", true);
+        // Katarina ▸ 설정 ▸ <쪽>(FilmCraft와 같이 앱 메뉴에 두고 말줄임표를 뗀다).
+        let settings = Submenu::new("설정", true);
+        for entry in SETTINGS {
+            if let Item::Command(command) = entry
+                && let Native::Plain(page) = item(*command, false)
+            {
+                page.set_text(command.label().trim_end_matches('…'));
+                let _ = settings.append(&page);
+            }
+        }
         let quit = item(Command::Quit, false);
         let _ = app.append_items(&[
+            &settings,
+            &PredefinedMenuItem::separator(),
             &PredefinedMenuItem::hide(Some("Katarina 가리기")),
             &PredefinedMenuItem::hide_others(Some("기타 가리기")),
             &PredefinedMenuItem::separator(),
@@ -125,6 +137,8 @@ impl NativeMenu {
                     Item::Separator => {
                         let _ = parent.append(&PredefinedMenuItem::separator());
                     }
+                    // 설정은 Katarina 메뉴에 있다.
+                    Item::Settings => {}
                 }
             }
         }

@@ -11,6 +11,8 @@
 //! 대화상자는 모두 재생을 먼저 멈춘 뒤 실행한다.
 //!
 //! **저장하지 않은 변경**: 새 프로젝트, 프로젝트 열기, 종료(창 닫기 포함) 전에 저장할지 묻는다.
+//! 저장하지 않은 변경은 작업 스레드가 복구 사본과 자동 저장본으로 남기고([`crate::autosave`]), 앱이
+//! 비정상 종료되면 다음 실행에서 복구할지 묻는다(`recovery`).
 
 mod audio_channels_dialog;
 mod color_panel;
@@ -38,9 +40,11 @@ mod modes;
 mod motion_path;
 mod nest_dialog;
 mod panels;
+mod preferences;
 mod preset_manager;
 mod project_panel;
 mod quick_export;
+mod recovery;
 mod rename_dialog;
 mod scopes_panel;
 mod sequence_dialog;
@@ -382,6 +386,8 @@ enum Then {
     OpenProject,
     /// 이 프로젝트 파일을 연다(최근 항목).
     OpenPath(PathBuf),
+    /// 이 세션의 복구 사본을 연다(저장 안 된 변경 사항 복구).
+    Recover(String),
     Quit,
 }
 
@@ -538,8 +544,14 @@ pub struct KatarinaApp {
     markers_panel: markers_panel::MarkersPanel,
     /// 저장할지 물은 뒤 창을 닫는 중이다.
     closing: bool,
-    /// 설정(최근 프로젝트).
+    /// 설정(최근 프로젝트, 자동 저장).
     prefs: Prefs,
+    /// 자동 저장과 복구 사본(설정 파일이 없으면 끈다: 테스트).
+    persistence: Option<crate::autosave::Persistence>,
+    /// 저장 안 된 변경 사항 복구 대화상자에서 고른 세션(열려 있을 때).
+    recovery: Option<usize>,
+    /// 설정 창.
+    preferences: Option<preferences::PrefsDraft>,
     /// 내보내기 화면의 입력.
     export_form: export_page::ExportForm,
     /// 내장·사용자 내보내기 사전 설정과 즐겨찾기.
@@ -578,6 +590,26 @@ impl KatarinaApp {
             .native_menu
             .then(|| crate::native_menu::NativeMenu::install(cc.egui_ctx.clone()));
         let prefs = services.preferences.as_deref().map(Prefs::load).unwrap_or_default();
+        // 자동 저장과 복구 사본은 설정 파일이 있는 앱 데이터 폴더에 둔다.
+        let persistence = services
+            .preferences
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(|folder| {
+                let ctx = cc.egui_ctx.clone();
+                crate::autosave::Persistence::start(
+                    &crate::autosave::AutosaveConfig::new(folder),
+                    prefs.auto_save.clone(),
+                    move || ctx.request_repaint(),
+                )
+                .inspect_err(|error| log::warn!("auto-save and crash recovery unavailable: {error}"))
+                .ok()
+            });
+        // 끝난 세션이 남긴 저장하지 않은 변경은 시작하자마자 묻는다.
+        let recovery = persistence
+            .as_ref()
+            .is_some_and(|p| !p.candidates.is_empty())
+            .then_some(0);
         let export_form = export_page::ExportForm::new(services.export.clone());
         // 사용자 사전 설정은 설정 파일 옆에 둔다.
         let presets = crate::export_presets::PresetLibrary::load(
@@ -665,6 +697,9 @@ impl KatarinaApp {
             markers_panel: Default::default(),
             closing: false,
             prefs,
+            persistence,
+            recovery,
+            preferences: None,
             export_form,
             presets,
             preset_manager: None,
@@ -940,6 +975,7 @@ impl KatarinaApp {
                 .is_some_and(|s| s.clips().any(|c| c.graphic.is_some())),
             Command::Import => self.can_import(),
             Command::ClearRecent => !self.prefs.recent_projects.is_empty(),
+            Command::RecoverUnsaved => self.has_recovery(),
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
@@ -1080,6 +1116,7 @@ impl KatarinaApp {
 
     /// 백그라운드 작업의 결과를 받고, 플레이어 상태를 읽어 화면에 반영한다. 기다리지 않는다.
     fn pump(&mut self) {
+        self.poll_persistence();
         self.overview.pump();
         self.pump_extraction();
         if let Some(result) = self.encoder_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
@@ -1270,6 +1307,9 @@ impl KatarinaApp {
         self.pause();
         self.project = project;
         self.project_path = path;
+        if let Some(p) = &mut self.persistence {
+            p.resync();
+        }
         self.chosen_asset = None;
         self.source = None;
         self.timeline_sequence = None;
@@ -1302,6 +1342,7 @@ impl KatarinaApp {
                 }
             }
             Then::OpenPath(path) => self.open_project(path),
+            Then::Recover(id) => self.recover(&id),
             Then::Quit => {
                 self.closing = true;
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1346,7 +1387,12 @@ impl KatarinaApp {
                 }
             }
         };
-        match project_file::write(&path, &self.project) {
+        // 자동 저장 작업 스레드가 쓰고 있는 옛 상태가 이 저장을 덮지 못하게 그쪽을 거쳐 쓴다.
+        let written = match &self.persistence {
+            Some(p) => p.write_project(&path, &self.project),
+            None => project_file::write(&path, &self.project),
+        };
+        match written {
             Ok(()) => {
                 self.project.mark_saved();
                 self.remember_project(&path);
@@ -1812,6 +1858,8 @@ impl KatarinaApp {
             Command::SaveAs => {
                 self.save(true);
             }
+            Command::RecoverUnsaved => self.recovery = Some(0),
+            Command::Preferences(page) => self.open_preferences(page),
             Command::Import => self.start_import(None),
             Command::ExportMedia => self.mode = Mode::Export,
             Command::ExportEdl => self.export_edl(),
@@ -2637,6 +2685,8 @@ impl KatarinaApp {
             || self.channels_dialog.is_some()
             || self.marker_dialog.is_some()
             || self.flash_cue_dialog.is_some()
+            || self.recovery.is_some()
+            || self.preferences.is_some()
         {
             return;
         }
@@ -3074,10 +3124,13 @@ impl eframe::App for KatarinaApp {
         self.preset_manager(ui.ctx());
         self.quick_export_popup(ui.ctx());
         self.caption_export_dialog(ui.ctx());
+        self.preferences_window(ui.ctx());
+        self.recovery_dialog(ui.ctx());
 
         for action in actions {
             self.apply(action);
         }
+        self.sync_persistence();
         project_panel::drag_ghost(self, ui.ctx());
         effects_panel::drag_ghost(self, ui.ctx());
         templates::drag_ghost(self, ui.ctx());
@@ -3109,6 +3162,8 @@ impl eframe::App for KatarinaApp {
         self.queue = Default::default();
         self.player = None;
         self.source = None;
+        // 저장하지 않은 변경이 없으면 복구 사본 폴더를 지운다.
+        self.close_persistence();
     }
 }
 

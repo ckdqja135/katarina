@@ -1,8 +1,11 @@
-//! 앱 설정 파일(`preferences.json`): 지금은 최근 프로젝트 목록만 담는다.
+//! 앱 설정 파일(`preferences.json`): 최근 프로젝트 목록과 설정 ▸ 자동 저장.
 //!
 //! 운영체제의 앱 데이터 폴더에 둔다(macOS `~/Library/Application Support/Katarina`, Windows
 //! `%APPDATA%\Katarina`, 그 밖은 `$XDG_DATA_HOME/katarina` 또는 `~/.local/share/katarina`).
 //! FilmCraft와 같이 최근 프로젝트는 새것부터 10개까지 기억하고, 열거나 저장할 때 더한다.
+//! 파일에 없는 항목은 기본값으로 읽으므로 예전 파일도 그대로 읽힌다. 읽을 수 없거나 더 새 버전의
+//! Katarina가 쓴 파일은 덮어쓰기 전에 `preferences.json.bak`(있으면 `preferences.json.1.bak`, …)으로
+//! 남기고, 남기지 못하면 이번 실행에서는 설정 파일을 쓰지 않는다.
 
 use std::fs;
 use std::io;
@@ -10,27 +13,125 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::project_file;
+
 /// 기억하는 최근 프로젝트 수.
 pub const RECENT_LIMIT: usize = 10;
+/// 설정 파일 형식의 버전. 이 값이 없는 예전 파일도 같은 형식이다.
+pub const VERSION: u32 = 1;
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
+    /// 파일 형식의 버전([`VERSION`]).
+    pub version: u32,
     /// 최근에 열거나 저장한 프로젝트(새것부터).
     pub recent_projects: Vec<PathBuf>,
+    /// 설정 ▸ 자동 저장.
+    pub auto_save: AutoSavePrefs,
+    /// 읽을 수 없거나 더 새 버전인 원래 파일의 사본을 남기지 못했다: 그 파일을 덮어쓰지 않는다.
+    #[serde(skip)]
+    keep_file: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            recent_projects: Vec::new(),
+            auto_save: AutoSavePrefs::default(),
+            keep_file: false,
+        }
+    }
+}
+
+/// 설정 ▸ 자동 저장. 기본값과 범위는 FilmCraft와 같다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoSavePrefs {
+    /// "프로젝트 자동 저장".
+    pub enabled: bool,
+    /// "자동 저장 간격"(분).
+    pub interval_minutes: u32,
+    /// "최대 프로젝트 버전 수".
+    pub max_versions: u32,
+    /// "자동 저장 시 현재 프로젝트도 저장".
+    pub save_current_project: bool,
+    /// "저장 안 된 변경 사항의 복구본 유지".
+    pub recovery_journal: bool,
+    /// "최소 업데이트 간격"(초): 편집이 이어져도 이만큼 지나면 복구본을 쓴다.
+    pub recovery_interval_seconds: u32,
+}
+
+impl Default for AutoSavePrefs {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_minutes: 5,
+            max_versions: 20,
+            save_current_project: false,
+            recovery_journal: true,
+            recovery_interval_seconds: 5,
+        }
+    }
+}
+
+impl AutoSavePrefs {
+    /// 자동 저장 간격(분)의 범위.
+    pub const INTERVAL: std::ops::RangeInclusive<u32> = 1..=1440;
+    /// 최대 프로젝트 버전 수의 범위.
+    pub const VERSIONS: std::ops::RangeInclusive<u32> = 1..=1000;
+    /// 복구본 최소 업데이트 간격(초)의 범위.
+    pub const RECOVERY_INTERVAL: std::ops::RangeInclusive<u32> = 1..=600;
+
+    /// 값을 범위 안으로 넣는다.
+    pub fn clamp(&mut self) {
+        let fit = |v: u32, r: std::ops::RangeInclusive<u32>| v.clamp(*r.start(), *r.end());
+        self.interval_minutes = fit(self.interval_minutes, Self::INTERVAL);
+        self.max_versions = fit(self.max_versions, Self::VERSIONS);
+        self.recovery_interval_seconds = fit(self.recovery_interval_seconds, Self::RECOVERY_INTERVAL);
+    }
 }
 
 impl Prefs {
-    /// 파일에서 읽는다. 없거나 읽을 수 없으면 기본값이다.
+    /// 파일에서 읽는다. 없거나 읽을 수 없으면 기본값이고, 더 새 버전의 파일이면 아는 항목만 읽는다. 둘 다
+    /// 원래 파일을 사본으로 남긴다(나중에 저장하면 그 파일을 덮어쓰므로).
     pub fn load(path: &Path) -> Prefs {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        let Ok(bytes) = fs::read(path) else {
+            return Prefs::default();
+        };
+        let (mut prefs, problem) = match serde_json::from_slice::<Prefs>(&bytes) {
+            Ok(prefs) if prefs.version <= VERSION => (prefs, None),
+            Ok(prefs) => {
+                let why = format!("written by a newer Katarina (version {})", prefs.version);
+                (prefs, Some(why))
+            }
+            Err(error) => (Prefs::default(), Some(error.to_string())),
+        };
+        if let Some(why) = problem {
+            match keep_copy(path, &bytes) {
+                Ok(copy) => log::warn!("{}: {why}; kept it as {}", path.display(), copy.display()),
+                Err(error) => {
+                    log::warn!(
+                        "{}: {why}; could not keep a copy ({error}), so it will not be overwritten",
+                        path.display()
+                    );
+                    prefs.keep_file = true;
+                }
+            }
+        }
+        prefs.version = VERSION;
+        prefs.auto_save.clamp();
+        prefs
     }
 
     /// 임시 파일에 쓴 뒤 바꿔치기한다.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        if self.keep_file {
+            return Err(io::Error::other(
+                "the preferences file could not be read and no copy of it could be kept",
+            ));
+        }
         if let Some(folder) = path.parent() {
             fs::create_dir_all(folder)?;
         }
@@ -45,6 +146,32 @@ impl Prefs {
         self.recent_projects.insert(0, project.to_path_buf());
         self.recent_projects.truncate(RECENT_LIMIT);
     }
+}
+
+/// `bytes`(읽을 수 없거나 더 새 버전인 `path`의 내용)를 `<이름>.bak`, `<이름>.1.bak`, … 중 처음 비어 있는
+/// 이름에 새 파일로 남긴다. 이미 있는 파일은 덮어쓰지 않고, 같은 내용이 이미 있으면 그 파일을 돌려준다.
+fn keep_copy(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("no file name"))?
+        .to_string_lossy();
+    for n in 0..10 {
+        let copy = path.with_file_name(if n == 0 {
+            format!("{name}.bak")
+        } else {
+            format!("{name}.{n}.bak")
+        });
+        match project_file::create_new(&copy, bytes) {
+            Ok(()) => return Ok(copy),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if fs::read(&copy).is_ok_and(|kept| kept == bytes) {
+                    return Ok(copy);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("no free name for a copy"))
 }
 
 /// 운영체제의 앱 데이터 폴더 안 설정 파일 경로. 알 수 없으면 `None`.
@@ -97,5 +224,77 @@ mod tests {
         fs::write(&path, "not json").unwrap();
         assert_eq!(Prefs::load(&path), Prefs::default());
         assert_eq!(Prefs::load(&dir.path().join("없음.json")), Prefs::default());
+    }
+
+    #[test]
+    fn a_corrupt_or_newer_file_is_kept_before_it_can_be_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let bak = |name: &str| dir.path().join(name);
+        // 망가진 파일: 기본값으로 시작하고 원래 내용을 .bak에 남긴다. 다시 읽어도 사본은 하나다.
+        fs::write(&path, b"{not json").unwrap();
+        assert_eq!(Prefs::load(&path), Prefs::default());
+        assert_eq!(Prefs::load(&path), Prefs::default());
+        assert_eq!(fs::read(bak("preferences.json.bak")).unwrap(), b"{not json");
+        assert!(!bak("preferences.json.1.bak").exists());
+        // 이제 저장해도 원래 내용은 남아 있다.
+        Prefs::default().save(&path).unwrap();
+        assert_eq!(fs::read(bak("preferences.json.bak")).unwrap(), b"{not json");
+
+        // 더 새 버전: 아는 항목은 쓰고, 이미 있는 다른 사본은 덮어쓰지 않고 다음 이름에 남긴다.
+        let newer = r#"{"version": 2, "recent_projects": ["/p/새.katarina"], "future": {"x": 1}}"#;
+        fs::write(&path, newer).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.recent_projects, [PathBuf::from("/p/새.katarina")]);
+        assert_eq!(prefs.version, VERSION);
+        assert_eq!(fs::read(bak("preferences.json.bak")).unwrap(), b"{not json");
+        assert_eq!(fs::read_to_string(bak("preferences.json.1.bak")).unwrap(), newer);
+        prefs.save(&path).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["version"], VERSION);
+
+        // 사본을 남길 곳이 없으면 그 파일을 덮어쓰지 않는다.
+        for n in 2..10 {
+            fs::create_dir(bak(&format!("preferences.json.{n}.bak"))).unwrap();
+        }
+        let wrong = br#"{"recent_projects": 5}"#;
+        fs::write(&path, wrong).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.recent_projects, Vec::<PathBuf>::new());
+        assert!(prefs.save(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), wrong);
+    }
+
+    #[test]
+    fn auto_save_prefs_default_load_from_old_files_and_are_clamped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        // 자동 저장 설정이 없던 예전 파일: 최근 목록은 그대로, 자동 저장은 기본값.
+        fs::write(&path, r#"{"recent_projects": ["/p/편집.katarina"]}"#).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.recent_projects, [PathBuf::from("/p/편집.katarina")]);
+        assert_eq!(prefs.auto_save, AutoSavePrefs::default());
+        assert!(prefs.auto_save.enabled && prefs.auto_save.recovery_journal);
+        assert_eq!(
+            (prefs.auto_save.interval_minutes, prefs.auto_save.max_versions),
+            (5, 20)
+        );
+        // 일부만 있으면 나머지는 기본값, 범위를 벗어난 값은 범위 안으로.
+        fs::write(
+            &path,
+            r#"{"auto_save": {"interval_minutes": 0, "max_versions": 5000, "save_current_project": true}}"#,
+        )
+        .unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.auto_save.interval_minutes, 1);
+        assert_eq!(prefs.auto_save.max_versions, 1000);
+        assert!(prefs.auto_save.save_current_project);
+        assert_eq!(prefs.auto_save.recovery_interval_seconds, 5);
+        // 저장한 값은 다시 읽힌다.
+        let mut prefs = Prefs::default();
+        prefs.auto_save.interval_minutes = 12;
+        prefs.auto_save.recovery_journal = false;
+        prefs.save(&path).unwrap();
+        assert_eq!(Prefs::load(&path), prefs);
     }
 }
