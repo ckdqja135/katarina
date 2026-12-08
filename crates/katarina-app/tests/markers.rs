@@ -527,7 +527,9 @@ fn the_markers_menu_adds_range_chapter_and_flash_cue_markers_and_marks_selection
     e.menu(&["마커"]);
     assert!(e.disabled(Role::Button, "시작/끝에 범위 마커 추가"));
     assert!(e.disabled(Role::Button, "모든 마커 색상 표시"));
+    // Escape는 열린 메뉴를 닫는다(선택 해제 단축키가 가로채지 않는다).
     e.press(Key::Escape);
+    assert_eq!(e.harness.query_all_by_label_contains("범위 마커 추가").count(), 0);
     e.seek(24);
     e.press(Key::I);
     e.seek(47);

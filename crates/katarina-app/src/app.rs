@@ -2687,6 +2687,8 @@ impl KatarinaApp {
             || self.flash_cue_dialog.is_some()
             || self.recovery.is_some()
             || self.preferences.is_some()
+            // 메뉴나 목록이 열려 있으면 키는 그쪽 것이다(Escape는 그것을 닫는다).
+            || egui::Popup::is_any_open(ui.ctx())
         {
             return;
         }
