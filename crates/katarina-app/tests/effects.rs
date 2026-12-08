@@ -691,3 +691,47 @@ fn the_motion_path_shows_position_keyframes_on_the_program_monitor() {
     let after = accent_pixels(&mut e);
     assert!(after > before + 20, "path drawn: {before} → {after}");
 }
+
+#[test]
+fn value_graphs_edit_keyframes_in_effect_controls() {
+    let mut e = editor();
+    let clip = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let scale_keys = |e: &Editor| -> Vec<(i64, i32)> {
+        let seq = e.app().project().sequence().unwrap();
+        let c = seq.clip(clip).unwrap().1;
+        c.keyframes
+            .scale
+            .iter()
+            .map(|k| (c.key_frame(k.at, seq.frame_rate()).0, k.value.0))
+            .collect()
+    };
+    let press = |e: &mut Editor, name: &str| {
+        e.harness.get_by_role_and_label(Role::Button, name).click();
+        e.steps(2);
+    };
+    press(&mut e, "비율 애니메이션 전환");
+    e.seek(90);
+    e.drag_number("비율", -100.0);
+    assert_eq!(scale_keys(&e).len(), 2);
+    // 그래프 표시: 값 그래프가 열린다.
+    press(&mut e, "비율 그래프 표시");
+    let plot = e.harness.get_by_role_and_label(Role::Canvas, "비율 값 그래프").rect();
+    common::check_names(&e.harness);
+    // 첫 키프레임(큰 값, 위쪽 12 % 여유)을 위로 끌면 값이 커진다(놓을 때 한 번).
+    let first = pos_from(plot.left() + 1.0, plot.bottom() - plot.height() * (1.12 / 1.24));
+    let before = e.labels().len();
+    e.drag(first, first - vec2(0.0, 12.0));
+    let keys = scale_keys(&e);
+    assert!(keys[0].1 > 1000, "{keys:?}");
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"키프레임 편집"));
+    // 두 번 누르면 그 자리에 키프레임이 생긴다(곡선이 지나는 가운데 높이가 아닌 곳).
+    let x = plot.left() + plot.width() * 45.0 / 360.0;
+    common::double_click(&mut e.harness, pos_from(x, plot.top() + plot.height() * 0.3));
+    let keys = scale_keys(&e);
+    assert_eq!(keys.len(), 3, "{keys:?}");
+}
+
+fn pos_from(x: f32, y: f32) -> Pos2 {
+    eframe::egui::pos2(x, y)
+}

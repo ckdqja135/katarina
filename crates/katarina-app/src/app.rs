@@ -14,6 +14,7 @@
 
 mod color_panel;
 mod effect_controls;
+mod effect_controls_graph;
 mod effect_controls_keys;
 mod effects_panel;
 mod export_page;

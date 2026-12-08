@@ -77,6 +77,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
     // 오른쪽 키프레임 영역은 보이는 첫 클립의 구간이다.
     let first = video.as_ref().or(audio.as_ref()).map(|(c, _)| c).expect("a clip");
     let lane = super::effect_controls_keys::begin(ui, first, rate, playhead);
+    super::effect_controls_graph::begin(ui.ctx());
     // 줄은 왼쪽 칸에만 그린다(오른쪽은 키프레임 영역).
     let list_rect = Rect::from_min_max(ui.cursor().min, egui::pos2(lane.left - 4.0, ui.max_rect().bottom()));
     let outer = ui;
@@ -468,6 +469,29 @@ fn property_line(
     let edit = |command| Action::Edit(Box::new(command));
     let row = ui.add_enabled_ui(!line.locked, |ui| {
         ui.horizontal(|ui| {
+            // 그래프 표시(키프레임이 있을 때만).
+            let (twirl, response) = ui.allocate_exact_size(vec2(12.0, ICON), Sense::click());
+            if animated {
+                let open = super::effect_controls_graph::is_open(ui.ctx(), clip.id, property);
+                let enabled = ui.is_enabled();
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(egui::Role::Button, enabled, open, format!("{name} 그래프 표시"))
+                });
+                let c = twirl.center();
+                let points = if open {
+                    vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
+                } else {
+                    vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
+                };
+                ui.painter().add(Shape::convex_polygon(
+                    points,
+                    tint(enabled, response.hovered()),
+                    Stroke::NONE,
+                ));
+                if response.on_hover_text("그래프 표시").clicked() {
+                    super::effect_controls_graph::toggle(ui.ctx(), clip.id, property);
+                }
+            }
             // 시계: 키프레임 켜기·끄기.
             let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
             let enabled = ui.is_enabled();
@@ -524,6 +548,13 @@ fn property_line(
         clip.keyframes.of(property).iter().map(|k| (k.at, k.interp)),
         row.response.rect.center().y,
     );
+    // 그래프 두 줄(값, 속력).
+    if animated
+        && super::effect_controls_graph::is_open(ui.ctx(), clip.id, property)
+        && let Some(lane) = super::effect_controls_keys::bounds(ui.ctx())
+    {
+        super::effect_controls_graph::rows(ui, clip, rate, property, lane);
+    }
 }
 
 /// ◀ ◆ ▶: 이전 키프레임(시퀀스 프레임), 재생 헤드에 키프레임이 있는지, 다음 키프레임. 누른 것을 돌려준다:

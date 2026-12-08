@@ -357,26 +357,16 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
     let menu_key = with_state(ui.ctx(), |s| s.menu);
     if let Some(key) = menu_key {
         let current = shown.iter().find(|s| s.key == key).map(|s| s.interp);
-        response.context_menu(|ui| {
-            theme::menu_style(ui.style_mut());
-            if ui.button("지우기").clicked() {
-                actions.push(Action::Edit(Box::new(EditCommand::DeleteKeyframe { key })));
-                ui.close();
-            }
-            ui.separator();
-            for (n, interp) in Interp::MENU.into_iter().enumerate() {
-                if n == 5 {
-                    ui.separator();
-                }
-                if ui.selectable_label(current == Some(interp), interp.name()).clicked() {
-                    let selected = with_state(ui.ctx(), |s| s.selected.clone());
-                    let keys = if selected.contains(&key) { selected } else { vec![key] };
-                    actions.push(Action::Edit(Box::new(EditCommand::SetInterpolation { keys, interp })));
-                    ui.close();
-                }
-            }
-        });
+        response.context_menu(|ui| menu_body(ui, key, current, actions));
     }
+
+    // 그래프(키프레임 영역 위에, 누르기를 먼저 받는다).
+    super::effect_controls_graph::finish(
+        ui,
+        clips,
+        (lane.left, lane.right, lane.start, lane.end, lane.rate),
+        actions,
+    );
 
     // 키프레임(끄는 중이면 옮겨 보이는 자리에).
     let selected = with_state(ui.ctx(), |s| s.selected.clone());
@@ -507,4 +497,30 @@ pub(super) fn register_keys(
             y,
         );
     }
+}
+
+/// 키프레임 메뉴: 지우기(누른 키프레임만), 보간 7가지(누른 키프레임이 골라져 있으면 고른 것 모두).
+pub(super) fn menu_body(ui: &mut Ui, key: KeyRef, current: Option<Interp>, actions: &mut Vec<Action>) {
+    theme::menu_style(ui.style_mut());
+    if ui.button("지우기").clicked() {
+        actions.push(Action::Edit(Box::new(EditCommand::DeleteKeyframe { key })));
+        ui.close();
+    }
+    ui.separator();
+    for (n, interp) in Interp::MENU.into_iter().enumerate() {
+        if n == 5 {
+            ui.separator();
+        }
+        if ui.selectable_label(current == Some(interp), interp.name()).clicked() {
+            let selected = with_state(ui.ctx(), |s| s.selected.clone());
+            let keys = if selected.contains(&key) { selected } else { vec![key] };
+            actions.push(Action::Edit(Box::new(EditCommand::SetInterpolation { keys, interp })));
+            ui.close();
+        }
+    }
+}
+
+/// 이번 프레임 키프레임 영역의 (왼쪽, 오른쪽, 시작 프레임, 끝 프레임).
+pub(super) fn bounds(ctx: &egui::Context) -> Option<(f32, f32, i64, i64)> {
+    with_state(ctx, |s| s.lane.map(|l| (l.left, l.right, l.start, l.end)))
 }
