@@ -296,6 +296,65 @@ const DB: &str = " dB";
 const HZ: &str = " Hz";
 const MS: &str = " ms";
 /// 확대·축소·이동·회전 효과의 이징 메뉴(FilmCraft `EASINGS`).
+/// 조명 효과([`FxKind::LightingEffects`])의 조명 하나: 유형, 색상, 중앙 X·Y, 장반경, 단반경, 각도, 강도, 초점(FilmCraft는
+/// 조명마다 묶음으로 두지만 여기는 이름 앞에 조명 번호를 붙여 늘어놓는다).
+macro_rules! light {
+    ($n:literal, $kind:literal) => {
+        [
+            choice(
+                concat!("조명 ", $n, " 유형"),
+                $kind,
+                &["없음", "방향성", "무지향", "스포트라이트"],
+            ),
+            color(concat!("조명 ", $n, " 색상"), 0xFF_FFFF),
+            point(concat!("조명 ", $n, " 중앙 X"), 5000),
+            point(concat!("조명 ", $n, " 중앙 Y"), 5000),
+            number(concat!("조명 ", $n, " 장반경"), 200, 0, 1000, 1, ""),
+            number(concat!("조명 ", $n, " 단반경"), 200, 0, 1000, 1, ""),
+            angle(concat!("조명 ", $n, " 각도")),
+            number(concat!("조명 ", $n, " 강도"), 200, -1000, 1000, 1, ""),
+            number(concat!("조명 ", $n, " 초점"), 500, 0, 1000, 1, ""),
+        ]
+    };
+}
+
+/// 조명 효과의 조명 하나가 쓰는 매개변수 수.
+pub const LIGHT_PARAMS: usize = 9;
+/// 조명 효과의 조명 수.
+pub const LIGHTS: usize = 5;
+
+/// 조명 효과의 매개변수: 조명 다섯(첫 조명만 스포트라이트), 앰비언스 조명 색상·강도, 표면 광택·재질, 노출, 돌출 높이,
+/// 흰색이 높음.
+const LIGHTING: [Param; LIGHTS * LIGHT_PARAMS + 7] = {
+    let lights = [
+        light!("1", 3),
+        light!("2", 0),
+        light!("3", 0),
+        light!("4", 0),
+        light!("5", 0),
+    ];
+    let shared = [
+        color("앰비언스 조명 색상", 0xFF_FFFF),
+        number("앰비언스 강도", 200, -1000, 1000, 1, ""),
+        number("표면 광택", 0, -1000, 1000, 1, ""),
+        number("표면 재질", 0, -1000, 1000, 1, ""),
+        number("노출", 0, -1000, 1000, 1, ""),
+        number("돌출 높이", 0, -1000, 1000, 1, ""),
+        check("흰색이 높음", true),
+    ];
+    let mut out = [check("", false); LIGHTS * LIGHT_PARAMS + 7];
+    let mut i = 0;
+    while i < LIGHTS * LIGHT_PARAMS {
+        out[i] = lights[i / LIGHT_PARAMS][i % LIGHT_PARAMS];
+        i += 1;
+    }
+    while i < out.len() {
+        out[i] = shared[i - LIGHTS * LIGHT_PARAMS];
+        i += 1;
+    }
+    out
+};
+
 const EASINGS: &[&str] = &["선형", "천천히 들어가기", "천천히 나오기", "천천히 시작 및 끝"];
 
 /// 효과의 종류(FilmCraft `crates/project/src/effect.rs`·`effect/audio.rs`의 효과 가운데 Katarina에 있는 것).
@@ -381,6 +440,17 @@ pub enum FxKind {
     StrobeLight,
     PosterizeTime,
     RgbSplit,
+    EchoGlow,
+    EdgeGlow,
+    Glint,
+    LensFlare,
+    LightLeaks,
+    VolumetricRays,
+    WonderGlow,
+    BokehBlur,
+    LongShadow,
+    AlphaGlow,
+    LightingEffects,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -432,7 +502,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 125] = [
+    pub const ALL: [FxKind; 136] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -512,6 +582,17 @@ impl FxKind {
         FxKind::StrobeLight,
         FxKind::PosterizeTime,
         FxKind::RgbSplit,
+        FxKind::EchoGlow,
+        FxKind::EdgeGlow,
+        FxKind::Glint,
+        FxKind::LensFlare,
+        FxKind::LightLeaks,
+        FxKind::VolumetricRays,
+        FxKind::WonderGlow,
+        FxKind::BokehBlur,
+        FxKind::LongShadow,
+        FxKind::AlphaGlow,
+        FxKind::LightingEffects,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -658,6 +739,17 @@ impl FxKind {
             FxKind::StrobeLight => "스트로브 조명",
             FxKind::PosterizeTime => "시간 포스터화",
             FxKind::RgbSplit => "RGB 분할",
+            FxKind::EchoGlow => "에코 광선",
+            FxKind::EdgeGlow => "가장자리 광선",
+            FxKind::Glint => "반짝임",
+            FxKind::LensFlare => "렌즈 플레어",
+            FxKind::LightLeaks => "라이트 릭",
+            FxKind::VolumetricRays => "볼륨 광선",
+            FxKind::WonderGlow => "원더 글로우",
+            FxKind::BokehBlur => "보케 흐림",
+            FxKind::LongShadow => "긴 그림자",
+            FxKind::AlphaGlow => "알파 광선",
+            FxKind::LightingEffects => "조명 효과",
             FxKind::NotchFilter => "노치 필터",
             FxKind::Distortion => "왜곡",
             FxKind::VocalEnhancer => "보컬 향상",
@@ -788,6 +880,17 @@ impl FxKind {
             FxKind::StrobeLight => "Strobe Light",
             FxKind::PosterizeTime => "Posterize Time",
             FxKind::RgbSplit => "RGB Split",
+            FxKind::EchoGlow => "Echo Glow",
+            FxKind::EdgeGlow => "Edge Glow",
+            FxKind::Glint => "Glint",
+            FxKind::LensFlare => "Lens Flare",
+            FxKind::LightLeaks => "Light Leaks",
+            FxKind::VolumetricRays => "Volumetric Rays",
+            FxKind::WonderGlow => "Wonder Glow",
+            FxKind::BokehBlur => "Bokeh Blur",
+            FxKind::LongShadow => "Long Shadow",
+            FxKind::AlphaGlow => "Alpha Glow",
+            FxKind::LightingEffects => "Lighting Effects",
             FxKind::NotchFilter => "Notch Filter",
             FxKind::Distortion => "Distortion",
             FxKind::VocalEnhancer => "Vocal Enhancer",
@@ -842,14 +945,15 @@ impl FxKind {
     pub fn folder(self) -> (&'static str, &'static str, &'static str) {
         use FxKind::*;
         let (ko, en) = match self {
-            Levels | ProcAmp | Extract => ("조정", "Adjust"),
+            Levels | ProcAmp | Extract | LightingEffects => ("조정", "Adjust"),
             GaussianBlur
             | Sharpen
             | DirectionalBlur
             | UnsharpMask
             | ChannelBlur
             | ReduceInterlaceFlicker
-            | FocusBlur => ("흐림 및 선명", "Blur & Sharpen"),
+            | FocusBlur
+            | BokehBlur => ("흐림 및 선명", "Blur & Sharpen"),
             BrightnessContrast | Tint | Vignette | ColorGrading | AscCdl | VideoLimiter => {
                 ("색상 보정", "Color Correction")
             }
@@ -863,8 +967,10 @@ impl FxKind {
             | Shrink | Move | Spin => ("변형", "Transform"),
             LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize | WaveWarp => ("왜곡", "Distort"),
             PosterizeTime => ("시간", "Time"),
-            RgbSplit => ("조명 및 글로우", "Lights & Glows"),
-            DropShadow | Basic3d => ("원근", "Perspective"),
+            RgbSplit | EchoGlow | EdgeGlow | Glint | LensFlare | LightLeaks | VolumetricRays | WonderGlow => {
+                ("조명 및 글로우", "Lights & Glows")
+            }
+            DropShadow | Basic3d | LongShadow => ("원근", "Perspective"),
             Gradient | FourColorGradient => ("생성", "Generate"),
             CineonConverter | Clone | Stroke => ("유틸리티", "Utility"),
             LeaveColor | ChangeToColor | ColorBalance | ThreeWayColorCorrector | Median | Emboss => {
@@ -880,7 +986,8 @@ impl FxKind {
             | NoiseLegacy
             | MagnifyLegacy
             | TwirlLegacy
-            | Ramp => return ("레거시", "비디오 효과", "Video Effects"),
+            | Ramp
+            | AlphaGlow => return ("레거시", "비디오 효과", "Video Effects"),
             Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
             | DeEsser | TubeCompressor | Dynamics | MultibandCompressor => ("진폭 및 압축", "1"),
             Delay | MultitapDelay => ("지연 및 에코", "2"),
@@ -1998,6 +2105,143 @@ impl FxKind {
                 }
             }
             PosterizeTime => const { &[soft(number("프레임 속도", 1200, 10, 9900, 2, ""), 100, 6000)] },
+            // 조명 및 글로우(FilmCraft `crates/project/src/effect/vfx.rs`): 빛은 선형 빛으로 더한다.
+            EchoGlow => {
+                const {
+                    &[
+                        number("임계값", 600, 0, 1000, 1, PERCENT),
+                        number("에코", 4, 1, 12, 0, ""),
+                        soft(number("반경", 120, 0, 5000, 1, ""), 0, 1000),
+                        number("확산", 180, 100, 400, 2, ""),
+                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
+                        number("감쇠", 500, 0, 1000, 1, PERCENT),
+                        color("광선 색상", 0xFF_D999),
+                    ]
+                }
+            }
+            EdgeGlow => {
+                const {
+                    &[
+                        number("가장자리 임계값", 200, 0, 1000, 1, PERCENT),
+                        soft(number("가장자리 너비", 20, 0, 500, 1, ""), 0, 100),
+                        soft(number("광선 반경", 100, 0, 5000, 1, ""), 0, 1000),
+                        soft(number("강도", 150, 0, 1000, 0, PERCENT), 0, 400),
+                        color("광선 색상", 0x4D_CCFF),
+                        check("광선만", false),
+                    ]
+                }
+            }
+            Glint => {
+                const {
+                    &[
+                        number("임계값", 750, 0, 1000, 1, PERCENT),
+                        choice("광선", 1, &["2", "4", "6", "8"]),
+                        soft(number("길이", 600, 0, 20_000, 1, ""), 0, 4000),
+                        soft(number("회전", 450, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
+                        color("색상", 0xFF_FFFF),
+                        number("색상화", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            LensFlare => {
+                const {
+                    &[
+                        point("플레어 중심 X", 5000),
+                        point("플레어 중심 Y", 5000),
+                        number("플레어 밝기", 1000, 0, 3000, 1, PERCENT),
+                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        choice(
+                            "렌즈 유형",
+                            0,
+                            &["50-300mm 줌", "35mm 단초점", "105mm 단초점", "아나모픽"],
+                        ),
+                        color("플레어 색상", 0xFF_E6BF),
+                        soft(number("크기", 100, 10, 400, 0, PERCENT), 10, 300),
+                        number("고스트", 3, 0, 8, 0, ""),
+                    ]
+                }
+            }
+            LightLeaks => {
+                const {
+                    &[
+                        color("색상 1", 0xFF_731A),
+                        color("색상 2", 0xFF_2659),
+                        number("강도", 700, 0, 1000, 1, PERCENT),
+                        soft(number("배율", 100, 10, 1000, 0, PERCENT), 20, 400),
+                        soft(number("방향", 300, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number("속도", 100, 0, 2000, 2, ""), 0, 500),
+                        soft(number("무작위 시드", 0, 0, 10_000, 0, ""), 0, 1000),
+                        choice("혼합 모드", 0, &["스크린", "추가", "오버레이"]),
+                    ]
+                }
+            }
+            VolumetricRays => {
+                const {
+                    &[
+                        point("소스 지점 X", 5000),
+                        point("소스 지점 Y", 2500),
+                        number("임계값", 600, 0, 1000, 1, PERCENT),
+                        number("광선 길이", 50, 0, 100, 0, PERCENT),
+                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
+                        color("광선 색상", 0xFF_F2CC),
+                        check("광선만", false),
+                    ]
+                }
+            }
+            WonderGlow => {
+                const {
+                    &[
+                        number("임계값", 600, 0, 1000, 1, PERCENT),
+                        soft(number("반경", 250, 0, 10_000, 1, ""), 0, 2000),
+                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
+                        soft(number("채도", 100, 0, 400, 0, PERCENT), 0, 200),
+                        check("광선 색상 사용", false),
+                        color("광선 색상", 0xFF_CC80),
+                        choice("혼합 모드", 0, &["추가", "스크린"]),
+                    ]
+                }
+            }
+            BokehBlur => {
+                const {
+                    &[
+                        soft(number("흐림 양", 100, 0, 5000, 1, ""), 0, 600),
+                        choice(
+                            "아이리스 모양",
+                            4,
+                            &["원", "삼각형", "정사각형", "오각형", "육각형", "팔각형"],
+                        ),
+                        angle("아이리스 회전"),
+                        number("밝은 영역 명도", 500, 0, 1000, 1, PERCENT),
+                        number("밝은 영역 임계값", 800, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            LongShadow => {
+                const {
+                    &[
+                        soft(number("각도", 1350, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number("길이", 1000, 0, 40_000, 1, ""), 0, 6000),
+                        color("그림자 색상", 0x00_0000),
+                        number("불투명도", 500, 0, 1000, 1, PERCENT),
+                        check("페이드", true),
+                        check("그림자만", false),
+                    ]
+                }
+            }
+            AlphaGlow => {
+                const {
+                    &[
+                        number("광선", 30, 0, 100, 0, ""),
+                        number("밝기", 252, 0, 255, 0, ""),
+                        color("시작 색상", 0xFF_FFFF),
+                        color("끝 색상", 0xFF_FFFF),
+                        check("끝 색상 사용", false),
+                        check("페이드 아웃", true),
+                    ]
+                }
+            }
+            LightingEffects => const { &LIGHTING },
             RgbSplit => {
                 const {
                     &[
@@ -2409,6 +2653,10 @@ impl Fx {
             // 마스크만 보이면 불투명하고, 아니면 알파를 뒤집거나 줄이지 않을 때만.
             FxKind::AlphaAdjust => self.value(3) == 1 || (self.value(2) == 0 && self.value(0) == 1000),
             FxKind::LogoCutout => false,
+            // 빛만 남기면 빛이 없는 곳이 투명하다.
+            FxKind::EdgeGlow => self.value(5) == 0,
+            FxKind::VolumetricRays => self.value(6) == 0,
+            FxKind::LongShadow => self.value(5) == 0,
             // 합성일 때만 키 색이 투명해진다.
             FxKind::UltraKey => self.value(1) != 0,
             FxKind::ColorKey => false,

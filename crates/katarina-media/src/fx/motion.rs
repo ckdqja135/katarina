@@ -38,7 +38,7 @@ pub(crate) struct Clock {
 
 impl Clock {
     /// k번째 장의 클립 시간(초, FilmCraft의 `cx.seconds`).
-    fn seconds(&self, k: i64) -> f64 {
+    pub(super) fn seconds(&self, k: i64) -> f64 {
         let frame = if self.reverse { self.first - k } else { self.first + k };
         frame as f64 * f64::from(self.rate.den()) / f64::from(self.rate.num())
     }

@@ -76,13 +76,13 @@ fn cube(what: &str, values: impl std::hash::Hash, f: impl Fn(Rgb) -> Rgb) -> Str
 }
 
 /// 16비트로 바꾸고 sRGB를 풀어 선형 빛으로.
-const TO_LINEAR16: &str = "format=gbrap16le,lutrgb=\
+pub(super) const TO_LINEAR16: &str = "format=gbrap16le,lutrgb=\
     r='round(65535*if(lte(val/65535,0.04045),val/65535/12.92,pow((val/65535+0.055)/1.055,2.4)))':\
     g='round(65535*if(lte(val/65535,0.04045),val/65535/12.92,pow((val/65535+0.055)/1.055,2.4)))':\
     b='round(65535*if(lte(val/65535,0.04045),val/65535/12.92,pow((val/65535+0.055)/1.055,2.4)))'";
 
 /// 선형 빛(16비트)을 sRGB로 인코딩해 8비트로.
-const FROM_LINEAR16: &str = "lutrgb=\
+pub(super) const FROM_LINEAR16: &str = "lutrgb=\
     r='round(65535*if(lte(val/65535,0.0031308),12.92*val/65535,1.055*pow(val/65535,1/2.4)-0.055))':\
     g='round(65535*if(lte(val/65535,0.0031308),12.92*val/65535,1.055*pow(val/65535,1/2.4)-0.055))':\
     b='round(65535*if(lte(val/65535,0.0031308),12.92*val/65535,1.055*pow(val/65535,1/2.4)-0.055))',format=gbrap";

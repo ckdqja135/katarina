@@ -201,7 +201,7 @@ fn clocked(kind: FxKind) -> bool {
     use FxKind::*;
     matches!(
         kind,
-        CameraShake | Wiggle | Grow | Shrink | Move | Spin | WaveWarp | StrobeLight | PosterizeTime
+        CameraShake | Wiggle | Grow | Shrink | Move | Spin | WaveWarp | StrobeLight | PosterizeTime | LightLeaks
     )
 }
 

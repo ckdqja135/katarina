@@ -21,6 +21,7 @@ use katarina_core::{Fx, FxKind};
 
 mod follow;
 mod geometry;
+mod glow;
 mod image;
 mod motion;
 mod sound;
@@ -68,6 +69,7 @@ pub(crate) fn bakes_files(kind: FxKind) -> bool {
             | FxKind::ThreeWayColorCorrector
     ) || geometry::bakes_files(kind)
         || motion::bakes_files(kind)
+        || glow::bakes_files(kind)
 }
 
 /// 효과 파일 이름에 넣는 값들의 해시.
@@ -681,7 +683,8 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str, clock: Option<&Clock>) -> Optio
         FxKind::RoundedCrop => rounded_crop(fx, size),
         _ => image::video(fx, size)
             .or_else(|| geometry::video(fx, size))
-            .or_else(|| motion::video(fx, size, clock)),
+            .or_else(|| motion::video(fx, size, clock))
+            .or_else(|| glow::video(fx, size, clock)),
     }
 }
 

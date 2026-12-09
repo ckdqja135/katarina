@@ -45,7 +45,9 @@ pub use effects::{
     fill_scale,
 };
 pub use essential::{AudioType, EssentialSound, Section, Setting, SlotId};
-pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key};
+pub use fx::{
+    CURVE_ONE, Extra, Form, Fx, FxKind, LIGHT_PARAMS, LIGHTS, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key,
+};
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
 pub use items::{Bin, NEW_BIN_NAME};
 pub use label::{HexColor, Label};

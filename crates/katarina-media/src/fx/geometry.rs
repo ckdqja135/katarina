@@ -62,7 +62,7 @@ pub(super) fn bakes_files(kind: FxKind) -> bool {
 }
 
 /// 모든 매개변수 값(파일 이름의 해시에 넣는다).
-fn values(fx: &Fx) -> Vec<i32> {
+pub(super) fn values(fx: &Fx) -> Vec<i32> {
     (0..fx.kind.params().len()).map(|i| fx.value(i)).collect()
 }
 
@@ -843,7 +843,7 @@ fn hash_u(x: i64, y: i64, z: i64, seed: u64) -> u64 {
 }
 
 /// 정수 자리의 고른 난수 0–1(FilmCraft `hash01`).
-fn hash01(x: i64, y: i64, z: i64, seed: u64) -> f32 {
+pub(super) fn hash01(x: i64, y: i64, z: i64, seed: u64) -> f32 {
     (hash_u(x, y, z, seed) >> 40) as f32 / (1u64 << 24) as f32
 }
 

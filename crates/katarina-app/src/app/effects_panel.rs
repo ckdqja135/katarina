@@ -303,7 +303,19 @@ mod tests {
         );
         assert!(at("스타일화") < at("시간") && at("시간") < at("변형"), "{names:?}");
         assert_eq!(folder("시간"), effects(&[PosterizeTime]));
-        assert_eq!(folder("조명 및 글로우"), effects(&[RgbSplit]));
+        assert_eq!(
+            folder("조명 및 글로우"),
+            effects(&[
+                EchoGlow,
+                EdgeGlow,
+                Glint,
+                LensFlare,
+                LightLeaks,
+                RgbSplit,
+                VolumetricRays,
+                WonderGlow
+            ])
+        );
         assert!(folder("스타일화").contains(&Entry::Effect(StrobeLight)));
         // 변형은 3D 회전, 카메라 흔들림, 확대, 가로 뒤집기, 이동, 오프셋, 축소, 스페이서, 회전, 변형, 세로 뒤집기, 흔들기.
         assert_eq!(
