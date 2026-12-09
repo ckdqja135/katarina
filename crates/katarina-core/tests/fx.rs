@@ -211,6 +211,16 @@ fn new_effects_know_when_they_keep_the_screen_covered() {
     assert!(with(FxKind::AlphaAdjust, &[(1, 1)]) && !with(FxKind::AlphaAdjust, &[(0, 999)]));
     assert!(!with(FxKind::AlphaAdjust, &[(2, 1)]) && with(FxKind::AlphaAdjust, &[(2, 1), (3, 1)]));
     assert!(!with(FxKind::LogoCutout, &[]));
+    // 에코: 지금 장이 온전히 남으면(시작 강도 1) 덮는다. 최소는 감쇠도 1 이상, 혼합은 무게가 있으면 늘 덮는다.
+    assert!(with(FxKind::Echo, &[]) && !with(FxKind::Echo, &[(2, 50)]) && with(FxKind::Echo, &[(2, 50), (1, 0)]));
+    assert!(with(FxKind::Echo, &[(4, 2)]) && !with(FxKind::Echo, &[(4, 2), (3, 50)]));
+    assert!(with(FxKind::Echo, &[(4, 6), (2, 50)]) && !with(FxKind::Echo, &[(4, 6), (2, 0)]));
+    // 워프 안정기는 가장자리 합성만, 자동 리프레임은 시퀀스에 맞출 때만(클립을 화면에 채운다) 덮는다. 자동 정렬은
+    // 가운데로 맞추거나 여백이 0이면 덮는 그림을 옮기지 않는다.
+    assert!(!with(FxKind::WarpStabilizer, &[]) && with(FxKind::WarpStabilizer, &[(4, 3)]));
+    assert!(with(FxKind::AutoReframe, &[]) && !with(FxKind::AutoReframe, &[(4, 1)]));
+    assert!(with(FxKind::AutoAlign, &[]) && with(FxKind::AutoAlign, &[(0, 1), (1, 3)]));
+    assert!(!with(FxKind::AutoAlign, &[(0, 1), (2, 10)]) && !with(FxKind::AutoAlign, &[(1, 3), (3, 10)]));
     for kind in [
         FxKind::Extract,
         FxKind::ColorPass,
@@ -468,6 +478,39 @@ fn clip_info_effects_give_each_clip_its_names_and_place() {
         (plan.stamps.len(), plan.stamps[0].is_none(), plan.clocks[0]),
         (1, true, None)
     );
+}
+
+#[test]
+fn analysing_effects_know_their_clip_and_read_its_own_frames() {
+    // 분석하는 효과는 클립의 정보(그 클립)와 시계를 받는다. 클립 자신의 장들은 모션·효과 없이 처음부터 끝까지다.
+    let (mut p, clip) = loaded();
+    p.apply(EditCommand::Trim {
+        clip,
+        edge: katarina_core::Edge::In,
+        delta: 40,
+        ripple: true,
+        linked: true,
+    })
+    .unwrap();
+    let clip = p.sequence().unwrap().video_tracks()[0].clips()[0].clone();
+    for kind in [FxKind::WarpStabilizer, FxKind::AutoReframe, FxKind::AutoAlign] {
+        let (mut p, id) = (p.clone(), clip.id);
+        p.apply(EditCommand::ApplyFx { clips: vec![id], kind }).unwrap();
+        let plan = p.render_plan().unwrap();
+        assert_eq!(plan.stamps[0].as_ref().unwrap().clip.id, id, "{kind:?}");
+        assert!(plan.clocks[0].is_some(), "{kind:?}");
+    }
+    let rate = p.render_plan().unwrap().output.frame_rate;
+    let frames = katarina_core::clip_frames(&clip, rate);
+    assert_eq!(frames.len(), 1);
+    let f = &frames[0];
+    assert_eq!(
+        (f.seq_start.0, f.src_out.0 - f.src_in.0, f.fx, f.timing),
+        (0, clip.frames, None, None)
+    );
+    assert_eq!(f.effects, katarina_core::Effects::default());
+    assert_eq!(f.src_in.0, 40);
+    assert_eq!(f.src_in, p.render_plan().unwrap().segments[0].src_in);
 }
 
 #[test]

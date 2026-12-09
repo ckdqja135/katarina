@@ -37,6 +37,10 @@ pub(crate) struct Clock {
     pub rate: FrameRate,
     /// 클립의 정보를 그리는 효과가 있으면 그 클립의 이름들과 시간.
     pub stamp: Option<Arc<Stamp>>,
+    /// 클립의 장들을 분석하는 효과가 있으면 그 결과를 찾는 열쇠([`crate::analysis`]).
+    pub clip: Option<u64>,
+    /// 시퀀스 화면의 크기(자동 리프레임이 채울 화면).
+    pub frame: (u32, u32),
 }
 
 impl Clock {
@@ -271,6 +275,17 @@ fn corner_option(name: &str, values: &[String]) -> String {
 /// 표본마다 옮긴 그림을 곱한 투명도로 평균한다. 쌍선형이고 그림 밖은 투명하다(FilmCraft `transformed`). 모든 장이
 /// 두 배 넘게 줄이는 같은 밉 단계면 원본을 먼저 그만큼 줄인다.
 fn moving(clock: &Clock, size: (u32, u32), samples: usize, at: impl Fn(f64, usize) -> Affine) -> String {
+    warped(clock, size, samples, false, at)
+}
+
+/// [`moving`]: `clamp`면 그림 밖이 투명하지 않고 가장자리 픽셀을 늘린 것이다(FilmCraft `sample_bilinear_clamped`).
+pub(super) fn warped(
+    clock: &Clock,
+    size: (u32, u32),
+    samples: usize,
+    clamp: bool,
+    at: impl Fn(f64, usize) -> Affine,
+) -> String {
     let n = clock.frames.max(1);
     let mut maps: Vec<Vec<Affine>> = (0..samples)
         .map(|i| (0..n).map(|k| at(clock.seconds(k), i)).collect())
@@ -325,7 +340,12 @@ fn moving(clock: &Clock, size: (u32, u32), samples: usize, at: impl Fn(f64, usiz
             )
         })
         .collect();
-    filters.push(format!("pad={pw}:{ph}:2:2:color=black@0,{}", premultiply()));
+    let edges = if clamp {
+        ",fillborders=left=2:right=2:top=2:bottom=2:mode=smear"
+    } else {
+        ""
+    };
+    filters.push(format!("pad={pw}:{ph}:2:2:color=black@0{edges},{}", premultiply()));
     if let [only] = warps.as_slice() {
         filters.push(only.clone());
     } else {
@@ -655,6 +675,8 @@ mod tests {
             length: 60,
             rate: FrameRate::new(30, 1).unwrap(),
             stamp: None,
+            clip: None,
+            frame: (64, 36),
         }
     }
 

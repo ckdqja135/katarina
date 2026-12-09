@@ -1239,3 +1239,152 @@ fn the_counting_leader_sweeps_counts_and_beeps_each_second() {
     );
     assert!(near(out[40 * 320 + 130], [57, 57, 57], 6), "{:?}", out[40 * 320 + 130]);
 }
+
+/// V1 파랑, V2 `top`(0–120), V3 `matte`(0–120, 숨김)를 놓은 320×180 프로젝트와 V2 클립.
+fn over_matte(fx: &Fixture, top: MediaInfo, matte: MediaInfo) -> (Project, ClipId) {
+    let (mut project, clip) = two_layers(fx.solid("blue.mp4", 0x0000FF, (320, 180)), top);
+    project.apply(EditCommand::Import(matte)).unwrap();
+    let asset = project.assets().last().unwrap().id;
+    put(&mut project, asset, 2, 120, 0);
+    let v3 = project.sequence().unwrap().video_tracks()[2].id;
+    project
+        .apply(EditCommand::Track {
+            track: v3,
+            change: katarina_core::TrackChange::Enable(false),
+        })
+        .unwrap();
+    (project, clip)
+}
+
+#[test]
+fn a_track_matte_shows_the_layer_where_the_hidden_track_has_alpha_or_light() {
+    // FilmCraft `track_matte`: 매트 알파는 매트 트랙의 투명도, 매트 루마는 곱한 선형 빛의 휘도를 인코딩한 값을 층의
+    // 투명도에 곱한다. 매트는 가운데 160픽셀 폭의 흰 그림(양옆은 투명)이다.
+    let fx = Fixture::new();
+    let red = fx.solid("red.mp4", 0xFF0000, (320, 180));
+    let white = fx.solid("white.mp4", 0xFFFFFF, (160, 180));
+    let at = |plan: &RenderPlan, x: usize| fx.rgba_at(plan, 10)[90 * 320 + x];
+    let (mut project, clip) = over_matte(&fx, red.clone(), white.clone());
+    apply_fx(&mut project, clip, FxKind::TrackMatteKey, &[(0, 3)]);
+    let plan = project.render_plan().unwrap();
+    assert!(near(at(&plan, 160), [255, 0, 0], 4), "{:?}", at(&plan, 160));
+    assert!(near(at(&plan, 20), [0, 0, 255], 4), "{:?}", at(&plan, 20));
+    assert!(near(at(&plan, 300), [0, 0, 255], 4), "{:?}", at(&plan, 300));
+    // 반전하면 반대다.
+    let (mut project, clip) = over_matte(&fx, red.clone(), white);
+    apply_fx(&mut project, clip, FxKind::TrackMatteKey, &[(0, 3), (2, 1)]);
+    let plan = project.render_plan().unwrap();
+    assert!(near(at(&plan, 160), [0, 0, 255], 4), "{:?}", at(&plan, 160));
+    assert!(near(at(&plan, 20), [255, 0, 0], 4), "{:?}", at(&plan, 20));
+    // 매트 루마: 회색 0x80은 선형 빛 0.216, 인코딩하면 0.502라 빨강이 반쯤 비친다.
+    let grey = fx.solid("grey.mp4", 0x808080, (320, 180));
+    let (mut project, clip) = over_matte(&fx, red, grey);
+    apply_fx(&mut project, clip, FxKind::TrackMatteKey, &[(0, 3), (1, 1)]);
+    let plan = project.render_plan().unwrap();
+    assert!(near(at(&plan, 160), [128, 0, 127], 4), "{:?}", at(&plan, 160));
+}
+
+#[test]
+fn a_gradient_wipe_reveals_by_the_light_of_another_track_or_its_own() {
+    // FilmCraft `gradient_wipe`: 그레이디언트 g가 완료보다 낮은 곳이 사라진다. 회색 0x80의 g는 0.502다.
+    let fx = Fixture::new();
+    let red = fx.solid("red.mp4", 0xFF0000, (320, 180));
+    let grey = fx.solid("grey.mp4", 0x808080, (320, 180));
+    let centre = |plan: &RenderPlan| fx.rgba_at(plan, 10)[90 * 320 + 160];
+    let wiped = |completion: i32, softness: i32, layer: i32, invert: i32| {
+        let (mut project, clip) = over_matte(&fx, red.clone(), grey.clone());
+        apply_fx(
+            &mut project,
+            clip,
+            FxKind::GradientWipeLegacy,
+            &[(0, completion), (1, softness), (2, layer), (4, invert)],
+        );
+        centre(&project.render_plan().unwrap())
+    };
+    assert!(near(wiped(400, 0, 3, 0), [255, 0, 0], 4));
+    assert!(near(wiped(600, 0, 3, 0), [0, 0, 255], 4));
+    // 반전하면 g는 0.498: 40%에서도 보이고, 부드러움 20%·완료 50%면 (0.502 − 0.6 + 0.2)/0.2 = 0.51만큼 보인다.
+    assert!(near(wiped(400, 0, 3, 1), [255, 0, 0], 4));
+    let soft = wiped(500, 200, 3, 0);
+    assert!(near(soft, [130, 0, 125], 5), "{soft:?}");
+    // 레이어가 없으면 층 자신(빨강: 휘도 0.2126, g = 0.498)을 읽는다.
+    assert!(near(wiped(400, 0, 0, 0), [255, 0, 0], 4));
+    assert!(near(wiped(600, 0, 0, 0), [0, 0, 255], 4));
+}
+
+#[test]
+fn a_compound_blur_blurs_where_the_map_track_is_bright() {
+    // FilmCraft `compound`: 맵이 흰 가운데는 최대 흐림(표준 편차 10픽셀)으로 흐리고, 투명한 양옆은 그대로다.
+    let fx = Fixture::new();
+    let stripes = fx.path("stripes.mov");
+    kit::run(
+        Command::new(&fx.tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("color=c=black:s=320x180:r=30:d=4,format=rgb24,geq=r='255*lt(mod(X,8),4)':g='255*lt(mod(X,8),4)':b='255*lt(mod(X,8),4)'")
+            .args(["-c:v", "libx264", "-qp", "0", "-pix_fmt", "yuv444p"])
+            .arg(&stripes),
+    );
+    let stripes = probe(&fx.tools, &stripes).unwrap();
+    let white = fx.solid("white.mp4", 0xFFFFFF, (160, 180));
+    let (mut project, clip) = over_matte(&fx, stripes, white);
+    apply_fx(&mut project, clip, FxKind::CompoundBlur, &[(0, 3)]);
+    let plan = project.render_plan().unwrap();
+    let frame = fx.rgba_at(&plan, 10);
+    let spread = |from: usize| {
+        let row = &frame[90 * 320 + from..90 * 320 + from + 8];
+        let (lo, hi) = row.iter().fold((255, 0), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+        hi - lo
+    };
+    // 가운데는 줄무늬가 거의 사라지고(평균 회색 근처), 양옆은 검정과 흰색 그대로다.
+    assert!(spread(156) < 12, "centre {}", spread(156));
+    assert!(
+        near(frame[90 * 320 + 160], [128, 128, 128], 12),
+        "{:?}",
+        frame[90 * 320 + 160]
+    );
+    assert!(spread(8) > 240, "side {}", spread(8));
+    // 맵이 없으면 층 자신의 밝기: 흰 줄은 최대로 흐려 회색이 되고, 검은 줄(맵 0)은 그대로 검다.
+    let (mut project, clip) = over_matte(
+        &fx,
+        probe(&fx.tools, &fx.path("stripes.mov")).unwrap(),
+        fx.solid("w.mp4", 0xFFFFFF, (160, 180)),
+    );
+    apply_fx(&mut project, clip, FxKind::CompoundBlur, &[]);
+    let frame = fx.rgba_at(&project.render_plan().unwrap(), 10);
+    let row = &frame[90 * 320 + 100..90 * 320 + 108];
+    let (lo, hi) = row.iter().fold((255, 0), |(lo, hi), p| (lo.min(p[0]), hi.max(p[0])));
+    assert!(lo < 10 && (90..=170).contains(&hi), "{lo} {hi}");
+}
+
+#[test]
+fn a_track_matte_works_through_a_dissolve_and_on_continued_reads() {
+    // 디졸브 중인 클립에도 매트가 걸린다: 가운데는 흰 매트 안이라 빨강이 서서히, 양옆은 내내 파랑이다.
+    let fx = Fixture::new();
+    let red = fx.solid("red.mp4", 0xFF0000, (320, 180));
+    let white = fx.solid("white.mp4", 0xFFFFFF, (160, 180));
+    let (mut project, clip) = over_matte(&fx, red, white);
+    apply_fx(&mut project, clip, FxKind::TrackMatteKey, &[(0, 3)]);
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: katarina_core::TransitionKind::CrossDissolve,
+            at: SeqFrame(0),
+            clips: vec![clip],
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    // 디졸브(0–30)를 이어서 읽는다.
+    let frames = fx.frames(&plan, 0, 30);
+    assert_eq!(frames.len(), 30);
+    let middle = frames[15][90 * 320 + 160];
+    assert!(near(middle, [128, 0, 127], 10), "{middle:?}");
+    assert!(
+        frames.iter().all(|f| near(f[90 * 320 + 20], [0, 0, 255], 4)),
+        "the sides stay blue"
+    );
+    // 중간부터 읽어도 같은 자리다.
+    let late = fx.frames(&plan, 20, 5);
+    let [r, g, b, _] = frames[20][90 * 320 + 160];
+    assert!(near(late[0][90 * 320 + 160], [r, g, b], 3));
+    let after = fx.rgba_at(&plan, 35)[90 * 320 + 160];
+    assert!(near(after, [255, 0, 0], 4), "{after:?}");
+}

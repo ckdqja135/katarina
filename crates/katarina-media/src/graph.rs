@@ -395,6 +395,8 @@ pub(crate) fn placement(
 ) -> Option<Placement> {
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let (iw, ih) = (f64::from(video.width), f64::from(video.height));
+    // 자동 리프레임(시퀀스)은 클립이 화면을 채우게 키운다.
+    let effects = crate::fx::reframe_fill(look.0, effects, (video.width, video.height), output);
     let (sx, sy) = effects.scale_xy();
     if effects.opacity <= 0 || sx <= 0.0 || sy <= 0.0 || iw < 1.0 || ih < 1.0 {
         return None;
@@ -564,6 +566,38 @@ fn synthetic_audio(kind: Synthetic, rate: FrameRate, first: i64, until: i64) -> 
     )
 }
 
+/// 효과가 읽는 트랙을 그리는 데 쓰는, 겹쳐 그리는 구간 하나의 것들.
+struct Read<'a> {
+    plan: &'a RenderPlan,
+    segment: &'a Segment,
+    stack: &'a Stack,
+    size: (u32, u32),
+    flags: &'a str,
+    prefix: &'a str,
+}
+
+/// 구간에서 효과가 읽은 트랙들의 그림: (트랙, 그린 그림, 나눠 줄 라벨들).
+#[derive(Default)]
+struct Reads(Vec<(usize, String, Vec<String>)>);
+
+/// 층의 픽셀 하나가 출력 크기 `size`에서 차지하는 (가로, 세로) 크기(고정 모션). 돌린 층은 두 값의 기하 평균이다.
+/// 조정 레이어는 시퀀스 크기의 그림이 층이다.
+fn layer_scale(plan: &RenderPlan, asset: AssetId, effects: Effects, size: (u32, u32)) -> (f64, f64) {
+    let source = match plan.asset(asset).and_then(|a| a.info.video.as_ref()) {
+        Some(v) if !is_adjustment(plan, asset) => (v.width, v.height),
+        _ => (plan.output.width, plan.output.height),
+    };
+    let fit = (f64::from(size.0) / f64::from(source.0.max(1))).min(f64::from(size.1) / f64::from(source.1.max(1)));
+    let (sx, sy) = effects.scale_xy();
+    let (kx, ky) = (fit * sx, fit * sy);
+    if effects.rotation % 3600 == 0 {
+        (kx, ky)
+    } else {
+        let k = (kx * ky).sqrt();
+        (k, k)
+    }
+}
+
 /// 원본 `id`가 조정 레이어인지.
 fn is_adjustment(plan: &RenderPlan, id: AssetId) -> bool {
     plan.asset(id).and_then(|a| a.info.synthetic) == Some(Synthetic::Adjustment)
@@ -636,6 +670,8 @@ fn plain_clock(plan: &RenderPlan, fx: Option<usize>, first: i64, frames: i64) ->
         length: timing.frames,
         rate,
         stamp: fx.and_then(|i| plan.stamps.get(i).cloned().flatten()),
+        clip: fx.and_then(|i| crate::analysis::source(plan, i)).map(|s| s.key),
+        frame: (plan.output.width, plan.output.height),
     })
 }
 
@@ -655,6 +691,8 @@ fn paced_clock(plan: &RenderPlan, fx: Option<usize>, timing: &Timing, t0: i64, n
         length: clip.frames,
         rate,
         stamp: fx.and_then(|i| plan.stamps.get(i).cloned().flatten()),
+        clip: fx.and_then(|i| crate::analysis::source(plan, i)).map(|s| s.key),
+        frame: (plan.output.width, plan.output.height),
     })
 }
 
@@ -662,12 +700,12 @@ fn paced_clock(plan: &RenderPlan, fx: Option<usize>, timing: &Timing, t0: i64, n
 /// 라벨 뒤, `prepare`와 `tail`은 앞뒤에 붙인다). 정방향은 원본을 "시퀀스 프레임 레이트 ÷ 속도"로 뽑고(빠르면
 /// 건너뛰고 느리면 되풀이한다), 역방향은 같은 장들을 거꾸로 세운다. 프레임 고정은 한 장을 되풀이한다(`frozen`이면
 /// `prepare`가 이미 그 장을 되풀이하며 효과를 움직인다). 시각은 클립 시간으로 매겨 `fade`(클립 시간)를 붙인 뒤 0부터
-/// 다시 매긴다.
+/// 다시 매긴다. `(early, late)`는 효과(에코)를 위해 앞뒤로 더 읽는 장 수다: 효과를 지난 뒤 `[t0, t0 + n)`만 남긴다.
 #[allow(clippy::too_many_arguments)]
 fn paced_filter(
     timing: &Timing,
-    t0: i64,
-    n: i64,
+    (t0, n): (i64, i64),
+    (early, late): (i64, i64),
     rate: FrameRate,
     (prepare, frozen): (&str, bool),
     fade: Option<Fade>,
@@ -679,6 +717,12 @@ fn paced_filter(
     } else {
         format!("{prepare},")
     };
+    let keep = if early > 0 || late > 0 {
+        format!(",trim=start_frame={early}:end_frame={}", early + n)
+    } else {
+        String::new()
+    };
+    let (t0, n) = (t0 - early, n + early + late);
     let ((num, den), low) = paced_grid(timing, t0, n, rate);
     let grid = format!("fps=fps={num}/{den}:start_time={}:round=near", seconds(low));
     let pick = if timing.pace.hold.is_some() && !frozen {
@@ -697,7 +741,7 @@ fn paced_filter(
     // 장 번호(클립 시간)를 그대로 매기고(분수 시각이 잘려 겹치지 않게), 시퀀스 프레임 레이트로 한 번 더 맞춰
     // 장마다 한 프레임 길이가 되게 한다(내보낼 때 인코더가 길이를 보고 장을 되풀이하지 않게).
     format!(
-        "{prepare}{pick},settb=expr={den}/{num},setpts=N+({t0}),fps=fps={num}/{den}{},setpts=PTS-STARTPTS{tail}",
+        "{prepare}{pick},settb=expr={den}/{num},setpts=N+({t0}){keep},fps=fps={num}/{den}{},setpts=PTS-STARTPTS{tail}",
         video_fade(fade, rate, layer),
         num = rate.num(),
         den = rate.den(),
@@ -782,6 +826,13 @@ impl Graph {
     /// 계획의 `fx`번 효과 목록을 그림에 적용하는 필터들(없으면 비어 있다).
     fn look(plan: &RenderPlan, fx: Option<usize>) -> &[Fx] {
         fx.and_then(|i| plan.looks.get(i)).map_or(&[], Vec::as_slice)
+    }
+
+    /// `fx`번 효과 목록이 구간 앞뒤로 더 읽어야 하는 클립 시간의 (앞, 뒤) 장 수(에코). 원본을 1:1로 읽으면 앞은
+    /// 원본 첫 장까지만 읽는다(`first`는 구간 첫 원본 프레임, 그 앞의 에코는 첫 장을 되풀이한다).
+    fn reach(plan: &RenderPlan, fx: Option<usize>, first: Option<i64>) -> (i64, i64) {
+        let (early, late) = crate::fx::echo_reach(Self::look(plan, fx), plan.output.frame_rate);
+        (first.map_or(early, |f| early.min(f.max(0))), late)
     }
 
     /// 계획의 `fx`번 효과 목록을 소리에 적용하는 필터들(앞에 쉼표, 없으면 비어 있다). 효과에 들어가는 소리는
@@ -965,7 +1016,7 @@ impl Graph {
         let rate = plan.output.frame_rate;
         // 겹쳐 그리는 구간과 섞는 구간은 언제나 혼자 한 묶음이다.
         if let Some(stack) = group[0].stack.and_then(|i| plan.stacks.get(i)) {
-            return vec![self.video_stack(plan, &group[0], stack, size, flags, prefix)];
+            return vec![self.video_stack(plan, &group[0], stack, size, flags, prefix, false)];
         }
         if let Some(mix) = group[0].mix {
             return vec![self.video_mix(plan, &group[0], mix, size, flags, prefix)];
@@ -990,11 +1041,13 @@ impl Graph {
             self.statements.push(backdrop(plan, &label, frames, size, rate));
             return vec![label];
         };
-        let seek = video_seek(asset, group[0].src_in.0, rate);
-        let until = group[group.len() - 1].src_out.0;
+        // 효과가 있는 구간은 혼자 한 묶음이다. 에코가 읽는 앞뒤 장도 읽어 효과 뒤에 자른다.
+        let (early, late) = Self::reach(plan, group[0].fx, Some(group[0].src_in.0));
+        let first = group[0].src_in.0 - early;
+        let seek = video_seek(asset, first, rate);
+        let until = group[group.len() - 1].src_out.0 + late;
         let input = self.open(plan, asset, video.index, seek, until, false);
-        // 효과가 있는 구간은 혼자 한 묶음이다.
-        let clock = plain_clock(plan, group[0].fx, group[0].src_in.0, group[0].frames());
+        let clock = plain_clock(plan, group[0].fx, first, group[0].frames() + early + late);
         let part = video_part(
             &input,
             prefix,
@@ -1179,24 +1232,36 @@ impl Graph {
             return out;
         }
         let (asset, video) = source;
+        // 에코가 읽는 앞뒤 장(클립 시간)도 읽어 효과 뒤에 자른다. 원본 앞은 격자가 첫 장을 되풀이한다.
+        let (early, late) = Self::reach(plan, fx, None);
+        let (t0x, nx) = (t0 - early, n + early + late);
         let low = match timing.pace.hold {
             Some(hold) => hold,
-            None if timing.pace.reverse => timing.source_at(t0 + n - 1, rate),
-            None => timing.source_at(t0, rate),
+            None if timing.pace.reverse => timing.source_at(t0x + nx - 1, rate),
+            None => timing.source_at(t0x, rate),
         };
         let seek = video_seek(asset, rate.tick_to_frame(low).max(0), rate);
-        let high = timing.source_at(t0, rate).max(timing.source_at(t0 + n - 1, rate));
+        let high = timing.source_at(t0x, rate).max(timing.source_at(t0x + nx - 1, rate));
         let until = rate.tick_to_frame(high).max(0) + 2;
         let input = self.open(plan, asset, video.index, seek, until, false);
         let out = format!("{prefix}p");
-        let clock = paced_clock(plan, fx, timing, t0, n);
+        let clock = paced_clock(plan, fx, timing, t0x, nx);
         let prepare = (look.0)(clock.as_ref());
         // 프레임 고정 클립에 클립 시간으로 움직이는 효과가 있으면 효과 앞의 격자가 그 장을 되풀이한다(효과가 모두
         // 아무것도 하지 않으면 격자도 없다).
         let frozen = clock.is_some_and(|c| c.hold && prepare.contains(&c.grid()));
         self.statements.push(format!(
             "[{input}]{}[{out}]",
-            paced_filter(timing, t0, n, rate, (&prepare, frozen), fade, layer, tail)
+            paced_filter(
+                timing,
+                (t0, n),
+                (early, late),
+                rate,
+                (&prepare, frozen),
+                fade,
+                layer,
+                tail
+            )
         ));
         out
     }
@@ -1271,6 +1336,8 @@ impl Graph {
     /// 아래부터 자기 자리에 얹는다. 층은 불투명도의 마스크로 오려 내고(모션 전, 원본 픽셀에서) 자기 혼합 모드로
     /// 얹는다. 화면을 다 가리지 않는 구간에 혼합 모드가 있으면 투명한 바탕에 얹고(아무것도 없는 곳에서는 보통과
     /// 같다, FilmCraft와 같다) 끝에 검정 위에 놓는다. 두 클립을 섞는 층은 보통으로 얹는다. 출력 라벨을 돌려준다.
+    /// `alone`이면 효과가 읽는 트랙만 그린 층이라 투명한 바탕에 그리고 검정 위에 놓지 않는다.
+    #[allow(clippy::too_many_arguments)]
     fn video_stack(
         &mut self,
         plan: &RenderPlan,
@@ -1279,6 +1346,7 @@ impl Graph {
         size: (u32, u32),
         flags: &str,
         prefix: &str,
+        alone: bool,
     ) -> String {
         let rate = plan.output.frame_rate;
         let frames = segment.frames();
@@ -1308,7 +1376,17 @@ impl Graph {
             .iter()
             .any(|l| is_adjustment(plan, l.asset) || l.mix.as_ref().is_some_and(|m| is_adjustment(plan, m.asset)));
         // 조정 레이어는 아래가 비어 있는 곳을 투명한 채로 다룬다(효과가 빈 곳을 칠하지 않는다, FilmCraft와 같다).
-        let clear = plan.transparent || ((blends || adjusts) && !stack.covered);
+        // 효과가 읽는 트랙(`alone`)은 투명한 바탕에 그린다.
+        let clear = alone || plan.transparent || ((blends || adjusts) && !stack.covered);
+        let mut reads = Reads::default();
+        let reading = Read {
+            plan,
+            segment,
+            stack,
+            size,
+            flags,
+            prefix,
+        };
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
         match layers.next() {
@@ -1378,6 +1456,24 @@ impl Graph {
                     flags,
                     &format!("{name}b"),
                 );
+                // 다른 트랙을 읽는 효과는 한쪽마다 건다. 한쪽 그림은 전환 처음부터(조정 레이어는 구간 끝까지) 이어진다.
+                let after = |adjust: bool| if adjust { 0 } else { mix.frames - skip - frames };
+                let a = self.read_on_side(
+                    &reading,
+                    &mut reads,
+                    (layer.fx, layer.asset, layer.effects),
+                    a,
+                    (skip, after(adjusts[0])),
+                    &format!("{name}aT"),
+                );
+                let b = self.read_on_side(
+                    &reading,
+                    &mut reads,
+                    (mix.incoming_fx, mix.asset, mix.incoming),
+                    b,
+                    (skip, after(adjusts[1])),
+                    &format!("{name}bT"),
+                );
                 self.statements.push(format!(
                     "[{a}][{b}]xfade=transition=fade:duration={}us:offset=0,unpremultiply=inplace=1,\
                      trim=start_frame={skip}:end_frame={},setpts=PTS-STARTPTS[{name}x]",
@@ -1404,6 +1500,16 @@ impl Graph {
                     flags,
                     &name,
                 );
+                let scale = layer_scale(plan, layer.asset, layer.effects, size);
+                let picture = self.read_effects(
+                    &reading,
+                    &mut reads,
+                    layer.fx,
+                    picture,
+                    scale,
+                    (0, 0),
+                    &format!("{name}T"),
+                );
                 below = self.place_layer(
                     &kept,
                     &picture,
@@ -1423,13 +1529,15 @@ impl Graph {
                 ..piece(layer, layer.fade)
             };
             let fx = Self::look(plan, layer.fx);
-            let seek = video_seek(source, read.src_in.0, rate);
+            // 에코가 읽는 앞뒤 장도 읽어 효과 뒤에 자른다.
+            let (early, late) = Self::reach(plan, layer.fx, Some(read.src_in.0));
+            let seek = video_seek(source, read.src_in.0 - early, rate);
             let masks = masks_of(layer.masks);
             // 원본을 1:1로 읽는 층의 클립 시계(속도가 바뀐 층은 읽는 조각마다 짓는다).
             let clock = layer
                 .timing
                 .is_none()
-                .then(|| plain_clock(plan, layer.fx, read.src_in.0, frames))
+                .then(|| plain_clock(plan, layer.fx, read.src_in.0 - early, frames + early + late))
                 .flatten();
             // 키프레임으로 모양이나 불투명도가 바뀌는 층은 출력 크기의 투명한 화면으로 그려 (0, 0)에 얹는다.
             if let Some(animation) = layer
@@ -1472,7 +1580,7 @@ impl Graph {
                         &name,
                     ),
                     None => {
-                        let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
+                        let input = self.open(plan, source, video.index, seek, read.src_out.0 + late, false);
                         let part = layer_part(&input, &name, &[read], seek, rate, &animated.prepare, true, tail);
                         self.statements.extend(part.statements);
                         part.outputs[0].clone()
@@ -1494,6 +1602,16 @@ impl Graph {
                         &format!("{name}f"),
                     );
                 }
+                let scale = layer_scale(plan, layer.asset, layer.effects, size);
+                picture = self.read_effects(
+                    &reading,
+                    &mut reads,
+                    layer.fx,
+                    picture,
+                    scale,
+                    (0, 0),
+                    &format!("{name}T"),
+                );
                 below = self.place_layer(
                     &below,
                     &picture,
@@ -1523,7 +1641,7 @@ impl Graph {
                     &name,
                 ),
                 None => {
-                    let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
+                    let input = self.open(plan, source, video.index, seek, read.src_out.0 + late, false);
                     let part = layer_part(&input, &name, &[read], seek, rate, &place.prepare, true, tail);
                     self.statements.extend(part.statements);
                     part.outputs[0].clone()
@@ -1534,16 +1652,38 @@ impl Graph {
                 picture = self.mask_layer(plan, &picture, masks, &place.raster, layer.timing, cut, &name);
                 picture = self.then(&picture, &place.finish, &format!("{name}t"));
             }
+            // 다른 트랙을 읽는 효과는 출력 크기의 그림에 건다.
+            let mut center = Some(place.center);
+            if Self::look(plan, layer.fx).iter().any(|f| f.track().is_some()) {
+                let (canvas, placed) = (format!("{name}Tc"), format!("{name}Tp"));
+                self.statements.push(transparent(&canvas, frames, size, rate));
+                self.statements.push(format!(
+                    "[{canvas}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2:format=yuv444,format=yuva444p[{placed}]",
+                    place.center.0, place.center.1
+                ));
+                let scale = layer_scale(plan, layer.asset, layer.effects, size);
+                picture = self.read_effects(
+                    &reading,
+                    &mut reads,
+                    layer.fx,
+                    placed,
+                    scale,
+                    (0, 0),
+                    &format!("{name}T"),
+                );
+                center = None;
+            }
             below = self.place_layer(
                 &below,
                 &picture,
-                Some(place.center),
+                center,
                 (layer.effects.blend, stack.covered, keep),
                 (frames, size, rate),
                 &name,
             );
         }
-        if clear && !plan.transparent {
+        self.share_reads(reads);
+        if clear && !plan.transparent && !alone {
             // 혼합 모드 때문에 투명한 바탕에 그린 것을 검정 위에 놓는다.
             let (bg, flat) = (format!("{prefix}bg"), format!("{prefix}flat"));
             self.statements.push(black(&bg, frames, size, rate));
@@ -1579,7 +1719,16 @@ impl Graph {
             .is_none()
             .then(|| plain_clock(plan, index, first, frames))
             .flatten();
-        let chain = crate::fx::video_chain(Self::look(plan, index), output, flags, clock.as_ref());
+        // 에코와 분석하는 효과는 클립의 장들을 읽는데 조정 레이어에는 그 장이 없다(FilmCraft도 그대로 둔다).
+        let look: Vec<Fx> = Self::look(plan, index)
+            .iter()
+            .filter(|f| {
+                use katarina_core::FxKind::*;
+                !matches!(f.kind, Echo | WarpStabilizer | AutoReframe | AutoAlign)
+            })
+            .cloned()
+            .collect();
+        let chain = crate::fx::video_chain(&look, output, flags, clock.as_ref());
         let mut filters: Vec<String> = Vec::new();
         if !chain.is_empty() {
             if size != output {
@@ -1740,6 +1889,108 @@ impl Graph {
         out
     }
 
+    /// 효과가 읽는 트랙 `track`의 그림 하나(구간 길이, 출력 크기, 그 트랙만 투명한 바탕에): 처음 읽을 때 그리고, 읽을
+    /// 때마다 나눠 줄 라벨을 하나씩 더한다. 구간이 그 트랙을 모르면 `None`.
+    fn track_picture(&mut self, read: &Read<'_>, reads: &mut Reads, track: usize) -> Option<String> {
+        let k = match reads.0.iter().position(|(t, ..)| *t == track) {
+            Some(k) => k,
+            None => {
+                let &(_, alone) = read.stack.tracks.iter().find(|(t, _)| *t == track)?;
+                let name = format!("{}r{track}", read.prefix);
+                let picture = match alone.and_then(|i| read.plan.stacks.get(i)) {
+                    Some(stack) => self.video_stack(
+                        read.plan,
+                        read.segment,
+                        stack,
+                        read.size,
+                        read.flags,
+                        &format!("{name}_"),
+                        true,
+                    ),
+                    None => {
+                        let (frames, rate) = (read.segment.frames(), read.plan.output.frame_rate);
+                        self.statements.push(transparent(&name, frames, read.size, rate));
+                        name
+                    }
+                };
+                reads.0.push((track, picture, Vec::new()));
+                reads.0.len() - 1
+            }
+        };
+        let uses = &mut reads.0[k].2;
+        let out = format!("{}r{track}u{}", read.prefix, uses.len());
+        uses.push(out.clone());
+        Some(out)
+    }
+
+    /// 읽은 트랙의 그림을 읽는 곳마다 나눈다(구간의 층을 다 그린 뒤).
+    fn share_reads(&mut self, reads: Reads) {
+        for (_, picture, uses) in reads.0 {
+            let outs: String = uses.iter().map(|u| format!("[{u}]")).collect();
+            self.statements.push(format!("[{picture}]split={}{outs}", uses.len()));
+        }
+    }
+
+    /// 효과 목록 `index`에서 다른 트랙을 읽는 효과들을 출력 크기의 층 그림 `picture`(곧은 투명도)에 차례로 건다. `pad`는
+    /// 그림이 구간보다 (앞, 뒤로) 긴 장 수(섞는 층), `scale`은 층의 픽셀 하나가 출력에서 차지하는 크기다.
+    #[allow(clippy::too_many_arguments)]
+    fn read_effects(
+        &mut self,
+        read: &Read<'_>,
+        reads: &mut Reads,
+        index: Option<usize>,
+        picture: String,
+        scale: (f64, f64),
+        pad: (i64, i64),
+        name: &str,
+    ) -> String {
+        let mut picture = picture;
+        for (k, fx) in Self::look(read.plan, index).iter().enumerate() {
+            let Some(track) = fx.track() else { continue };
+            let Some(mut matte) = self.track_picture(read, reads, track) else {
+                continue;
+            };
+            if pad != (0, 0) {
+                let padded = format!("{name}q{k}");
+                self.statements.push(format!(
+                    "[{matte}]tpad=start={}:stop={}:start_mode=clone:stop_mode=clone[{padded}]",
+                    pad.0, pad.1
+                ));
+                matte = padded;
+            }
+            let out = format!("{name}x{k}");
+            self.statements
+                .push(crate::fx::on_track(fx, &picture, &matte, &out, scale));
+            picture = out;
+        }
+        picture
+    }
+
+    /// 섞는 층 한쪽의 그림(곱한 투명도, 출력 크기)에 그쪽 클립(효과 목록, 원본, 고정 효과)의 다른 트랙을 읽는 효과를
+    /// 건다.
+    fn read_on_side(
+        &mut self,
+        read: &Read<'_>,
+        reads: &mut Reads,
+        (index, asset, effects): (Option<usize>, AssetId, Effects),
+        picture: String,
+        pad: (i64, i64),
+        name: &str,
+    ) -> String {
+        if !Self::look(read.plan, index).iter().any(|f| f.track().is_some()) {
+            return picture;
+        }
+        let straight = format!("{name}s");
+        self.statements.push(format!(
+            "[{picture}]setparams=alpha_mode=premultiplied,unpremultiply=inplace=1[{straight}]"
+        ));
+        let scale = layer_scale(read.plan, asset, effects, read.size);
+        let done = self.read_effects(read, reads, index, straight, scale, pad, name);
+        let out = format!("{name}P");
+        self.statements.push(format!("[{done}]premultiply=inplace=1[{out}]"));
+        out
+    }
+
     /// 층 그림 `picture`를 `below` 위에 얹고 결과 라벨을 돌려준다. `center`가 있으면 그림의 가운데가 그 자리에
     /// 놓이고(고정 효과), 없으면 그림이 출력 크기의 화면이다(키프레임). `look`은 (혼합 모드, 아래가 어디서나
     /// 불투명한지, 보통 `overlay`에 붙일 옵션), `canvas`는 (장 수, 출력 크기, 프레임 레이트)다. 보통이 아닌 모드는
@@ -1874,10 +2125,11 @@ impl Graph {
         let out = format!("{prefix}m");
         let first = start.max(0);
         let last = (start + frames).max(first + 1);
-        // 원본을 1:1로 읽는 층의 클립 시계(속도가 바뀐 층은 읽는 조각마다 짓는다).
+        // 원본을 1:1로 읽는 층의 클립 시계(속도가 바뀐 층은 읽는 조각마다 짓는다). 에코가 읽는 앞뒤 장도 읽는다.
+        let (early, late) = Self::reach(plan, index, Some(first));
         let clock = timing
             .is_none()
-            .then(|| plain_clock(plan, index, first, last - first))
+            .then(|| plain_clock(plan, index, first - early, last - first + early + late))
             .flatten();
         let video = plan.asset(asset).and_then(|a| Some((a, a.info.video.as_ref()?)));
         let place = video.and_then(|(_, v)| placement(v, effects, (fx, clock.as_ref()), output, size, flags));
@@ -1942,8 +2194,8 @@ impl Graph {
                 0,
             ),
             None => {
-                let seek = video_seek(source, first, rate);
-                let input = self.open(plan, source, video.index, seek, read.src_out.0, false);
+                let seek = video_seek(source, first - early, rate);
+                let input = self.open(plan, source, video.index, seek, read.src_out.0 + late, false);
                 let part = layer_part(&input, prefix, &[read], seek, rate, prepare, true, read_tail);
                 self.statements.extend(part.statements);
                 (part.outputs[0].clone(), frames - (last - first))
@@ -2088,9 +2340,11 @@ impl Graph {
             self.statements.push(black(&label, frames, size, rate));
             return label;
         };
-        let seek = video_seek(source, first, rate);
-        let input = self.open(plan, source, video.index, seek, piece.src_out.0, false);
-        let clock = plain_clock(plan, index, first, last - first);
+        // 에코가 읽는 앞뒤 장도 읽어 효과 뒤에 자른다.
+        let (early, late) = Self::reach(plan, index, Some(first));
+        let seek = video_seek(source, first - early, rate);
+        let input = self.open(plan, source, video.index, seek, piece.src_out.0 + late, false);
+        let clock = plain_clock(plan, index, first - early, last - first + early + late);
         let part = video_part(
             &input,
             prefix,

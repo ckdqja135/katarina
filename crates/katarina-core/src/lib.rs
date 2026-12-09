@@ -68,7 +68,7 @@ pub use project::{
 pub use remap::{MAX_RAMP, Remap, Run, SpeedKey};
 pub use render::{
     Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,
-    Stack, Stamp, Timing, TrackStrip, tail_of,
+    Stack, Stamp, Timing, TrackStrip, clip_frames, tail_of,
 };
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
 pub use sync::{SyncPoint, SyncUnit, parse_timecode};

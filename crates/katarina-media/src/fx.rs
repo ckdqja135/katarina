@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 use katarina_core::grade::{self, GRADE_LUT_SIZE, GradeStep};
 use katarina_core::{Fx, FxKind};
 
+mod analysed;
+mod echo;
 mod follow;
 mod geometry;
 mod glow;
@@ -26,6 +28,11 @@ mod image;
 mod motion;
 mod sound;
 mod text;
+mod track;
+
+pub(crate) use analysed::reframe_fill;
+pub(crate) use echo::reach as echo_reach;
+pub(crate) use track::on_track;
 
 pub(crate) use motion::Clock;
 
@@ -690,7 +697,10 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str, clock: Option<&Clock>) -> Optio
             .or_else(|| geometry::video(fx, size))
             .or_else(|| motion::video(fx, size, clock))
             .or_else(|| glow::video(fx, size, clock))
-            .or_else(|| text::video(fx, size, clock)),
+            .or_else(|| text::video(fx, size, clock))
+            .or_else(|| track::video(fx))
+            .or_else(|| echo::video(fx, clock))
+            .or_else(|| analysed::video(fx, size, clock)),
     }
 }
 

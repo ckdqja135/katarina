@@ -199,24 +199,35 @@ struct Animations<'a> {
     sequence: &'a str,
     /// 원본 채널을 골라 읽는 소리 클립의 원본: (원본, 고른 채널) → 계획 안에서만 쓰는 번호([`PICKED_SOURCE`]부터).
     picks: Vec<(AssetId, Vec<u16>)>,
+    /// 시퀀스의 비디오 트랙 수(효과가 고른 트랙이 있는지 본다).
+    video_tracks: usize,
 }
 
-/// 클립 시간(클립 시작부터의 초, FilmCraft의 `cx.seconds`)으로 움직이는 효과인지.
+/// 클립 시간(클립 시작부터의 초, FilmCraft의 `cx.seconds`)으로 움직이거나 클립의 앞뒤 장을 읽는(에코) 효과인지.
 fn clocked(kind: FxKind) -> bool {
     use FxKind::*;
     matches!(
         kind,
-        CameraShake | Wiggle | Grow | Shrink | Move | Spin | WaveWarp | StrobeLight | PosterizeTime | LightLeaks
+        CameraShake | Wiggle | Grow | Shrink | Move | Spin | WaveWarp | StrobeLight | PosterizeTime | LightLeaks | Echo
     )
 }
 
-/// 클립의 정보를 글자로 그리는 효과인지([`Stamp`]).
+/// 클립의 정보를 글자로 그리거나(이름·시간) 클립의 장들을 미리 분석하는(워프 안정기·자동 리프레임·자동 정렬)
+/// 효과인지([`Stamp`]). 이 효과들도 클립 시계를 받는다.
 fn stamped(kind: FxKind) -> bool {
-    matches!(kind, FxKind::ClipName | FxKind::Timecode | FxKind::MetadataBurnIn)
+    matches!(
+        kind,
+        FxKind::ClipName
+            | FxKind::Timecode
+            | FxKind::MetadataBurnIn
+            | FxKind::WarpStabilizer
+            | FxKind::AutoReframe
+            | FxKind::AutoAlign
+    )
 }
 
 /// 클립의 정보를 글자로 그리는 효과(클립 이름, 타임코드, 메타데이터 및 타임코드 번인)가 읽는 그 클립의 이름들과
-/// 시간.
+/// 시간. 분석하는 효과는 그 클립의 장들([`clip_frames`])을 읽는다.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stamp {
     /// 타임라인에 보이는 클립 이름([`Clip::label`]), 원본(프로젝트 항목)의 이름, 시퀀스 이름.
@@ -275,7 +286,10 @@ impl Animations<'_> {
     /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`. 클립 시간으로 움직이거나 클립의 정보를 그리는 효과가
     /// 있으면 클립마다 따로 담아(그 클립의 시계·정보와 함께) 다른 클립의 구간과 합쳐지지 않게 한다.
     fn fx(&mut self, clip: &Clip) -> Option<usize> {
-        let active = clip.active_fx();
+        let mut active = clip.active_fx();
+        for fx in &mut active {
+            fx.forget_missing_track(self.video_tracks);
+        }
         if active.is_empty() {
             return None;
         }
@@ -390,6 +404,10 @@ pub struct Stack {
     pub covered: bool,
     /// 층들의 불투명도 마스크 목록([`Layer::masks`]·[`Layer::incoming_masks`]가 가리킨다. 같은 목록은 한 번만).
     pub masks: Vec<Vec<Mask>>,
+    /// 층의 효과가 읽는 비디오 트랙([`Fx::track`])마다 그 트랙만 그린 층([`RenderPlan::stacks`]의 번호, 투명한 바탕에
+    /// 그린다). 그 자리가 비었거나 지금 그리고 있는 트랙을 다시 읽으면(순환) `None`: 투명한 화면이다. 시퀀스에
+    /// 없는 트랙은 들어 있지 않다(그 효과는 아무것도 하지 않는다).
+    pub tracks: Vec<(usize, Option<usize>)>,
 }
 
 /// 겹쳐 그리는 한 층: 보이는 클립 하나.
@@ -767,6 +785,39 @@ fn clip_piece(
     }
 }
 
+/// 클립 자신의 그림을 처음부터 끝까지(클립 시간, 시퀀스 프레임 격자) 읽는 구간들: 효과·모션·페이드·섞기 없이,
+/// 시간 다시 매기기면 그 조각마다. 첫 구간의 `seq_start`가 0이다. 분석하는 효과가 클립의 장들을 읽는 데 쓴다.
+pub fn clip_frames(clip: &Clip, rate: FrameRate) -> Vec<Segment> {
+    let mut cuts = vec![0, clip.frames];
+    if let Some(remap) = &clip.remap {
+        cuts.extend(remap.runs(clip.source_in, clip.frames, rate).iter().map(|r| r.from));
+    }
+    cuts.retain(|c| (0..=clip.frames).contains(c));
+    cuts.sort_unstable();
+    cuts.dedup();
+    let first = clip_time(clip, clip.start, rate);
+    cuts.windows(2)
+        .map(|w| {
+            let from = SeqFrame(clip.start.0 + w[0]);
+            let src_in = SrcFrame(clip_time(clip, from, rate));
+            Segment {
+                asset: Some(clip.source(rate)),
+                src_in,
+                src_out: SrcFrame(src_in.0 + (w[1] - w[0])),
+                seq_start: SeqFrame(w[0]),
+                fade: None,
+                mix: None,
+                effects: Effects::default(),
+                stack: None,
+                animation: None,
+                timing: Timing::at(clip, from, rate),
+                fx: None,
+                lead: src_in.0 - first,
+            }
+        })
+        .collect()
+}
+
 /// 구간의 고정 효과: 프레임 고정 클립은 고정한 시각의 값(키프레임 반영), 나머지는 클립의 고정값.
 fn still_effects(clip: &Clip, rate: FrameRate) -> Effects {
     if clip.pace.hold.is_some() {
@@ -843,10 +894,10 @@ fn flatten_audio(
     Ok(segments)
 }
 
-/// 보이는 비디오 트랙들을 펼친 구간 목록. `tracks`는 아래 트랙부터 놓여 있다. 겹쳐 그리는 구간의
-/// 층은 `stacks`에 더한다.
+/// 보이는 비디오 트랙들을 펼친 구간 목록. `all`은 시퀀스의 모든 비디오 트랙(아래 트랙부터)이다: 숨긴 트랙은
+/// 효과가 읽을 때만 그린다. 겹쳐 그리는 구간의 층은 `stacks`에 더한다.
 fn flatten_video(
-    tracks: &[&Track],
+    all: &[Track],
     duration: i64,
     output: OutputSettings,
     assets: &[MediaAsset],
@@ -855,9 +906,18 @@ fn flatten_video(
     transparent: bool,
 ) -> Result<Vec<Segment>, RenderError> {
     let rate = output.frame_rate;
-    let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
+    let tracks: Vec<&Track> = all.iter().filter(|t| t.enabled).collect();
+    // 효과가 읽는 트랙의 자르는 곳에서도 구간을 나눈다(숨긴 트랙도 읽는다).
+    let read: Vec<usize> = all
+        .iter()
+        .flat_map(|t| t.clips())
+        .flat_map(Clip::active_fx)
+        .filter_map(|f| f.track())
+        .collect();
+    let mut cut_by = tracks.clone();
+    cut_by.extend(all.iter().enumerate().filter(|(i, _)| read.contains(i)).map(|(_, t)| t));
     let mut segments: Vec<Segment> = Vec::new();
-    for pair in edges(tracks, duration, rate).windows(2) {
+    for pair in edges(&cut_by, duration, rate).windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         // 위 트랙부터 보이는 클립을 모은다. 화면을 다 가리는 클립이 나오면 그 아래는 보이지 않는다.
         // 쓰지 않는 클립은 없는 것처럼 아래 트랙이 보인다.
@@ -868,18 +928,9 @@ fn flatten_video(
             let Some(clip) = track.clip_at(from).filter(|c| !c.disabled) else {
                 continue;
             };
-            find(clip.source(rate))?;
-            let piece = clip_piece(track, clip, from, to, rate, true, animations, |id| find(id).is_ok());
-            if let Some(mix) = piece.mix {
-                find(mix.asset)?;
-            }
-            // 불투명도의 마스크: 섞는 조각이면 나가는 클립과 들어오는 클립의 것.
-            let (outgoing, incoming) = match piece.mix.and_then(|_| mix_at(track, clip, from, rate)) {
-                Some((a, b, ..)) => (a, Some(b)),
-                None => (clip, None),
-            };
-            let (masks, incoming_masks) = (active_masks(outgoing), incoming.and_then(active_masks));
-            covered = masks.is_none() && incoming_masks.is_none() && covers(&piece, assets, output, animations);
+            let (piece, masks, incoming_masks, covers) =
+                visible_piece(track, clip, (from, to), output, assets, animations)?;
+            covered = covers;
             pieces.push((piece, masks, incoming_masks));
             if covered {
                 break;
@@ -909,20 +960,22 @@ fn flatten_video(
                 let layers: Vec<Layer> = pieces
                     .iter()
                     .rev()
-                    .map(|(p, out, incoming)| Layer {
-                        asset: p.asset.expect("a clip piece has a source"),
-                        shift: p.src_in.0 - top.src_in.0,
-                        fade: p.fade,
-                        mix: p.mix,
-                        effects: p.effects,
-                        animation: p.animation,
-                        timing: p.timing,
-                        fx: p.fx,
-                        masks: out.as_ref().map(|m| mask_index(&mut masks, m)),
-                        incoming_masks: incoming.as_ref().map(|m| mask_index(&mut masks, m)),
-                    })
+                    .map(|(p, out, incoming)| layer_of(p, (out, incoming), top.src_in, &mut masks))
                     .collect();
-                let stack = Stack { layers, covered, masks };
+                let reading = Reading {
+                    all,
+                    span: (from, to),
+                    top: top.src_in,
+                    output,
+                    assets,
+                };
+                let tracks = reading.tracks(&layers, &[], stacks, animations)?;
+                let stack = Stack {
+                    layers,
+                    covered,
+                    masks,
+                    tracks,
+                };
                 // 앞 구간과 층이 같으면 그 번호를 쓴다(이어 붙는다).
                 let index = match segments.last().and_then(|l| l.stack) {
                     Some(i) if stacks[i] == stack => i,
@@ -954,6 +1007,106 @@ fn flatten_video(
 
 /// 층 하나의 불투명도 마스크(활성 마스크가 없으면 `None`).
 type Masks = Option<Vec<Mask>>;
+
+/// 트랙 `track`에서 `[from, to)`에 보이는 클립 `clip`의 조각(섞기·페이드·키프레임 포함), 불투명도의 마스크(섞는
+/// 조각이면 나가는 클립과 들어오는 클립의 것), 화면을 다 가리는지.
+fn visible_piece(
+    track: &Track,
+    clip: &Clip,
+    span: (SeqFrame, SeqFrame),
+    output: OutputSettings,
+    assets: &[MediaAsset],
+    animations: &mut Animations<'_>,
+) -> Result<(Segment, Masks, Masks, bool), RenderError> {
+    let (rate, (from, to)) = (output.frame_rate, span);
+    let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
+    find(clip.source(rate))?;
+    let piece = clip_piece(track, clip, from, to, rate, true, animations, |id| find(id).is_ok());
+    if let Some(mix) = piece.mix {
+        find(mix.asset)?;
+    }
+    let (outgoing, incoming) = match piece.mix.and_then(|_| mix_at(track, clip, from, rate)) {
+        Some((a, b, ..)) => (a, Some(b)),
+        None => (clip, None),
+    };
+    let (masks, incoming_masks) = (active_masks(outgoing), incoming.and_then(active_masks));
+    let covered = masks.is_none() && incoming_masks.is_none() && covers(&piece, assets, output, animations);
+    Ok((piece, masks, incoming_masks, covered))
+}
+
+/// 조각 `p`의 층. 원본 위치는 구간의 맨 위 층(`top`)에서 센다. 마스크는 `list`에 넣고 그 번호를 쓴다.
+fn layer_of(p: &Segment, masks: (&Masks, &Masks), top: SrcFrame, list: &mut Vec<Vec<Mask>>) -> Layer {
+    Layer {
+        asset: p.asset.expect("a clip piece has a source"),
+        shift: p.src_in.0 - top.0,
+        fade: p.fade,
+        mix: p.mix,
+        effects: p.effects,
+        animation: p.animation,
+        timing: p.timing,
+        fx: p.fx,
+        masks: masks.0.as_ref().map(|m| mask_index(list, m)),
+        incoming_masks: masks.1.as_ref().map(|m| mask_index(list, m)),
+    }
+}
+
+/// 한 구간에서 효과가 읽는 트랙들을 그 트랙만 그린 층으로 만든다.
+struct Reading<'a> {
+    /// 시퀀스의 모든 비디오 트랙(숨긴 것도).
+    all: &'a [Track],
+    span: (SeqFrame, SeqFrame),
+    /// 구간의 맨 위 층의 원본 위치(층의 위치를 여기서 센다).
+    top: SrcFrame,
+    output: OutputSettings,
+    assets: &'a [MediaAsset],
+}
+
+impl Reading<'_> {
+    /// 층들의 효과가 읽는 트랙마다 그 트랙만 그린 층([`Stack::tracks`]). `drawing`은 지금 그리고 있는 트랙들이다
+    /// (다시 읽으면 순환이라 빈 화면). 같은 층은 `stacks`에 한 번만 넣는다.
+    fn tracks(
+        &self,
+        layers: &[Layer],
+        drawing: &[usize],
+        stacks: &mut Vec<Stack>,
+        animations: &mut Animations<'_>,
+    ) -> Result<Vec<(usize, Option<usize>)>, RenderError> {
+        let mut read: Vec<usize> = layers
+            .iter()
+            .flat_map(|l| l.fx.into_iter().chain(l.mix.and_then(|m| m.incoming_fx)))
+            .flat_map(|i| animations.looks[i].iter().filter_map(Fx::track))
+            .filter(|&n| n < self.all.len())
+            .collect();
+        read.sort_unstable();
+        read.dedup();
+        let mut tracks = Vec::new();
+        for n in read {
+            let track = &self.all[n];
+            let clip = track.clip_at(self.span.0).filter(|c| !c.disabled);
+            let Some(clip) = clip.filter(|_| !drawing.contains(&n)) else {
+                tracks.push((n, None));
+                continue;
+            };
+            let (piece, masks, incoming_masks, covered) =
+                visible_piece(track, clip, self.span, self.output, self.assets, animations)?;
+            let mut list = Vec::new();
+            let layers = vec![layer_of(&piece, (&masks, &incoming_masks), self.top, &mut list)];
+            let deeper = [drawing, &[n]].concat();
+            let stack = Stack {
+                tracks: self.tracks(&layers, &deeper, stacks, animations)?,
+                layers,
+                covered,
+                masks: list,
+            };
+            let index = stacks.iter().position(|s| *s == stack).unwrap_or_else(|| {
+                stacks.push(stack);
+                stacks.len() - 1
+            });
+            tracks.push((n, Some(index)));
+        }
+        Ok(tracks)
+    }
+}
 
 /// 클립의 불투명도 마스크(활성인 것이 하나라도 있을 때만, 모드가 없음인 것도 함께).
 fn active_masks(clip: &Clip) -> Masks {
@@ -1087,7 +1240,6 @@ impl RenderPlan {
             return Err(RenderError::Empty);
         }
         let rate = sequence.frame_rate();
-        let visible: Vec<&Track> = sequence.video_tracks().iter().filter(|t| t.enabled).collect();
         let mut stacks = Vec::new();
         let mut animations = Animations {
             list: Vec::new(),
@@ -1099,9 +1251,10 @@ impl RenderPlan {
             assets,
             sequence: &sequence.name,
             picks: Vec::new(),
+            video_tracks: sequence.video_tracks().len(),
         };
         let segments = flatten_video(
-            &visible,
+            sequence.video_tracks(),
             duration,
             sequence.output(),
             assets,
@@ -1109,7 +1262,11 @@ impl RenderPlan {
             &mut animations,
             nested,
         )?;
-        let transparent = nested && (segments.iter().any(Segment::is_gap) || stacks.iter().any(|s| !s.covered));
+        // 효과가 읽는 트랙만 그린 층은 투명한 바탕에 그리므로 세지 않는다.
+        let transparent = nested
+            && segments
+                .iter()
+                .any(|s| s.is_gap() || s.stack.is_some_and(|i| !stacks[i].covered));
 
         // 솔로인 트랙이 있으면 솔로 트랙만 들리고, 음소거한 트랙은 솔로여도 들리지 않는다(FilmCraft와 같다). 음소거
         // 키프레임을 읽는 트랙은 키프레임이 정한다.

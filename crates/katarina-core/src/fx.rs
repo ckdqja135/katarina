@@ -306,6 +306,27 @@ pub mod ultra_key {
 }
 
 const PERCENT: &str = " %";
+/// 다른 비디오 트랙을 읽는 효과에서 트랙을 고르는 매개변수의 번호.
+fn track_param(kind: FxKind) -> Option<usize> {
+    match kind {
+        FxKind::TrackMatteKey | FxKind::CompoundBlur => Some(0),
+        FxKind::GradientWipeLegacy => Some(2),
+        _ => None,
+    }
+}
+
+/// 다른 비디오 트랙을 읽는 효과의 트랙 메뉴(FilmCraft `TRACK_CHOICES`): 없음, 비디오 1–8.
+const TRACKS: &[&str] = &[
+    "없음",
+    "비디오 1",
+    "비디오 2",
+    "비디오 3",
+    "비디오 4",
+    "비디오 5",
+    "비디오 6",
+    "비디오 7",
+    "비디오 8",
+];
 const DB: &str = " dB";
 const HZ: &str = " Hz";
 const MS: &str = " ms";
@@ -469,6 +490,13 @@ pub enum FxKind {
     MetadataBurnIn,
     ClipName,
     Timecode,
+    TrackMatteKey,
+    CompoundBlur,
+    GradientWipeLegacy,
+    Echo,
+    WarpStabilizer,
+    AutoReframe,
+    AutoAlign,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -520,7 +548,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 140] = [
+    pub const ALL: [FxKind; 147] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -615,6 +643,13 @@ impl FxKind {
         FxKind::MetadataBurnIn,
         FxKind::ClipName,
         FxKind::Timecode,
+        FxKind::TrackMatteKey,
+        FxKind::CompoundBlur,
+        FxKind::GradientWipeLegacy,
+        FxKind::Echo,
+        FxKind::WarpStabilizer,
+        FxKind::AutoReframe,
+        FxKind::AutoAlign,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -776,6 +811,13 @@ impl FxKind {
             FxKind::MetadataBurnIn => "메타데이터 및 타임코드 번인",
             FxKind::ClipName => "클립 이름",
             FxKind::Timecode => "타임코드",
+            FxKind::TrackMatteKey => "트랙 매트 키",
+            FxKind::CompoundBlur => "복합 흐림",
+            FxKind::GradientWipeLegacy => "그레이디언트 와이프(레거시)",
+            FxKind::Echo => "에코",
+            FxKind::WarpStabilizer => "워프 안정기",
+            FxKind::AutoReframe => "자동 리프레임",
+            FxKind::AutoAlign => "자동 정렬",
             FxKind::NotchFilter => "노치 필터",
             FxKind::Distortion => "왜곡",
             FxKind::VocalEnhancer => "보컬 향상",
@@ -921,6 +963,13 @@ impl FxKind {
             FxKind::MetadataBurnIn => "Metadata & Timecode Burn-in",
             FxKind::ClipName => "Clip Name",
             FxKind::Timecode => "Timecode",
+            FxKind::TrackMatteKey => "Track Matte Key",
+            FxKind::CompoundBlur => "Compound Blur",
+            FxKind::GradientWipeLegacy => "Gradient Wipe (Legacy)",
+            FxKind::Echo => "Echo",
+            FxKind::WarpStabilizer => "Warp Stabilizer",
+            FxKind::AutoReframe => "Auto Reframe",
+            FxKind::AutoAlign => "Auto Align",
             FxKind::NotchFilter => "Notch Filter",
             FxKind::Distortion => "Distortion",
             FxKind::VocalEnhancer => "Vocal Enhancer",
@@ -983,26 +1032,29 @@ impl FxKind {
             | ChannelBlur
             | ReduceInterlaceFlicker
             | FocusBlur
-            | BokehBlur => ("흐림 및 선명", "Blur & Sharpen"),
+            | BokehBlur
+            | CompoundBlur => ("흐림 및 선명", "Blur & Sharpen"),
             BrightnessContrast | Tint | Vignette | ColorGrading | AscCdl | VideoLimiter => {
                 ("색상 보정", "Color Correction")
             }
             BlackAndWhite | GammaCorrection | Invert | RoundedCrop | ChannelMix | ColorPass | ColorReplace => {
                 ("이미지 컨트롤", "Image Control")
             }
-            LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout => ("키잉", "Keying"),
+            LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout | TrackMatteKey => ("키잉", "Keying"),
             Noise => ("노이즈 및 그레인", "Noise & Grain"),
             Mosaic | Posterize | FindEdges | ColorEmboss | StrobeLight => ("스타일화", "Stylize"),
             HorizontalFlip | VerticalFlip | Transform | Offset | Rotate3d | Spacer | CameraShake | Wiggle | Grow
-            | Shrink | Move | Spin => ("변형", "Transform"),
-            LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize | WaveWarp => ("왜곡", "Distort"),
+            | Shrink | Move | Spin | AutoReframe => ("변형", "Transform"),
+            LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize | WaveWarp | WarpStabilizer => {
+                ("왜곡", "Distort")
+            }
             PosterizeTime => ("시간", "Time"),
             RgbSplit | EchoGlow | EdgeGlow | Glint | LensFlare | LightLeaks | VolumetricRays | WonderGlow => {
                 ("조명 및 글로우", "Lights & Glows")
             }
             DropShadow | Basic3d | LongShadow => ("원근", "Perspective"),
             Gradient | FourColorGradient => ("생성", "Generate"),
-            CineonConverter | Clone | Stroke | SimpleText => ("유틸리티", "Utility"),
+            CineonConverter | Clone | Stroke | SimpleText | AutoAlign => ("유틸리티", "Utility"),
             MetadataBurnIn => ("비디오", "Video"),
             LeaveColor
             | ChangeToColor
@@ -1011,7 +1063,8 @@ impl FxKind {
             | Median
             | Emboss
             | ClipName
-            | Timecode => ("사용 안 함", "Obsolete"),
+            | Timecode
+            | Echo => ("사용 안 함", "Obsolete"),
             Crop
             | CameraBlur
             | EdgeFeather
@@ -1023,7 +1076,8 @@ impl FxKind {
             | MagnifyLegacy
             | TwirlLegacy
             | Ramp
-            | AlphaGlow => return ("레거시", "비디오 효과", "Video Effects"),
+            | AlphaGlow
+            | GradientWipeLegacy => return ("레거시", "비디오 효과", "Video Effects"),
             Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
             | DeEsser | TubeCompressor | Dynamics | MultibandCompressor => ("진폭 및 압축", "1"),
             Delay | MultitapDelay => ("지연 및 에코", "2"),
@@ -2353,6 +2407,113 @@ impl FxKind {
                     ]
                 }
             }
+            TrackMatteKey => {
+                const {
+                    &[
+                        choice("매트", 0, TRACKS),
+                        choice("합성 기준", 0, &["매트 알파", "매트 루마"]),
+                        check("반전", false),
+                    ]
+                }
+            }
+            CompoundBlur => {
+                const {
+                    &[
+                        choice("흐림 레이어", 0, TRACKS),
+                        soft(number("최대 흐림", 200, 0, 5000, 1, ""), 0, 1000),
+                        check("맵을 맞게 늘이기", true),
+                        check("흐림 반전", false),
+                    ]
+                }
+            }
+            WarpStabilizer => {
+                const {
+                    &[
+                        choice("결과", 0, &["부드러운 동작", "모션 없음"]),
+                        soft(number("부드러움", 50, 0, 1000, 0, PERCENT), 0, 200),
+                        choice("방법", 1, &["위치", "위치, 비율, 회전", "원근", "하위 공간 왜곡"]),
+                        check("비율 유지", false),
+                        choice(
+                            "프레이밍",
+                            2,
+                            &[
+                                "안정화만",
+                                "안정화, 자르기",
+                                "안정화, 자르기, 자동 비율",
+                                "안정화, 가장자리 합성",
+                            ],
+                        ),
+                        soft(number("최대 비율", 150, 100, 1000, 0, PERCENT), 100, 300),
+                        number("액션 세이프 여백", 0, 0, 1000, 1, PERCENT),
+                        soft(number("추가 비율", 100, 50, 400, 0, PERCENT), 50, 200),
+                        check("상세 분석", false),
+                        number("덜 자르기 <-> 더 부드럽게", 500, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            AutoReframe => {
+                const {
+                    &[
+                        choice("모션 사전 설정", 1, &["더 느린 동작", "기본값", "빠른 모션"]),
+                        soft(
+                            number("리프레임 오프셋 X", 0, -400_000, 400_000, 1, ""),
+                            -20_000,
+                            20_000,
+                        ),
+                        soft(
+                            number("리프레임 오프셋 Y", 0, -400_000, 400_000, 1, ""),
+                            -20_000,
+                            20_000,
+                        ),
+                        soft(number("리프레임 확대/축소", 1000, 1000, 4000, 1, PERCENT), 1000, 2000),
+                        choice(
+                            "대상 종횡비",
+                            0,
+                            &["시퀀스", "세로 9:16", "정사각형 1:1", "세로 4:5", "가로 16:9"],
+                        ),
+                    ]
+                }
+            }
+            AutoAlign => {
+                const {
+                    &[
+                        choice("가로 정렬", 2, &["없음", "왼쪽", "중앙", "오른쪽"]),
+                        choice("세로 정렬", 2, &["없음", "위쪽", "중앙", "아래쪽"]),
+                        soft(number("가로 여백", 0, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number("세로 여백", 0, 0, 40_000, 1, ""), 0, 4000),
+                    ]
+                }
+            }
+            Echo => {
+                const {
+                    &[
+                        soft(number("에코 시간(초)", -33, -10_000, 10_000, 3, ""), -2000, 2000),
+                        number("에코 수", 1, 0, 30, 0, ""),
+                        number("시작 강도", 100, 0, 100, 2, ""),
+                        number("감쇠", 100, 0, 200, 2, ""),
+                        choice(
+                            "에코 연산자",
+                            0,
+                            &["추가", "최대", "최소", "스크린", "뒤에 합성", "앞에 합성", "혼합"],
+                        ),
+                    ]
+                }
+            }
+            GradientWipeLegacy => {
+                const {
+                    &[
+                        number("전환 완료", 0, 0, 1000, 1, PERCENT),
+                        number("전환 부드러움", 0, 0, 1000, 1, PERCENT),
+                        choice("그레이디언트 레이어", 0, TRACKS),
+                        choice(
+                            "그레이디언트 배치",
+                            2,
+                            &["그레이디언트 타일", "중앙 그레이디언트", "그레이디언트를 맞게 늘이기"],
+                        ),
+                        check("그레이디언트 반전", false),
+                    ]
+                }
+            }
             RgbSplit => {
                 const {
                     &[
@@ -2747,6 +2908,29 @@ impl Fx {
         self.kind.params()[index].real(self.value(index))
     }
 
+    /// 이 효과가 그림을 바꾸며 읽는 비디오 트랙(0부터 센 번호, 비디오 1이 0). 트랙을 고르지 않았거나 아무것도
+    /// 하지 않는 값이면 `None`(FilmCraft `env.track`).
+    pub fn track(&self) -> Option<usize> {
+        let active = match self.kind {
+            // 최대 흐림의 표준 편차(절반)가 0.3픽셀 이하면 흐리지 않는다.
+            FxKind::CompoundBlur => self.real(1) * 0.5 > 0.3,
+            FxKind::GradientWipeLegacy => self.value(0) > 0,
+            _ => true,
+        };
+        let choice = self.value(track_param(self.kind)?);
+        (active && choice > 0).then(|| choice as usize - 1)
+    }
+
+    /// 시퀀스에 없는 트랙을 고른 효과는 트랙을 고르지 않은 것과 같다(FilmCraft: 트랙 매트 키는 그대로 두고, 복합
+    /// 흐림과 그레이디언트 와이프는 자기 그림의 밝기를 읽는다).
+    pub(crate) fn forget_missing_track(&mut self, video_tracks: usize) {
+        if self.track().is_some_and(|n| n >= video_tracks)
+            && let Some(i) = track_param(self.kind)
+        {
+            self.values[i] = 0;
+        }
+    }
+
     /// 화면을 다 가리던 그림이 이 효과 뒤에도 다 가리는지(투명한 곳을 만들지 않는지). 키프레임이 있으면 모든
     /// 키프레임 자리의 값에서도(키프레임 사이의 값은 그 사이에 있다).
     pub fn keeps_cover(&self) -> bool {
@@ -2759,6 +2943,29 @@ impl Fx {
             // 확대/축소면 남은 부분이 화면을 채운다.
             FxKind::Crop => (0..4).all(|i| self.value(i) == 0) || self.value(4) == 1,
             FxKind::LumaKey => false,
+            // 다른 트랙을 읽는 효과는 그 트랙과 함께 겹쳐 그린다(트랙이 없으면 아무것도 하지 않는다).
+            FxKind::TrackMatteKey | FxKind::CompoundBlur | FxKind::GradientWipeLegacy if self.track().is_some() => {
+                false
+            }
+            FxKind::GradientWipeLegacy => self.value(0) == 0,
+            // 에코가 없으면 그대로다. 혼합은 무게가 하나라도 있으면 가리고, 최소는 감쇠가 1보다 작으면 뒤의 장이 옅어
+            // 투명해진다. 나머지는 지금 장이 온전히 남을 때(시작 강도 1).
+            FxKind::Echo if self.value(0) == 0 || self.value(1) == 0 => true,
+            // 안정기는 가장자리를 합성할 때만 늘 가린다(자동 비율은 분석한 흔들림이 최대 비율 안이어야 한다).
+            FxKind::WarpStabilizer => self.value(4) == 3,
+            // 시퀀스에 맞추면 클립이 화면을 채우게 키운 뒤 보이는 곳 안에서만 옮긴다. 다른 종횡비는 그림을 옮겨 가장자리가
+            // 빈다.
+            FxKind::AutoReframe => self.value(4) == 0,
+            // 가운데 맞춤이나 여백 0은 화면을 다 가리는 그림을 옮기지 않는다.
+            FxKind::AutoAlign => {
+                (matches!(self.value(0), 0 | 2) || self.value(2) == 0)
+                    && (matches!(self.value(1), 0 | 2) || self.value(3) == 0)
+            }
+            FxKind::Echo => match self.value(4) {
+                6 => self.value(2) > 0,
+                2 => self.value(2) == 100 && self.value(3) >= 100,
+                _ => self.value(2) == 100,
+            },
             FxKind::DropShadow => self.value(5) == 0,
             // 렌즈 왜곡은 그림 밖을 읽는 곳이 투명해진다.
             FxKind::LensDistortion => (0..3).all(|i| self.value(i) == 0),

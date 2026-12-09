@@ -242,6 +242,10 @@ mod tests {
         assert!(at("변형") < at("유틸리티") && at("조정") < at("흐림 및 선명"));
         let obsolete = &video.last().unwrap().1;
         assert_eq!(obsolete.first(), Some(&Entry::Effect(FxKind::ChangeToColor)));
+        // 에코는 색상 균형(Color Balance)과 엠보스(Emboss) 사이다.
+        let at = |k: FxKind| obsolete.iter().position(|e| *e == Entry::Effect(k)).unwrap();
+        assert_eq!(at(FxKind::Echo), at(FxKind::ColorBalance) + 1);
+        assert_eq!(at(FxKind::Emboss), at(FxKind::Echo) + 1);
     }
 
     #[test]
@@ -272,12 +276,14 @@ mod tests {
                 FxKind::Mirror,
                 FxKind::Spherize,
                 FxKind::Twirl,
+                FxKind::WarpStabilizer,
                 FxKind::WaveWarp
             ])
         );
         assert_eq!(
             folder("비디오 효과", "유틸리티"),
             effects(&[
+                FxKind::AutoAlign,
                 FxKind::CineonConverter,
                 FxKind::Clone,
                 FxKind::SimpleText,
@@ -290,6 +296,19 @@ mod tests {
         let legacy = folder("레거시", "비디오 효과");
         let at = |k: FxKind| legacy.iter().position(|e| *e == Entry::Effect(k)).unwrap();
         assert!(at(FxKind::MagnifyLegacy) < at(FxKind::Ramp) && at(FxKind::Ramp) < at(FxKind::TwirlLegacy));
+        // 다른 트랙을 읽는 효과: 그레이디언트 와이프(레거시), 복합 흐림, 트랙 매트 키(영어 이름 순서).
+        assert!(at(FxKind::GaussianBlurLegacy) < at(FxKind::GradientWipeLegacy));
+        assert!(at(FxKind::GradientWipeLegacy) < at(FxKind::MagnifyLegacy));
+        let blur = folder("비디오 효과", "흐림 및 선명");
+        assert_eq!(
+            blur[..3],
+            effects(&[FxKind::BokehBlur, FxKind::ChannelBlur, FxKind::CompoundBlur])
+        );
+        let keying = folder("비디오 효과", "키잉");
+        assert_eq!(
+            keying[keying.len() - 2..],
+            effects(&[FxKind::TrackMatteKey, FxKind::UltraKey])
+        );
     }
 
     #[test]
@@ -322,11 +341,13 @@ mod tests {
             ])
         );
         assert!(folder("스타일화").contains(&Entry::Effect(StrobeLight)));
-        // 변형은 3D 회전, 카메라 흔들림, 확대, 가로 뒤집기, 이동, 오프셋, 축소, 스페이서, 회전, 변형, 세로 뒤집기, 흔들기.
+        // 변형은 3D 회전, 자동 리프레임, 카메라 흔들림, 확대, 가로 뒤집기, 이동, 오프셋, 축소, 스페이서, 회전, 변형, 세로
+        // 뒤집기, 흔들기.
         assert_eq!(
             folder("변형"),
             effects(&[
                 Rotate3d,
+                AutoReframe,
                 CameraShake,
                 Grow,
                 HorizontalFlip,

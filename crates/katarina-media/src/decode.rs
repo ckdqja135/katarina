@@ -59,6 +59,8 @@ pub fn video_command(
     group: &[Segment],
     size: (u32, u32),
 ) -> Result<Command, String> {
+    // 클립의 장들을 분석하는 효과가 있으면 먼저 분석해 둔다(처음 한 번).
+    crate::analysis::prepare(tools, plan);
     // 섞는 구간(교차 디졸브)과 겹쳐 그리는 구간은 원본 여럿을 함께 읽고, 속도가 바뀐 구간은 클립 시간으로 읽는다.
     // 원본이 중첩된 시퀀스면 그 시퀀스를 그려 읽고, 효과가 있으면 그 필터를 건다.
     let nested = |s: &Segment| s.asset.is_some_and(|id| plan.nest(id).is_some());
