@@ -52,8 +52,8 @@ use crate::animate;
 use crate::fx::Clock;
 use katarina_core::{
     AssetId, AudioCurve, AudioLane, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset,
-    MediaKind, Mix, RenderPlan, Segment, SeqFrame, SrcFrame, Stack, TICKS_PER_SECOND, Tick, Timing, TrackStrip,
-    VideoStreamInfo,
+    MediaKind, Mix, RenderPlan, Segment, SeqFrame, SrcFrame, Stack, Synthetic, TICKS_PER_SECOND, Tick, Timing,
+    TrackStrip, VideoStreamInfo,
 };
 
 /// 필터 그래프가 이보다 길면 파일로 넘긴다. Windows는 명령줄 전체가 32,767자까지라 입력 경로들이 들어갈 자리를
@@ -479,9 +479,94 @@ pub fn video_source<'a>(plan: &'a RenderPlan, segment: &Segment) -> Option<(&'a 
 /// 프레임 격자가 그 한 장을 되풀이한다.
 pub fn video_seek(asset: &MediaAsset, first: i64, rate: FrameRate) -> InputSeek {
     match asset.info.kind {
-        MediaKind::Still | MediaKind::Graphic => InputSeek::before(0, rate),
+        // 리더는 프레임마다 그림이 달라 그 프레임부터 그려 읽는다.
+        MediaKind::Synthetic if asset.info.synthetic == Some(Synthetic::CountingLeader) => {
+            InputSeek::before(first, rate)
+        }
+        MediaKind::Still | MediaKind::Graphic | MediaKind::Synthetic => InputSeek::before(0, rate),
         _ => InputSeek::before(first, rate),
     }
+}
+
+/// 합성 항목의 그림 한 장을 내는 필터 소스(끝에 라벨을 붙여 쓴다): 한 색이고, 조정 레이어는 투명하다. 사진처럼 한
+/// 장뿐이라 프레임 격자가 되풀이한다.
+fn synthetic_picture(kind: Synthetic, video: &VideoStreamInfo) -> String {
+    let [r, g, b, a] = kind.color().unwrap_or([0, 0, 0, 0]);
+    format!(
+        "color=c=0x{r:02x}{g:02x}{b:02x}{a:02x}:s={}x{}:r=25,format={},trim=end_frame=1",
+        video.width.max(1),
+        video.height.max(1),
+        if a == 255 { "rgb24" } else { "rgba" }
+    )
+}
+
+/// 합성 항목의 영상을 읽는 법(끝에 라벨을 붙여 쓴다): 입력 인자(없으면 입력 없는 필터 소스)와 그 입력 뒤의 필터.
+/// 한 색은 [`synthetic_picture`], 컬러 바는 그림 한 장, 리더는 `seek`부터 `until` 앞까지(`rate`로 센 원본 프레임)
+/// 그린 프레임들(원본 시각을 매긴다). 그림 파일은 작업 폴더([`crate::hdr::lut_dir`])에 쓴다.
+pub(crate) fn synthetic_video(
+    kind: Synthetic,
+    video: &VideoStreamInfo,
+    rate: FrameRate,
+    seek: &InputSeek,
+    until: i64,
+) -> (Option<Vec<OsString>>, String) {
+    let size = (video.width.max(1), video.height.max(1));
+    let file = |name: String| {
+        ["-protocol_whitelist", "file", "-i"]
+            .map(OsString::from)
+            .into_iter()
+            .chain([OsString::from(name)])
+            .collect::<Vec<_>>()
+    };
+    match kind {
+        Synthetic::BarsAndTone => {
+            if let Err(e) = crate::synthetic::write_bars(size) {
+                log::warn!("could not draw the colour bars: {e}");
+            }
+            (Some(file(crate::synthetic::bars_name(size))), "format=rgb24".into())
+        }
+        Synthetic::CountingLeader => {
+            let first = seek.first_frame.max(0);
+            if let Err(e) = crate::synthetic::write_leader(size, rate, first..until.max(first + 1)) {
+                log::warn!("could not draw the counting leader: {e}");
+            }
+            let mut args: Vec<OsString> = [
+                "-framerate".to_string(),
+                format!("{}/{}", rate.num(), rate.den()),
+                "-start_number".to_string(),
+                first.to_string(),
+            ]
+            .map(OsString::from)
+            .to_vec();
+            args.extend(file(crate::synthetic::leader_pattern(size, rate)));
+            (Some(args), format!("format=rgb24,setpts=(N+{first})/FRAME_RATE/TB"))
+        }
+        _ => (None, synthetic_picture(kind, video)),
+    }
+}
+
+/// 합성 항목의 소리(스테레오, [`katarina_core::SYNTHETIC_SAMPLE_RATE`]): 원본 프레임 `first`부터 `until`까지의
+/// 1 kHz −20 dBFS 사인파(FilmCraft와 같다). 리더는 매초 첫 프레임 동안만 소리가 난다. 원본 시각을 매긴다.
+fn synthetic_audio(kind: Synthetic, rate: FrameRate, first: i64, until: i64) -> String {
+    let sr = i64::from(katarina_core::SYNTHETIC_SAMPLE_RATE);
+    let start = rate.sample_at_frame(first.max(0), katarina_core::SYNTHETIC_SAMPLE_RATE);
+    let end = rate.sample_at_frame(until.max(first.max(0)) + 1, katarina_core::SYNTHETIC_SAMPLE_RATE);
+    // 위상은 정수로 접어 늦은 자리에서도 정확하다.
+    let gate = if kind == Synthetic::CountingLeader {
+        format!("*lt(mod(n+{start},{sr})*{},{sr}*{})", rate.num(), rate.den())
+    } else {
+        String::new()
+    };
+    format!(
+        "aevalsrc=exprs='0.1*sin(2*PI*mod((n+{start})*1000,{sr})/{sr}){gate}':s={sr}:c=stereo,\
+         atrim=end_sample={},asetpts=(N+{start})/SR/TB",
+        (end - start).max(1)
+    )
+}
+
+/// 원본 `id`가 조정 레이어인지.
+fn is_adjustment(plan: &RenderPlan, id: AssetId) -> bool {
+    plan.asset(id).and_then(|a| a.info.synthetic) == Some(Synthetic::Adjustment)
 }
 
 /// 검은 화면 `frames`장(`size`, 시퀀스 프레임 레이트).
@@ -767,6 +852,29 @@ impl Graph {
             self.statements
                 .push(format!("[{input}:0]setpts=(N+{first})/FRAME_RATE/TB[{out}]"));
             return out;
+        }
+        if let Some(kind) = asset.info.synthetic {
+            let out = format!("syn{}_", self.nests);
+            self.nests += 1;
+            // 탐색 자리는 시퀀스 프레임으로 센다.
+            let rate = plan.output.frame_rate;
+            if audio {
+                self.statements.push(format!(
+                    "{}[{out}]",
+                    synthetic_audio(kind, rate, seek.first_frame, until)
+                ));
+                return out;
+            }
+            if let Some(video) = asset.info.video.as_ref() {
+                match synthetic_video(kind, video, rate, &seek, until) {
+                    (Some(args), filter) => {
+                        let input = self.add_input(args);
+                        self.statements.push(format!("[{input}:0]{filter}[{out}]"));
+                    }
+                    (None, filter) => self.statements.push(format!("{filter}[{out}]")),
+                }
+                return out;
+            }
         }
         let Some(inner) = plan.nest(asset.id) else {
             let input = self.add_input(seek.input_args(&asset.info.path));
@@ -1192,7 +1300,12 @@ impl Graph {
             .layers
             .iter()
             .any(|l| l.mix.is_none() && !l.effects.blend.is_normal());
-        let clear = plan.transparent || (blends && !stack.covered);
+        let adjusts = stack
+            .layers
+            .iter()
+            .any(|l| l.mix.is_none() && is_adjustment(plan, l.asset));
+        // 조정 레이어는 아래가 비어 있는 곳을 투명한 채로 다룬다(효과가 빈 곳을 칠하지 않는다, FilmCraft와 같다).
+        let clear = plan.transparent || ((blends || adjusts) && !stack.covered);
         let mut layers = stack.layers.iter();
         let mut below = format!("{prefix}base");
         match layers.next() {
@@ -1219,24 +1332,38 @@ impl Graph {
             if let Some(mix) = layer.mix {
                 // 두 클립을 각자 자리에 놓은 투명한 화면으로 만들어 섞는다(곱한 투명도로 섞어야
                 // 가운데에서 어두워지지 않는다). 섞은 뒤 곱하기를 되돌려 보통 투명도로 얹는다(x86의
-                // overlay는 곱한 투명도 옵션을 빠른 경로에서 따르지 않아 어두워진다).
+                // overlay는 곱한 투명도 옵션을 빠른 경로에서 따르지 않아 어두워진다). 조정 레이어는 아래 그림에 효과를 건
+                // 것이 그 그림이라 전환이 효과를 서서히 넣고 뺀다(FilmCraft와 같다).
                 let skip = layer.src_in(segment).0 - mix.from.0;
-                let a = self.layer_frames(
+                let adjusts = [is_adjustment(plan, layer.asset), is_adjustment(plan, mix.asset)];
+                let copies = adjusts.iter().filter(|a| **a).count();
+                let mut copy = Vec::new();
+                if copies > 0 {
+                    let labels: Vec<String> = (0..=copies).map(|i| format!("{name}d{i}")).collect();
+                    let outs: String = labels.iter().map(|l| format!("[{l}]")).collect();
+                    self.statements.push(format!("[{below}]split={}{outs}", copies + 1));
+                    below = labels[0].clone();
+                    copy = labels[1..].to_vec();
+                }
+                let mut copies = copy.iter();
+                let mut below_of = |adjust: bool| adjust.then(|| copies.next().cloned()).flatten();
+                let (below_a, below_b) = (below_of(adjusts[0]), below_of(adjusts[1]));
+                let a = self.mix_side(
                     plan,
-                    layer.asset,
-                    mix.from.0,
-                    mix.frames,
+                    below_a.as_deref(),
+                    (layer.asset, mix.from.0, mix.frames),
+                    (skip, frames),
                     (layer.effects, layer.animation, layer.timing, layer.fx),
                     masks_of(layer.masks),
                     size,
                     flags,
                     &format!("{name}a"),
                 );
-                let b = self.layer_frames(
+                let b = self.mix_side(
                     plan,
-                    mix.asset,
-                    mix.to.0,
-                    mix.frames,
+                    below_b.as_deref(),
+                    (mix.asset, mix.to.0, mix.frames),
+                    (skip, frames),
                     (
                         mix.incoming,
                         mix.incoming_animation,
@@ -1257,6 +1384,31 @@ impl Graph {
                 self.statements
                     .push(format!("[{below}][{name}x]overlay=x=0:y=0{keep}[{out}]"));
                 below = out;
+                continue;
+            }
+            if is_adjustment(plan, layer.asset) {
+                let (kept, effect) = (format!("{name}k"), format!("{name}e"));
+                self.statements.push(format!("[{below}]split[{kept}][{effect}]"));
+                let picture = self.adjusted(
+                    plan,
+                    &effect,
+                    layer.asset,
+                    (layer.src_in(segment).0, frames),
+                    (layer.effects, layer.animation, layer.timing, layer.fx),
+                    layer.fade,
+                    masks_of(layer.masks),
+                    size,
+                    flags,
+                    &name,
+                );
+                below = self.place_layer(
+                    &kept,
+                    &picture,
+                    None,
+                    (layer.effects.blend, stack.covered, keep),
+                    (frames, size, rate),
+                    &name,
+                );
                 continue;
             }
             let Some((source, video)) = plan.asset(layer.asset).and_then(|a| Some((a, a.info.video.as_ref()?))) else {
@@ -1396,6 +1548,193 @@ impl Graph {
             below = flat;
         }
         below
+    }
+
+    /// 조정 레이어의 그림(FilmCraft `adjustment_tests`): 아래 층들을 합성한 그림 `below`(`frames`장, 첫 장이 원본
+    /// 프레임 `first`)에 클립의 효과를 걸고 페이드·동작·불투명도·마스크를 더한 출력 크기의 투명한 화면(보통 투명도).
+    /// 효과는 시퀀스 크기에서 계산한다(미리 보기 크기와 상관없이 같은 결과). 동작은 효과를 건 그림을 옮기고 키운다.
+    /// `look`은 (모션·불투명도, 키프레임, 속도, 효과 목록) 번호다.
+    #[allow(clippy::too_many_arguments)]
+    fn adjusted(
+        &mut self,
+        plan: &RenderPlan,
+        below: &str,
+        asset: AssetId,
+        (first, frames): (i64, i64),
+        look: (Effects, Option<usize>, Option<Timing>, Option<usize>),
+        fade: Option<Fade>,
+        masks: Option<&[katarina_core::mask::Mask]>,
+        size: (u32, u32),
+        flags: &str,
+        prefix: &str,
+    ) -> String {
+        let rate = plan.output.frame_rate;
+        let output = (plan.output.width, plan.output.height);
+        let (effects, animation, timing, index) = look;
+        let name = format!("{prefix}j");
+        let clock = timing
+            .is_none()
+            .then(|| plain_clock(plan, index, first, frames))
+            .flatten();
+        let chain = crate::fx::video_chain(Self::look(plan, index), output, flags, clock.as_ref());
+        let mut filters: Vec<String> = Vec::new();
+        if !chain.is_empty() {
+            if size != output {
+                filters.push(format!("scale={}:{}:flags={flags}", output.0, output.1));
+            }
+            // 합성한 그림을 같은 색 행렬로 RGB로 바꿨다 되돌린다(효과가 바꾸지 않은 곳은 그대로다).
+            filters.push(format!(
+                "scale=iw:ih:in_color_matrix=bt601:in_range=tv:flags={flags},{}",
+                crate::fx::WORKING
+            ));
+            // 클립 시간으로 움직이는 효과의 격자는 원본 시각을 고르므로 그 시각을 매겼다가 0부터로 되돌린다.
+            if let Some(clock) = &clock {
+                filters.push(format!("setpts=PTS+{}/TB", clock.start));
+            }
+            filters.push(chain);
+            if clock.is_some() {
+                filters.push(format!("trim=end_frame={frames},setpts=PTS-STARTPTS"));
+            }
+            filters.push(format!(
+                "scale={}:{}:out_color_matrix=bt601:out_range=tv:flags={flags}",
+                size.0, size.1
+            ));
+        }
+        filters.push("format=yuva444p".into());
+        // 페이드는 원본 시각으로 주므로(구간이 페이드 가운데서 시작할 수 있다) 그 시각을 매겼다가 되돌린다.
+        if let Some(fade) = fade {
+            let nanos = rate.frame_to_units(first, 1_000_000_000);
+            filters.push(format!(
+                "setpts=PTS+{}.{:09}/TB{},setpts=PTS-STARTPTS",
+                nanos / 1_000_000_000,
+                nanos % 1_000_000_000,
+                video_fade(Some(fade), rate, true)
+            ));
+        }
+        let mut picture = format!("{name}p");
+        self.statements
+            .push(format!("[{below}]{}[{picture}]", filters.join(",")));
+        let Some(item) = plan.asset(asset).and_then(|a| a.info.video.clone()) else {
+            return picture;
+        };
+        let cut = (first, frames);
+        // 키프레임으로 모양이나 불투명도가 바뀌면 보통 층처럼 모서리를 옮긴다(마스크는 그 전에 곱한다).
+        if let Some(animation) = animation
+            .and_then(|i| plan.animations.get(i))
+            .filter(|a| a.changes_picture())
+        {
+            let animated = animate::animated_layer(&item, &effects, animation, first, output, size, |scale, end| {
+                format!("{scale}:flags={flags},{end}")
+            });
+            self.statements
+                .push(format!("[{picture}]{}[{name}a]", animated.prepare));
+            picture = format!("{name}a");
+            if let Some(masks) = masks {
+                picture = self.mask_layer(plan, &picture, masks, &animated.raster, timing, cut, &name);
+            }
+            picture = self.then(&picture, &animated.tail, &format!("{name}t"));
+            if let Some(opacity) = &animated.opacity {
+                picture = animate::fade_alpha(
+                    &mut self.statements,
+                    &picture,
+                    opacity,
+                    frames,
+                    size,
+                    rate,
+                    &format!("{name}f"),
+                );
+            }
+            return picture;
+        }
+        let base = Effects::default();
+        let moved = !Effects {
+            opacity: base.opacity,
+            blend: base.blend,
+            ..effects
+        }
+        .is_plain_picture();
+        if moved {
+            // 고정된 동작: 항목 크기의 그림으로 보고 보통 층처럼 잘라 키우고 돌려 제자리에 놓는다.
+            let Some(place) = placement(&item, effects, (&[], None), output, size, flags) else {
+                self.statements.push(format!("[{picture}]nullsink"));
+                let clear = format!("{name}c");
+                self.statements.push(transparent(&clear, frames, size, rate));
+                return clear;
+            };
+            let resize = if (item.width, item.height) == size {
+                String::new()
+            } else {
+                format!("scale={}:{}:flags={flags},", item.width, item.height)
+            };
+            self.statements
+                .push(format!("[{picture}]{resize}{}[{name}a]", place.prepare));
+            picture = format!("{name}a");
+            if let Some(masks) = masks {
+                picture = self.mask_layer(plan, &picture, masks, &place.raster, timing, cut, &name);
+            }
+            picture = self.then(&picture, &place.finish, &format!("{name}t"));
+            let (canvas, out) = (format!("{name}c"), format!("{name}s"));
+            self.statements.push(transparent(&canvas, frames, size, rate));
+            self.statements.push(format!(
+                "[{canvas}][{picture}]overlay=x={}-overlay_w/2:y={}-overlay_h/2:format=yuv444[{out}]",
+                place.center.0, place.center.1
+            ));
+            return out;
+        }
+        if effects.opacity < 1000 {
+            let opacity = format!(",lutyuv=a=val*{}", f64::from(effects.opacity.max(0)) / 1000.0);
+            picture = self.then(&picture, &opacity, &format!("{name}q"));
+        }
+        if let Some(masks) = masks {
+            let raster = crate::mask::Raster {
+                size,
+                scale: (
+                    f64::from(size.0) / f64::from(item.width.max(1)),
+                    f64::from(size.1) / f64::from(item.height.max(1)),
+                ),
+                offset: (0.0, 0.0),
+            };
+            picture = self.mask_layer(plan, &picture, masks, &raster, timing, cut, &name);
+        }
+        picture
+    }
+
+    /// 섞는 층 한쪽의 그림(곱한 투명도, 전환 시작부터 `mix_frames`장 자리): 보통 클립은 [`Self::layer_frames`],
+    /// 조정 레이어(`below`가 있다)는 이 구간(`cut`: 전환 시작부터 건너뛸 장 수와 장 수)의 아래 그림에 효과를 건 것을
+    /// 전환 시작까지 앞을 채워서. `start`는 전환 시작의 원본 프레임이다.
+    #[allow(clippy::too_many_arguments)]
+    fn mix_side(
+        &mut self,
+        plan: &RenderPlan,
+        below: Option<&str>,
+        (asset, start, mix_frames): (AssetId, i64, i64),
+        (skip, frames): (i64, i64),
+        look: (Effects, Option<usize>, Option<Timing>, Option<usize>),
+        masks: Option<&[katarina_core::mask::Mask]>,
+        size: (u32, u32),
+        flags: &str,
+        prefix: &str,
+    ) -> String {
+        let Some(below) = below else {
+            return self.layer_frames(plan, asset, start, mix_frames, look, masks, size, flags, prefix);
+        };
+        let picture = self.adjusted(
+            plan,
+            below,
+            asset,
+            (start + skip, frames),
+            look,
+            None,
+            masks,
+            size,
+            flags,
+            prefix,
+        );
+        let out = format!("{prefix}m");
+        self.statements.push(format!(
+            "[{picture}]tpad=start={skip}:start_mode=clone,premultiply=inplace=1[{out}]"
+        ));
+        out
     }
 
     /// 층 그림 `picture`를 `below` 위에 얹고 결과 라벨을 돌려준다. `center`가 있으면 그림의 가운데가 그 자리에

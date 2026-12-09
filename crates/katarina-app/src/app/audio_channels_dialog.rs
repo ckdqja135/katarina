@@ -39,7 +39,10 @@ impl KatarinaApp {
     /// 프로젝트 패널에서 고른 항목 가운데 소리가 있는 파일 원본과 그 채널 수.
     fn chosen_audio_item(&self) -> Option<(AssetId, u16)> {
         let asset = self.project.asset(self.chosen_item()?)?;
-        if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
+        if matches!(
+            asset.info.kind,
+            MediaKind::Sequence | MediaKind::Graphic | MediaKind::Synthetic
+        ) {
             return None;
         }
         Some((asset.id, asset.info.audio.as_ref()?.channels))

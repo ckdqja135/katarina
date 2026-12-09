@@ -35,6 +35,7 @@ fn loaded() -> Project {
         }),
         notices: Vec::new(),
         timecode: None,
+        synthetic: None,
     };
     let mut p = Project::new();
     p.apply(EditCommand::Import(info)).unwrap();

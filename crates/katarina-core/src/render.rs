@@ -1199,7 +1199,7 @@ impl RenderPlan {
         self.nests.iter().find(|(n, _)| *n == id).map(|(_, p)| &**p)
     }
 
-    /// 이 계획과 그 안에 중첩된 계획들이 읽는 파일 원본 모두(중첩 시퀀스와 그래픽 클립의 그림은 뺀다).
+    /// 이 계획과 그 안에 중첩된 계획들이 읽는 파일 원본 모두(중첩 시퀀스, 그래픽 클립의 그림, 합성 항목은 뺀다).
     pub fn media(&self) -> Vec<&MediaAsset> {
         let mut all: Vec<&MediaAsset> = self
             .assets
@@ -1207,7 +1207,9 @@ impl RenderPlan {
             .filter(|a| {
                 !matches!(
                     a.info.kind,
-                    crate::model::MediaKind::Sequence | crate::model::MediaKind::Graphic
+                    crate::model::MediaKind::Sequence
+                        | crate::model::MediaKind::Graphic
+                        | crate::model::MediaKind::Synthetic
                 )
             })
             .collect();

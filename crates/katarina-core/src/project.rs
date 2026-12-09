@@ -27,6 +27,7 @@ use crate::model::{
 };
 use crate::multicam::MAX_CAMERAS;
 use crate::render::{RenderError, RenderPlan};
+use crate::synthetic::{SYNTHETIC_DEFAULT_SECONDS, Synthetic, SyntheticItem};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{
     AutomationMode, Ids, Lane, Marks, OutputSettings, Sequence, Strip, TrackChannels, TrackKind, TransitionKind,
@@ -65,6 +66,9 @@ pub struct Document {
     /// 프로젝트 패널의 빈(폴더, [`crate::items`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bins: Vec<Bin>,
+    /// 합성 항목(조정 레이어, 색상 매트…, [`crate::synthetic`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    synthetic: Vec<SyntheticItem>,
     /// 빈에 든 항목(원본, 시퀀스, 소스 그래픽, 빈) → 그 빈. 없는 항목은 맨 위에 있다.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     placed: BTreeMap<AssetId, AssetId>,
@@ -75,13 +79,19 @@ impl Document {
         self.sequences.iter().find(|s| s.id == id).map(|s| &**s)
     }
 
-    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽, 빈).
+    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽, 합성 항목, 빈).
     fn item_ids(&self) -> Vec<AssetId> {
         let assets = self.assets.iter().map(|a| a.id);
         let sequences = self.sequences.iter().map(|s| s.id);
         let graphics = self.source_graphics.iter().map(|g| g.id);
+        let synthetic = self.synthetic.iter().map(|g| g.id);
         let bins = self.bins.iter().map(|b| b.id);
-        assets.chain(sequences).chain(graphics).chain(bins).collect()
+        assets
+            .chain(sequences)
+            .chain(graphics)
+            .chain(synthetic)
+            .chain(bins)
+            .collect()
     }
 
     /// 편집으로 새로 생긴 항목(`before`에 없던 것)을 빈 `bin`에 넣는다(프로젝트 패널이 보던 빈).
@@ -702,6 +712,20 @@ pub enum EditCommand {
     },
     /// 파일 ▸ 새로 만들기 ▸ 빈: 프로젝트 패널이 보는 빈 안에 "새 빈"을 만든다.
     NewBin,
+    /// 파일 ▸ 새로 만들기 ▸ 조정 레이어·색상 매트…·블랙 비디오·투명 비디오: 합성 항목을 만든다. 크기는 `size`(없으면
+    /// 보는 시퀀스의 프레임 크기), 프레임 레이트는 보는 시퀀스의 것, 처음 놓을 때의 길이는 `duration`(없으면 5초),
+    /// 이름이 비면 종류의 이름이다.
+    NewSynthetic {
+        kind: crate::synthetic::Synthetic,
+        name: String,
+        size: Option<(u32, u32)>,
+        duration: Option<Tick>,
+    },
+    /// 색상 매트의 색을 바꾼다(프로젝트 패널에서 두 번 누르기).
+    SetMatteColor {
+        item: AssetId,
+        color: [u8; 3],
+    },
     /// 항목들(빈 포함)을 빈 `bin`으로(`None`이면 프로젝트 맨 위로) 옮긴다.
     MoveToBin {
         items: Vec<AssetId>,
@@ -923,6 +947,15 @@ impl EditCommand {
             EditCommand::DuplicateItems { .. } => "복제",
             EditCommand::ClearItems { .. } => "지우기",
             EditCommand::NewBin => "새 빈",
+            EditCommand::NewSynthetic { kind, .. } => match kind {
+                crate::synthetic::Synthetic::Adjustment => "새 조정 레이어",
+                crate::synthetic::Synthetic::ColorMatte { .. } => "새 색상 매트",
+                crate::synthetic::Synthetic::BlackVideo => "새 블랙 비디오",
+                crate::synthetic::Synthetic::TransparentVideo => "새 투명 비디오",
+                crate::synthetic::Synthetic::BarsAndTone => "새 컬러 바 및 톤",
+                crate::synthetic::Synthetic::CountingLeader => "새 범용 카운트다운 리더",
+            },
+            EditCommand::SetMatteColor { .. } => "색상 매트 색상",
             EditCommand::MoveToBin { .. } => "빈으로 이동",
             EditCommand::MakeSubsequence { .. } => "하위 시퀀스 만들기",
             EditCommand::CreateMulticam { .. } => "멀티 카메라 소스 시퀀스 만들기",
@@ -1101,6 +1134,16 @@ impl Project {
     /// 소스 그래픽들(프로젝트 패널에 그래픽 크기의 원본처럼 보인다).
     pub fn source_graphics(&self) -> Vec<MediaAsset> {
         self.doc.source_graphics.iter().map(|s| s.as_source()).collect()
+    }
+
+    /// 합성 항목들(조정 레이어, 색상 매트…, 만든 순서).
+    pub fn synthetic_items(&self) -> &[SyntheticItem] {
+        &self.doc.synthetic
+    }
+
+    /// 합성 항목 `id`.
+    pub fn synthetic_item(&self, id: AssetId) -> Option<&SyntheticItem> {
+        self.doc.synthetic.iter().find(|s| s.id == id)
     }
 
     /// 프로젝트 패널의 빈들(만든 순서).
@@ -1431,12 +1474,21 @@ impl Project {
         self.render_plan().is_ok()
     }
 
+    /// 렌더 계획이 읽는 원본: 파일 원본과 합성 항목.
+    fn plan_sources(&self) -> std::borrow::Cow<'_, [MediaAsset]> {
+        if self.doc.synthetic.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.doc.assets);
+        }
+        let made = self.doc.synthetic.iter().map(SyntheticItem::as_source);
+        std::borrow::Cow::Owned(self.doc.assets.iter().cloned().chain(made).collect())
+    }
+
     /// 지금 보는 시퀀스의 스냅샷(그 안에 놓인 다른 시퀀스들의 계획 포함).
     pub fn render_plan(&self) -> Result<RenderPlan, RenderError> {
         let sequence = self.sequence().ok_or(RenderError::Empty)?;
         crate::nest::plan(
             sequence,
-            &self.doc.assets,
+            &self.plan_sources(),
             &self.doc.sequences,
             &mut HashMap::new(),
             false,
@@ -1447,7 +1499,7 @@ impl Project {
     pub(crate) fn plan_of(&self, sequence: &Sequence) -> Result<RenderPlan, RenderError> {
         crate::nest::plan(
             sequence,
-            &self.doc.assets,
+            &self.plan_sources(),
             &self.doc.sequences,
             &mut HashMap::new(),
             false,
@@ -1478,7 +1530,7 @@ impl Project {
         let sequence = self.doc.sequence(id).ok_or(RenderError::Empty)?;
         crate::nest::plan(
             sequence,
-            &self.doc.assets,
+            &self.plan_sources(),
             &self.doc.sequences,
             &mut HashMap::new(),
             false,
@@ -1640,6 +1692,7 @@ impl Project {
         self.nested = self.doc.sequences.iter().map(|s| s.as_source()).collect();
         self.nested
             .extend(self.doc.source_graphics.iter().map(|s| s.as_source()));
+        self.nested.extend(self.doc.synthetic.iter().map(|s| s.as_source()));
         // 그래픽 클립의 캔버스: 보는 시퀀스의 프레임 크기.
         let output = self
             .active
@@ -1832,11 +1885,15 @@ impl Project {
         let mut doc = file.document;
         // 1판: 시퀀스가 하나였다.
         doc.sequences.extend(doc.sequence.take().map(Arc::new));
+        if !doc.synthetic.iter().all(SyntheticItem::is_valid) {
+            return Err(ProjectFileError::Damaged("bad synthetic item".into()));
+        }
         let largest_asset = doc
             .assets
             .iter()
             .map(|a| a.id)
             .chain(doc.source_graphics.iter().map(|s| s.id))
+            .chain(doc.synthetic.iter().map(|s| s.id))
             .chain(doc.bins.iter().map(|b| b.id))
             .map(|id| id.0)
             .max()
@@ -1879,6 +1936,7 @@ impl Project {
                 doc.assets.iter().any(|a| a.id == id)
                     || doc.sequence(id).is_some()
                     || doc.source_graphics.iter().any(|s| s.id == id)
+                    || doc.synthetic.iter().any(|s| s.id == id)
                     || (id == crate::graphic::GRAPHIC_ASSET && c.graphic.is_some())
             };
             // 시간 다시 매기기는 속도/지속 시간을 바꾸지 않은 영상 클립에만 있다.
@@ -2041,6 +2099,7 @@ fn execute(
         source_markers,
         bins,
         placed,
+        synthetic,
         ..
     } = doc;
     if let EditCommand::ReplaceFonts { from, to } = &command {
@@ -2166,6 +2225,61 @@ fn execute(
         }
         return Ok(Effect::default());
     }
+    if let EditCommand::NewSynthetic {
+        kind,
+        name,
+        size,
+        duration,
+    } = &command
+    {
+        // 보는 시퀀스(없으면 첫 시퀀스, 그것도 없으면 기본 시퀀스)의 프레임 크기와 프레임 레이트.
+        let output = active
+            .and_then(|id| sequences.iter().find(|s| s.id == id))
+            .or(sequences.first())
+            .map(|s| s.output())
+            .unwrap_or(OutputSettings {
+                width: 1920,
+                height: 1080,
+                frame_rate: FrameRate::new(24_000, 1001).expect("valid"),
+            });
+        let (width, height) = size.unwrap_or((output.width, output.height));
+        let rate = output.frame_rate;
+        let frames = match duration {
+            Some(t) => rate.tick_to_frame(*t).max(1),
+            None => rate.tick_to_frame(Tick(SYNTHETIC_DEFAULT_SECONDS * crate::time::TICKS_PER_SECOND as i64)),
+        };
+        let item = SyntheticItem {
+            id: AssetId(ids.fresh()),
+            name: match name.trim() {
+                "" => kind.default_name().to_string(),
+                name => name.to_string(),
+            },
+            kind: *kind,
+            width,
+            height,
+            frame_rate: rate,
+            frames,
+        };
+        if !item.is_valid() {
+            return Err(EditError::BadSyntheticItem);
+        }
+        synthetic.push(item);
+        return Ok(Effect::default());
+    }
+    if let EditCommand::SetMatteColor { item, color } = &command {
+        let matte = synthetic
+            .iter_mut()
+            .find(|s| s.id == *item)
+            .ok_or(EditError::UnknownAsset(*item))?;
+        let Synthetic::ColorMatte { color: old } = &mut matte.kind else {
+            return Err(EditError::UnknownAsset(*item));
+        };
+        if old == color {
+            return Err(EditError::Unchanged);
+        }
+        *old = *color;
+        return Ok(Effect::default());
+    }
     if let EditCommand::NewSequence {
         name,
         width,
@@ -2250,6 +2364,7 @@ fn execute(
         assets,
         sequences,
         source_graphics,
+        synthetic,
         source_marks: doc_marks,
         source_markers,
         bins,
@@ -2314,6 +2429,7 @@ fn execute(
     let mut sources = assets.clone();
     sources.extend(sequences.iter().map(|s| s.as_source()));
     sources.extend(source_graphics.iter().map(|s| s.as_source()));
+    sources.extend(synthetic.iter().map(|s| s.as_source()));
     // 그래픽을 고치는 명령이면 그 클립(소스 그래픽이면 원본이 된다).
     let edited = command.graphic_clip();
     // 그래픽 클립의 캔버스(사진처럼 길이가 정해져 있지 않다).
@@ -2362,6 +2478,8 @@ fn execute(
         | EditCommand::DuplicateItems { .. }
         | EditCommand::ClearItems { .. }
         | EditCommand::NewBin
+        | EditCommand::NewSynthetic { .. }
+        | EditCommand::SetMatteColor { .. }
         | EditCommand::MoveToBin { .. }
         | EditCommand::MakeSubsequence { .. }
         | EditCommand::CreateMulticam { .. }

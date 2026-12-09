@@ -53,6 +53,7 @@ mod sequence_dialog;
 mod shortcuts_dialog;
 mod source;
 mod speed_dialog;
+mod synthetic;
 mod templates;
 mod text_panel;
 mod text_properties_dialog;
@@ -379,6 +380,8 @@ enum Action {
     DragAsset(AssetId),
     /// 프로젝트 패널 항목의 이름 바꾸기 대화상자를 연다.
     RenameItem(AssetId),
+    /// 색상 매트의 색을 고르는 창을 연다.
+    MatteColor(AssetId),
     /// 프로젝트 패널 항목을 복제한다(사본을 고른다).
     DuplicateItem(AssetId),
     /// 프로젝트 패널 항목을 지운다. 시퀀스에서 쓰이면 먼저 묻는다.
@@ -521,6 +524,10 @@ pub struct KatarinaApp {
     create_multicam: Option<multicam::CreateDialog>,
     /// 클립 ▸ 동기화… 창.
     sync_dialog: Option<multicam::SyncDialog>,
+    /// 파일 ▸ 새로 만들기 ▸ 색상 매트… 창.
+    matte_dialog: Option<synthetic::MatteDraft>,
+    /// 색상 매트 색상 창(프로젝트 패널에서 색상 매트를 두 번 누름).
+    matte_color: Option<synthetic::MatteColor>,
     /// 클립 ▸ 멀티 카메라 ▸ 카메라 편집… 창.
     cameras_dialog: Option<multicam::CamerasDialog>,
     /// 진행 중인 소리로 맞추기.
@@ -717,6 +724,8 @@ impl KatarinaApp {
             nest_dialog: None,
             create_multicam: None,
             sync_dialog: None,
+            matte_dialog: None,
+            matte_color: None,
             cameras_dialog: None,
             audio_sync: None,
             cameras: None,
@@ -1928,6 +1937,12 @@ impl KatarinaApp {
             Command::NewProject => self.after_saving(Then::NewProject),
             Command::NewSequence => self.open_new_sequence(),
             Command::NewBin => self.new_bin(),
+            Command::NewAdjustmentLayer => self.new_synthetic(katarina_core::Synthetic::Adjustment),
+            Command::NewBarsAndTone => self.new_synthetic(katarina_core::Synthetic::BarsAndTone),
+            Command::NewCountingLeader => self.new_synthetic(katarina_core::Synthetic::CountingLeader),
+            Command::NewBlackVideo => self.new_synthetic(katarina_core::Synthetic::BlackVideo),
+            Command::NewTransparentVideo => self.new_synthetic(katarina_core::Synthetic::TransparentVideo),
+            Command::NewColorMatte => self.open_matte_dialog(),
             Command::OpenProject => self.after_saving(Then::OpenProject),
             Command::OpenRecent(n) => {
                 if let Some(path) = self.prefs.recent_projects.get(n).cloned() {
@@ -2513,6 +2528,10 @@ impl KatarinaApp {
             }
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
             Action::RenameItem(item) => self.open_item_rename(item),
+            Action::MatteColor(item) => {
+                self.chosen_asset = Some(item);
+                self.open_matte_color(item);
+            }
             Action::DuplicateItem(item) => self.duplicate_item(item),
             Action::ClearItem(item) => self.ask_clear_items(vec![item]),
             Action::ShowBin(bin) => {
@@ -3330,6 +3349,7 @@ impl eframe::App for KatarinaApp {
         self.audio_channels_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
         self.multicam_dialogs(ui.ctx(), &mut actions);
+        self.synthetic_dialogs(ui.ctx());
         self.text_properties_dialog(ui.ctx());
         self.fonts_dialog(ui.ctx());
         self.template_export_dialog(ui.ctx());

@@ -1,4 +1,5 @@
-//! 프로젝트 항목(원본, 시퀀스, 소스 그래픽, 빈)을 다루는 명령: 이름 바꾸기, 복제, 지우기, 빈, 하위 시퀀스 만들기.
+//! 프로젝트 항목(원본, 시퀀스, 소스 그래픽, 합성 항목, 빈)을 다루는 명령: 이름 바꾸기, 복제, 지우기, 빈, 하위 시퀀스
+//! 만들기.
 //! FilmCraft `crates/engine/src/commands.rs`(`edit.duplicate`, `project.delete`, `file.newBin`,
 //! `project.moveToBin`)와 `crates/engine/src/sequence_tools.rs`(`make_subsequence`)를 따른다.
 //!
@@ -19,6 +20,7 @@ use crate::edit::EditError;
 use crate::graphic::SourceGraphic;
 use crate::marker::Marker;
 use crate::model::{AssetId, CaptionId, ClipId, MarkerId, MediaAsset, TrackId, TransitionId};
+use crate::synthetic::SyntheticItem;
 use crate::time::{SeqFrame, Tick};
 use crate::timeline::{Ids, LinkMap, Marks, Sequence, TrackKind};
 
@@ -70,6 +72,7 @@ pub(crate) struct Items<'a> {
     pub assets: &'a mut Vec<MediaAsset>,
     pub sequences: &'a mut Vec<Arc<Sequence>>,
     pub source_graphics: &'a mut Vec<SourceGraphic>,
+    pub synthetic: &'a mut Vec<SyntheticItem>,
     pub source_marks: &'a mut BTreeMap<AssetId, Marks<Tick>>,
     pub source_markers: &'a mut BTreeMap<AssetId, Vec<Marker<Tick>>>,
     pub bins: &'a mut Vec<Bin>,
@@ -85,6 +88,9 @@ impl Items<'_> {
         }
         if let Some(seq) = self.sequences.iter().find(|s| s.id == item) {
             return Some(seq.name.clone());
+        }
+        if let Some(item) = self.synthetic.iter().find(|g| g.id == item) {
+            return Some(item.name.clone());
         }
         self.source_graphics
             .iter()
@@ -155,6 +161,8 @@ impl Items<'_> {
             Arc::make_mut(seq).name = name.to_string();
         } else if let Some(graphic) = self.source_graphics.iter_mut().find(|g| g.id == item) {
             graphic.name = name.to_string();
+        } else if let Some(made) = self.synthetic.iter_mut().find(|g| g.id == item) {
+            made.name = name.to_string();
         } else if let Some(bin) = self.bins.iter_mut().find(|b| b.id == item) {
             bin.name = name.to_string();
         }
@@ -187,6 +195,15 @@ impl Items<'_> {
                 copy.name = name;
                 let id = copy.id;
                 self.sequences.push(Arc::new(copy));
+                id
+            } else if let Some(made) = self.synthetic.iter().find(|g| g.id == item) {
+                let copy = SyntheticItem {
+                    id: AssetId(self.ids.fresh()),
+                    name,
+                    ..made.clone()
+                };
+                let id = copy.id;
+                self.synthetic.push(copy);
                 id
             } else {
                 let graphic = self.source_graphics.iter().find(|g| g.id == item).expect("named above");
@@ -231,6 +248,7 @@ impl Items<'_> {
         self.assets.retain(|a| !items.contains(&a.id));
         self.sequences.retain(|s| !items.contains(&s.id));
         self.source_graphics.retain(|g| !items.contains(&g.id));
+        self.synthetic.retain(|g| !items.contains(&g.id));
         self.bins.retain(|b| !items.contains(&b.id));
         for item in items {
             self.source_marks.remove(item);

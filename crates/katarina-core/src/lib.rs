@@ -27,6 +27,7 @@ mod remap;
 mod render;
 mod speed;
 mod sync;
+mod synthetic;
 pub mod template;
 mod time;
 mod timeline;
@@ -68,6 +69,10 @@ pub use render::{
 };
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
 pub use sync::{SyncPoint, SyncUnit, parse_timecode};
+pub use synthetic::{
+    MAX_SYNTHETIC_SIZE, SYNTHETIC_DEFAULT_SECONDS, SYNTHETIC_MAX_SECONDS, SYNTHETIC_SAMPLE_RATE, Synthetic,
+    SyntheticItem,
+};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{
     AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marks, MixStrip, OutputSettings, Sequence, Strip,

@@ -9,7 +9,7 @@
 use eframe::egui::{
     self, Align2, Color32, Id, Painter, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
 };
-use katarina_core::{AssetId, FrameRate, MediaAsset, MediaInfo, MediaKind};
+use katarina_core::{AssetId, FrameRate, MediaAsset, MediaInfo, MediaKind, Synthetic};
 
 use super::{Action, KatarinaApp};
 use crate::icons::{self, Icon};
@@ -110,6 +110,8 @@ struct Item {
     /// 원본 표시 구간(프레임).
     marked: (i64, i64),
     cells: [String; 12],
+    /// 색상 매트인지(두 번 누르면 색을 고른다).
+    matte: bool,
 }
 
 /// 원본 길이를 보여 줄 격자와 프레임 수. 영상은 원본의 프레임 레이트, 사진은 기본 길이(5초),
@@ -123,7 +125,8 @@ pub(super) fn media_length(info: &MediaInfo, sequence_rate: Option<FrameRate>) -
 pub(super) fn label_color(asset: &MediaAsset) -> Color32 {
     let info = &asset.info;
     match info.kind {
-        MediaKind::Still => theme::LABEL_STILL,
+        // 합성 항목은 FilmCraft처럼 Lavender(사진과 같다).
+        MediaKind::Still | MediaKind::Synthetic => theme::LABEL_STILL,
         MediaKind::Sequence => theme::LABEL_SEQUENCE,
         MediaKind::Graphic => theme::LABEL_GRAPHIC,
         _ if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
@@ -145,9 +148,10 @@ impl KatarinaApp {
                 self.project.is_under(id, shown)
             }
         };
-        // 원본 파일들, 그다음 시퀀스들(시퀀스는 그 크기·길이의 원본처럼 보인다), 그다음 소스 그래픽들.
+        // 원본 파일들, 그다음 시퀀스들(시퀀스는 그 크기·길이의 원본처럼 보인다), 그다음 소스 그래픽들과 합성 항목들.
         let mut sequences: Vec<MediaAsset> = self.project.sequences().map(|s| s.as_source()).collect();
         sequences.extend(self.project.source_graphics());
+        sequences.extend(self.project.synthetic_items().iter().map(|s| s.as_source()));
         let mut items: Vec<Item> = self
             .project
             .assets()
@@ -169,7 +173,7 @@ impl KatarinaApp {
                 let video = info.video.as_ref().map_or_else(
                     || "없음".to_string(),
                     |v| match info.kind {
-                        MediaKind::Sequence => format!("{} x {} (1.0)", v.width, v.height),
+                        MediaKind::Sequence | MediaKind::Synthetic => format!("{} x {} (1.0)", v.width, v.height),
                         _ => format!("{}×{} · {}", v.width, v.height, v.codec.to_uppercase()),
                     },
                 );
@@ -209,6 +213,7 @@ impl KatarinaApp {
                     frames,
                     marked,
                     cells,
+                    matte: matches!(info.synthetic, Some(katarina_core::Synthetic::ColorMatte { .. })),
                 })
             })
             .collect();
@@ -230,6 +235,7 @@ impl KatarinaApp {
             frames: 0,
             marked: (0, 0),
             cells: std::array::from_fn(|i| if i == 0 { bin.name.clone() } else { String::new() }),
+            matte: false,
         }));
         let seconds = |i: &Item, frames: i64| frames as f64 / i.rate.as_f64();
         let kind_order = |i: &Item| match i.kind {
@@ -239,6 +245,7 @@ impl KatarinaApp {
             Some(MediaKind::AudioOnly) => 3,
             Some(MediaKind::Sequence) => 4,
             Some(MediaKind::Graphic) => 5,
+            Some(MediaKind::Synthetic) => 6,
         };
         items.sort_by(|a, b| {
             let by = match self.project_view.sort {
@@ -433,8 +440,11 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(Action::DragAsset(item.asset));
     }
-    // 소스 그래픽은 파일이 아니라 소스 모니터에 열지 않는다(타임라인에 끌어 놓아 쓴다).
-    if response.double_clicked() && item.kind != Some(MediaKind::Graphic) {
+    // 소스 그래픽은 파일이 아니라 소스 모니터에 열지 않는다(타임라인에 끌어 놓아 쓴다). 색상 매트는 색을 고르는 창을
+    // 연다(프리미어·FilmCraft와 같다).
+    if response.double_clicked() && item.matte {
+        actions.push(Action::MatteColor(item.asset));
+    } else if response.double_clicked() && item.kind != Some(MediaKind::Graphic) {
         actions.push(if sequence {
             Action::OpenSequence(item.asset)
         } else {
@@ -443,7 +453,11 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
     }
     let asset = item.asset;
     let path = path.to_path_buf();
-    let has_audio = item.has_audio && !matches!(item.kind, Some(MediaKind::Sequence | MediaKind::Graphic));
+    let has_audio = item.has_audio
+        && !matches!(
+            item.kind,
+            Some(MediaKind::Sequence | MediaKind::Graphic | MediaKind::Synthetic)
+        );
     response.context_menu(|ui| {
         theme::menu_style(ui.style_mut());
         if ui.button("소스 모니터에서 열기").clicked() {
@@ -455,7 +469,7 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
                 actions.push(Action::OpenSequence(asset));
                 ui.close();
             }
-        } else if ui.button(reveal_label()).clicked() {
+        } else if item.kind != Some(MediaKind::Synthetic) && ui.button(reveal_label()).clicked() {
             reveal(&path);
             ui.close();
         }
@@ -573,6 +587,23 @@ fn empty_area(ui: &mut Ui, rest: Rect, empty: bool, actions: &mut Vec<Action>) {
             actions.push(Action::Command(Command::NewBin));
             ui.close();
         }
+        // 새 항목(FilmCraft `NEW_ITEMS`, 지금 만들 수 있는 것만).
+        ui.menu_button("새 항목", |ui| {
+            for command in [
+                Command::NewSequence,
+                Command::NewAdjustmentLayer,
+                Command::NewBarsAndTone,
+                Command::NewBlackVideo,
+                Command::NewColorMatte,
+                Command::NewCountingLeader,
+                Command::NewTransparentVideo,
+            ] {
+                if ui.button(command.label()).clicked() {
+                    actions.push(Action::Command(command));
+                    ui.close();
+                }
+            }
+        });
     });
 }
 
@@ -692,10 +723,134 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
     });
 }
 
+/// 투명함을 나타내는 바둑판.
+/// 컬러 바 썸네일(렌더하는 그림의 줄을 줄여 그린다): 75% 바와 회색 옆 칸, 흰 칸 줄, 계조 줄, 검은 줄.
+fn bars(painter: &Painter, rect: Rect) {
+    let mut mesh = egui::Mesh::default();
+    let (w, h) = (rect.width(), rect.height());
+    let band = |mesh: &mut egui::Mesh, (x0, x1): (f32, f32), (y0, y1): (f32, f32), c: Color32| {
+        mesh.add_colored_rect(
+            Rect::from_min_max(rect.min + vec2(x0 * w, y0 * h), rect.min + vec2(x1 * w, y1 * h)),
+            c,
+        );
+    };
+    let (side, top, white, ramp) = (0.125, 7.0 / 12.0, 8.0 / 12.0, 9.0 / 12.0);
+    let bar = (1.0 - 2.0 * side) / 7.0;
+    band(&mut mesh, (0.0, side), (0.0, top), Color32::from_gray(104));
+    band(&mut mesh, (1.0 - side, 1.0), (0.0, top), Color32::from_gray(104));
+    let colours = [
+        (191, 191, 191),
+        (191, 191, 0),
+        (0, 191, 191),
+        (0, 191, 0),
+        (191, 0, 191),
+        (191, 0, 0),
+        (0, 0, 191),
+    ];
+    for (i, (r, g, b)) in colours.into_iter().enumerate() {
+        let x = side + bar * i as f32;
+        band(&mut mesh, (x, x + bar), (0.0, top), Color32::from_rgb(r, g, b));
+    }
+    band(&mut mesh, (0.0, side), (top, white), Color32::from_rgb(0, 255, 255));
+    band(&mut mesh, (side, side + bar), (top, white), Color32::from_gray(235));
+    band(
+        &mut mesh,
+        (side + bar, 1.0 - side),
+        (top, white),
+        Color32::from_gray(191),
+    );
+    band(&mut mesh, (1.0 - side, 1.0), (top, white), Color32::from_rgb(0, 0, 255));
+    band(&mut mesh, (0.0, side), (white, ramp), Color32::from_rgb(255, 255, 0));
+    for step in 0..16 {
+        let x = side + (1.0 - 2.0 * side) * step as f32 / 16.0;
+        let grey = (step * 17) as u8;
+        band(
+            &mut mesh,
+            (x, x + (1.0 - 2.0 * side) / 16.0),
+            (white, ramp),
+            Color32::from_gray(grey),
+        );
+    }
+    band(
+        &mut mesh,
+        (1.0 - side, 1.0),
+        (white, ramp),
+        Color32::from_rgb(255, 0, 0),
+    );
+    for (x0, x1, grey) in [
+        (0.0, 0.125, 38),
+        (0.125, 0.3, 0),
+        (0.3, 0.5, 255),
+        (0.5, 0.875, 0),
+        (0.875, 1.0, 38),
+    ] {
+        band(&mut mesh, (x0, x1), (ramp, 1.0), Color32::from_gray(grey));
+    }
+    painter.add(mesh);
+}
+
+/// 범용 카운트다운 리더 썸네일: 어두운 바탕에 밝은 원판, 두 고리와 십자선, 가운데 숫자 8.
+fn leader(painter: &Painter, rect: Rect) {
+    painter.rect_filled(rect, 0.0, Color32::from_gray(51));
+    let (centre, outer) = (rect.center(), rect.height() * 0.42);
+    let dark = Color32::from_gray(25);
+    painter.circle_filled(centre, outer, Color32::from_gray(198));
+    painter.circle_stroke(centre, outer, egui::Stroke::new(1.0, dark));
+    painter.circle_stroke(centre, outer * 0.86, egui::Stroke::new(1.0, dark));
+    let stroke = egui::Stroke::new(1.0, dark);
+    painter.line_segment([centre - vec2(0.0, outer), centre + vec2(0.0, outer)], stroke);
+    painter.line_segment([centre - vec2(outer, 0.0), centre + vec2(outer, 0.0)], stroke);
+    painter.text(
+        centre,
+        egui::Align2::CENTER_CENTER,
+        "8",
+        egui::FontId::proportional((rect.height() / 3.0 / 0.727).max(4.0)),
+        Color32::from_gray(20),
+    );
+}
+
+fn checker(painter: &Painter, rect: Rect) {
+    let side = (rect.height() / 6.0).max(4.0);
+    let (columns, rows) = (
+        (rect.width() / side).ceil() as i32,
+        (rect.height() / side).ceil() as i32,
+    );
+    let mut mesh = egui::Mesh::default();
+    for row in 0..rows {
+        for column in 0..columns {
+            let min = rect.min + vec2(column as f32 * side, row as f32 * side);
+            let cell = Rect::from_min_max(min, (min + vec2(side, side)).min(rect.max));
+            let light = (row + column) % 2 == 0;
+            mesh.add_colored_rect(
+                cell,
+                if light {
+                    Color32::from_gray(0x5a)
+                } else {
+                    Color32::from_gray(0x3a)
+                },
+            );
+        }
+    }
+    painter.add(mesh);
+}
+
 /// 썸네일: 원본의 30% 지점 프레임(사진은 그 그림), 소리만 있으면 파형. 오른쪽 아래에 영상·소리 표시.
 fn thumbnail(app: &mut KatarinaApp, painter: &Painter, rect: Rect, asset: &MediaAsset, item: &Item) {
     painter.rect_filled(rect, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0c));
-    if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
+    if let (Some(kind), Some(video)) = (asset.info.synthetic, asset.info.video.as_ref()) {
+        // 합성 항목은 그 그림을 바로 그린다: 한 색, 컬러 바, 리더, 투명한 것(조정 레이어, 투명 비디오)은 바둑판.
+        let size = vec2(video.width as f32, video.height.max(1) as f32);
+        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+        let picture = Rect::from_center_size(rect.center(), size * scale);
+        match (kind, kind.color().filter(|c| c[3] == 255)) {
+            (Synthetic::BarsAndTone, _) => bars(painter, picture),
+            (Synthetic::CountingLeader, _) => leader(painter, picture),
+            (_, Some([r, g, b, _])) => {
+                painter.rect_filled(picture, 0.0, Color32::from_rgb(r, g, b));
+            }
+            (_, None) => checker(painter, picture),
+        }
+    } else if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
         // 시퀀스와 소스 그래픽은 파일이 아니라 썸네일 대신 아이콘을 그린다.
         let side = (rect.height() * 0.45).clamp(14.0, 48.0);
         let icon = if asset.info.kind == MediaKind::Sequence {

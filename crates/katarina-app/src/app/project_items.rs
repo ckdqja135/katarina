@@ -14,13 +14,19 @@ use super::{KatarinaApp, MessageKind, Prompt};
 use crate::dock::Panel;
 
 impl KatarinaApp {
-    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽, 빈).
+    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽, 합성 항목, 빈).
     pub(super) fn project_item_ids(&self) -> Vec<AssetId> {
         let assets = self.project.assets().iter().map(|a| a.id);
         let sequences = self.project.sequences().map(|s| s.id());
         let graphics = self.project.source_graphics().into_iter().map(|g| g.id);
+        let synthetic = self.project.synthetic_items().iter().map(|s| s.id);
         let bins = self.project.bins().iter().map(|b| b.id);
-        assets.chain(sequences).chain(graphics).chain(bins).collect()
+        assets
+            .chain(sequences)
+            .chain(graphics)
+            .chain(synthetic)
+            .chain(bins)
+            .collect()
     }
 
     /// 프로젝트 항목(빈 포함)의 이름.

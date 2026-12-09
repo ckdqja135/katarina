@@ -75,7 +75,11 @@ fn peak_ranges(app: &KatarinaApp) -> Vec<(ClipId, i32, PeakRange)> {
                 return None;
             }
             let asset = app.project.asset(clip.asset)?;
-            if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
+            // 최고점은 파일에서 잰다(파일이 아닌 시퀀스·그래픽·합성 항목은 빼고).
+            if matches!(
+                asset.info.kind,
+                MediaKind::Sequence | MediaKind::Graphic | MediaKind::Synthetic
+            ) {
                 return None;
             }
             let stream = asset.info.audio.as_ref()?.index;

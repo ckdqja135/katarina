@@ -13,9 +13,10 @@ use std::sync::{Mutex, MutexGuard};
 
 use katarina_core::mask::{Mask, MaskChange, MaskEdit, MaskMode, MaskOwner, MaskParam, MaskPath, MaskVertex};
 use katarina_core::{
-    Blend, ClipId, EditCommand, EffectEdit, Effects, MediaInfo, Project, Property, RenderPlan, SeqFrame,
+    AssetId, Blend, ClipId, EditCommand, EffectEdit, Effects, FxKind, MediaInfo, Project, Property, RenderPlan,
+    SeqFrame, Synthetic,
 };
-use katarina_media::decode::video_command;
+use katarina_media::decode::{audio_command, video_command};
 use katarina_media::{FfmpegTools, probe};
 use katarina_testkit as kit;
 
@@ -52,7 +53,10 @@ impl Drop for LutFiles {
     fn drop(&mut self) {
         for name in lut_names().difference(&self.before) {
             let text = name.to_string_lossy();
-            if ["mask-", "blend-", "dissolve-"].iter().any(|p| text.starts_with(p)) {
+            if ["mask-", "blend-", "dissolve-", "graphic-bars", "graphic-leader"]
+                .iter()
+                .any(|p| text.starts_with(p))
+            {
                 let _ = std::fs::remove_file(lut_dir().join(name));
             }
         }
@@ -737,4 +741,501 @@ fn a_blend_mode_over_nothing_draws_like_normal() {
         "{centre:?}"
     );
     assert!(out[5 * 320 + 5][..3].iter().all(|v| *v <= 2));
+}
+
+/// 합성 항목을 만들고 그 번호.
+fn new_synthetic(project: &mut Project, kind: Synthetic) -> AssetId {
+    project
+        .apply(EditCommand::NewSynthetic {
+            kind,
+            name: String::new(),
+            size: None,
+            duration: None,
+        })
+        .unwrap();
+    project.synthetic_items().last().unwrap().id
+}
+
+/// 보는 시퀀스의 비디오 트랙 `track`(0부터)의 `at`에 원본 `[0, frames)`를 놓고 그 클립.
+fn put(project: &mut Project, asset: AssetId, track: usize, frames: i64, at: i64) -> ClipId {
+    let id = project.sequence().unwrap().video_tracks()[track].id;
+    project
+        .apply(EditCommand::Place {
+            asset,
+            source_in: katarina_core::Tick(0),
+            frames,
+            at: SeqFrame(at),
+            video: Some(katarina_core::PlaceTrack::Track(id)),
+            audio: None,
+            insert: false,
+        })
+        .unwrap();
+    let track = &project.sequence().unwrap().video_tracks()[track];
+    track.clip_at(SeqFrame(at)).unwrap().id
+}
+
+/// 클립에 효과 `kind`를 걸고 매개변수를 바꾼다.
+fn apply_fx(project: &mut Project, clip: ClipId, kind: FxKind, changes: &[(usize, i32)]) {
+    project
+        .apply(EditCommand::ApplyFx {
+            clips: vec![clip],
+            kind,
+        })
+        .unwrap();
+    let index = project.sequence().unwrap().clip(clip).unwrap().1.fx.len() - 1;
+    let mut values = katarina_core::Fx::new(kind).values;
+    for (i, v) in changes {
+        values[*i] = *v;
+    }
+    if values != katarina_core::Fx::new(kind).values {
+        project
+            .apply(EditCommand::SetFx {
+                clip,
+                index,
+                values,
+                reset: false,
+                at: SeqFrame(0),
+            })
+            .unwrap();
+    }
+}
+
+fn near(px: [u8; 4], want: [u8; 3], tolerance: u8) -> bool {
+    px[..3].iter().zip(want).all(|(a, b)| a.abs_diff(b) <= tolerance)
+}
+
+#[test]
+fn an_adjustment_layer_changes_everything_below_but_not_above() {
+    // FilmCraft `adjustment_tests`: 빨강을 반전하면 청록, 25%면 원래 그림과 섞이고, 곱하기 100%면 검정.
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(fx.solid("red.mp4", 0xFF0000, (320, 180)));
+    let adjustment = new_synthetic(&mut project, Synthetic::Adjustment);
+    let clip = put(&mut project, adjustment, 1, 60, 0);
+    apply_fx(&mut project, clip, FxKind::Invert, &[]);
+    let at = |p: &Project, x: usize, y: usize| fx.rgba_at(&p.render_plan().unwrap(), 10)[y * 320 + x];
+    assert!(
+        near(at(&project, 160, 90), [0, 255, 255], 6),
+        "{:?}",
+        at(&project, 160, 90)
+    );
+
+    let opacity = |project: &mut Project, opacity: i32, blend: Blend| {
+        project
+            .apply(EditCommand::SetEffects {
+                clip,
+                effects: Effects {
+                    opacity,
+                    blend,
+                    ..Effects::default()
+                },
+                edit: EffectEdit::Opacity,
+                at: SeqFrame(0),
+            })
+            .unwrap();
+    };
+    opacity(&mut project, 250, Blend::Normal);
+    assert!(
+        near(at(&project, 160, 90), [191, 64, 64], 6),
+        "{:?}",
+        at(&project, 160, 90)
+    );
+    opacity(&mut project, 1000, Blend::Multiply);
+    assert!(near(at(&project, 160, 90), [0, 0, 0], 6), "{:?}", at(&project, 160, 90));
+    opacity(&mut project, 1000, Blend::Normal);
+
+    // 조정 레이어 위의 작은 파랑은 그대로다.
+    let blue = new_synthetic(&mut project, Synthetic::ColorMatte { color: [0, 0, 255] });
+    let top = put(&mut project, blue, 2, 60, 0);
+    set(
+        &mut project,
+        top,
+        Effects {
+            scale: 250,
+            ..Effects::default()
+        },
+    );
+    assert!(
+        near(at(&project, 160, 90), [0, 0, 255], 6),
+        "{:?}",
+        at(&project, 160, 90)
+    );
+    assert!(
+        near(at(&project, 10, 10), [0, 255, 255], 6),
+        "{:?}",
+        at(&project, 10, 10)
+    );
+
+    // 왼쪽 절반 마스크: 오른쪽은 원래 빨강.
+    add_mask(&mut project, clip, MaskPath::rect(0.0, 0.0, 160.0, 180.0), 0.0);
+    assert!(
+        near(at(&project, 40, 90), [0, 255, 255], 6),
+        "{:?}",
+        at(&project, 40, 90)
+    );
+    assert!(
+        near(at(&project, 280, 90), [255, 0, 0], 6),
+        "{:?}",
+        at(&project, 280, 90)
+    );
+    // 미리 보기처럼 반 크기로 그려도 같다(효과와 마스크는 시퀀스 픽셀에 있다).
+    let plan = project.render_plan().unwrap();
+    let segment = plan.frame_at(SeqFrame(10)).unwrap();
+    let raw = kit::run(&mut video_command(&fx.tools, &plan, &[segment], (160, 90)).unwrap());
+    let half = raw.as_chunks::<4>().0;
+    assert!(near(half[45 * 160 + 20], [0, 255, 255], 6), "{:?}", half[45 * 160 + 20]);
+    assert!(near(half[45 * 160 + 140], [255, 0, 0], 6), "{:?}", half[45 * 160 + 140]);
+}
+
+#[test]
+fn mattes_draw_their_colour_and_an_adjustment_over_nothing_stays_black() {
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project
+        .apply(EditCommand::NewSequence {
+            name: "합성".into(),
+            width: 320,
+            height: 180,
+            frame_rate: katarina_core::FrameRate::new(30, 1).unwrap(),
+            sample_rate: 48_000,
+        })
+        .unwrap();
+    let matte = new_synthetic(&mut project, Synthetic::ColorMatte { color: [200, 30, 10] });
+    let clip = put(&mut project, matte, 0, 30, 0);
+    let plan = project.render_plan().unwrap();
+    assert!(near(fx.rgba_at(&plan, 5)[90 * 320 + 160], [200, 30, 10], 4));
+    // 반으로 줄이면 둘레는 검정.
+    set(
+        &mut project,
+        clip,
+        Effects {
+            scale: 500,
+            ..Effects::default()
+        },
+    );
+    let out = fx.rgba_at(&project.render_plan().unwrap(), 5);
+    assert!(near(out[90 * 320 + 160], [200, 30, 10], 4) && near(out[5 * 320 + 5], [0, 0, 0], 2));
+    // 반전하는 조정 레이어를 얹어도 빈 곳은 검정으로 남는다(FilmCraft의 투명한 바탕).
+    let adjustment = new_synthetic(&mut project, Synthetic::Adjustment);
+    let above = put(&mut project, adjustment, 1, 30, 0);
+    apply_fx(&mut project, above, FxKind::Invert, &[]);
+    let out = fx.rgba_at(&project.render_plan().unwrap(), 5);
+    assert!(
+        near(out[90 * 320 + 160], [55, 225, 245], 6),
+        "{:?}",
+        out[90 * 320 + 160]
+    );
+    assert!(near(out[5 * 320 + 5], [0, 0, 0], 2), "{:?}", out[5 * 320 + 5]);
+    // 아래에 아무것도 없는 조정 레이어, 투명 비디오, 블랙 비디오는 검정.
+    let empty = put(&mut project, adjustment, 1, 30, 60);
+    apply_fx(&mut project, empty, FxKind::Invert, &[]);
+    let clear = new_synthetic(&mut project, Synthetic::TransparentVideo);
+    put(&mut project, clear, 0, 30, 100);
+    let black = new_synthetic(&mut project, Synthetic::BlackVideo);
+    put(&mut project, black, 0, 30, 140);
+    let plan = project.render_plan().unwrap();
+    for at in [70, 110, 150] {
+        assert!(near(fx.rgba_at(&plan, at)[90 * 320 + 160], [0, 0, 0], 2), "{at}");
+    }
+    // 소스 모니터의 한 장도 그 색이다.
+    let source = project.asset(matte).unwrap().clone();
+    let raw = kit::run(&mut katarina_media::decode::source_frame_command(&fx.tools, &source, 7, (32, 18)).unwrap());
+    assert!(near(raw.as_chunks::<4>().0[9 * 32 + 16], [200, 30, 10], 4));
+}
+
+#[test]
+fn an_effect_that_follows_clip_time_runs_the_same_on_an_adjustment_layer() {
+    // 스트로브(0.3초마다 0.1초)를 빨강 클립에 직접 건 것과 같은 자리의 조정 레이어에 건 것은 같은 장들이다. 클립
+    // 가운데(20번째 장)부터 읽어도 클립 시간이 맞는다.
+    let fx = Fixture::new();
+    let strobe: &[(usize, i32)] = &[(0, 0xFF_FFFF), (1, 0), (2, 10), (3, 30)];
+    let mut direct = Project::new();
+    direct.load_media(fx.solid("red.mp4", 0xFF0000, (320, 180)));
+    let mut adjusted = direct.clone();
+    let clip = direct.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    apply_fx(&mut direct, clip, FxKind::StrobeLight, strobe);
+    let adjustment = new_synthetic(&mut adjusted, Synthetic::Adjustment);
+    let above = put(&mut adjusted, adjustment, 1, 60, 0);
+    apply_fx(&mut adjusted, above, FxKind::StrobeLight, strobe);
+    let centre = |p: &Project| -> Vec<[u8; 4]> {
+        fx.frames(&p.render_plan().unwrap(), 20, 12)
+            .iter()
+            .map(|f| f[90 * 320 + 160])
+            .collect()
+    };
+    let (want, got) = (centre(&direct), centre(&adjusted));
+    assert!(want.iter().any(|p| near(*p, [255, 255, 255], 6)) && want.iter().any(|p| near(*p, [255, 0, 0], 6)));
+    assert_eq!(got.len(), want.len());
+    for (k, (a, b)) in want.iter().zip(&got).enumerate() {
+        assert!(near(*b, [a[0], a[1], a[2]], 6), "frame {k}: {a:?} vs {b:?}");
+    }
+}
+
+/// 빨강 매트를 V1에 깔고 반전하는 조정 레이어를 V2에 놓은 320×180 30fps 프로젝트와 그 조정 레이어 클립.
+fn inverted_red(adjustment_at: i64, frames: i64) -> (Project, ClipId) {
+    let mut project = Project::new();
+    project
+        .apply(EditCommand::NewSequence {
+            name: "합성".into(),
+            width: 320,
+            height: 180,
+            frame_rate: katarina_core::FrameRate::new(30, 1).unwrap(),
+            sample_rate: 48_000,
+        })
+        .unwrap();
+    let red = new_synthetic(&mut project, Synthetic::ColorMatte { color: [255, 0, 0] });
+    put(&mut project, red, 0, 120, 0);
+    let adjustment = new_synthetic(&mut project, Synthetic::Adjustment);
+    let clip = put(&mut project, adjustment, 1, frames, adjustment_at);
+    apply_fx(&mut project, clip, FxKind::Invert, &[]);
+    (project, clip)
+}
+
+#[test]
+fn motion_on_an_adjustment_layer_moves_the_changed_picture() {
+    // FilmCraft: 50%로 줄이면 가운데만 반전되고 둘레는 원래 빨강이다(반 크기로 그려도 같다).
+    let fx = Fixture::new();
+    let (mut project, clip) = inverted_red(0, 60);
+    set(
+        &mut project,
+        clip,
+        Effects {
+            scale: 500,
+            ..Effects::default()
+        },
+    );
+    let plan = project.render_plan().unwrap();
+    let out = fx.rgba_at(&plan, 10);
+    assert!(near(out[90 * 320 + 160], [0, 255, 255], 6), "{:?}", out[90 * 320 + 160]);
+    assert!(near(out[10 * 320 + 10], [255, 0, 0], 6), "{:?}", out[10 * 320 + 10]);
+    let segment = plan.frame_at(SeqFrame(10)).unwrap();
+    let raw = kit::run(&mut video_command(&fx.tools, &plan, &[segment], (160, 90)).unwrap());
+    let half = raw.as_chunks::<4>().0;
+    assert!(near(half[45 * 160 + 80], [0, 255, 255], 6) && near(half[5 * 160 + 5], [255, 0, 0], 6));
+    // 오른쪽으로 옮기면 왼쪽 위는 빨강, 오른쪽 아래는 청록.
+    set(
+        &mut project,
+        clip,
+        Effects {
+            position: Some((2400, 1350)),
+            ..Effects::default()
+        },
+    );
+    let out = fx.rgba_at(&project.render_plan().unwrap(), 10);
+    assert!(near(out[60 * 320 + 60], [255, 0, 0], 6), "{:?}", out[60 * 320 + 60]);
+    assert!(
+        near(out[150 * 320 + 280], [0, 255, 255], 6),
+        "{:?}",
+        out[150 * 320 + 280]
+    );
+    // 키프레임으로 움직여도 같다(비율 50%에서 52%로).
+    let half = Effects {
+        scale: 500,
+        ..Effects::default()
+    };
+    set(&mut project, clip, half);
+    project
+        .apply(EditCommand::ToggleAnimation {
+            clip,
+            property: Property::Scale,
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetEffects {
+            clip,
+            effects: Effects { scale: 520, ..half },
+            edit: EffectEdit::Motion,
+            at: SeqFrame(59),
+        })
+        .unwrap();
+    assert!(
+        project
+            .render_plan()
+            .unwrap()
+            .animations
+            .iter()
+            .any(|a| a.changes_picture())
+    );
+    let out = fx.rgba_at(&project.render_plan().unwrap(), 30);
+    assert!(near(out[90 * 320 + 160], [0, 255, 255], 6), "{:?}", out[90 * 320 + 160]);
+    assert!(near(out[10 * 320 + 10], [255, 0, 0], 6), "{:?}", out[10 * 320 + 10]);
+}
+
+#[test]
+fn a_dissolve_fades_an_adjustment_layers_effects_in_out_and_across() {
+    // FilmCraft: 조정 레이어 끝의 디졸브는 효과를 서서히 넣고 뺀다. 30프레임 디졸브의 가운데는 반반이다.
+    let fx = Fixture::new();
+    let (mut project, clip) = inverted_red(0, 90);
+    project
+        .apply(EditCommand::ApplyTransition {
+            kind: katarina_core::TransitionKind::CrossDissolve,
+            at: SeqFrame(0),
+            clips: vec![clip],
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    let centre = |at: i64| fx.rgba_at(&plan, at)[90 * 320 + 160];
+    assert!(near(centre(0), [255, 0, 0], 12), "{:?}", centre(0));
+    assert!(near(centre(15), [128, 128, 128], 8), "{:?}", centre(15));
+    assert!(near(centre(45), [0, 255, 255], 6), "{:?}", centre(45));
+    assert!(near(centre(75), [128, 128, 128], 8), "{:?}", centre(75));
+
+    // 파랑에서 조정 레이어로 가는 디졸브의 가운데는 파랑 반, 반전한 빨강(청록) 반.
+    let (mut project, clip) = inverted_red(24, 48);
+    let blue = new_synthetic(&mut project, Synthetic::ColorMatte { color: [0, 0, 255] });
+    let first = put(&mut project, blue, 1, 24, 0);
+    project
+        .apply(EditCommand::PlaceTransition {
+            kind: katarina_core::TransitionKind::CrossDissolve,
+            clip: first,
+            edge: katarina_core::Edge::Out,
+            align: katarina_core::Align::Center,
+        })
+        .unwrap();
+    let plan = project.render_plan().unwrap();
+    let centre = |at: i64| fx.rgba_at(&plan, at)[90 * 320 + 160];
+    assert!(near(centre(24), [0, 128, 255], 8), "{:?}", centre(24));
+    assert!(near(centre(50), [0, 255, 255], 6), "{:?}", centre(50));
+    // 전환 내내 파랑 성분은 그대로다(파랑도 청록도 파랑이 가득하다). 이어서 읽어도 장 수가 맞는다.
+    let _ = clip;
+    let frames = fx.frames(&plan, 10, 20);
+    assert_eq!(frames.len(), 20);
+    assert!(
+        frames.iter().all(|f| f[90 * 320 + 160][2] >= 240),
+        "the blue channel stays"
+    );
+}
+
+/// 320×180 30fps 시퀀스에 `kind` 합성 항목을 V1·A1의 0프레임에 `frames`장 놓은 프로젝트.
+fn generated(kind: Synthetic, frames: i64) -> Project {
+    let mut project = Project::new();
+    project
+        .apply(EditCommand::NewSequence {
+            name: "생성".into(),
+            width: 320,
+            height: 180,
+            frame_rate: katarina_core::FrameRate::new(30, 1).unwrap(),
+            sample_rate: 48_000,
+        })
+        .unwrap();
+    let item = new_synthetic(&mut project, kind);
+    let seq = project.sequence().unwrap();
+    let (video, audio) = (seq.video_tracks()[0].id, seq.audio_tracks()[0].id);
+    project
+        .apply(EditCommand::Place {
+            asset: item,
+            source_in: katarina_core::Tick(0),
+            frames,
+            at: SeqFrame(0),
+            video: Some(katarina_core::PlaceTrack::Track(video)),
+            audio: Some(katarina_core::PlaceTrack::Track(audio)),
+            insert: false,
+        })
+        .unwrap();
+    project
+}
+
+/// 계획의 `from`부터 들리는 소리의 왼쪽 채널.
+fn left(fx: &Fixture, plan: &RenderPlan, from: i64) -> Vec<f32> {
+    let raw = kit::f32_samples(&kit::run(
+        &mut audio_command(&fx.tools, plan, SeqFrame(from), 48_000).unwrap(),
+    ));
+    raw.chunks(2).map(|c| c[0]).collect()
+}
+
+fn rms(samples: &[f32]) -> f64 {
+    (samples.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / samples.len().max(1) as f64).sqrt()
+}
+
+#[test]
+fn bars_and_tone_draw_hd_bars_and_a_one_kilohertz_tone_at_minus_twenty() {
+    let fx = Fixture::new();
+    let project = generated(Synthetic::BarsAndTone, 60);
+    assert_eq!(
+        project.sequence().unwrap().audio_tracks()[0].clips().len(),
+        1,
+        "the tone is placed too"
+    );
+    let plan = project.render_plan().unwrap();
+    // 320 너비: 옆 칸 40, 바 너비 34.3. 윗줄은 105까지, 맨 아래는 PLUGE.
+    for at in [0, 45] {
+        let out = fx.rgba_at(&plan, at);
+        for (p, want) in [
+            ((20, 50), [104, 104, 104]),
+            ((60, 50), [191, 191, 191]),
+            ((100, 50), [191, 191, 0]),
+            ((260, 50), [0, 0, 191]),
+            ((150, 170), [255, 255, 255]),
+        ] {
+            let px = out[p.1 * 320 + p.0];
+            assert!(near(px, want, 6), "{at} {p:?} {px:?}");
+        }
+    }
+    // 1 kHz −20 dBFS: 최고 0.1, 실효값 0.0707, 1초에 2000번 0을 지난다. 중간부터 들어도 같다.
+    for from in [0, 30] {
+        let tone = left(&fx, &plan, from);
+        let second = &tone[..48_000];
+        let peak = second.iter().fold(0f32, |m, s| m.max(s.abs()));
+        assert!((peak - 0.1).abs() < 0.002, "{peak}");
+        assert!((rms(second) - 0.1 / 2f64.sqrt()).abs() < 0.002, "{}", rms(second));
+        let crossings = second.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        assert!((1990..=2010).contains(&crossings), "{crossings}");
+    }
+}
+
+#[test]
+fn the_counting_leader_sweeps_counts_and_beeps_each_second() {
+    let fx = Fixture::new();
+    let project = generated(Synthetic::CountingLeader, 90);
+    let plan = project.render_plan().unwrap();
+    // 반 초마다 바늘이 반 바퀴: 오른쪽 위는 어둡고 왼쪽 위는 밝다. 1.5초(중간부터 읽기)도 같다.
+    let at15 = fx.rgba_at(&plan, 15);
+    let at45 = fx.rgba_at(&plan, 45);
+    for out in [&at15, &at45] {
+        assert!(
+            near(out[40 * 320 + 190], [140, 140, 140], 6),
+            "{:?}",
+            out[40 * 320 + 190]
+        );
+        assert!(
+            near(out[40 * 320 + 130], [198, 198, 198], 6),
+            "{:?}",
+            out[40 * 320 + 130]
+        );
+        assert!(near(out[5 * 320 + 5], [51, 51, 51], 6), "{:?}", out[5 * 320 + 5]);
+    }
+    let centre = |out: &[[u8; 4]]| -> Vec<[u8; 4]> {
+        (60..120)
+            .flat_map(|y| (140..180).map(move |x| out[y * 320 + x]))
+            .collect()
+    };
+    assert_ne!(centre(&at15), centre(&at45), "8 then 7");
+    // 이어서 읽어도 같다.
+    let run = fx.frames(&plan, 40, 10);
+    assert_eq!(run.len(), 10);
+    assert!(near(run[5][40 * 320 + 190], [140, 140, 140], 6));
+    // 매초 첫 프레임(1/30초 = 1600샘플) 동안만 삑.
+    for from in [0, 30] {
+        let sound = left(&fx, &plan, from);
+        assert!(
+            (rms(&sound[100..1500]) - 0.1 / 2f64.sqrt()).abs() < 0.003,
+            "{}",
+            rms(&sound[100..1500])
+        );
+        assert!(rms(&sound[1700..47_900]) < 0.001, "{}", rms(&sound[1700..47_900]));
+        assert!(rms(&sound[48_100..49_500]) > 0.06);
+    }
+    // 위에 반전하는 조정 레이어를 얹으면(층으로 읽는다) 바늘 자리가 뒤집힌다.
+    let mut project = project;
+    let adjustment = new_synthetic(&mut project, Synthetic::Adjustment);
+    let clip = put(&mut project, adjustment, 1, 90, 0);
+    apply_fx(&mut project, clip, FxKind::Invert, &[]);
+    let out = fx.rgba_at(&project.render_plan().unwrap(), 45);
+    assert!(
+        near(out[40 * 320 + 190], [115, 115, 115], 6),
+        "{:?}",
+        out[40 * 320 + 190]
+    );
+    assert!(near(out[40 * 320 + 130], [57, 57, 57], 6), "{:?}", out[40 * 320 + 130]);
 }

@@ -38,6 +38,7 @@ fn media(name: &str, frames: i64, audio: bool) -> MediaInfo {
         }),
         notices: Vec::new(),
         timecode: None,
+        synthetic: None,
     }
 }
 
@@ -68,6 +69,7 @@ fn sound(name: &str, sample_rate: u32, samples: i64) -> MediaInfo {
         }),
         notices: Vec::new(),
         timecode: None,
+        synthetic: None,
     }
 }
 

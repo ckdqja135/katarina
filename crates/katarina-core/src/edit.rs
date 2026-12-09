@@ -106,6 +106,8 @@ pub enum EditError {
     NoSyncPoint,
     /// 동기화는 서로 다른 클립 둘 이상을 고른다.
     NothingToSync,
+    /// 합성 항목의 크기(1–16384)나 길이(10시간까지)가 맞지 않는다.
+    BadSyntheticItem,
     /// 속도는 0.01%–10000%, 길이는 한 프레임 이상이어야 한다.
     BadSpeed,
     /// 재생 헤드가 영상 클립 위에 있지 않다.

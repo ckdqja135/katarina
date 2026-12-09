@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{Key, Modifiers, Pos2, Role};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use katarina_app::{KatarinaApp, Services};
 use katarina_core::{AssetId, SeqFrame};
 use katarina_testkit::{self as kit, ClipSpec};
@@ -324,6 +324,24 @@ impl Editor {
         self.steps(3);
     }
 
+    /// 창 안 메뉴 막대에서 메뉴를 열고 항목을 고른다(항목 이름 뒤에는 단축키가 붙을 수 있다).
+    fn menu(&mut self, path: &[&str]) {
+        for name in path {
+            let with_shortcut = format!("{name} ");
+            let label = |node: &egui_kittest::Node<'_>| node.accesskit_node().label().unwrap_or_default();
+            let exact = self.harness.get_all_by_role(Role::Button).find(|n| label(n) == *name);
+            exact
+                .or_else(|| {
+                    self.harness
+                        .get_all_by_role(Role::Button)
+                        .find(|n| label(n).starts_with(&with_shortcut))
+                })
+                .unwrap_or_else(|| panic!("no menu item {name:?}"))
+                .click();
+            self.steps(2);
+        }
+    }
+
     /// 프로젝트 패널 항목(이름)의 가운데.
     fn item_center(&self, name: &str) -> Pos2 {
         self.harness.get_by_role_and_label(Role::ListItem, name).rect().center()
@@ -491,4 +509,96 @@ fn bins_hold_project_items_open_in_place_and_clear_with_their_contents() {
     assert_eq!(e.app().project().bins().len(), 2);
     assert_eq!(e.app().project().bin_of(file), Some(shoot));
     assert_eq!(e.clips("V1").len(), 1);
+}
+
+#[test]
+fn new_synthetic_items_are_placed_like_footage_and_a_matte_asks_for_its_colour() {
+    let mut e = editor();
+
+    // 파일 ▸ 새로 만들기 ▸ 조정 레이어…: 바로 생겨 골라지고, V2에 놓으면 V1의 클립 위에 층으로 그린다.
+    e.menu(&["파일", "새로 만들기", "조정 레이어…"]);
+    assert_eq!(e.labels().last(), Some(&"새 조정 레이어"));
+    let adjustment = e.app().project().synthetic_items()[0].clone();
+    assert_eq!((adjustment.width, adjustment.height), (320, 180));
+    assert!(e.shows_item("조정 레이어"));
+    let to = e.lane("V2", 30);
+    e.drag_item("조정 레이어", to);
+    assert_eq!(e.labels().last(), Some(&"클립 놓기"));
+    let placed = e.clips("V2");
+    assert_eq!((placed.len(), placed[0].2), (1, adjustment.id));
+    assert_eq!(placed[0].1 - placed[0].0, 150, "five seconds at 30 fps");
+    let plan = e.app().project().render_plan().unwrap();
+    let at = plan.frame_at(SeqFrame(placed[0].0 + 10)).unwrap();
+    assert_eq!(plan.stacks[at.stack.unwrap()].layers.len(), 2);
+
+    // 색상 매트…: 색·이름·크기·길이를 묻는다.
+    e.menu(&["파일", "새로 만들기", "색상 매트…"]);
+    e.steps(2);
+    assert!(e.harness.query_by_label("새 색상 매트").is_some());
+    e.harness.get_by_role_and_label(Role::TextInput, "이름").focus();
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "이름")
+        .type_text("배경");
+    e.steps(1);
+    e.type_number("가로", "640");
+    e.type_number("길이", "2");
+    e.screenshot("color-matte");
+    e.confirm();
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"새 색상 매트"));
+    let matte = e.app().project().synthetic_items().last().unwrap().clone();
+    assert_eq!(matte.name, "배경");
+    assert_eq!((matte.width, matte.height, matte.frames), (640, 180, 60));
+    assert_eq!(matte.kind, katarina_core::Synthetic::ColorMatte { color: [0, 0, 0] });
+    assert!(e.shows_item("배경"));
+
+    // 두 번 누르면 색상 매트 색상 창이 열린다(바꾸지 않고 확인하면 편집이 없다).
+    common::double_click_item(&mut e.harness, "배경");
+    e.steps(3);
+    assert!(e.harness.query_by_label("색상 매트 색상").is_some());
+    let edits = e.labels().len();
+    e.confirm();
+    e.steps(3);
+    assert!(e.harness.query_by_label("색상 매트 색상").is_none());
+    assert_eq!(e.labels().len(), edits);
+
+    // 블랙 비디오·투명 비디오도 바로 생긴다.
+    e.menu(&["파일", "새로 만들기", "블랙 비디오…"]);
+    e.menu(&["파일", "새로 만들기", "투명 비디오…"]);
+    assert!(e.shows_item("블랙 비디오") && e.shows_item("투명 비디오"));
+
+    // 컬러 바 및 톤·범용 카운트다운 리더는 소리도 있어 놓으면 오디오 트랙에도 놓인다.
+    e.menu(&["파일", "새로 만들기", "컬러 바 및 톤…"]);
+    let bars = e.app().project().synthetic_items().last().unwrap().clone();
+    assert_eq!(bars.kind, katarina_core::Synthetic::BarsAndTone);
+    // 이름 순으로 아래에 있어 검색으로 걸러 끌어 놓는다.
+    e.harness.get_by_role_and_label(Role::TextInput, "검색").focus();
+    e.steps(1);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "검색")
+        .type_text("컬러");
+    e.steps(3);
+    let to = e.lane("V2", 200);
+    e.drag_item("컬러 바 및 톤", to);
+    assert_eq!(e.labels().last(), Some(&"클립 놓기"));
+    assert!(e.clips("V2").iter().any(|c| c.2 == bars.id));
+    let seq = e.app().project().sequence().unwrap();
+    assert!(
+        seq.audio_tracks()
+            .iter()
+            .flat_map(|t| t.clips())
+            .any(|c| c.asset == bars.id),
+        "the tone goes to an audio track"
+    );
+    e.harness.get_by_role_and_label(Role::TextInput, "검색").focus();
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness.key_press(Key::Backspace);
+    e.steps(3);
+    e.menu(&["파일", "새로 만들기", "범용 카운트다운 리더…"]);
+    assert_eq!(e.labels().last(), Some(&"새 범용 카운트다운 리더"));
+    assert!(e.shows_item("범용 카운트다운 리더"));
+    e.screenshot("synthetic-items");
 }

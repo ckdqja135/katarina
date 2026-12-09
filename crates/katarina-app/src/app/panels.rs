@@ -494,13 +494,14 @@ impl Body<'_> {
             return;
         };
         let info = asset.info.clone();
+        // 합성 항목은 파일이 없어 그 이름만 보인다.
+        let title = match info.synthetic {
+            Some(_) => asset.name(),
+            None => info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        };
         padded(ui, |ui| {
-            ui.label(
-                RichText::new(info.path.file_name().unwrap_or_default().to_string_lossy())
-                    .font(theme::semibold(13.0))
-                    .color(theme::TEXT),
-            );
-            if let Some(folder) = info.path.parent() {
+            ui.label(RichText::new(title).font(theme::semibold(13.0)).color(theme::TEXT));
+            if let Some(folder) = info.path.parent().filter(|_| info.synthetic.is_none()) {
                 ui.add(
                     egui::Label::new(
                         RichText::new(folder.display().to_string())
@@ -521,11 +522,14 @@ impl Body<'_> {
                     } else {
                         row(ui, "프레임 속도", text::frame_rate(info.frame_rate));
                     }
-                    row(
-                        ui,
-                        "코덱",
-                        format!("{} · {}", video.codec.to_uppercase(), video.pix_fmt),
-                    );
+                    match info.synthetic {
+                        Some(kind) => row(ui, "종류", kind.default_name().to_string()),
+                        None => row(
+                            ui,
+                            "코덱",
+                            format!("{} · {}", video.codec.to_uppercase(), video.pix_fmt),
+                        ),
+                    }
                 }
                 None => {
                     ui.label(RichText::new("비디오 없음").color(theme::TEXT_DIM));
@@ -537,7 +541,10 @@ impl Body<'_> {
                 Some(audio) => {
                     row(ui, "샘플 속도", format!("{} Hz", audio.sample_rate));
                     row(ui, "채널", format!("{}채널", audio.channels));
-                    row(ui, "코덱", audio.codec.to_uppercase());
+                    // 합성 항목의 소리는 파일이 아니라 코덱이 없다.
+                    if info.synthetic.is_none() {
+                        row(ui, "코덱", audio.codec.to_uppercase());
+                    }
                 }
                 None => {
                     ui.label(RichText::new("오디오 없음").color(theme::TEXT_DIM));

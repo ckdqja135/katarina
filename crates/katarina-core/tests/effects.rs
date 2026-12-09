@@ -37,6 +37,7 @@ fn media(name: &str, width: u32, height: u32, pix_fmt: &str) -> MediaInfo {
         }),
         notices: Vec::new(),
         timecode: None,
+        synthetic: None,
     }
 }
 

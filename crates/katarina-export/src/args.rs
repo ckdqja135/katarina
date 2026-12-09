@@ -865,6 +865,7 @@ mod tests {
             }),
             notices: Vec::new(),
             timecode: None,
+            synthetic: None,
         }
     }
 

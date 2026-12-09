@@ -38,6 +38,7 @@ fn media(name: &str, video: bool) -> MediaInfo {
         }),
         notices: Vec::new(),
         timecode: None,
+        synthetic: None,
     }
 }
 

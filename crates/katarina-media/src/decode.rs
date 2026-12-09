@@ -143,18 +143,40 @@ fn frames_command(
     size: (u32, u32),
 ) -> Result<Command, String> {
     let seek = graph::video_seek(asset, group[0].src_in.0, rate);
+    // 합성 항목은 필터가 그리거나 작업 폴더에 그린 그림을 읽는다.
+    let mut drawn = false;
+    let (input, mut statements, inputs) = match asset.info.synthetic {
+        Some(kind) => {
+            let until = group[group.len() - 1].src_out.0;
+            match graph::synthetic_video(kind, video, rate, &seek, until) {
+                (Some(args), filter) => {
+                    drawn = true;
+                    ("syn".to_string(), vec![format!("[0:0]{filter}[syn]")], args)
+                }
+                (None, filter) => ("syn".to_string(), vec![format!("{filter}[syn]")], Vec::new()),
+            }
+        }
+        None => (
+            format!("0:{}", video.index),
+            Vec::new(),
+            seek.input_args(&asset.info.path),
+        ),
+    };
     let part = graph::video_part(
-        &format!("0:{}", video.index),
+        &input,
         "g",
         group,
         seek,
         rate,
         &graph::fit(video, size, "bilinear", (&[], None)),
     );
-    let mut statements = part.statements;
+    statements.extend(part.statements);
     statements.push(graph::join(&part.outputs, false, "null", "out"));
-    let dir = hdr::prepare([asset]).map_err(|e| format!("could not write the HDR conversion table: {e}"))?;
-    raw_frames(tools, &seek.input_args(&asset.info.path), &statements, dir)
+    let dir = match drawn {
+        true => Some(hdr::lut_dir()),
+        false => hdr::prepare([asset]).map_err(|e| format!("could not write the HDR conversion table: {e}"))?,
+    };
+    raw_frames(tools, &inputs, &statements, dir)
 }
 
 /// `from`부터 시퀀스 끝까지 들리는 트랙들을 섞은 소리를 `sample_rate`Hz 스테레오 32비트

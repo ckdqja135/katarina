@@ -391,6 +391,7 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
         audio,
         notices,
         timecode,
+        synthetic: None,
     })
 }
 

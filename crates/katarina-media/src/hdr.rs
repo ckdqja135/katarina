@@ -273,7 +273,7 @@ fn prune_grades(folder: &std::path::Path) {
 }
 
 /// 계획을 그리는 FFmpeg를 실행할 폴더: HDR 원본의 변환 LUT, 효과가 구운 파일([`crate::fx`]가 쓴다), 그래픽 클립의
-/// 그림, 마스크 그림, 혼합 모드의 큐브·무늬가 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서
+/// 그림, 컬러 바·리더 그림, 마스크 그림, 혼합 모드의 큐브·무늬가 있는 곳. 그런 것이 없으면 `None`. 그래픽 클립의 그림은 여기서
 /// 그린다(움직이는 그래픽은 읽을 때 필요한 프레임만 그린다). 마스크 그림과 혼합 모드의 파일은 그림의 크기를 아는
 /// 필터 그래프가 만들 때 쓴다.
 pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
@@ -305,7 +305,18 @@ pub fn prepare_plan(plan: &RenderPlan) -> io::Result<Option<PathBuf>> {
             .any(|s| !s.masks.is_empty() || s.layers.iter().any(|l| l.mix.is_none() && !l.effects.blend.is_normal()));
         here || plan.nests.iter().any(|(_, inner)| layers(inner))
     }
-    let drawn = graphics(plan)?;
+    // 컬러 바와 리더의 그림은 그래프가 읽을 때 그린다.
+    fn pictures(plan: &RenderPlan) -> bool {
+        use katarina_core::Synthetic;
+        let here = plan.assets.iter().any(|a| {
+            matches!(
+                a.info.synthetic,
+                Some(Synthetic::BarsAndTone | Synthetic::CountingLeader)
+            )
+        });
+        here || plan.nests.iter().any(|(_, inner)| pictures(inner))
+    }
+    let drawn = graphics(plan)? | pictures(plan);
     let dir = prepare(plan.media())?;
     if dir.is_none() && (drawn || grades(plan) || layers(plan)) {
         fs::create_dir_all(lut_dir())?;

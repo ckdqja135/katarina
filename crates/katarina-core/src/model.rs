@@ -125,6 +125,9 @@ pub enum MediaKind {
     /// 그래픽 클립의 캔버스(레이어를 그린 투명한 그림). 사진처럼 길이가 정해져 있지 않다. 프로젝트 파일에는
     /// 남지 않는다([`crate::graphic`]).
     Graphic,
+    /// 파일 ▸ 새로 만들기의 합성 항목(조정 레이어, 색상 매트…, [`crate::synthetic`]). 파일이 없고, 사진처럼 길이가
+    /// 정해져 있지 않다. 무엇인지는 [`MediaInfo::synthetic`]에 있다.
+    Synthetic,
 }
 
 /// 사진을 처음 놓을 때의 길이(초). FilmCraft의 Still Image Default Duration 기본값.
@@ -150,18 +153,24 @@ pub struct MediaInfo {
     /// 파일에 적힌 시작 타임코드(`01:00:00:00`, 드롭 프레임은 `;`). 동기화의 타임코드 기준점에 쓴다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timecode: Option<String>,
+    /// 합성 항목이면 그 종류([`MediaKind::Synthetic`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub synthetic: Option<crate::synthetic::Synthetic>,
 }
 
 impl MediaInfo {
     /// 소스 전체 길이(틱). 사진은 길이가 없어 하루로 친다.
     pub fn duration(&self) -> Tick {
         match self.kind {
-            MediaKind::Still | MediaKind::Graphic => Tick(STILL_LENGTH_SECONDS * crate::time::TICKS_PER_SECOND as i64),
+            MediaKind::Still | MediaKind::Graphic | MediaKind::Synthetic => {
+                Tick(STILL_LENGTH_SECONDS * crate::time::TICKS_PER_SECOND as i64)
+            }
             _ => self.frame_rate.frame_to_tick(self.frame_count),
         }
     }
 
-    /// 프레임 레이트가 `rate`인 시퀀스에 통째로 놓을 때의 길이(프레임). 사진은 기본 길이(5초).
+    /// 프레임 레이트가 `rate`인 시퀀스에 통째로 놓을 때의 길이(프레임). 사진은 기본 길이(5초), 합성 항목은 만들 때
+    /// 정한 길이.
     /// 소스 모니터에서 이 원본을 세는 프레임 격자: 영상과 사진은 원본의 프레임 레이트이고,
     /// 소리만 있는 원본은 `fallback`(시퀀스의 프레임 레이트)이다.
     pub fn monitor_rate(&self, fallback: FrameRate) -> FrameRate {
@@ -178,6 +187,9 @@ impl MediaInfo {
                 let (n, d) = (STILL_DEFAULT_SECONDS * i64::from(rate.num()), i64::from(rate.den()));
                 ((2 * n + d) / (2 * d)).max(1)
             }
+            MediaKind::Synthetic => rate
+                .tick_to_frame(self.frame_rate.frame_to_tick(self.frame_count))
+                .max(1),
             _ => rate.tick_to_frame(self.duration()),
         }
     }

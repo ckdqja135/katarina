@@ -46,6 +46,13 @@ pub enum Command {
     NewSequence,
     /// 파일 ▸ 새로 만들기 ▸ 빈: 프로젝트 패널이 보는 빈 안에 새 빈.
     NewBin,
+    /// 파일 ▸ 새로 만들기의 합성 항목: 조정 레이어·블랙 비디오·투명 비디오는 바로 만들고, 색상 매트는 창을 연다.
+    NewAdjustmentLayer,
+    NewBarsAndTone,
+    NewBlackVideo,
+    NewColorMatte,
+    NewCountingLeader,
+    NewTransparentVideo,
     OpenProject,
     /// 최근 프로젝트 목록의 n번째(새것부터).
     OpenRecent(usize),
@@ -223,6 +230,12 @@ impl Command {
             Command::NewProject => "프로젝트…".into(),
             Command::NewSequence => "시퀀스…".into(),
             Command::NewBin => "빈".into(),
+            Command::NewAdjustmentLayer => "조정 레이어…".into(),
+            Command::NewBarsAndTone => "컬러 바 및 톤…".into(),
+            Command::NewBlackVideo => "블랙 비디오…".into(),
+            Command::NewColorMatte => "색상 매트…".into(),
+            Command::NewCountingLeader => "범용 카운트다운 리더…".into(),
+            Command::NewTransparentVideo => "투명 비디오…".into(),
             Command::OpenProject => "프로젝트 열기…".into(),
             Command::OpenRecent(n) => format!("최근 항목 {}", n + 1),
             Command::ClearRecent => "최근 파일 목록 지우기".into(),
@@ -404,6 +417,12 @@ impl Command {
             Command::NewProject => key(Modifiers::COMMAND | Modifiers::ALT, Key::N),
             Command::NewSequence => key(Modifiers::COMMAND, Key::N),
             Command::NewBin => key(Modifiers::COMMAND, Key::B),
+            Command::NewAdjustmentLayer
+            | Command::NewBarsAndTone
+            | Command::NewBlackVideo
+            | Command::NewColorMatte
+            | Command::NewCountingLeader
+            | Command::NewTransparentVideo => None,
             Command::OpenProject => key(Modifiers::COMMAND, Key::O),
             Command::OpenRecent(_) | Command::ClearRecent => None,
             Command::Save => key(Modifiers::COMMAND, Key::S),
@@ -738,6 +757,13 @@ pub const MENUS: &[Menu] = &[
                     Item::Command(Command::NewProject),
                     Item::Command(Command::NewSequence),
                     Item::Command(Command::NewBin),
+                    Item::Separator,
+                    Item::Command(Command::NewAdjustmentLayer),
+                    Item::Command(Command::NewBarsAndTone),
+                    Item::Command(Command::NewBlackVideo),
+                    Item::Command(Command::NewColorMatte),
+                    Item::Command(Command::NewCountingLeader),
+                    Item::Command(Command::NewTransparentVideo),
                 ],
             ),
             Item::Command(Command::OpenProject),

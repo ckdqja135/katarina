@@ -50,6 +50,7 @@ impl Sequence {
                 }),
                 notices: Vec::new(),
                 timecode: None,
+                synthetic: None,
             },
             name: None,
             channel_map: None,
