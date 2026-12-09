@@ -792,6 +792,7 @@ impl crate::timeline::Sequence {
             effects: Default::default(),
             keyframes: Default::default(),
             pace: Default::default(),
+            remap: None,
             fx: Vec::new(),
             graphic: Some(std::sync::Arc::new(graphic)),
             masks: Vec::new(),

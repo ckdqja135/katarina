@@ -102,8 +102,16 @@ impl Editor {
         }
     }
 
+    /// 효과 컨트롤은 패널보다 길 수 있다(시간 다시 매기기 아래의 효과, 소리): 누르기 전에 보이게 굴린다.
+    /// 굴리기는 몇 프레임 뒤에 자리를 잡는다.
+    fn show(&mut self, role: Role, label: &str) {
+        self.harness.get_by_role_and_label(role, label).scroll_to_me();
+        self.steps(5);
+    }
+
     /// 숫자 칸을 눌러 값을 새로 쓴다.
     fn type_number(&mut self, label: &str, text: &str) {
+        self.show(Role::SpinButton, label);
         self.harness.get_by_role_and_label(Role::SpinButton, label).click();
         self.steps(2);
         self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -136,6 +144,7 @@ impl Editor {
 
     /// 이름이 `label`인 숫자를 오른쪽으로 `dx`점 끈다(여러 번에 나눠 움직인다).
     fn drag_number(&mut self, label: &str, dx: f32) {
+        self.show(Role::SpinButton, label);
         let from = self
             .harness
             .get_by_role_and_label(Role::SpinButton, label)
@@ -867,6 +876,7 @@ fn effect_parameters_take_keyframes_in_effect_controls() {
     e.drag(item, clip);
     e.tab("효과 컨트롤");
     let press = |e: &mut Editor, name: &str| {
+        e.show(Role::Button, name);
         e.harness.get_by_role_and_label(Role::Button, name).click();
         e.steps(2);
     };

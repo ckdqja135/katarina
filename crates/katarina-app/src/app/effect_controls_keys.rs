@@ -107,6 +107,8 @@ struct State {
     lane: Option<Lane>,
     /// 복사한 키프레임이 있어 붙여 넣을 수 있는지(메뉴의 붙여넣기).
     can_paste: bool,
+    /// 고르거나 옮길 수 없는 키프레임 표시(시간 다시 매기기): (시퀀스 프레임, 줄의 가운데).
+    marks: Vec<(i64, f32)>,
 }
 
 fn state_id() -> egui::Id {
@@ -135,6 +137,7 @@ pub(super) fn begin(ui: &mut Ui, clip: &Clip, rate: FrameRate, playhead: SeqFram
     };
     with_state(ui.ctx(), |s| {
         s.shown.clear();
+        s.marks.clear();
         s.lane = Some(lane);
         s.can_paste = can_paste;
     });
@@ -157,6 +160,15 @@ fn register(ui: &Ui, name: &str, nth: usize, key: KeyRef, frame: i64, interp: In
     });
 }
 
+/// 고르거나 옮길 수 없는 키프레임 표시를 알린다(`frames`는 시퀀스 프레임, `y`는 줄의 가운데).
+pub(super) fn register_marks(ui: &Ui, frames: &[i64], y: f32) {
+    with_state(ui.ctx(), |s| {
+        if s.lane.is_some() {
+            s.marks.extend(frames.iter().map(|&f| (f, y)));
+        }
+    });
+}
+
 /// 영역을 그리고 누르기를 받는다(줄을 다 그린 뒤). `bottom`은 마지막 줄의 아래.
 pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f32, actions: &mut Vec<Action>) {
     let Some(lane) = with_state(ui.ctx(), |s| s.lane.take()) else {
@@ -165,7 +177,9 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
     if lane.right - lane.left < 24.0 {
         return;
     }
-    let shown = with_state(ui.ctx(), |s| std::mem::take(&mut s.shown));
+    let (shown, marks) = with_state(ui.ctx(), |s| {
+        (std::mem::take(&mut s.shown), std::mem::take(&mut s.marks))
+    });
     let area = Rect::from_min_max(pos2(lane.left, lane.head.0), pos2(lane.right, bottom.max(lane.head.1)));
     let head = Rect::from_min_max(pos2(lane.left, lane.head.0), pos2(lane.right, lane.head.1));
     let keys_area = Rect::from_min_max(pos2(lane.left, lane.head.1), area.max);
@@ -396,6 +410,12 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
         )
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
         glyph(&painter, c, s.interp, if on { KEY_SELECTED } else { KEY });
+    }
+    for (frame, y) in marks {
+        let c = pos2(lane.x_of(frame as f64), y);
+        if keys_area.expand(8.0).contains(c) {
+            glyph(&painter, c, Interp::Linear, KEY);
+        }
     }
     // 재생 헤드.
     if (lane.start..=lane.end).contains(&lane.playhead.0) {

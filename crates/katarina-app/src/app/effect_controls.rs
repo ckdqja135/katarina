@@ -15,6 +15,10 @@
 //! 값이고, 시계가 켜진 값을 바꾸면 재생 헤드 자리의 키프레임이 된다. 시계가 켜지면 ◀ ◆ ▶(이전
 //! 키프레임으로, 넣기·빼기, 다음 키프레임으로)와, 오른쪽 작은 타임라인에 클립 구간의 키프레임(◆)과
 //! 재생 헤드가 보인다. ◆를 누르면 그 자리로 간다.
+//!
+//! 영상 클립(그래픽 제외)에는 불투명도 아래에 시간 다시 매기기가 있다(프리미어와 같다): 속도는 재생 헤드가 든
+//! 구간의 속도이고, 시계를 켜면 재생 헤드에 키프레임이 생긴다. 속도 전환은 재생 헤드 자리 키프레임에서 앞 속도가
+//! 그 속도로 바뀌는 프레임 수다. 속도/지속 시간을 바꾼 클립에서는 쓸 수 없다.
 
 use eframe::egui::{self, Color32, DragValue, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
 use katarina_core::keyframe_edit::KeyTarget;
@@ -213,6 +217,9 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         });
         blend_line(ui, *locked, clip.id, e, actions);
         super::effect_controls_masks::show(ui, app, clip, *locked, actions);
+        if clip.graphic.is_none() {
+            remap_lines(ui, &line, actions);
+        }
         applied(ui, &line, actions);
         // 그래픽 클립의 레이어들(텍스트·모양).
         super::graphics_panel::effect_controls(ui, app, clip, *locked, actions);
@@ -714,6 +721,150 @@ fn property_line(
     {
         super::effect_controls_graph::rows(ui, clip, rate, property, lane);
     }
+}
+
+/// 시간 다시 매기기의 이름과 속도·속도 전환 줄(접근성 이름은 "시간 다시 매기기 속도", "속도 전환").
+fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
+    const NAME: &str = "시간 다시 매기기 속도";
+    let (clip, rate, playhead) = (line.clip, line.rate, line.playhead);
+    // 이름은 다른 효과의 이름(고를 수 있는 글자)과 같은 자리에서 시작한다.
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(ui.spacing().button_padding.x);
+        ui.label(
+            RichText::new("시간 다시 매기기")
+                .font(theme::semibold(12.0))
+                .color(theme::TEXT),
+        );
+    });
+    let remap = clip.remap.as_ref();
+    let animated = remap.is_some();
+    let here = clip.key_time(playhead, rate);
+    let keys: Vec<i64> = remap.map_or_else(Vec::new, |r| {
+        r.keys.iter().map(|k| clip.key_frame(k.at, rate).0).collect()
+    });
+    let on_key = remap.and_then(|r| r.keys.iter().find(|k| k.at == here));
+    let edit = |command| Action::Edit(Box::new(command));
+    let usable = !line.locked && clip.pace.is_normal();
+    let lead = TWIRL_W + ICON + ui.spacing().item_spacing.x;
+    let row = ui.add_enabled_ui(usable, |ui| {
+        ui.horizontal(|ui| {
+            ui.allocate_exact_size(vec2(TWIRL_W, ICON), Sense::hover());
+            let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
+            let enabled = ui.is_enabled();
+            watch.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, enabled, animated, format!("{NAME} 애니메이션 전환"))
+            });
+            stopwatch(ui, rect, animated, watch.hovered());
+            let hint = if clip.pace.is_normal() {
+                "애니메이션 전환"
+            } else {
+                "속도/지속 시간을 바꾼 클립에는 쓸 수 없습니다"
+            };
+            if watch.on_hover_text(hint).clicked() {
+                actions.push(edit(EditCommand::ToggleRemap {
+                    clip: clip.id,
+                    at: playhead,
+                }));
+            }
+            super::panels::cell(
+                ui,
+                NAME_W - ICON - ui.spacing().item_spacing.x,
+                RichText::new("속도").color(theme::TEXT_DIM),
+            );
+            ui.allocate_ui_with_layout(
+                vec2(VALUES_W, ICON + 4.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_width(VALUES_W);
+                    let segment = remap.map_or(0, |r| r.segment_at(here));
+                    let speed = remap.map_or(katarina_core::FULL_SPEED, |r| r.segment_speed(segment));
+                    let mut percent = f64::from(speed) / 100.0;
+                    let r = ui.add_enabled(
+                        animated,
+                        DragValue::new(&mut percent)
+                            .speed(1.0)
+                            .range(0.01..=10_000.0)
+                            .fixed_decimals(2)
+                            .suffix(" %"),
+                    );
+                    let enabled = ui.is_enabled() && animated;
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, NAME));
+                    // 끄는 동안은 끌기를 시작한 구간을 바꾼다(길이가 바뀌어 재생 헤드가 다른 구간에 들어가도).
+                    let id = egui::Id::unique(("remap-segment", clip.id));
+                    if r.drag_started() {
+                        actions.push(Action::EffectsDragStarted);
+                        ui.data_mut(|d| d.insert_temp(id, segment));
+                    }
+                    let segment = if r.dragged() {
+                        ui.data(|d| d.get_temp(id)).unwrap_or(segment)
+                    } else {
+                        segment
+                    };
+                    if r.changed() {
+                        actions.push(Action::EditEffect(
+                            Box::new(EditCommand::SetRemapSpeed {
+                                clip: clip.id,
+                                segment,
+                                speed: (percent * 100.0).round() as u32,
+                            }),
+                            r.dragged(),
+                        ));
+                    }
+                },
+            );
+            if !animated {
+                return;
+            }
+            let previous = keys.iter().rev().find(|&&f| f < playhead.0).copied();
+            let next = keys.iter().find(|&&f| f > playhead.0).copied();
+            match navigator(ui, NAME, previous, on_key.is_some(), next) {
+                Some(Some(frame)) => actions.push(Action::Seek(SeqFrame(frame))),
+                Some(None) => actions.push(edit(EditCommand::ToggleRemapKey {
+                    clip: clip.id,
+                    at: playhead,
+                })),
+                None => {}
+            }
+        });
+    });
+    super::effect_controls_keys::register_marks(ui, &keys, row.response.rect.center().y);
+    if !animated {
+        return;
+    }
+    // 속도 전환: 재생 헤드 자리의 키프레임에서만 바꿀 수 있다.
+    ui.add_enabled_ui(usable && on_key.is_some(), |ui| {
+        ui.horizontal(|ui| {
+            ui.allocate_exact_size(vec2(lead, ICON), Sense::hover());
+            super::panels::cell(
+                ui,
+                NAME_W - ICON - ui.spacing().item_spacing.x,
+                RichText::new("속도 전환").color(theme::TEXT_DIM),
+            );
+            let mut ramp = on_key.map_or(0, |k| k.ramp);
+            let r = ui.add(
+                DragValue::new(&mut ramp)
+                    .speed(0.5)
+                    .range(0..=katarina_core::MAX_RAMP)
+                    .suffix(" 프레임"),
+            );
+            let enabled = ui.is_enabled();
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "속도 전환"));
+            if r.drag_started() {
+                actions.push(Action::EffectsDragStarted);
+            }
+            if r.changed() {
+                actions.push(Action::EditEffect(
+                    Box::new(EditCommand::SetRemapRamp {
+                        clip: clip.id,
+                        at: playhead,
+                        ramp,
+                    }),
+                    r.dragged(),
+                ));
+            }
+        });
+    });
 }
 
 /// 그래프 표시 단추(▸·▾)의 너비.

@@ -552,6 +552,28 @@ pub enum EditCommand {
     DeleteKeyframe {
         key: crate::keyframe_edit::KeyRef,
     },
+    /// 시간 다시 매기기의 시계를 켜거나 끈다(켜면 재생 헤드 `at`에 첫 키프레임, 끄면 속도 100%).
+    ToggleRemap {
+        clip: ClipId,
+        at: SeqFrame,
+    },
+    /// 시간 다시 매기기의 `at` 키프레임을 넣거나 뺀다.
+    ToggleRemapKey {
+        clip: ClipId,
+        at: SeqFrame,
+    },
+    /// 시간 다시 매기기: 구간(0은 첫 키프레임 앞, `i`는 `i`번째 키프레임 뒤)의 속도(0.01% 단위).
+    SetRemapSpeed {
+        clip: ClipId,
+        segment: usize,
+        speed: u32,
+    },
+    /// 시간 다시 매기기: `at`의 키프레임의 속도 전환 길이(클립 프레임).
+    SetRemapRamp {
+        clip: ClipId,
+        at: SeqFrame,
+        ramp: i64,
+    },
     /// 키프레임들을 지운다(효과 컨트롤의 지우기·잘라내기).
     DeleteKeyframes {
         keys: Vec<crate::keyframe_edit::KeyRef>,
@@ -837,6 +859,10 @@ impl EditCommand {
             EditCommand::DeleteTrackKeyframe { .. } => "트랙 키프레임 삭제",
             EditCommand::DeleteKeyframe { .. } | EditCommand::DeleteKeyframes { .. } => "키프레임 지우기",
             EditCommand::PasteKeyframes { .. } => "키프레임 붙여넣기",
+            EditCommand::ToggleRemap { .. } => "시간 다시 매기기",
+            EditCommand::ToggleRemapKey { .. } => "키프레임 추가/제거",
+            EditCommand::SetRemapSpeed { .. } => "시간 다시 매기기 속도",
+            EditCommand::SetRemapRamp { .. } => "속도 전환",
             EditCommand::MoveKeyframes { .. } => "키프레임 이동",
             EditCommand::SetInterpolation { .. } => "키프레임 보간",
             EditCommand::SetKeyframe { .. } => "키프레임 편집",
@@ -1784,6 +1810,17 @@ impl Project {
                     || doc.source_graphics.iter().any(|s| s.id == id)
                     || (id == crate::graphic::GRAPHIC_ASSET && c.graphic.is_some())
             };
+            // 시간 다시 매기기는 속도/지속 시간을 바꾸지 않은 영상 클립에만 있다.
+            let bad_remap = seq.tracks().any(|t| {
+                t.clips().iter().any(|c| {
+                    c.remap
+                        .as_ref()
+                        .is_some_and(|r| !r.is_valid() || t.kind != TrackKind::Video || !c.pace.is_normal())
+                })
+            });
+            if bad_remap {
+                return Err(ProjectFileError::Damaged("bad time remapping".into()));
+            }
             if let Some(clip) = seq.clips().find(|c| !known(c)) {
                 return Err(ProjectFileError::Damaged(format!(
                     "clip {} uses a missing asset",
@@ -2376,6 +2413,10 @@ fn execute(
         EditCommand::DeleteKeyframe { key } => seq.delete_keyframe(key)?,
         EditCommand::DeleteKeyframes { keys } => seq.delete_keyframes(&keys)?,
         EditCommand::PasteKeyframes { clips, keys, at } => seq.paste_keyframes(&clips, &keys, at)?,
+        EditCommand::ToggleRemap { clip, at } => seq.toggle_remap(clip, at, &lengths)?,
+        EditCommand::ToggleRemapKey { clip, at } => seq.toggle_remap_key(clip, at, &lengths)?,
+        EditCommand::SetRemapSpeed { clip, segment, speed } => seq.set_remap_speed(clip, segment, speed, &lengths)?,
+        EditCommand::SetRemapRamp { clip, at, ramp } => seq.set_remap_ramp(clip, at, ramp, &lengths)?,
         EditCommand::MoveKeyframes { keys, delta } => seq.move_keyframes(&keys, delta)?,
         EditCommand::SetInterpolation { keys, interp } => seq.set_interpolation(&keys, interp)?,
         EditCommand::SetKeyframe { key, change } => seq.set_keyframe(key, change)?,

@@ -62,10 +62,13 @@ impl Pace {
 }
 
 impl Clip {
-    /// 원본에서 쓰는 길이: 클립 길이 × 속도(프레임 고정이면 한 프레임).
+    /// 원본에서 쓰는 길이: 클립 길이 × 속도(프레임 고정이면 한 프레임, 시간 다시 매기기면 그 끝까지).
     pub fn source_span(&self, rate: FrameRate) -> Tick {
         if self.pace.hold.is_some() {
             return rate.frame_to_tick(1);
+        }
+        if let Some(remap) = &self.remap {
+            return Tick(remap.source_at(self.source_in, self.frames as f64, rate).0 - self.source_in.0);
         }
         self.pace.scale(rate.frame_to_tick(self.frames))
     }
@@ -77,6 +80,9 @@ impl Clip {
             return hold;
         }
         let f = at.0 - self.start.0;
+        if let Some(remap) = &self.remap {
+            return remap.source_at(self.source_in, f as f64, rate);
+        }
         if self.pace.reverse {
             let end = self.source_in.0 + self.source_span(rate).0;
             Tick(end - self.pace.scale(rate.frame_to_tick(f + 1)).0)
@@ -92,7 +98,9 @@ impl Clip {
 
     /// 클립의 시작을 `delta`프레임 옮길 때(길이는 그만큼 줄어든다)의 `source_in`.
     pub fn source_in_after_start_move(&self, delta: i64, rate: FrameRate) -> Tick {
-        if self.pace.hold.is_some() || self.pace.reverse {
+        if let Some(remap) = &self.remap {
+            remap.source_at(self.source_in, delta as f64, rate)
+        } else if self.pace.hold.is_some() || self.pace.reverse {
             self.source_in
         } else {
             Tick(self.source_in.0 + self.pace.scale(rate.frame_to_tick(delta)).0)
@@ -154,6 +162,9 @@ impl Clip {
         if let Some(hold) = self.pace.hold {
             return seconds(hold);
         }
+        if let Some(remap) = &self.remap {
+            return seconds(remap.source_at(self.source_in, offset, rate));
+        }
         let v = f64::from(self.pace.speed) / f64::from(FULL_SPEED);
         let moved = offset / rate.as_f64() * v;
         if self.pace.reverse {
@@ -184,6 +195,12 @@ impl Sequence {
             return Err(EditError::BadSpeed);
         }
         let group = self.with_links(clips)?;
+        if group
+            .iter()
+            .any(|id| self.clip(*id).is_some_and(|(_, c)| c.remap.is_some()))
+        {
+            return Err(EditError::Remapped);
+        }
         let rate = self.frame_rate();
         self.transaction(|seq| {
             let mut own = Vec::new();
@@ -317,6 +334,7 @@ impl Sequence {
                     hold: Some(hold),
                     ..Pace::default()
                 };
+                c.remap = None;
                 held.push(target);
             }
             Ok(held)
@@ -357,6 +375,7 @@ impl Sequence {
                 hold: Some(hold),
                 ..Pace::default()
             },
+            remap: None,
             ..source
         });
         Ok(id)

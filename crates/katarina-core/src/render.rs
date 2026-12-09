@@ -96,6 +96,23 @@ impl Timing {
         })
     }
 
+    /// 클립의 `at` 자리가 든 구간의 시간: 시간 다시 매기기를 쓰면 그 자리가 든 조각([`Clip::remap_run`])의 속도로
+    /// 읽는 시간(그 조각 안에서 클립과 같은 원본 시각이 나온다), 아니면 [`Timing::of`].
+    pub fn at(clip: &Clip, at: SeqFrame, rate: FrameRate) -> Option<Self> {
+        let Some(run) = clip.remap_run(at.0 - clip.start.0, rate) else {
+            return Self::of(clip);
+        };
+        let pace = Pace {
+            speed: run.speed,
+            ..Pace::default()
+        };
+        Some(Self {
+            source_in: Tick(run.source.0 - pace.scale(rate.frame_to_tick(run.from)).0),
+            frames: clip.frames,
+            pace,
+        })
+    }
+
     /// 클립 시간 `t`에 보이는 원본 시각(클립 밖도 같은 식으로 잇는다).
     pub fn source_at(&self, t: i64, rate: FrameRate) -> Tick {
         if let Some(hold) = self.pace.hold {
@@ -132,7 +149,7 @@ impl Timing {
 
 /// 클립의 시퀀스 위치 `at`을 구간이 세는 자리로: 원본을 1:1로 읽으면 원본 프레임, 아니면 클립 시간.
 fn clip_time(clip: &Clip, at: SeqFrame, rate: FrameRate) -> i64 {
-    if clip.pace.is_normal() {
+    if clip.pace.is_normal() && clip.remap.is_none() {
         rate.tick_to_frame(clip.source_at(at, rate))
     } else {
         at.0 - clip.start.0
@@ -259,8 +276,22 @@ impl Animations {
         }
         let rate = self.rate;
         let timing = Timing::of(clip);
-        let frame = |at: Tick| timing.map_or_else(|| rate.tick_to_frame(at), |t| t.time_of(at, rate));
-        let source = |f: i64| timing.map_or_else(|| rate.frame_to_tick(f), |t| t.source_at(f, rate));
+        // 시간 다시 매기기면 클립 시간으로 센다(클립과 같은 식).
+        let remapped = clip.remap.is_some();
+        let frame = |at: Tick| {
+            if remapped {
+                clip.key_frame(at, rate).0 - clip.start.0
+            } else {
+                timing.map_or_else(|| rate.tick_to_frame(at), |t| t.time_of(at, rate))
+            }
+        };
+        let source = |f: i64| {
+            if remapped {
+                clip.source_at(SeqFrame(clip.start.0 + f), rate)
+            } else {
+                timing.map_or_else(|| rate.frame_to_tick(f), |t| t.source_at(f, rate))
+            }
+        };
         let keys: Vec<(Property, Vec<FrameKey>)> = Property::ALL
             .into_iter()
             .filter(|p| if picture { p.is_picture() } else { p.is_audio() })
@@ -608,12 +639,21 @@ impl fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-/// 트랙들의 클립 경계와 전환의 시작·컷·끝(0과 `duration` 포함, 정렬).
-fn edges(tracks: &[&Track], duration: i64) -> Vec<i64> {
+/// 트랙들의 클립 경계, 전환의 시작·컷·끝, 시간 다시 매기기의 조각 경계(0과 `duration` 포함, 정렬).
+fn edges(tracks: &[&Track], duration: i64, rate: FrameRate) -> Vec<i64> {
     let mut edges: Vec<i64> = tracks
         .iter()
         .flat_map(|t| {
-            let clips = t.clips().iter().flat_map(|c| [c.start.0, c.end().0]);
+            let clips = t.clips().iter().flat_map(|c| {
+                let runs = c
+                    .remap
+                    .as_ref()
+                    .map_or_else(Vec::new, |r| r.runs(c.source_in, c.frames, rate));
+                [c.start.0, c.end().0]
+                    .into_iter()
+                    .chain(runs.into_iter().map(|r| c.start.0 + r.from))
+                    .collect::<Vec<_>>()
+            });
             let fades = t
                 .transitions()
                 .iter()
@@ -652,14 +692,14 @@ fn clip_piece(
             fade: None,
             mix: Some(Mix {
                 incoming_animation: animations.index(b, picture),
-                incoming_timing: Timing::of(b),
+                incoming_timing: Timing::at(b, from, rate),
                 incoming_fx: animations.fx(b),
                 ..mix
             }),
             effects: still_effects(a, rate),
             stack: None,
             animation: animations.index(a, picture),
-            timing: Timing::of(a),
+            timing: Timing::at(a, from, rate),
             fx: animations.fx(a),
             lead: mix.from.0 + (from.0 - start.0) - clip_time(a, a.start, rate),
         },
@@ -675,7 +715,7 @@ fn clip_piece(
                 effects: still_effects(clip, rate),
                 stack: None,
                 animation: animations.index(clip, picture),
-                timing: Timing::of(clip),
+                timing: Timing::at(clip, from, rate),
                 fx: animations.fx(clip),
                 lead: src_in.0 - clip_time(clip, clip.start, rate),
             }
@@ -725,7 +765,7 @@ fn flatten_audio(
     let rate = animations.rate;
     let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
     let mut segments: Vec<Segment> = Vec::new();
-    for pair in edges(&[track], duration).windows(2) {
+    for pair in edges(&[track], duration, rate).windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         // 기본 사운드에서 음소거한 클립은 간격처럼 무음이다(FilmCraft와 같다).
         let piece = match track.clip_at(from).filter(|c| !c.disabled && !c.is_sound_muted()) {
@@ -773,7 +813,7 @@ fn flatten_video(
     let rate = output.frame_rate;
     let find = |id: AssetId| assets.iter().find(|a| a.id == id).ok_or(RenderError::MissingAsset(id));
     let mut segments: Vec<Segment> = Vec::new();
-    for pair in edges(tracks, duration).windows(2) {
+    for pair in edges(tracks, duration, rate).windows(2) {
         let (from, to) = (SeqFrame(pair[0]), SeqFrame(pair[1]));
         // 위 트랙부터 보이는 클립을 모은다. 화면을 다 가리는 클립이 나오면 그 아래는 보이지 않는다.
         // 쓰지 않는 클립은 없는 것처럼 아래 트랙이 보인다.

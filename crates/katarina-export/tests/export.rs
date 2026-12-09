@@ -1489,6 +1489,56 @@ fn clip_effects_are_exported_on_reversed_and_dissolved_clips() {
 }
 
 #[test]
+fn time_remapping_and_its_ramp_are_exported() {
+    let fx = Fixture::new();
+    let info = fx.clip("clip.mp4", &ClipSpec::standard());
+    let mut project = Project::new();
+    project.load_media(info);
+    let seq = project.sequence().unwrap();
+    let video = seq.video_tracks()[0].clips()[0].id;
+    // 60에 키프레임, 뒤 구간 200%, 키프레임에서 10프레임 동안 100%→200%.
+    project
+        .apply(EditCommand::ToggleRemap {
+            clip: video,
+            at: SeqFrame(60),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetRemapSpeed {
+            clip: video,
+            segment: 1,
+            speed: 20_000,
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::SetRemapRamp {
+            clip: video,
+            at: SeqFrame(60),
+            ramp: 10,
+        })
+        .unwrap();
+    let seq = project.sequence().unwrap();
+    let rate = seq.frame_rate();
+    let clip = seq.clip(video).unwrap().1.clone();
+    let plan = project.render_plan().unwrap();
+    // 소리는 시간 다시 매기기를 따르지 않아 원래 길이(12초)다.
+    assert_eq!(plan.total_frames, 360);
+    let out = fx.path("remap.mp4");
+    let status = fx.start(plan, &out, &fast()).expect("export starts").wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_frame_numbers(&fx.tools, &out);
+    assert_eq!(frames.len(), 360);
+    let frames = &frames[..clip.frames as usize];
+    // 장마다 클립이 보이는 원본 프레임(가장 가까운 것)이다.
+    for (t, &n) in frames.iter().enumerate() {
+        let want = clip.source_at(SeqFrame(t as i64), rate).0 as f64 / rate.frame_to_tick(1).0 as f64;
+        assert!((f64::from(n) - want).abs() <= 1.0, "frame {t}: {n}, want {want:.2}");
+    }
+    assert_eq!(&frames[..60], &(0..60).collect::<Vec<u32>>()[..]);
+    assert!(frames.windows(2).all(|w| w[1] > w[0]), "{frames:?}");
+}
+
+#[test]
 fn color_grading_is_exported_through_its_lookup_table() {
     use katarina_core::{FxKind, grading as g};
     let fx = Fixture::new();

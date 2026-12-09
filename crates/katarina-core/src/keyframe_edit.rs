@@ -51,8 +51,11 @@ pub struct KeyChange {
 }
 
 /// 클립의 원본 시각 `at`을 시퀀스 프레임 `delta`만큼 옮긴 시각(키프레임 옮기기와 같은 식: 속도만큼, 거꾸로
-/// 재생이면 반대로).
+/// 재생이면 반대로, 시간 다시 매기기면 옮긴 프레임에 보이는 원본 시각).
 pub fn moved_key_time(clip: &crate::timeline::Clip, rate: crate::time::FrameRate, at: Tick, delta: i64) -> Tick {
+    if clip.remap.is_some() && clip.pace.hold.is_none() {
+        return clip.source_at(SeqFrame(clip.key_frame(at, rate).0 + delta), rate);
+    }
     let ticks = clip.pace.scale(rate.frame_to_tick(delta.abs())).0 * delta.signum();
     Tick(at.0 + if clip.pace.reverse { -ticks } else { ticks })
 }
@@ -550,8 +553,23 @@ impl Sequence {
             if c.pace.hold.is_some() {
                 return Err(EditError::KeyframeOutsideClip);
             }
-            let media = moved_key_time(c, rate, Tick(0), delta).0;
             let (lo, hi) = (c.source_in.0, c.source_out(rate).0 - 1);
+            // 시간 다시 매기기면 키프레임마다 옮기는 원본 시간이 다르다: 앞으로 옮기면 뒤의 것부터 하나씩.
+            if c.remap.is_some() {
+                let mut moves: Vec<(i64, i64)> = times
+                    .iter()
+                    .map(|&t| (t, moved_key_time(c, rate, Tick(t), delta).0))
+                    .collect();
+                if moves.iter().any(|(_, to)| !(lo..=hi).contains(to)) {
+                    return Err(EditError::KeyframeOutsideClip);
+                }
+                moves.sort_by_key(|(t, _)| if delta > 0 { -t } else { *t });
+                for (t, to) in moves {
+                    self.with_lane(clip, target, |lane| lane.shift(&[t], to - t))?;
+                }
+                continue;
+            }
+            let media = moved_key_time(c, rate, Tick(0), delta).0;
             if times.iter().any(|t| !(lo..=hi).contains(&(t + media))) {
                 return Err(EditError::KeyframeOutsideClip);
             }

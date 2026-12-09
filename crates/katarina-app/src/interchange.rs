@@ -169,6 +169,7 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
     let tc = |f: i64| timecode(f, rate, drop);
     let nominal = rate.as_f64().round();
     let mut warnings = Vec::new();
+    let mut warned_remap = false;
     let audio = sequence.audio_tracks();
     if audio.len() > 4 && audio[4..].iter().any(|t| !t.clips().is_empty()) {
         warnings.push("A5 이후의 오디오 트랙은 EDL에 쓰지 않았습니다.".to_string());
@@ -214,6 +215,14 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
             });
             let speed = if clip.pace.hold.is_some() {
                 Some(0.0)
+            } else if clip.remap.is_some() {
+                // 시간 다시 매기기는 EDL에 없어, 같은 원본 구간을 보이는 고른 속도로 쓴다.
+                if !warned_remap {
+                    warned_remap = true;
+                    warnings.push("시간 다시 매기기는 EDL에 고른 속도로 썼습니다.".to_string());
+                }
+                let span = clip.source_span(rate).0 as f64 / rate.frame_to_tick(clip.frames).0 as f64;
+                (span != 1.0).then_some(span)
             } else {
                 let s = f64::from(clip.pace.speed) / 10_000.0 * if clip.pace.reverse { -1.0 } else { 1.0 };
                 (s != 1.0).then_some(s)

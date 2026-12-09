@@ -22,6 +22,7 @@ pub mod mask;
 mod model;
 mod nest;
 mod project;
+mod remap;
 mod render;
 mod speed;
 pub mod template;
@@ -57,6 +58,7 @@ pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     ProjectSnapshot, RelinkError, TrackChange, playhead_after_removal,
 };
+pub use remap::{MAX_RAMP, Remap, Run, SpeedKey};
 pub use render::{
     Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,
     Stack, Timing, TrackStrip, tail_of,

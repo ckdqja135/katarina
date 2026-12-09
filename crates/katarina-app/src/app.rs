@@ -365,6 +365,8 @@ enum Action {
     Edit(Box<EditCommand>),
     /// 끄는 동안의 편집(참이면 첫 변경, 아니면 앞 변경에 합친다).
     EditDrag(Box<EditCommand>, bool),
+    /// 효과 컨트롤의 값 편집. 참이면 끄는 중이라 같은 끌기([`Action::EffectsDragStarted`] 뒤)의 앞 변경에 합친다.
+    EditEffect(Box<EditCommand>, bool),
     /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
     ChooseAsset(AssetId),
     /// 프로젝트 패널에서 원본을 끌기 시작했다(타임라인에 놓을 수 있다).
@@ -2453,6 +2455,10 @@ impl KatarinaApp {
             },
             Action::Edit(command) => self.edit(*command),
             Action::EditDrag(command, first) => self.edit_with(*command, !first),
+            Action::EditEffect(command, dragging) => {
+                let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
+                self.edit_with(*command, continuing);
+            }
             Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
             Action::RenameItem(item) => self.open_item_rename(item),
             Action::DuplicateItem(item) => self.duplicate_item(item),

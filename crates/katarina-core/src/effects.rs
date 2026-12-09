@@ -510,6 +510,9 @@ impl Clip {
     /// 원본 시각 `at`(키프레임의 자리)이 시퀀스에서 놓이는 프레임: [`Clip::source_at`]을 거꾸로(속도와 거꾸로
     /// 재생을 따른다, 가장 가까운 프레임). 프레임 고정이면 속도 100 %처럼. `rate`는 시퀀스 프레임 레이트.
     pub fn key_frame(&self, at: Tick, rate: FrameRate) -> SeqFrame {
+        if let Some(remap) = self.remap.as_ref().filter(|_| self.pace.hold.is_none()) {
+            return SeqFrame(self.start.0 + remap.time_of(self.source_in, at, rate).round() as i64);
+        }
         let speed = if self.pace.hold.is_some() {
             i128::from(crate::speed::FULL_SPEED)
         } else {

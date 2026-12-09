@@ -88,6 +88,10 @@ pub enum EditError {
     KeyframeOutsideClip,
     /// 복사한 키프레임을 붙일 속성이 고른 클립에 없다.
     NoKeyframeTarget,
+    /// 시간 다시 매기기는 속도/지속 시간을 바꾸지 않은 영상 클립에만 쓴다.
+    NotRemappable,
+    /// 시간 다시 매기기를 쓰는 클립은 속도/지속 시간을 바꿀 수 없다.
+    Remapped,
     /// 속도는 0.01%–10000%, 길이는 한 프레임 이상이어야 한다.
     BadSpeed,
     /// 재생 헤드가 영상 클립 위에 있지 않다.
@@ -547,6 +551,7 @@ impl Sequence {
                     effects: Effects::default(),
                     keyframes: Keyframes::default(),
                     pace: Pace::default(),
+                    remap: None,
                     fx: Vec::new(),
                     graphic: None,
                     masks: Vec::new(),

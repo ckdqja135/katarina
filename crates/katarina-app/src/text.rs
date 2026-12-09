@@ -230,6 +230,10 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::NotDucked => "음악이나 앰비언스 클립을 선택하세요(더킹은 이 유형에만 적용됩니다).".into(),
         EditError::KeyframeOutsideClip => "키프레임을 클립 밖으로 옮길 수 없습니다.".into(),
         EditError::NoKeyframeTarget => "복사한 키프레임을 붙일 속성이 고른 클립에 없습니다.".into(),
+        EditError::NotRemappable => {
+            "시간 다시 매기기는 속도/지속 시간을 바꾸지 않은 영상 클립에만 쓸 수 있습니다.".into()
+        }
+        EditError::Remapped => "시간 다시 매기기를 쓰는 클립은 속도/지속 시간을 바꿀 수 없습니다.".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
         EditError::NoSourcePatch => "소스를 놓을 트랙이 없습니다. 트랙 헤더 왼쪽에서 소스 패치를 켜세요.".into(),
         EditError::SourceRange(_) => "원본보다 긴 구간은 넣을 수 없습니다.".into(),

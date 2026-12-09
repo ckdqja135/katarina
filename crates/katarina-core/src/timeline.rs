@@ -54,6 +54,9 @@ pub struct Clip {
     /// 속도·역방향·프레임 고정(속도/지속 시간).
     #[serde(default, skip_serializing_if = "Pace::is_default")]
     pub pace: Pace,
+    /// 시간 다시 매기기(효과 컨트롤). 있으면 `pace`는 기본값이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remap: Option<crate::remap::Remap>,
     /// 적용한 효과들(효과 패널에서 놓은 것, 적용 순서).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fx: Vec<Fx>,
@@ -590,6 +593,7 @@ impl Track {
             effects: left.effects,
             keyframes: left.keyframes.clone(),
             pace: left.pace,
+            remap: left.remap.clone(),
             fx: left.fx.clone(),
             graphic: left.graphic.clone(),
             masks: left.masks.clone(),
