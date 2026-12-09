@@ -25,6 +25,7 @@ mod glow;
 mod image;
 mod motion;
 mod sound;
+mod text;
 
 pub(crate) use motion::Clock;
 
@@ -67,6 +68,10 @@ pub(crate) fn bakes_files(kind: FxKind) -> bool {
             | FxKind::ChangeToColor
             | FxKind::ColorBalance
             | FxKind::ThreeWayColorCorrector
+            | FxKind::SimpleText
+            | FxKind::MetadataBurnIn
+            | FxKind::ClipName
+            | FxKind::Timecode
     ) || geometry::bakes_files(kind)
         || motion::bakes_files(kind)
         || glow::bakes_files(kind)
@@ -684,7 +689,8 @@ fn video(fx: &Fx, size: (u32, u32), flags: &str, clock: Option<&Clock>) -> Optio
         _ => image::video(fx, size)
             .or_else(|| geometry::video(fx, size))
             .or_else(|| motion::video(fx, size, clock))
-            .or_else(|| glow::video(fx, size, clock)),
+            .or_else(|| glow::video(fx, size, clock))
+            .or_else(|| text::video(fx, size, clock)),
     }
 }
 

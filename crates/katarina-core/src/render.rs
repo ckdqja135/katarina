@@ -185,13 +185,18 @@ impl Animation {
 const MAX_EASED_POINTS: i64 = 240;
 
 /// 계획을 만드는 동안 클립마다 한 번씩 만든 [`Animation`]과 효과 목록.
-struct Animations {
+struct Animations<'a> {
     list: Vec<Animation>,
     by_clip: HashMap<(ClipId, bool), usize>,
     rate: FrameRate,
-    /// 클립들에 켜져 있는 효과 목록(같은 목록은 한 번만 담는다)과 그 시계([`RenderPlan::clocks`]).
+    /// 클립들에 켜져 있는 효과 목록(같은 목록은 한 번만 담는다)과 그 시계([`RenderPlan::clocks`]), 클립의 정보
+    /// ([`RenderPlan::stamps`]).
     looks: Vec<Vec<Fx>>,
     clocks: Vec<Option<Timing>>,
+    stamps: Vec<Option<Arc<Stamp>>>,
+    /// 원본들과 시퀀스 이름([`Stamp`]을 만드는 데 쓴다).
+    assets: &'a [MediaAsset],
+    sequence: &'a str,
     /// 원본 채널을 골라 읽는 소리 클립의 원본: (원본, 고른 채널) → 계획 안에서만 쓰는 번호([`PICKED_SOURCE`]부터).
     picks: Vec<(AssetId, Vec<u16>)>,
 }
@@ -205,12 +210,31 @@ fn clocked(kind: FxKind) -> bool {
     )
 }
 
+/// 클립의 정보를 글자로 그리는 효과인지([`Stamp`]).
+fn stamped(kind: FxKind) -> bool {
+    matches!(kind, FxKind::ClipName | FxKind::Timecode | FxKind::MetadataBurnIn)
+}
+
+/// 클립의 정보를 글자로 그리는 효과(클립 이름, 타임코드, 메타데이터 및 타임코드 번인)가 읽는 그 클립의 이름들과
+/// 시간.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    /// 타임라인에 보이는 클립 이름([`Clip::label`]), 원본(프로젝트 항목)의 이름, 시퀀스 이름.
+    pub clip_name: String,
+    pub file_name: String,
+    pub sequence_name: String,
+    /// 클립: 시퀀스 위치와 원본 시각([`Clip::source_at`])을 센다.
+    pub clip: Clip,
+    /// 원본의 프레임 레이트(영상이 없으면 시퀀스의 것). 미디어 시간을 프레임으로 셀 때 쓴다.
+    pub source_rate: FrameRate,
+}
+
 /// 원본 채널을 골라 읽는 소리([`Clip::channels`])의 원본 번호가 시작하는 곳. 계획은 그 원본을 이 번호의 원본으로
 /// 따로 담고, 그 [`MediaAsset::channel_map`]의 첫 클립에 고른 채널을 둔다(영상은 없다). 프로젝트의 번호(작은
 /// 수)나 그래픽의 번호(맨 위 비트)와 겹치지 않는다.
 pub const PICKED_SOURCE: u64 = 1 << 62;
 
-impl Animations {
+impl Animations<'_> {
     /// 소리 클립이 읽는 원본: 원본 채널을 고른 클립이면 그 고름을 담은 원본의 번호.
     fn audio_source(&mut self, clip: &Clip) -> AssetId {
         let asset = clip.source(self.rate);
@@ -248,22 +272,40 @@ impl Animations {
             .collect()
     }
 
-    /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`. 클립 시간으로 움직이는 효과가 있으면 클립마다 따로 담아(그
-    /// 클립의 시계와 함께) 다른 클립의 구간과 합쳐지지 않게 한다.
+    /// 클립에 켜져 있는 효과들의 번호. 없으면 `None`. 클립 시간으로 움직이거나 클립의 정보를 그리는 효과가
+    /// 있으면 클립마다 따로 담아(그 클립의 시계·정보와 함께) 다른 클립의 구간과 합쳐지지 않게 한다.
     fn fx(&mut self, clip: &Clip) -> Option<usize> {
         let active = clip.active_fx();
         if active.is_empty() {
             return None;
         }
-        let clock = active.iter().any(|f| clocked(f.kind)).then_some(Timing {
-            source_in: clip.source_in,
-            frames: clip.frames,
-            pace: clip.pace,
+        let stamp = active.iter().any(|f| stamped(f.kind)).then(|| {
+            let asset = self.assets.iter().find(|a| a.id == clip.asset);
+            let clip_name = clip.label(asset);
+            Arc::new(Stamp {
+                file_name: asset.map_or_else(|| clip_name.clone(), MediaAsset::name),
+                clip_name,
+                sequence_name: self.sequence.to_string(),
+                clip: clip.clone(),
+                source_rate: asset
+                    .filter(|a| a.info.video.is_some())
+                    .map_or(self.rate, |a| a.info.frame_rate),
+            })
         });
-        let found = (self.looks.iter().zip(&self.clocks)).position(|(l, c)| *l == active && *c == clock);
+        let clock = active
+            .iter()
+            .any(|f| clocked(f.kind) || stamped(f.kind))
+            .then_some(Timing {
+                source_in: clip.source_in,
+                frames: clip.frames,
+                pace: clip.pace,
+            });
+        let found = (self.looks.iter().zip(&self.clocks).zip(&self.stamps))
+            .position(|((l, c), s)| *l == active && *c == clock && *s == stamp);
         Some(found.unwrap_or_else(|| {
             self.looks.push(active);
             self.clocks.push(clock);
+            self.stamps.push(stamp);
             self.looks.len() - 1
         }))
     }
@@ -611,6 +653,8 @@ pub struct RenderPlan {
     /// 효과 목록마다(같은 번호) 클립 시간으로 움직이는 효과가 있으면 그 클립의 시간(원본 시작, 길이, 속도). 효과가
     /// 보는 원본 시각을 클립 시작부터의 시간으로 바꾸는 데 쓴다.
     pub clocks: Vec<Option<Timing>>,
+    /// 효과 목록마다(같은 번호) 클립의 정보를 그리는 효과가 있으면 그 클립의 정보.
+    pub stamps: Vec<Option<Arc<Stamp>>>,
     /// 원본들. 중첩된 시퀀스는 [`MediaKind::Sequence`](crate::MediaKind::Sequence)인 원본으로 들어 있다.
     pub assets: Vec<MediaAsset>,
     /// 이 시퀀스에 클립으로 놓인 다른 시퀀스들의 계획(그 시퀀스를 가리키는 원본 번호와 함께).
@@ -679,7 +723,7 @@ fn clip_piece(
     to: SeqFrame,
     rate: FrameRate,
     picture: bool,
-    animations: &mut Animations,
+    animations: &mut Animations<'_>,
     can_mix: impl Fn(AssetId) -> bool,
 ) -> Segment {
     match mix_at(track, clip, from, rate) {
@@ -759,7 +803,7 @@ fn flatten_audio(
     track: &Track,
     duration: i64,
     assets: &[MediaAsset],
-    animations: &mut Animations,
+    animations: &mut Animations<'_>,
     usable: impl Fn(&MediaAsset) -> bool,
 ) -> Result<Vec<Segment>, RenderError> {
     let rate = animations.rate;
@@ -807,7 +851,7 @@ fn flatten_video(
     output: OutputSettings,
     assets: &[MediaAsset],
     stacks: &mut Vec<Stack>,
-    animations: &mut Animations,
+    animations: &mut Animations<'_>,
     transparent: bool,
 ) -> Result<Vec<Segment>, RenderError> {
     let rate = output.frame_rate;
@@ -930,7 +974,7 @@ fn mask_index(list: &mut Vec<Vec<Mask>>, masks: &[Mask]) -> usize {
 /// 클립 조각이 화면을 다 가리는지: 모션·불투명도가 기본이고, 원본이 투명한 부분 없이 시퀀스와 같은
 /// 화면 비율이고, 투명해지는 페이드 중이 아니고, 투명한 곳을 만드는 효과가 없다. 섞는 조각은 두 클립이
 /// 모두 가려야 한다.
-fn covers(piece: &Segment, assets: &[MediaAsset], output: OutputSettings, tables: &Animations) -> bool {
+fn covers(piece: &Segment, assets: &[MediaAsset], output: OutputSettings, tables: &Animations<'_>) -> bool {
     let animations = &tables.list;
     let still = |animation: Option<usize>| animation.is_none_or(|i| !animations[i].changes_picture());
     let solid = |fx: Option<usize>| fx.is_none_or(|i| tables.looks[i].iter().all(Fx::keeps_cover));
@@ -1051,6 +1095,9 @@ impl RenderPlan {
             rate,
             looks: Vec::new(),
             clocks: Vec::new(),
+            stamps: Vec::new(),
+            assets,
+            sequence: &sequence.name,
             picks: Vec::new(),
         };
         let segments = flatten_video(
@@ -1103,6 +1150,7 @@ impl RenderPlan {
             animations: animations.list,
             looks: animations.looks,
             clocks: animations.clocks,
+            stamps: animations.stamps,
             assets: sources,
             nests: Vec::new(),
             graphics: Vec::new(),
@@ -1123,6 +1171,7 @@ impl RenderPlan {
             animations: Vec::new(),
             looks: Vec::new(),
             clocks: Vec::new(),
+            stamps: Vec::new(),
             assets: Vec::new(),
             nests: Vec::new(),
             graphics: Vec::new(),
@@ -1178,6 +1227,7 @@ impl RenderPlan {
             animations: Vec::new(),
             looks: Vec::new(),
             clocks: Vec::new(),
+            stamps: Vec::new(),
             assets: vec![asset.clone()],
             nests: Vec::new(),
             graphics: Vec::new(),
@@ -1293,6 +1343,7 @@ impl RenderPlan {
             animations: self.animations.clone(),
             looks: self.looks.clone(),
             clocks: self.clocks.clone(),
+            stamps: self.stamps.clone(),
             assets: self.assets.clone(),
             nests: self.nests.clone(),
             graphics: self.graphics.clone(),

@@ -47,9 +47,11 @@ pub enum Form {
     Wheel,
     /// LUT 파일([`Fx::lut`]).
     Lut,
+    /// 한 줄 글자([`Fx::text`]). 처음에는 `default`다.
+    Text { default: &'static str },
 }
 
-/// 숫자로 담지 못하는 매개변수 값(곡선, 휠, LUT).
+/// 숫자로 담지 못하는 매개변수 값(곡선, 휠, LUT, 글자).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Extra {
     /// 곡선의 점 (x, y), 0–10000(1이 10000), 더한 순서대로.
@@ -58,6 +60,8 @@ pub enum Extra {
     Point(i32, i32),
     /// LUT 파일: 이름과 내용(.cube). 프로젝트에 내용을 담아 파일을 옮겨도 그대로다.
     Lut { name: String, text: String },
+    /// 글자.
+    Text(String),
 }
 
 /// 곡선 점의 단위(1이 이것).
@@ -66,6 +70,8 @@ pub const CURVE_ONE: i32 = 10_000;
 pub const WHEEL_ONE: i32 = 1000;
 /// 프로젝트에 담을 수 있는 LUT 파일의 최대 크기(바이트).
 pub const LUT_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// 글자 매개변수의 최대 길이(바이트).
+pub const TEXT_MAX_BYTES: usize = 4096;
 
 /// 매개변수 하나의 정의.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +89,7 @@ impl Param {
             Form::Check => value.clamp(0, 1),
             Form::Color => value & 0xFF_FFFF,
             Form::Choice(names) => value.clamp(0, names.len() as i32 - 1),
-            Form::Curve { .. } | Form::Wheel | Form::Lut => 0,
+            Form::Curve { .. } | Form::Wheel | Form::Lut | Form::Text { .. } => 0,
         }
     }
 
@@ -191,6 +197,14 @@ const fn lut(name: &'static str) -> Param {
         name,
         default: 0,
         form: Form::Lut,
+    }
+}
+
+const fn text(name: &'static str, default: &'static str) -> Param {
+    Param {
+        name,
+        default: 0,
+        form: Form::Text { default },
     }
 }
 
@@ -451,6 +465,10 @@ pub enum FxKind {
     LongShadow,
     AlphaGlow,
     LightingEffects,
+    SimpleText,
+    MetadataBurnIn,
+    ClipName,
+    Timecode,
     // 오디오 효과(이 뒤로는 모두 오디오 효과다).
     Amplify,
     DynamicsProcessing,
@@ -502,7 +520,7 @@ pub enum FxKind {
 
 impl FxKind {
     /// 모든 효과.
-    pub const ALL: [FxKind; 136] = [
+    pub const ALL: [FxKind; 140] = [
         FxKind::Levels,
         FxKind::GaussianBlur,
         FxKind::Sharpen,
@@ -593,6 +611,10 @@ impl FxKind {
         FxKind::LongShadow,
         FxKind::AlphaGlow,
         FxKind::LightingEffects,
+        FxKind::SimpleText,
+        FxKind::MetadataBurnIn,
+        FxKind::ClipName,
+        FxKind::Timecode,
         FxKind::Amplify,
         FxKind::DynamicsProcessing,
         FxKind::HardLimiter,
@@ -750,6 +772,10 @@ impl FxKind {
             FxKind::LongShadow => "긴 그림자",
             FxKind::AlphaGlow => "알파 광선",
             FxKind::LightingEffects => "조명 효과",
+            FxKind::SimpleText => "단순 텍스트",
+            FxKind::MetadataBurnIn => "메타데이터 및 타임코드 번인",
+            FxKind::ClipName => "클립 이름",
+            FxKind::Timecode => "타임코드",
             FxKind::NotchFilter => "노치 필터",
             FxKind::Distortion => "왜곡",
             FxKind::VocalEnhancer => "보컬 향상",
@@ -891,6 +917,10 @@ impl FxKind {
             FxKind::LongShadow => "Long Shadow",
             FxKind::AlphaGlow => "Alpha Glow",
             FxKind::LightingEffects => "Lighting Effects",
+            FxKind::SimpleText => "Simple Text",
+            FxKind::MetadataBurnIn => "Metadata & Timecode Burn-in",
+            FxKind::ClipName => "Clip Name",
+            FxKind::Timecode => "Timecode",
             FxKind::NotchFilter => "Notch Filter",
             FxKind::Distortion => "Distortion",
             FxKind::VocalEnhancer => "Vocal Enhancer",
@@ -972,10 +1002,16 @@ impl FxKind {
             }
             DropShadow | Basic3d | LongShadow => ("원근", "Perspective"),
             Gradient | FourColorGradient => ("생성", "Generate"),
-            CineonConverter | Clone | Stroke => ("유틸리티", "Utility"),
-            LeaveColor | ChangeToColor | ColorBalance | ThreeWayColorCorrector | Median | Emboss => {
-                ("사용 안 함", "Obsolete")
-            }
+            CineonConverter | Clone | Stroke | SimpleText => ("유틸리티", "Utility"),
+            MetadataBurnIn => ("비디오", "Video"),
+            LeaveColor
+            | ChangeToColor
+            | ColorBalance
+            | ThreeWayColorCorrector
+            | Median
+            | Emboss
+            | ClipName
+            | Timecode => ("사용 안 함", "Obsolete"),
             Crop
             | CameraBlur
             | EdgeFeather
@@ -2242,6 +2278,81 @@ impl FxKind {
                 }
             }
             LightingEffects => const { &LIGHTING },
+            SimpleText => {
+                const {
+                    &[
+                        text("텍스트", "Simple Text"),
+                        point("위치 X", 5000),
+                        point("위치 Y", 5000),
+                        soft(number("크기", 64, 1, 1000, 0, ""), 4, 300),
+                        choice("글꼴", 0, &["Inter", "JetBrains Mono"]),
+                        choice("정렬", 1, &["왼쪽", "가운데", "오른쪽"]),
+                        color("색상", 0xFF_FFFF),
+                        number("배경 불투명도", 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
+            MetadataBurnIn => {
+                const {
+                    &[
+                        choice(
+                            "소스",
+                            0,
+                            &[
+                                "시퀀스 타임코드",
+                                "미디어 타임코드",
+                                "클립 이름",
+                                "파일 이름",
+                                "프레임 수",
+                                "시퀀스 이름",
+                            ],
+                        ),
+                        choice(
+                            "시간 형식",
+                            0,
+                            &["타임코드", "피트 + 프레임 35mm", "피트 + 프레임 16mm", "프레임"],
+                        ),
+                        point("위치 X", 5000),
+                        point("위치 Y", 5000),
+                        choice(
+                            "정렬",
+                            0,
+                            &[
+                                "아래 가운데",
+                                "아래 왼쪽",
+                                "아래 오른쪽",
+                                "위 가운데",
+                                "위 왼쪽",
+                                "위 오른쪽",
+                                "사용자 정의",
+                            ],
+                        ),
+                        soft(number("크기", 60, 10, 1000, 1, PERCENT), 10, 300),
+                        color("텍스트 색상", 0xFF_FFFF),
+                        number("배경 불투명도", 600, 0, 1000, 1, PERCENT),
+                        text("접두사", ""),
+                    ]
+                }
+            }
+            ClipName => {
+                const {
+                    &[
+                        point("위치 X", 5000),
+                        point("위치 Y", 5000),
+                        soft(number("크기", 150, 10, 1000, 1, PERCENT), 10, 500),
+                    ]
+                }
+            }
+            Timecode => {
+                const {
+                    &[
+                        point("위치 X", 5000),
+                        point("위치 Y", 5000),
+                        soft(number("크기", 150, 10, 1000, 1, PERCENT), 10, 500),
+                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
             RgbSplit => {
                 const {
                     &[
@@ -2616,6 +2727,15 @@ impl Fx {
         }
     }
 
+    /// `index`번째 글자 매개변수(값이 없으면 기본 글자).
+    pub fn text(&self, index: usize) -> &str {
+        match (self.extras.get(&index), self.kind.params().get(index).map(|p| p.form)) {
+            (Some(Extra::Text(text)), _) => text,
+            (_, Some(Form::Text { default })) => default,
+            _ => "",
+        }
+    }
+
     /// `index`번째 매개변수의 값(저장한 값이 없으면 기본값).
     pub fn value(&self, index: usize) -> i32 {
         let param = &self.kind.params()[index];
@@ -2873,7 +2993,7 @@ impl Sequence {
         Ok(())
     }
 
-    /// 효과의 곡선·휠·LUT 매개변수 하나를 바꾼다(`None`이면 기본값으로). 맞지 않는 값은 거부한다.
+    /// 효과의 곡선·휠·LUT·글자 매개변수 하나를 바꾼다(`None`이면 기본값으로). 맞지 않는 값은 거부한다.
     pub fn set_fx_extra(
         &mut self,
         clip: ClipId,
@@ -2902,11 +3022,13 @@ impl Sequence {
             (Form::Lut, Some(Extra::Lut { name, text })) if text.len() <= LUT_MAX_BYTES => {
                 Some(Extra::Lut { name, text })
             }
+            (Form::Text { .. }, Some(Extra::Text(text))) if text.len() <= TEXT_MAX_BYTES => Some(Extra::Text(text)),
             _ => return Err(EditError::NoEffect),
         };
-        // 기본값과 같으면 지운다(곡선은 대각선·빈 곡선, 휠은 가운데).
+        // 기본값과 같으면 지운다(곡선은 대각선·빈 곡선, 휠은 가운데, 글자는 처음 글자).
         let default = |e: &Extra| match e {
             Extra::Point(0, 0) => true,
+            Extra::Text(text) => matches!(form, Form::Text { default } if text == default),
             Extra::Curve(points) => match form {
                 Form::Curve { hue: true } => points.is_empty(),
                 _ => *points == [(0, 0), (CURVE_ONE, CURVE_ONE)],

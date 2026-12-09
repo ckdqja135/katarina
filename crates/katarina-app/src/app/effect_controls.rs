@@ -23,7 +23,7 @@
 use eframe::egui::{self, Color32, DragValue, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
 use katarina_core::keyframe_edit::KeyTarget;
 use katarina_core::{
-    BALANCE_RANGE, Blend, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Form, FrameRate, Fx,
+    BALANCE_RANGE, Blend, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Extra, Form, FrameRate, Fx,
     OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
 };
 
@@ -443,6 +443,34 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
                         return;
                     }
+                    // 글자: 고치는 동안은 따로 두고 칸을 떠날 때 바꾼다(되돌리기 한 번, FilmCraft와 같다).
+                    if let Form::Text { .. } = param.form {
+                        let id = egui::Id::unique(("fx-text", clip.id, index, p));
+                        let current = fx.text(p);
+                        let mut draft = ui
+                            .data_mut(|d| d.get_temp::<String>(id))
+                            .unwrap_or_else(|| current.to_string());
+                        let enabled = ui.is_enabled();
+                        let field = ui.add(egui::TextEdit::singleline(&mut draft).desired_width(160.0));
+                        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, &label));
+                        if field.lost_focus() {
+                            if draft != current {
+                                actions.push(Action::SetFxExtra {
+                                    clip: clip.id,
+                                    index,
+                                    param: p,
+                                    extra: Some(Extra::Text(draft)),
+                                    dragging: false,
+                                });
+                            }
+                            ui.data_mut(|d| d.remove::<String>(id));
+                        } else if field.has_focus() {
+                            ui.data_mut(|d| d.insert_temp(id, draft));
+                        } else {
+                            ui.data_mut(|d| d.remove::<String>(id));
+                        }
+                        return;
+                    }
                     let mut value = fx.value(p);
                     let (response, done) = parameter(ui, param.form, &mut value, &label);
                     if response.drag_started() {
@@ -556,7 +584,7 @@ fn parameter(ui: &mut Ui, form: Form, value: &mut i32, label: &str) -> (egui::Re
             let changed = response.changed();
             (response, changed)
         }
-        Form::Curve { .. } | Form::Wheel | Form::Lut => (ui.label(""), false),
+        Form::Curve { .. } | Form::Wheel | Form::Lut | Form::Text { .. } => (ui.label(""), false),
     }
 }
 

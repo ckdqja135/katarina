@@ -13,8 +13,9 @@
 //! LUT 폴더의 파일에 두어 옵션을 파일에서 읽는다(`/x0=파일`). 값이 바뀌지 않는 좌표는 숫자로 쓴다.
 
 use std::f64::consts::TAU;
+use std::sync::Arc;
 
-use katarina_core::{FrameRate, Fx, FxKind};
+use katarina_core::{FrameRate, Fx, FxKind, Stamp};
 
 use super::{Affine, hash_of, label, num, rgb, then};
 
@@ -34,6 +35,8 @@ pub(crate) struct Clock {
     /// 클립 길이(시퀀스 프레임)와 시퀀스 프레임 레이트.
     pub length: i64,
     pub rate: FrameRate,
+    /// 클립의 정보를 그리는 효과가 있으면 그 클립의 이름들과 시간.
+    pub stamp: Option<Arc<Stamp>>,
 }
 
 impl Clock {
@@ -651,6 +654,7 @@ mod tests {
             frames: 4,
             length: 60,
             rate: FrameRate::new(30, 1).unwrap(),
+            stamp: None,
         }
     }
 

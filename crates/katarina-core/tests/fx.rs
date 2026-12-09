@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AudioStreamInfo, ClipId, EditCommand, Form, Fx, FxKind, MediaInfo, MediaKind, Project, VideoStreamInfo, ultra_key,
+    AudioStreamInfo, ClipId, EditCommand, EditError, Extra, Form, Fx, FxKind, MediaInfo, MediaKind, Project,
+    TEXT_MAX_BYTES, VideoStreamInfo, ultra_key,
 };
 
 /// 1280×720 영상 하나를 V1·A1에 놓은 프로젝트와 V1의 클립.
@@ -376,6 +377,97 @@ fn clip_time_effects_give_each_clip_its_own_clock() {
     let rate = katarina_core::FrameRate::new(30, 1).unwrap();
     assert_eq!(clocks, [(0, 100), (rate.frame_to_tick(100).0, 200)]);
     assert_ne!(plan.segments[0].fx, plan.segments[1].fx);
+}
+
+#[test]
+fn text_parameters_keep_their_text_and_forget_the_default() {
+    let (mut p, clip) = loaded();
+    p.apply(EditCommand::ApplyFx {
+        clips: vec![clip],
+        kind: FxKind::SimpleText,
+    })
+    .unwrap();
+    let fx = |p: &Project| p.sequence().unwrap().clip(clip).unwrap().1.fx[0].clone();
+    assert_eq!(fx(&p).text(0), "Simple Text");
+    let set = |p: &mut Project, param: usize, extra: Extra| {
+        p.apply(EditCommand::SetFxExtra {
+            clip,
+            index: 0,
+            param,
+            extra: Some(extra),
+        })
+    };
+    set(&mut p, 0, Extra::Text("자막 글자".into())).unwrap();
+    assert_eq!(fx(&p).text(0), "자막 글자");
+    // 처음 글자로 되돌리면 값을 지운다.
+    set(&mut p, 0, Extra::Text("Simple Text".into())).unwrap();
+    assert!(fx(&p).extras.is_empty() && fx(&p).is_default());
+    // 너무 긴 글자, 글자가 아닌 매개변수, 글자 매개변수의 다른 값은 받지 않는다.
+    assert_eq!(
+        set(&mut p, 0, Extra::Text("가".repeat(TEXT_MAX_BYTES / 3 + 1))),
+        Err(EditError::NoEffect)
+    );
+    assert_eq!(set(&mut p, 3, Extra::Text("64".into())), Err(EditError::NoEffect));
+    assert_eq!(set(&mut p, 0, Extra::Point(1, 1)), Err(EditError::NoEffect));
+    // 번인의 접두사는 처음에 비어 있다.
+    assert_eq!(Fx::new(FxKind::MetadataBurnIn).text(8), "");
+}
+
+#[test]
+fn clip_info_effects_give_each_clip_its_names_and_place() {
+    // 같은 원본에서 이어지는 두 클립(0–99, 100–299). 두 번째는 이름을 바꾼다.
+    let (mut p, _) = loaded();
+    p.apply(EditCommand::AddEdit {
+        at: katarina_core::SeqFrame(100),
+    })
+    .unwrap();
+    let clips: Vec<ClipId> = p.sequence().unwrap().video_tracks()[0]
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    p.apply(EditCommand::RenameClips {
+        clips: vec![clips[1]],
+        name: "인터뷰".into(),
+    })
+    .unwrap();
+    p.apply(EditCommand::ApplyFx {
+        clips: clips.clone(),
+        kind: FxKind::ClipName,
+    })
+    .unwrap();
+    let plan = p.render_plan().unwrap();
+    assert_eq!((plan.looks.len(), plan.segments.len()), (2, 2));
+    let stamps: Vec<(String, String, i64)> = plan
+        .stamps
+        .iter()
+        .map(|s| {
+            let s = s.as_ref().unwrap();
+            (s.clip_name.clone(), s.file_name.clone(), s.clip.start.0)
+        })
+        .collect();
+    assert_eq!(
+        stamps,
+        [
+            ("screen.mp4".into(), "screen.mp4".into(), 0),
+            ("인터뷰".into(), "screen.mp4".into(), 100)
+        ]
+    );
+    assert!(plan.clocks.iter().all(Option::is_some));
+    let name = &p.sequence().unwrap().name;
+    assert!(plan.stamps.iter().all(|s| s.as_ref().unwrap().sequence_name == *name));
+    // 글자를 정해 그리는 단순 텍스트는 클립의 정보가 없고 두 클립이 한 목록이다.
+    let (mut p, clip) = loaded();
+    p.apply(EditCommand::ApplyFx {
+        clips: vec![clip],
+        kind: FxKind::SimpleText,
+    })
+    .unwrap();
+    let plan = p.render_plan().unwrap();
+    assert_eq!(
+        (plan.stamps.len(), plan.stamps[0].is_none(), plan.clocks[0]),
+        (1, true, None)
+    );
 }
 
 #[test]

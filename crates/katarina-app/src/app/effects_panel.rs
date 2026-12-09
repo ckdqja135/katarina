@@ -277,7 +277,12 @@ mod tests {
         );
         assert_eq!(
             folder("비디오 효과", "유틸리티"),
-            effects(&[FxKind::CineonConverter, FxKind::Clone, FxKind::Stroke])
+            effects(&[
+                FxKind::CineonConverter,
+                FxKind::Clone,
+                FxKind::SimpleText,
+                FxKind::Stroke
+            ])
         );
         assert!(folder("비디오 효과", "흐림 및 선명").contains(&Entry::Effect(FxKind::FocusBlur)));
         assert!(folder("비디오 효과", "원근").contains(&Entry::Effect(FxKind::Basic3d)));

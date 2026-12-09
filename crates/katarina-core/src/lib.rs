@@ -46,7 +46,8 @@ pub use effects::{
 };
 pub use essential::{AudioType, EssentialSound, Section, Setting, SlotId};
 pub use fx::{
-    CURVE_ONE, Extra, Form, Fx, FxKind, LIGHT_PARAMS, LIGHTS, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key,
+    CURVE_ONE, Extra, Form, Fx, FxKind, LIGHT_PARAMS, LIGHTS, LUT_MAX_BYTES, Param, TEXT_MAX_BYTES, WHEEL_ONE, grading,
+    ultra_key,
 };
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
 pub use items::{Bin, NEW_BIN_NAME};
@@ -67,7 +68,7 @@ pub use project::{
 pub use remap::{MAX_RAMP, Remap, Run, SpeedKey};
 pub use render::{
     Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,
-    Stack, Timing, TrackStrip, tail_of,
+    Stack, Stamp, Timing, TrackStrip, tail_of,
 };
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
 pub use sync::{SyncPoint, SyncUnit, parse_timecode};

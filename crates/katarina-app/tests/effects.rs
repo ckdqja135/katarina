@@ -732,6 +732,44 @@ fn effects_from_the_effects_panel_are_applied_changed_and_removed() {
 }
 
 #[test]
+fn text_effects_take_their_text_from_effect_controls() {
+    let mut e = editor();
+    e.seek(30);
+    e.wait_for_frame(30);
+    let plain = e.picture();
+    e.find_effect("Simple Text");
+    common::double_click_item(&mut e.harness, "단순 텍스트");
+    e.steps(2);
+    assert_eq!(e.fx().0[0].text(0), "Simple Text");
+
+    // 글자 칸에 새로 쓰고 Enter로 떠나면 한 번에 바뀐다.
+    e.tab("효과 컨트롤");
+    e.show(Role::TextInput, "단순 텍스트 텍스트");
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "단순 텍스트 텍스트")
+        .click();
+    e.steps(2);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.steps(1);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "단순 텍스트 텍스트")
+        .type_text("안녕 Katarina");
+    e.steps(2);
+    // 쓰는 동안은 바뀌지 않는다.
+    assert_eq!(e.fx().0[0].text(0), "Simple Text");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"효과 매개변수 변경"));
+    assert_eq!(e.fx().0[0].text(0), "안녕 Katarina");
+    common::check_names(&e.harness);
+    e.seek(60);
+    e.wait_for_frame(60);
+    e.seek(30);
+    e.wait_for_frame(30);
+    assert_ne!(e.picture(), plain);
+}
+
+#[test]
 fn the_volume_line_on_audio_clips_sets_levels_and_keyframes() {
     let mut e = editor();
     let seq = e.app().project().sequence().unwrap();

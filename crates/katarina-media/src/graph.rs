@@ -635,6 +635,7 @@ fn plain_clock(plan: &RenderPlan, fx: Option<usize>, first: i64, frames: i64) ->
         frames,
         length: timing.frames,
         rate,
+        stamp: fx.and_then(|i| plan.stamps.get(i).cloned().flatten()),
     })
 }
 
@@ -653,6 +654,7 @@ fn paced_clock(plan: &RenderPlan, fx: Option<usize>, timing: &Timing, t0: i64, n
         frames: n,
         length: clip.frames,
         rate,
+        stamp: fx.and_then(|i| plan.stamps.get(i).cloned().flatten()),
     })
 }
 
