@@ -69,6 +69,8 @@ pub enum Icon {
     Hamburger,
     /// 링크 열기: 상자에서 오른쪽 위로 나가는 화살표.
     ExternalLink,
+    /// 한 단계 위로(프로젝트 패널의 빈): 위쪽 화살표.
+    ArrowUp,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -453,6 +455,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             for y in [6.0, 12.0, 18.0] {
                 line(&[(4.0, y), (20.0, y)]);
             }
+        }
+        Icon::ArrowUp => {
+            line(&[(12.0, 19.0), (12.0, 5.0)]);
+            line(&[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]);
         }
     }
 }

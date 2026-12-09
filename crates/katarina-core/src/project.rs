@@ -19,6 +19,7 @@ use crate::edit::{Clipboard, Edge, EditError, Removed, SourceRange};
 use crate::effects::{EffectEdit, Effects, Property, fill_scale};
 use crate::essential::{AudioType, DuckKeys, EssentialSound, LoudnessMatch, Setting};
 use crate::fx::{Extra, FxKind};
+use crate::items::Bin;
 use crate::marker::{Marker, MarkerChange, MarkerKind, MarkerOwner};
 use crate::model::{
     AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MarkerId, MediaAsset, MediaInfo, MediaKind, TrackId,
@@ -60,11 +61,38 @@ pub struct Document {
     /// 원본마다 소스 모니터에서 찍은 소스 마커(원본 시각, 시간순). 시퀀스의 소스 마커는 그 시퀀스 마커다.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     source_markers: BTreeMap<AssetId, Vec<Marker<Tick>>>,
+    /// 프로젝트 패널의 빈(폴더, [`crate::items`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bins: Vec<Bin>,
+    /// 빈에 든 항목(원본, 시퀀스, 소스 그래픽, 빈) → 그 빈. 없는 항목은 맨 위에 있다.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    placed: BTreeMap<AssetId, AssetId>,
 }
 
 impl Document {
     fn sequence(&self, id: AssetId) -> Option<&Sequence> {
         self.sequences.iter().find(|s| s.id == id).map(|s| &**s)
+    }
+
+    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽, 빈).
+    fn item_ids(&self) -> Vec<AssetId> {
+        let assets = self.assets.iter().map(|a| a.id);
+        let sequences = self.sequences.iter().map(|s| s.id);
+        let graphics = self.source_graphics.iter().map(|g| g.id);
+        let bins = self.bins.iter().map(|b| b.id);
+        assets.chain(sequences).chain(graphics).chain(bins).collect()
+    }
+
+    /// 편집으로 새로 생긴 항목(`before`에 없던 것)을 빈 `bin`에 넣는다(프로젝트 패널이 보던 빈).
+    fn file_new_items(&mut self, before: &[AssetId], bin: Option<AssetId>) {
+        let Some(bin) = bin.filter(|b| self.bins.iter().any(|x| x.id == *b)) else {
+            return;
+        };
+        for item in self.item_ids() {
+            if !before.contains(&item) {
+                self.placed.insert(item, bin);
+            }
+        }
     }
 }
 
@@ -635,9 +663,16 @@ pub enum EditCommand {
     DuplicateItems {
         items: Vec<AssetId>,
     },
-    /// 프로젝트 항목들을 지운다. 그 항목을 쓰던 클립도 모든 시퀀스에서 빠진다.
+    /// 프로젝트 항목들을 지운다. 그 항목을 쓰던 클립도 모든 시퀀스에서 빠진다. 빈은 그 안의 것과 함께 지운다.
     ClearItems {
         items: Vec<AssetId>,
+    },
+    /// 파일 ▸ 새로 만들기 ▸ 빈: 프로젝트 패널이 보는 빈 안에 "새 빈"을 만든다.
+    NewBin,
+    /// 항목들(빈 포함)을 빈 `bin`으로(`None`이면 프로젝트 맨 위로) 옮긴다.
+    MoveToBin {
+        items: Vec<AssetId>,
+        bin: Option<AssetId>,
     },
     /// 시퀀스 ▸ 하위 시퀀스 만들기: 고른 클립(비면 대상 트랙의 클립)을 시작·끝 표시 구간으로 잘라 새 시퀀스에
     /// 복사한다. 보는 시퀀스는 그대로다.
@@ -806,6 +841,8 @@ impl EditCommand {
             EditCommand::RenameItem { .. } => "이름 바꾸기",
             EditCommand::DuplicateItems { .. } => "복제",
             EditCommand::ClearItems { .. } => "지우기",
+            EditCommand::NewBin => "새 빈",
+            EditCommand::MoveToBin { .. } => "빈으로 이동",
             EditCommand::MakeSubsequence { .. } => "하위 시퀀스 만들기",
             EditCommand::SetAudioType { kind, .. } => kind.assign_label(),
             EditCommand::ClearAudioType { .. } => "오디오 유형 지우기",
@@ -882,6 +919,8 @@ pub struct Project {
     ripple_markers: bool,
     /// 마커 ▸ 복사/붙여넣기 시 시퀀스 마커 포함(위와 같은 세션 설정).
     copy_markers: bool,
+    /// 프로젝트 패널이 보는 빈(`None`이면 맨 위). 새로 생기는 항목이 여기에 들어간다. 저장하지 않는다.
+    bin: Option<AssetId>,
 }
 
 /// 타임라인에서 고른 빈 구간: 한 트랙의 `[start, end)`.
@@ -939,6 +978,7 @@ impl Project {
             captions: Vec::new(),
             ripple_markers: false,
             copy_markers: false,
+            bin: None,
         };
         let mut seen = Vec::new();
         project.open.retain(|id| {
@@ -972,6 +1012,51 @@ impl Project {
     /// 소스 그래픽들(프로젝트 패널에 그래픽 크기의 원본처럼 보인다).
     pub fn source_graphics(&self) -> Vec<MediaAsset> {
         self.doc.source_graphics.iter().map(|s| s.as_source()).collect()
+    }
+
+    /// 프로젝트 패널의 빈들(만든 순서).
+    pub fn bins(&self) -> &[Bin] {
+        &self.doc.bins
+    }
+
+    /// 항목(빈 포함)이 든 빈. 맨 위에 있으면 `None`.
+    pub fn bin_of(&self, item: AssetId) -> Option<AssetId> {
+        self.doc.placed.get(&item).copied()
+    }
+
+    /// 빈 `bin`까지 들어가는 빈들(가장 바깥부터 `bin`까지, 경로 표시용).
+    pub fn bin_path(&self, bin: AssetId) -> Vec<&Bin> {
+        let mut chain = crate::items::ancestors(&self.doc.placed, bin);
+        chain.reverse();
+        chain.push(bin);
+        chain
+            .iter()
+            .filter_map(|id| self.doc.bins.iter().find(|b| b.id == *id))
+            .collect()
+    }
+
+    /// 항목이 빈 `bin` 안에 (빈을 거쳐서라도) 있는지. `bin`이 `None`(맨 위)이면 언제나 그렇다.
+    pub fn is_under(&self, item: AssetId, bin: Option<AssetId>) -> bool {
+        bin.is_none_or(|bin| crate::items::ancestors(&self.doc.placed, item).contains(&bin))
+    }
+
+    /// 항목들과, 그 가운데 빈에 든 모든 항목(빈을 지울 때 함께 지워지는 것).
+    pub fn with_contents(&self, items: &[AssetId]) -> Vec<AssetId> {
+        crate::items::with_contents(&self.doc.placed, items)
+    }
+
+    /// 프로젝트 패널이 보는 빈(`None`이면 맨 위). 새로 생기는 항목이 여기에 들어간다.
+    pub fn shown_bin(&self) -> Option<AssetId> {
+        self.bin
+    }
+
+    /// 프로젝트 패널이 볼 빈을 바꾼다(편집이 아니다). 없는 빈이면 `false`.
+    pub fn show_bin(&mut self, bin: Option<AssetId>) -> bool {
+        if bin.is_some_and(|b| !self.doc.bins.iter().any(|x| x.id == b)) {
+            return false;
+        }
+        self.bin = bin;
+        true
     }
 
     /// 원본. 시퀀스의 번호면 그 시퀀스를 원본처럼 본 것이다(중첩 클립의 원본).
@@ -1365,7 +1450,9 @@ impl Project {
         }
         let label = command.label();
         let mut doc = self.doc.clone();
+        let items = doc.item_ids();
         let effect = execute(&mut doc, self.active, command, self.ripple_markers)?;
+        doc.file_new_items(&items, self.bin);
         let before = std::mem::replace(&mut self.doc, doc);
         self.past.push(Step {
             label,
@@ -1388,7 +1475,9 @@ impl Project {
             return self.apply(command);
         }
         let mut doc = self.doc.clone();
+        let items = doc.item_ids();
         let effect = execute(&mut doc, self.active, command, self.ripple_markers)?;
+        doc.file_new_items(&items, self.bin);
         self.doc = doc;
         self.after_edit(effect);
         Ok(())
@@ -1437,6 +1526,9 @@ impl Project {
     /// 고른 빈 구간이 더는 그 자리에 없으면 푼다. 없어진 시퀀스(만들기를 되돌린 것)의 탭은 닫고, 다시
     /// 생기면(다시 실행) 다시 연다.
     fn settle(&mut self, playhead: SeqFrame) {
+        // 보던 빈이 없어졌으면(만들기를 되돌림, 지움) 맨 위를 본다.
+        let bins = &self.doc.bins;
+        self.bin = self.bin.filter(|b| bins.iter().any(|x| x.id == *b));
         self.nested = self.doc.sequences.iter().map(|s| s.as_source()).collect();
         self.nested
             .extend(self.doc.source_graphics.iter().map(|s| s.as_source()));
@@ -1637,6 +1729,7 @@ impl Project {
             .iter()
             .map(|a| a.id)
             .chain(doc.source_graphics.iter().map(|s| s.id))
+            .chain(doc.bins.iter().map(|b| b.id))
             .map(|id| id.0)
             .max()
             .unwrap_or(0);
@@ -1692,6 +1785,14 @@ impl Project {
                     seq.id.0
                 )));
             }
+        }
+        // 빈: 없는 항목이나 빈이 아닌 곳을 가리키는 자리는 버리고(그 항목은 맨 위에 보인다), 고리는 받지 않는다.
+        let items = doc.item_ids();
+        let bins: Vec<AssetId> = doc.bins.iter().map(|b| b.id).collect();
+        doc.placed
+            .retain(|item, bin| items.contains(item) && bins.contains(bin));
+        if bins.iter().any(|b| crate::items::inside_itself(&doc.placed, *b)) {
+            return Err(ProjectFileError::Damaged("a bin inside itself".into()));
         }
         Ok(Self::from_document(doc, file.open, file.active, file.playhead))
     }
@@ -1810,6 +1911,8 @@ fn execute(
         source_marks: doc_marks,
         source_graphics,
         source_markers,
+        bins,
+        placed,
         ..
     } = doc;
     if let EditCommand::ReplaceFonts { from, to } = &command {
@@ -1975,6 +2078,8 @@ fn execute(
         source_graphics,
         source_marks: doc_marks,
         source_markers,
+        bins,
+        placed,
         ids,
     };
     match &command {
@@ -1988,6 +2093,14 @@ fn execute(
         }
         EditCommand::ClearItems { items: chosen } => {
             items.clear(chosen)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::NewBin => {
+            items.new_bin();
+            return Ok(Effect::default());
+        }
+        EditCommand::MoveToBin { items: chosen, bin } => {
+            items.move_to(chosen, *bin)?;
             return Ok(Effect::default());
         }
         _ => {}
@@ -2062,6 +2175,8 @@ fn execute(
         | EditCommand::RenameItem { .. }
         | EditCommand::DuplicateItems { .. }
         | EditCommand::ClearItems { .. }
+        | EditCommand::NewBin
+        | EditCommand::MoveToBin { .. }
         | EditCommand::MakeSubsequence { .. }
         | EditCommand::ReplaceFonts { .. }
         | EditCommand::EditMarkers { .. }

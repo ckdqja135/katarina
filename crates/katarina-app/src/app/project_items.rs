@@ -1,8 +1,10 @@
-//! 프로젝트 패널 항목의 복제·지우기와 시퀀스 ▸ 하위 시퀀스 만들기(FilmCraft `crates/ui-egui/src/panels/project_views.rs`의
-//! 항목 메뉴). 편집 자체는 코어의 [`EditCommand::DuplicateItems`]·[`EditCommand::ClearItems`]·
-//! [`EditCommand::MakeSubsequence`]이고, 여기서는 무엇을 고르고 무엇을 열지 정한다.
+//! 프로젝트 패널 항목의 복제·지우기, 새 빈과 시퀀스 ▸ 하위 시퀀스 만들기(FilmCraft
+//! `crates/ui-egui/src/panels/project_views.rs`의 항목 메뉴). 편집 자체는 코어의 [`EditCommand::DuplicateItems`]·
+//! [`EditCommand::ClearItems`]·[`EditCommand::NewBin`]·[`EditCommand::MakeSubsequence`]이고, 여기서는 무엇을 고르고
+//! 무엇을 열지 정한다.
 //!
 //! - 복제하면 사본을 고른다.
+//! - 새 빈은 고르고 바로 이름 바꾸기 창을 연다(FilmCraft와 같다).
 //! - 시퀀스가 쓰는 항목을 지우려 하면 먼저 묻는다(프리미어와 같다). 소스 모니터에 열려 있던 항목이면 닫힌다.
 //! - 하위 시퀀스는 프로젝트 패널에서 고르고 소스 모니터에 연다(FilmCraft와 같다). 타임라인은 그대로다.
 
@@ -12,12 +14,33 @@ use super::{KatarinaApp, MessageKind, Prompt};
 use crate::dock::Panel;
 
 impl KatarinaApp {
-    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽).
-    fn project_item_ids(&self) -> Vec<AssetId> {
+    /// 프로젝트 패널의 모든 항목(원본, 시퀀스, 소스 그래픽, 빈).
+    pub(super) fn project_item_ids(&self) -> Vec<AssetId> {
         let assets = self.project.assets().iter().map(|a| a.id);
         let sequences = self.project.sequences().map(|s| s.id());
         let graphics = self.project.source_graphics().into_iter().map(|g| g.id);
-        assets.chain(sequences).chain(graphics).collect()
+        let bins = self.project.bins().iter().map(|b| b.id);
+        assets.chain(sequences).chain(graphics).chain(bins).collect()
+    }
+
+    /// 프로젝트 항목(빈 포함)의 이름.
+    pub(super) fn item_name(&self, item: AssetId) -> Option<String> {
+        self.project.asset(item).map(|a| a.name()).or_else(|| {
+            let bin = self.project.bins().iter().find(|b| b.id == item);
+            bin.map(|b| b.name.clone())
+        })
+    }
+
+    /// 파일 ▸ 새로 만들기 ▸ 빈: 보는 빈 안에 새 빈을 만들어 고르고 이름 바꾸기 창을 연다.
+    pub(super) fn new_bin(&mut self) {
+        let before = self.project.bins().len();
+        self.edit(EditCommand::NewBin);
+        if self.project.bins().len() > before
+            && let Some(bin) = self.project.bins().last().map(|b| b.id)
+        {
+            self.chosen_asset = Some(bin);
+            self.open_item_rename(bin);
+        }
     }
 
     /// 지우기(Delete)가 지울 프로젝트 항목: 프로젝트 패널에 포커스가 있고 검색란에 커서가 없을 때 고른 항목.
@@ -28,12 +51,13 @@ impl KatarinaApp {
         self.chosen_asset.filter(|id| self.project_item_ids().contains(id))
     }
 
-    /// 항목들을 지운다. 시퀀스가 그 항목을 쓰면 먼저 묻는다.
+    /// 항목들을 지운다. 시퀀스가 그 항목을(빈이면 그 안의 항목을) 쓰면 먼저 묻는다.
     pub(super) fn ask_clear_items(&mut self, items: Vec<AssetId>) {
+        let all = self.project.with_contents(&items);
         let used = self
             .project
             .sequences()
-            .any(|s| s.clips().any(|c| items.contains(&c.asset)));
+            .any(|s| s.clips().any(|c| all.contains(&c.asset)));
         if used {
             self.prompt = Some(Prompt::ClearUsed(items));
         } else {
@@ -42,7 +66,10 @@ impl KatarinaApp {
     }
 
     pub(super) fn clear_items(&mut self, items: Vec<AssetId>) {
-        if self.chosen_asset.is_some_and(|id| items.contains(&id)) {
+        if self
+            .chosen_asset
+            .is_some_and(|id| self.project.with_contents(&items).contains(&id))
+        {
             self.chosen_asset = None;
         }
         self.edit(EditCommand::ClearItems { items });

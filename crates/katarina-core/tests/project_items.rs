@@ -1,4 +1,4 @@
-//! 프로젝트 항목 명령: 이름 바꾸기, 복제, 지우기, 하위 시퀀스 만들기.
+//! 프로젝트 항목 명령: 이름 바꾸기, 복제, 지우기, 빈, 하위 시퀀스 만들기.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -7,7 +7,7 @@ use katarina_core::{
     AssetId, AudioStreamInfo, ClipId, EditCommand, EditError, FrameRate, MediaInfo, MediaKind, PlaceTrack, Project,
     SeqFrame, Sequence, Tick, TrackChange, TransitionKind, VideoStreamInfo,
 };
-use katarina_core::{MarkerOwner, Marks};
+use katarina_core::{MarkerOwner, Marks, NEW_BIN_NAME, ProjectFileError};
 
 fn fps30() -> FrameRate {
     FrameRate::new(30, 1).unwrap()
@@ -305,4 +305,137 @@ fn without_a_selection_a_subsequence_is_the_targeted_tracks_between_in_and_out()
         p.apply(EditCommand::MakeSubsequence { clips: vec![first] }),
         Err(EditError::NothingSelected)
     );
+}
+
+fn new_bin(p: &mut Project) -> AssetId {
+    p.apply(EditCommand::NewBin).unwrap();
+    p.bins().last().unwrap().id
+}
+
+fn move_to(p: &mut Project, items: &[AssetId], bin: Option<AssetId>) -> Result<(), EditError> {
+    p.apply(EditCommand::MoveToBin {
+        items: items.to_vec(),
+        bin,
+    })
+}
+
+#[test]
+fn new_items_go_into_the_bin_the_project_panel_shows() {
+    let mut p = loaded();
+    let film = new_bin(&mut p);
+    assert_eq!(p.bins()[0].name, NEW_BIN_NAME);
+    assert_eq!(p.history().last().unwrap().label, "새 빈");
+    assert_eq!(p.bin_of(film), None);
+    assert!(!p.show_bin(Some(AssetId(999))));
+    assert!(p.show_bin(Some(film)));
+    // 보는 빈 안에 새 빈과 새 시퀀스가 생긴다.
+    let inner = new_bin(&mut p);
+    let seq = new_sequence(&mut p, "본편");
+    assert_eq!(p.bin_of(inner), Some(film));
+    assert_eq!(p.bin_of(seq), Some(film));
+    assert!(p.show_bin(Some(inner)));
+    p.apply(EditCommand::DuplicateItems { items: vec![seq] }).unwrap();
+    let copy = p.sequences().last().unwrap().id();
+    assert_eq!(p.bin_of(copy), Some(inner));
+    assert!(p.is_under(copy, Some(film)));
+    assert!(p.is_under(copy, None));
+    assert!(!p.is_under(seq, Some(inner)));
+    let path: Vec<AssetId> = p.bin_path(inner).iter().map(|b| b.id).collect();
+    assert_eq!(path, [film, inner]);
+    // 빈 만들기를 되돌리면 보던 빈은 맨 위로 돌아간다.
+    p.undo();
+    p.undo();
+    assert_eq!(p.shown_bin(), Some(inner));
+    p.undo();
+    p.undo();
+    assert_eq!(p.shown_bin(), None);
+    // 맨 위에서 만든 것은 맨 위에 있다.
+    let seq = new_sequence(&mut p, "예고편");
+    assert_eq!(p.bin_of(seq), None);
+}
+
+#[test]
+fn items_move_between_bins_but_a_bin_never_goes_inside_itself() {
+    let mut p = loaded();
+    let file = p.assets()[0].id;
+    let (a, b) = (new_bin(&mut p), new_bin(&mut p));
+    move_to(&mut p, &[file], Some(a)).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "빈으로 이동");
+    assert_eq!(p.bin_of(file), Some(a));
+    assert_eq!(move_to(&mut p, &[file], Some(a)), Err(EditError::Unchanged));
+    move_to(&mut p, &[b], Some(a)).unwrap();
+    assert_eq!(move_to(&mut p, &[a], Some(b)), Err(EditError::BinInsideItself));
+    assert_eq!(move_to(&mut p, &[a], Some(a)), Err(EditError::BinInsideItself));
+    assert_eq!(move_to(&mut p, &[file], Some(file)), Err(EditError::UnknownAsset(file)));
+    move_to(&mut p, &[file, b], None).unwrap();
+    assert_eq!((p.bin_of(file), p.bin_of(b)), (None, None));
+    // 빈은 이름을 바꿀 수 있지만 복제하지는 않는다.
+    p.apply(EditCommand::RenameItem {
+        item: a,
+        name: "촬영본".into(),
+    })
+    .unwrap();
+    assert_eq!(p.bins()[0].name, "촬영본");
+    assert_eq!(
+        p.apply(EditCommand::DuplicateItems { items: vec![a] }),
+        Err(EditError::UnknownAsset(a))
+    );
+}
+
+#[test]
+fn clearing_a_bin_clears_everything_inside_it_until_undone() {
+    let mut p = loaded();
+    let file = p.assets()[0].id;
+    let first = p.active_sequence().unwrap();
+    let outer = new_bin(&mut p);
+    let inner = new_bin(&mut p);
+    let other = new_sequence(&mut p, "남는 시퀀스");
+    place(&mut p, file, 60, 0);
+    move_to(&mut p, &[inner, file], Some(outer)).unwrap();
+    move_to(&mut p, &[first], Some(inner)).unwrap();
+    assert_eq!(p.with_contents(&[outer]).len(), 4);
+    assert!(p.show_bin(Some(inner)));
+
+    p.apply(EditCommand::ClearItems { items: vec![outer] }).unwrap();
+    assert!(p.bins().is_empty());
+    assert!(p.assets().is_empty());
+    assert_eq!(p.sequences().map(|s| s.id()).collect::<Vec<_>>(), [other]);
+    assert_eq!(p.sequence().unwrap().clips().count(), 0);
+    assert_eq!(p.shown_bin(), None);
+
+    p.undo();
+    assert_eq!(p.bins().len(), 2);
+    assert_eq!(p.bin_of(first), Some(inner));
+    assert_eq!(p.bin_of(file), Some(outer));
+    assert_eq!(sequence(&p, "남는 시퀀스").clips().count(), 2);
+}
+
+#[test]
+fn bins_are_saved_and_a_damaged_bin_list_is_caught() {
+    let mut p = loaded();
+    let file = p.assets()[0].id;
+    let (a, b) = (new_bin(&mut p), new_bin(&mut p));
+    move_to(&mut p, &[file, b], Some(a)).unwrap();
+    let opened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(opened.bins(), p.bins());
+    assert_eq!((opened.bin_of(file), opened.bin_of(b)), (Some(a), Some(a)));
+    // 새로 만드는 번호는 빈 번호와 겹치지 않는다.
+    let mut opened = opened;
+    let c = new_bin(&mut opened);
+    assert!(![a, b, file].contains(&c));
+
+    let mut json: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+    let placed = json["document"]["placed"].as_object_mut().unwrap();
+    // 없는 항목을 가리키는 자리는 버린다.
+    placed.insert("999".into(), serde_json::json!(a.0));
+    let opened = Project::from_json(&json.to_string()).unwrap();
+    assert_eq!(opened.bin_of(AssetId(999)), None);
+    assert_eq!(opened.bin_of(file), Some(a));
+    // 빈이 자기 안에 들면 망가진 파일이다.
+    let placed = json["document"]["placed"].as_object_mut().unwrap();
+    placed.insert(a.0.to_string(), serde_json::json!(b.0));
+    assert!(matches!(
+        Project::from_json(&json.to_string()),
+        Err(ProjectFileError::Damaged(_))
+    ));
 }

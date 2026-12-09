@@ -58,8 +58,7 @@ impl KatarinaApp {
 
     /// 프로젝트 패널 항목의 이름 바꾸기.
     pub(super) fn open_item_rename(&mut self, item: AssetId) {
-        if let Some(asset) = self.project.asset(item) {
-            let name = asset.name();
+        if let Some(name) = self.item_name(item) {
             self.rename_dialog = Some(RenameDraft {
                 target: Target::Item(item),
                 before: name.clone(),

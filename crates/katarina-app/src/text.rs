@@ -218,6 +218,7 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::AlreadySourceGraphic => "이미 소스 그래픽입니다.".into(),
         EditError::NoAudio => "고른 클립 가운데 소리가 있는 오디오 클립이 없습니다.".into(),
         EditError::EmptyName => "이름을 입력하세요.".into(),
+        EditError::BinInsideItself => "빈을 자기 자신이나 그 안의 빈으로 옮길 수 없습니다.".into(),
         EditError::BadChannels { channels } => {
             format!("오디오 클립마다 채널 1–{channels} 가운데 하나 이상을 고르세요.")
         }

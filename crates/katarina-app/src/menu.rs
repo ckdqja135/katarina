@@ -44,6 +44,8 @@ pub enum Command {
     InstallTemplate,
     NewProject,
     NewSequence,
+    /// 파일 ▸ 새로 만들기 ▸ 빈: 프로젝트 패널이 보는 빈 안에 새 빈.
+    NewBin,
     OpenProject,
     /// 최근 프로젝트 목록의 n번째(새것부터).
     OpenRecent(usize),
@@ -198,6 +200,7 @@ impl Command {
         match self {
             Command::NewProject => "프로젝트…".into(),
             Command::NewSequence => "시퀀스…".into(),
+            Command::NewBin => "빈".into(),
             Command::OpenProject => "프로젝트 열기…".into(),
             Command::OpenRecent(n) => format!("최근 항목 {}", n + 1),
             Command::ClearRecent => "최근 파일 목록 지우기".into(),
@@ -362,6 +365,7 @@ impl Command {
         match self {
             Command::NewProject => key(Modifiers::COMMAND | Modifiers::ALT, Key::N),
             Command::NewSequence => key(Modifiers::COMMAND, Key::N),
+            Command::NewBin => key(Modifiers::COMMAND, Key::B),
             Command::OpenProject => key(Modifiers::COMMAND, Key::O),
             Command::OpenRecent(_) | Command::ClearRecent => None,
             Command::Save => key(Modifiers::COMMAND, Key::S),
@@ -665,7 +669,11 @@ pub const MENUS: &[Menu] = &[
         items: &[
             Item::Submenu(
                 "새로 만들기",
-                &[Item::Command(Command::NewProject), Item::Command(Command::NewSequence)],
+                &[
+                    Item::Command(Command::NewProject),
+                    Item::Command(Command::NewSequence),
+                    Item::Command(Command::NewBin),
+                ],
             ),
             Item::Command(Command::OpenProject),
             Item::Submenu(

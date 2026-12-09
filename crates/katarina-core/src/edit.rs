@@ -118,6 +118,8 @@ pub enum EditError {
     NoAudio,
     /// 이름이 비어 있다.
     EmptyName,
+    /// 빈을 자기 자신이나 그 안의 빈으로 옮길 수 없다.
+    BinInsideItself,
     /// 채널 맵의 클립마다 원본 채널(0부터 `channels` − 1)이 하나 이상 있어야 한다.
     BadChannels {
         channels: u16,

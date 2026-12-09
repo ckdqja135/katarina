@@ -1,8 +1,10 @@
-//! 프로젝트 패널: 프로젝트 이름, 검색과 항목 수, 아이콘 보기(썸네일)나 목록 보기, 아래 도구줄.
+//! 프로젝트 패널: 한 단계 위로 단추와 경로(프로젝트 이름 / 빈 / 하위 빈), 검색과 항목 수, 아이콘 보기(썸네일)나
+//! 목록 보기, 아래 도구줄.
 //!
 //! 배치와 치수는 FilmCraft(`crates/ui-egui/src/panels/project.rs`, `project_views.rs`)와 같다.
-//! 처음에는 아이콘 보기(크기 110)이고 이름순이다. 항목을 두 번 누르면 소스 모니터에 열고,
-//! 빈 곳을 두 번 누르면 가져온다.
+//! 처음에는 아이콘 보기(크기 110)이고 이름순이다. 항목을 두 번 누르면 소스 모니터에 열고, 빈을 두 번 누르면
+//! 그 자리에서 빈 안을 본다. 항목을 빈에 끌어 놓으면 그 빈으로, 위로 단추에 놓으면 한 단계 위로 옮긴다.
+//! 검색은 보는 빈과 그 아래 모든 빈에서 찾는다. 빈 곳을 두 번 누르면 가져온다.
 
 use eframe::egui::{
     self, Align2, Color32, Id, Painter, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -99,7 +101,8 @@ struct Item {
     asset: AssetId,
     order: usize,
     name: String,
-    kind: MediaKind,
+    /// `None`이면 빈.
+    kind: Option<MediaKind>,
     has_video: bool,
     has_audio: bool,
     rate: FrameRate,
@@ -133,6 +136,15 @@ impl KatarinaApp {
     fn project_items(&self) -> Vec<Item> {
         let search = self.project_view.search.trim().to_lowercase();
         let sequence_rate = self.project.sequence().map(|s| s.frame_rate());
+        // 보는 빈 바로 안의 항목. 검색하면 그 아래 모든 빈의 항목.
+        let shown = self.project.shown_bin();
+        let here = |id: AssetId| {
+            if search.is_empty() {
+                self.project.bin_of(id) == shown
+            } else {
+                self.project.is_under(id, shown)
+            }
+        };
         // 원본 파일들, 그다음 시퀀스들(시퀀스는 그 크기·길이의 원본처럼 보인다), 그다음 소스 그래픽들.
         let mut sequences: Vec<MediaAsset> = self.project.sequences().map(|s| s.as_source()).collect();
         sequences.extend(self.project.source_graphics());
@@ -145,7 +157,7 @@ impl KatarinaApp {
             .filter_map(|(order, asset)| {
                 let info = &asset.info;
                 let name = asset.name();
-                if !search.is_empty() && !name.to_lowercase().contains(&search) {
+                if !here(asset.id) || !search.is_empty() && !name.to_lowercase().contains(&search) {
                     return None;
                 }
                 let (rate, frames) = media_length(info, sequence_rate);
@@ -190,7 +202,7 @@ impl KatarinaApp {
                     asset: asset.id,
                     order,
                     name,
-                    kind: info.kind,
+                    kind: Some(info.kind),
                     has_video,
                     has_audio: info.audio.is_some(),
                     rate,
@@ -200,13 +212,33 @@ impl KatarinaApp {
                 })
             })
             .collect();
+        let before = self.project.assets().len() + sequences.len();
+        let bins = self
+            .project
+            .bins()
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| here(b.id) && (search.is_empty() || b.name.to_lowercase().contains(&search)));
+        items.extend(bins.map(|(k, bin)| Item {
+            asset: bin.id,
+            order: before + k,
+            name: bin.name.clone(),
+            kind: None,
+            has_video: false,
+            has_audio: false,
+            rate: FrameRate::new(30, 1).expect("valid"),
+            frames: 0,
+            marked: (0, 0),
+            cells: std::array::from_fn(|i| if i == 0 { bin.name.clone() } else { String::new() }),
+        }));
         let seconds = |i: &Item, frames: i64| frames as f64 / i.rate.as_f64();
         let kind_order = |i: &Item| match i.kind {
-            MediaKind::Movie => 0,
-            MediaKind::Still => 1,
-            MediaKind::AudioOnly => 2,
-            MediaKind::Sequence => 3,
-            MediaKind::Graphic => 4,
+            None => 0,
+            Some(MediaKind::Movie) => 1,
+            Some(MediaKind::Still) => 2,
+            Some(MediaKind::AudioOnly) => 3,
+            Some(MediaKind::Sequence) => 4,
+            Some(MediaKind::Graphic) => 5,
         };
         items.sort_by(|a, b| {
             let by = match self.project_view.sort {
@@ -235,22 +267,63 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     let full = ui.max_rect();
     let painter = ui.painter().clone();
     let items = app.project_items();
-    let total = app.project.assets().len() + app.project.sequences().count();
+    let shown = app.project.shown_bin();
+    let total = app
+        .project_item_ids()
+        .into_iter()
+        .filter(|id| app.project.bin_of(*id) == shown)
+        .count();
 
-    // 1줄: 프로젝트 이름.
+    // 1줄: 한 단계 위로, 프로젝트 이름과 보는 빈까지의 경로.
     let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER_H));
-    let project_name = app
+    let up = Rect::from_center_size(pos2(header.left() + 20.0, header.center().y), vec2(24.0, 22.0));
+    let response = ui
+        .interact(up, Id::unique("project-up"), Sense::click())
+        .on_hover_text("한 단계 위로");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, shown.is_some(), "한 단계 위로"));
+    if let Some(bin) = shown {
+        // 올라갈 곳이 있으면 테두리가 있는 단추로 보인다(FilmCraft와 같다).
+        let fill = if response.hovered() {
+            theme::HOVER
+        } else {
+            theme::FIELD_BG
+        };
+        painter.rect_filled(up, 3.0, fill);
+        painter.rect_stroke(up, 3.0, Stroke::new(1.0, theme::FIELD_BORDER), StrokeKind::Inside);
+        let parent = app.project.bin_of(bin);
+        if response.clicked() {
+            actions.push(Action::ShowBin(parent));
+        }
+        drop_target(app, ui, up, parent, actions);
+    }
+    let arrow = if shown.is_some() {
+        theme::TEXT
+    } else {
+        theme::TEXT_FAINT
+    };
+    icons::paint(
+        &painter,
+        Rect::from_center_size(up.center(), vec2(14.0, 14.0)),
+        Icon::ArrowUp,
+        arrow,
+    );
+    let mut path = app
         .project_path
         .as_ref()
         .and_then(|p| p.file_name())
         .map_or_else(|| "제목 없음".to_string(), |n| n.to_string_lossy().into_owned());
-    painter.text(
-        pos2(header.left() + 10.0, header.center().y),
-        Align2::LEFT_CENTER,
-        project_name,
-        theme::ui(11.5),
-        theme::TEXT_DIM,
+    for bin in shown.map(|b| app.project.bin_path(b)).unwrap_or_default() {
+        path.push_str(" / ");
+        path.push_str(&bin.name);
+    }
+    let path_rect = Rect::from_min_max(
+        pos2(up.right() + 8.0, header.top()),
+        pos2(header.right() - 10.0, header.bottom()),
     );
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(path_rect).layout(layout), |ui| {
+        ui.add(egui::Label::new(RichText::new(path).size(11.5).color(theme::TEXT_DIM)).truncate());
+    });
 
     // 2줄: 검색과 항목 수.
     let search_row = Rect::from_min_size(pos2(full.left(), header.bottom()), vec2(full.width(), 26.0));
@@ -258,13 +331,20 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
         pos2(search_row.left() + 10.0, search_row.top() + 2.0),
         vec2((full.width() * 0.45).clamp(80.0, 240.0), 22.0),
     );
-    ui.put(
+    let search = ui.put(
         search_rect,
         egui::TextEdit::singleline(&mut app.project_view.search)
             .hint_text("검색")
             .desired_width(search_rect.width()),
     );
-    let chosen = app.chosen_item();
+    search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "검색"));
+    let chosen_bin = app
+        .chosen_asset
+        .filter(|id| app.project.bins().iter().any(|b| b.id == *id));
+    // 보이지 않는 항목(다른 빈에 있다)은 고른 것으로 치지 않는다.
+    let chosen = chosen_bin
+        .or_else(|| app.chosen_item())
+        .filter(|id| items.iter().any(|i| i.asset == *id));
     let count = match chosen {
         Some(_) => format!("{total}개 중 1개 항목 선택됨"),
         None => format!("항목 {total}개"),
@@ -294,13 +374,59 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
         app,
         ui,
         Rect::from_min_max(pos2(full.left(), full.bottom() - FOOTER_H), full.max),
+        actions,
     );
+}
+
+/// 끄는 프로젝트 항목을 `rect`에 놓으면 빈 `bin`으로(`None`이면 맨 위로) 옮긴다. 놓을 수 있으면 테두리를 그린다.
+fn drop_target(app: &KatarinaApp, ui: &Ui, rect: Rect, bin: Option<AssetId>, actions: &mut Vec<Action>) {
+    let Some(drag) = app.asset_drag.filter(|d| !d.from_source) else {
+        return;
+    };
+    if Some(drag.asset) == bin || !ui.rect_contains_pointer(rect) {
+        return;
+    }
+    ui.painter()
+        .rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+    if ui.input(|i| i.pointer.any_released()) {
+        actions.push(Action::MoveToBin(vec![drag.asset], bin));
+    }
+}
+
+/// 빈을 누르면 고르고, 두 번 누르면 그 안을 본다. 끌어서 다른 빈에 넣을 수 있다. 오른쪽 단추는 메뉴.
+fn bin_response(response: &egui::Response, bin: AssetId, actions: &mut Vec<Action>) {
+    if response.clicked() || response.secondary_clicked() {
+        actions.push(Action::ChooseAsset(bin));
+    }
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        actions.push(Action::DragAsset(bin));
+    }
+    if response.double_clicked() {
+        actions.push(Action::ShowBin(Some(bin)));
+    }
+    response.context_menu(|ui| {
+        theme::menu_style(ui.style_mut());
+        if ui.button("열기").clicked() {
+            actions.push(Action::ShowBin(Some(bin)));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("이름 바꾸기…").clicked() {
+            actions.push(Action::RenameItem(bin));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("지우기").clicked() {
+            actions.push(Action::ClearItem(bin));
+            ui.close();
+        }
+    });
 }
 
 /// 항목을 누르면 고르고, 두 번 누르면 소스 모니터에(시퀀스는 타임라인에) 연다. 끌면 타임라인에 놓을 수
 /// 있다(시퀀스는 중첩 클립이 된다). 오른쪽 단추는 메뉴.
 fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path, actions: &mut Vec<Action>) {
-    let sequence = item.kind == MediaKind::Sequence;
+    let sequence = item.kind == Some(MediaKind::Sequence);
     if response.clicked() || response.secondary_clicked() {
         actions.push(Action::ChooseAsset(item.asset));
     }
@@ -308,7 +434,7 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
         actions.push(Action::DragAsset(item.asset));
     }
     // 소스 그래픽은 파일이 아니라 소스 모니터에 열지 않는다(타임라인에 끌어 놓아 쓴다).
-    if response.double_clicked() && item.kind != MediaKind::Graphic {
+    if response.double_clicked() && item.kind != Some(MediaKind::Graphic) {
         actions.push(if sequence {
             Action::OpenSequence(item.asset)
         } else {
@@ -317,7 +443,7 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
     }
     let asset = item.asset;
     let path = path.to_path_buf();
-    let has_audio = item.has_audio && !matches!(item.kind, MediaKind::Sequence | MediaKind::Graphic);
+    let has_audio = item.has_audio && !matches!(item.kind, Some(MediaKind::Sequence | MediaKind::Graphic));
     response.context_menu(|ui| {
         theme::menu_style(ui.style_mut());
         if ui.button("소스 모니터에서 열기").clicked() {
@@ -371,7 +497,7 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
         app.asset_drag = None;
         return;
     }
-    let (Some(p), Some(found)) = (ctx.pointer_hover_pos(), app.project.asset(drag.asset)) else {
+    let (Some(p), Some(name)) = (ctx.pointer_hover_pos(), app.item_name(drag.asset)) else {
         return;
     };
     let label = match (drag.from_source, app.dropping(drag), app.project.sequence()) {
@@ -382,9 +508,9 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
                 _ => "오디오",
             };
             let seconds = d.frames as f64 / sequence.frame_rate().as_f64();
-            format!("{} · {what} · {seconds:.2}초", found.name())
+            format!("{name} · {what} · {seconds:.2}초")
         }
-        _ => found.name(),
+        _ => name,
     };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("asset-drag-ghost")));
     let galley = painter.layout_no_wrap(label, theme::ui(11.5), Color32::WHITE);
@@ -419,7 +545,7 @@ fn reveal(path: &std::path::Path) {
     }
 }
 
-/// 빈 곳: 두 번 누르면 가져오기, 오른쪽 단추는 가져오기 메뉴.
+/// 빈 곳: 두 번 누르면 가져오기, 오른쪽 단추는 가져오기·새 빈 메뉴.
 fn empty_area(ui: &mut Ui, rest: Rect, empty: bool, actions: &mut Vec<Action>) {
     if !rest.is_positive() {
         return;
@@ -441,6 +567,10 @@ fn empty_area(ui: &mut Ui, rest: Rect, empty: bool, actions: &mut Vec<Action>) {
         theme::menu_style(ui.style_mut());
         if ui.button("가져오기…").clicked() {
             actions.push(Action::Command(Command::Import));
+            ui.close();
+        }
+        if ui.button("새 빈").clicked() {
+            actions.push(Action::Command(Command::NewBin));
             ui.close();
         }
     });
@@ -490,6 +620,35 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                         theme::PANEL_BG
                     },
                 );
+            }
+            if item.kind.is_none() {
+                // 빈: 썸네일 자리에 폴더, 아래에 이름.
+                painter.rect_filled(thumb, 2.0, Color32::from_rgb(0x0c, 0x0c, 0x0c));
+                let side = (thumb.height() * 0.55).clamp(16.0, 64.0);
+                icons::paint(
+                    &painter,
+                    icons::square(thumb.center(), side),
+                    Icon::Folder,
+                    theme::TEXT_DIM,
+                );
+                let name_rect = Rect::from_min_max(
+                    pos2(thumb.left(), thumb.bottom() + 7.0),
+                    pos2(thumb.right(), thumb.bottom() + 23.0),
+                );
+                let name = egui::WidgetText::from(RichText::new(&item.name).size(11.5).color(theme::TEXT)).into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Truncate),
+                    name_rect.width(),
+                    egui::FontSelection::Default,
+                );
+                painter.galley(
+                    pos2(name_rect.left(), name_rect.center().y - name.size().y / 2.0),
+                    name,
+                    theme::TEXT,
+                );
+                bin_response(&response, item.asset, actions);
+                drop_target(app, ui, card, Some(item.asset), actions);
+                continue;
             }
             let Some(asset) = app.project.asset(item.asset).cloned() else {
                 continue;
@@ -685,12 +844,11 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
             } else if k % 2 == 1 {
                 painter.rect_filled(row, 0.0, theme::ROW_ALT);
             }
+            let lead = pos2(row.left() + LEAD_IN / 2.0, row.center().y);
             if let Some(asset) = app.project.asset(item.asset) {
-                painter.rect_filled(
-                    Rect::from_center_size(pos2(row.left() + LEAD_IN / 2.0, row.center().y), vec2(12.0, 12.0)),
-                    2.0,
-                    label_color(asset),
-                );
+                painter.rect_filled(Rect::from_center_size(lead, vec2(12.0, 12.0)), 2.0, label_color(asset));
+            } else if item.kind.is_none() {
+                icons::paint(&painter, icons::square(lead, 16.0), Icon::Folder, theme::TEXT_DIM);
             }
             let mut x = row.left() + LEAD_IN;
             for (i, ((_, _, w), cell)) in COLUMNS.iter().zip(&item.cells).enumerate() {
@@ -706,7 +864,10 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                     );
                 x += w;
             }
-            if let Some(path) = app.project.asset(item.asset).map(|a| a.info.path.clone()) {
+            if item.kind.is_none() {
+                bin_response(&response, item.asset, actions);
+                drop_target(app, ui, row, Some(item.asset), actions);
+            } else if let Some(path) = app.project.asset(item.asset).map(|a| a.info.path.clone()) {
                 item_response(&response, item, &path, actions);
             }
         }
@@ -724,8 +885,8 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
     }
 }
 
-/// 아래 도구줄: 목록 보기·아이콘 보기, 확대/축소, 아이콘 정렬.
-fn footer(app: &mut KatarinaApp, ui: &mut Ui, bar: Rect) {
+/// 아래 도구줄: 목록 보기·아이콘 보기, 확대/축소, 아이콘 정렬, 오른쪽 끝에 새 빈.
+fn footer(app: &mut KatarinaApp, ui: &mut Ui, bar: Rect, actions: &mut Vec<Action>) {
     let painter = ui.painter().clone();
     let mut x = bar.left() + 10.0;
     let y = bar.center().y;
@@ -795,5 +956,17 @@ fn footer(app: &mut KatarinaApp, ui: &mut Ui, bar: Rect) {
                 app.project_view.descending = !app.project_view.descending;
             }
         });
+    }
+    let r = Rect::from_center_size(pos2(bar.right() - 23.0, y), vec2(26.0, 22.0));
+    let response = ui
+        .interact(r, Id::unique("project-new-bin"), Sense::click())
+        .on_hover_text("새 빈");
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "새 빈"));
+    if response.hovered() {
+        painter.rect_filled(r, 4.0, theme::HOVER);
+    }
+    icons::paint(&painter, r.shrink2(vec2(6.0, 4.0)), Icon::Folder, theme::TEXT_DIM);
+    if response.clicked() {
+        actions.push(Action::Command(Command::NewBin));
     }
 }

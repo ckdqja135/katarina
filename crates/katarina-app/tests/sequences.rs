@@ -306,6 +306,44 @@ impl Editor {
     fn sequence_names(&self) -> Vec<String> {
         self.app().project().sequences().map(|s| s.name.clone()).collect()
     }
+
+    /// 프로젝트 패널 항목(이름)을 끌어 `to`에 놓는다.
+    fn drag_item(&mut self, name: &str, to: Pos2) {
+        let rect = self.harness.get_by_role_and_label(Role::ListItem, name).rect();
+        let from = Pos2::new(rect.left() + 40.0, rect.center().y);
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.drag_at(from);
+        self.steps(1);
+        self.harness.hover_at(from + eframe::egui::vec2(12.0, 12.0));
+        self.steps(1);
+        self.harness.hover_at(to);
+        self.steps(1);
+        self.screenshot("bin-drop");
+        self.harness.drop_at(to);
+        self.steps(3);
+    }
+
+    /// 프로젝트 패널 항목(이름)의 가운데.
+    fn item_center(&self, name: &str) -> Pos2 {
+        self.harness.get_by_role_and_label(Role::ListItem, name).rect().center()
+    }
+
+    fn shows_item(&self, name: &str) -> bool {
+        self.harness.query_by_role_and_label(Role::ListItem, name).is_some()
+    }
+
+    /// 이름 바꾸기 창에 새 이름을 쓰고 Enter.
+    fn rename_to(&mut self, name: &str) {
+        self.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        self.steps(1);
+        self.harness
+            .get_by_role_and_label(Role::TextInput, "이름")
+            .type_text(name);
+        self.steps(1);
+        self.harness.key_press(Key::Enter);
+        self.steps(3);
+    }
 }
 
 #[test]
@@ -368,5 +406,89 @@ fn project_items_are_renamed_duplicated_and_cleared_and_a_subsequence_opens_in_t
     // ⌘Z로 돌아온다.
     e.press(Modifiers::COMMAND, Key::Z);
     assert_eq!(e.app().project().assets().len(), 1);
+    assert_eq!(e.clips("V1").len(), 1);
+}
+
+#[test]
+fn bins_hold_project_items_open_in_place_and_clear_with_their_contents() {
+    let mut e = editor();
+    let file = e.app().project().assets()[0].id;
+    // ⌘B: 새 빈을 만들고 바로 이름 바꾸기 창이 열린다.
+    e.press(Modifiers::COMMAND, Key::B);
+    assert_eq!(e.labels().last(), Some(&"새 빈"));
+    let field = e.harness.get_by_role_and_label(Role::TextInput, "이름");
+    assert_eq!(field.value().as_deref(), Some("새 빈"));
+    e.rename_to("촬영본");
+    let shoot = e.app().project().bins()[0].id;
+    assert_eq!(e.app().project().bins()[0].name, "촬영본");
+
+    // 원본을 빈에 끌어 놓으면 빈으로 옮겨지고 맨 위에서는 보이지 않는다.
+    let to = e.item_center("촬영본");
+    e.drag_item("원본.mp4", to);
+    assert_eq!(e.labels().last(), Some(&"빈으로 이동"));
+    assert_eq!(e.app().project().bin_of(file), Some(shoot));
+    assert!(!e.shows_item("원본.mp4"));
+
+    // 두 번 누르면 그 자리에서 빈 안을 본다. 위에 경로가 보인다.
+    common::double_click_item(&mut e.harness, "촬영본");
+    assert_eq!(e.app().project().shown_bin(), Some(shoot));
+    assert!(e.shows_item("원본.mp4"));
+    assert!(e.harness.query_by_label("제목 없음 / 촬영본").is_some());
+
+    // 아래 도구줄의 새 빈: 보는 빈 안에 생긴다. 이름은 그대로 둔다.
+    e.harness.get_by_role_and_label(Role::Button, "새 빈").click();
+    e.steps(3);
+    e.harness.key_press(Key::Enter);
+    e.steps(3);
+    let inner = e.app().project().bins()[1].id;
+    assert_eq!(e.app().project().bin_of(inner), Some(shoot));
+    let to = e.item_center("새 빈");
+    e.drag_item("원본.mp4", to);
+    assert_eq!(e.app().project().bin_of(file), Some(inner));
+    assert!(!e.shows_item("원본.mp4"));
+
+    // 검색은 그 아래 빈들까지 찾는다.
+    e.harness.get_by_role_and_label(Role::TextInput, "검색").focus();
+    e.steps(1);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "검색")
+        .type_text("원본");
+    e.steps(3);
+    assert!(e.shows_item("원본.mp4"));
+    e.screenshot("bin-search");
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness.key_press(Key::Backspace);
+    e.steps(3);
+    assert!(!e.shows_item("원본.mp4"));
+
+    // 한 단계 위로 단추에 놓으면 한 단계 위(촬영본)로 옮긴다.
+    common::double_click_item(&mut e.harness, "새 빈");
+    assert!(e.harness.query_by_label("제목 없음 / 촬영본 / 새 빈").is_some());
+    let up = e
+        .harness
+        .get_by_role_and_label(Role::Button, "한 단계 위로")
+        .rect()
+        .center();
+    e.drag_item("원본.mp4", up);
+    assert_eq!(e.app().project().bin_of(file), Some(shoot));
+    e.screenshot("bin-inner");
+    for _ in 0..2 {
+        e.harness.get_by_role_and_label(Role::Button, "한 단계 위로").click();
+        e.steps(3);
+    }
+    assert_eq!(e.app().project().shown_bin(), None);
+    assert!(e.shows_item("촬영본") && !e.shows_item("새 빈"));
+
+    // 빈을 지우면 안의 것도 지워진다. 시퀀스가 안의 원본을 쓰므로 먼저 묻는다.
+    e.item_menu("촬영본", "지우기");
+    assert!(e.harness.query_by_label("시퀀스에서 사용 중인 항목입니다").is_some());
+    e.harness.get_by_role_and_label(Role::Button, "지우기").click();
+    e.steps(3);
+    assert!(e.app().project().bins().is_empty());
+    assert!(e.app().project().assets().is_empty());
+    assert_eq!(e.clips("V1").len(), 0);
+    e.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(e.app().project().bins().len(), 2);
+    assert_eq!(e.app().project().bin_of(file), Some(shoot));
     assert_eq!(e.clips("V1").len(), 1);
 }

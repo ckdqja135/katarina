@@ -368,6 +368,10 @@ enum Action {
     DuplicateItem(AssetId),
     /// 프로젝트 패널 항목을 지운다. 시퀀스에서 쓰이면 먼저 묻는다.
     ClearItem(AssetId),
+    /// 프로젝트 패널이 이 빈을(`None`이면 맨 위를) 보게 한다.
+    ShowBin(Option<AssetId>),
+    /// 프로젝트 항목들을 빈으로(`None`이면 맨 위로) 옮긴다.
+    MoveToBin(Vec<AssetId>, Option<AssetId>),
     /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
     HistoryTo(usize),
     /// 마커 편집 대화상자를 연다.
@@ -1872,6 +1876,7 @@ impl KatarinaApp {
             }
             Command::NewProject => self.after_saving(Then::NewProject),
             Command::NewSequence => self.open_new_sequence(),
+            Command::NewBin => self.new_bin(),
             Command::OpenProject => self.after_saving(Then::OpenProject),
             Command::OpenRecent(n) => {
                 if let Some(path) = self.prefs.recent_projects.get(n).cloned() {
@@ -2422,6 +2427,11 @@ impl KatarinaApp {
             Action::RenameItem(item) => self.open_item_rename(item),
             Action::DuplicateItem(item) => self.duplicate_item(item),
             Action::ClearItem(item) => self.ask_clear_items(vec![item]),
+            Action::ShowBin(bin) => {
+                self.project.show_bin(bin);
+                self.chosen_asset = None;
+            }
+            Action::MoveToBin(items, bin) => self.edit(EditCommand::MoveToBin { items, bin }),
             Action::DragAsset(asset) => {
                 self.chosen_asset = Some(asset);
                 self.asset_drag = Some(AssetDrag {
@@ -2980,13 +2990,19 @@ impl KatarinaApp {
                     Prompt::ClearUsed(items) => {
                         let names: Vec<String> = items
                             .iter()
-                            .filter_map(|id| self.project.asset(*id))
-                            .map(|a| format!("‘{}’", a.name()))
+                            .filter_map(|id| self.item_name(*id))
+                            .map(|name| format!("‘{name}’"))
                             .collect();
                         ui.label(RichText::new("시퀀스에서 사용 중인 항목입니다").font(theme::semibold(15.0)));
                         ui.add_space(6.0);
+                        let bin = items.iter().any(|id| self.project.bins().iter().any(|b| b.id == *id));
+                        let what = if bin {
+                            "그 안의 항목과, 그 항목을"
+                        } else {
+                            "이 항목을"
+                        };
                         ui.label(format!(
-                            "{}을(를) 지우면 이 항목을 쓰는 클립도 모든 시퀀스에서 빠집니다. 파일은 지우지 않습니다.",
+                            "{}을(를) 지우면 {what} 쓰는 클립도 모든 시퀀스에서 빠집니다. 파일은 지우지 않습니다.",
                             names.join(", ")
                         ));
                         ui.add_space(12.0);

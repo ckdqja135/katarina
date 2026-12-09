@@ -43,6 +43,7 @@ pub use effects::{
 pub use essential::{AudioType, EssentialSound, Section, Setting, SlotId};
 pub use fx::{CURVE_ONE, Extra, Form, Fx, FxKind, LUT_MAX_BYTES, Param, WHEEL_ONE, grading, ultra_key};
 pub use graphic::{GRAPHIC_ASSET, Graphic, GraphicLayer};
+pub use items::{Bin, NEW_BIN_NAME};
 pub use label::{HexColor, Label};
 pub use marker::{
     MARKER_AUTHOR_MAX, MARKER_FRAMES_MAX, MARKER_TEXT_MAX, MARKER_URL_MAX, Marker, MarkerChange, MarkerColor,
