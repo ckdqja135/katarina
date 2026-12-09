@@ -296,3 +296,67 @@ fn keyed_effects_save_and_old_effects_load_without_keys() {
     assert!(plain.keeps_cover());
     assert!(!f.keeps_cover());
 }
+
+#[test]
+fn copied_keys_paste_at_the_playhead_with_their_spacing_and_cover_keys_there() {
+    let (mut p, clip) = with(FxKind::GaussianBlur);
+    toggle(&mut p, clip, 0, 10).unwrap();
+    set(&mut p, clip, 40, 0, 300).unwrap();
+    let blur = KeyTarget::Fx { index: 0, param: 0 };
+    let key = |p: &Project, clip: ClipId, frame: i64| KeyRef {
+        clip,
+        target: blur,
+        at: tick(p, clip, frame),
+    };
+    // (시퀀스 프레임, 값)들.
+    let keys = |p: &Project, clip: ClipId| -> Vec<(i64, i32)> {
+        let seq = p.sequence().unwrap();
+        let c = seq.clip(clip).unwrap().1;
+        c.fx[0].keys[&0]
+            .iter()
+            .map(|k| (c.key_frame(k.at, seq.frame_rate()).0, k.value.0))
+            .collect()
+    };
+    let start = keys(&p, clip)[0].1;
+    let board = p
+        .sequence()
+        .unwrap()
+        .copy_keyframes(&[key(&p, clip, 10), key(&p, clip, 40)]);
+    let paste = |p: &mut Project, clips: Vec<ClipId>, at: i64| {
+        p.apply(EditCommand::PasteKeyframes {
+            clips,
+            keys: board.clone(),
+            at: SeqFrame(at),
+        })
+    };
+
+    // 가장 앞 키프레임이 재생 헤드에, 나머지는 같은 간격으로.
+    paste(&mut p, vec![clip], 100).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "키프레임 붙여넣기");
+    assert_eq!(keys(&p, clip), [(10, start), (40, 300), (100, start), (130, 300)]);
+    // 그 자리에 있던 키프레임은 덮인다.
+    paste(&mut p, vec![clip], 40).unwrap();
+    assert_eq!(
+        keys(&p, clip),
+        [(10, start), (40, start), (70, 300), (100, start), (130, 300)]
+    );
+
+    // 다른 클립의 같은 효과에도 붙는다(나눈 뒤쪽 클립).
+    p.apply(EditCommand::AddEdit { at: SeqFrame(200) }).unwrap();
+    let seq = p.sequence().unwrap();
+    let right = seq.video_tracks()[0].clips()[1].id;
+    paste(&mut p, vec![right], 250).unwrap();
+    assert!(keys(&p, right).ends_with(&[(250, start), (280, 300)]));
+
+    // 소리 클립에는 영상 효과의 키프레임을 붙일 곳이 없다.
+    let audio = p.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    assert_eq!(paste(&mut p, vec![audio], 0), Err(EditError::NoKeyframeTarget));
+
+    // 고른 키프레임들을 한 번에 지운다.
+    p.apply(EditCommand::DeleteKeyframes {
+        keys: vec![key(&p, clip, 70), key(&p, clip, 100)],
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "키프레임 지우기");
+    assert_eq!(keys(&p, clip), [(10, start), (40, start), (130, 300)]);
+}

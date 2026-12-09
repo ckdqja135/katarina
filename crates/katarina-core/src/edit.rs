@@ -86,6 +86,8 @@ pub enum EditError {
     NoKeyframe,
     /// 키프레임이 클립에 보이는 구간 밖으로 나간다.
     KeyframeOutsideClip,
+    /// 복사한 키프레임을 붙일 속성이 고른 클립에 없다.
+    NoKeyframeTarget,
     /// 속도는 0.01%–10000%, 길이는 한 프레임 이상이어야 한다.
     BadSpeed,
     /// 재생 헤드가 영상 클립 위에 있지 않다.

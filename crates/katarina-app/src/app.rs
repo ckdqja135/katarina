@@ -287,6 +287,13 @@ enum Action {
     Step(i64),
     /// 고른 클립을 이것으로 바꾼다.
     Select(Vec<ClipId>),
+    /// 키프레임들을 복사한다(`cut`이면 지운다).
+    CopyKeys {
+        keys: Vec<katarina_core::keyframe_edit::KeyRef>,
+        cut: bool,
+    },
+    /// 복사한 키프레임을 효과 컨트롤의 클립들에 붙여 넣는다.
+    PasteKeys,
     /// 트랙의 이 자리에 있는 빈 구간을 고른다.
     SelectGap(TrackId, SeqFrame),
     /// 전환을 고른다(`true`면 더하거나 뺀다).
@@ -487,6 +494,8 @@ pub struct KatarinaApp {
     asset_drag: Option<AssetDrag>,
     /// 복사하거나 잘라 낸 타임라인 클립.
     clipboard: Clipboard,
+    /// 효과 컨트롤에서 복사하거나 잘라 낸 키프레임(클립을 복사하면 비고, 이것을 복사하면 클립 쪽이 빈다).
+    key_clipboard: katarina_core::keyframe_edit::KeyClipboard,
     /// 소스 모니터에 연 원본.
     source: Option<source::SourceMonitor>,
     source_view: MonitorView,
@@ -674,6 +683,7 @@ impl KatarinaApp {
             chosen_asset: None,
             asset_drag: None,
             clipboard: Clipboard::default(),
+            key_clipboard: Default::default(),
             source: None,
             source_view: MonitorView::new(MonitorKind::Source),
             program_view: MonitorView::new(MonitorKind::Program),
@@ -1009,6 +1019,8 @@ impl KatarinaApp {
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
             Command::Clear if self.project_item_to_clear().is_some() => true,
+            Command::Cut | Command::Copy | Command::Clear if !self.focused_keys().is_empty() => true,
+            Command::Paste if self.can_paste_keys() => true,
             Command::Clear | Command::RippleDelete => {
                 self.project.can_delete()
                     || self.project.can_close_gap()
@@ -1914,6 +1926,17 @@ impl KatarinaApp {
             }
             // 프로젝트 패널에서는 고른 항목을 지운다(타임라인의 선택보다 먼저).
             Command::Clear if let Some(item) = self.project_item_to_clear() => self.ask_clear_items(vec![item]),
+            // 효과 컨트롤에서는 고른 키프레임을 자르고 복사하고 지운다(프리미어와 같다).
+            Command::Cut | Command::Copy | Command::Clear if !self.focused_keys().is_empty() => {
+                let keys = self.focused_keys();
+                if command != Command::Clear {
+                    self.copy_keys(&keys);
+                }
+                if command != Command::Copy {
+                    self.edit(EditCommand::DeleteKeyframes { keys });
+                }
+            }
+            Command::Paste if self.can_paste_keys() => self.paste_keys(),
             // 고른 자막은 지우기나 리플 삭제로 지운다.
             Command::Clear | Command::RippleDelete
                 if self.project.selection().is_empty() && !self.project.selected_captions().is_empty() =>
@@ -2243,6 +2266,13 @@ impl KatarinaApp {
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
             Action::Select(clips) => self.project.set_selection(clips),
+            Action::CopyKeys { keys, cut } => {
+                self.copy_keys(&keys);
+                if cut {
+                    self.edit(EditCommand::DeleteKeyframes { keys });
+                }
+            }
+            Action::PasteKeys => self.paste_keys(),
             Action::SelectGap(track, at) => {
                 self.project.select_gap(track, at);
             }
@@ -2721,6 +2751,42 @@ impl KatarinaApp {
             .collect();
         self.ctx.copy_text(names.join("\n"));
         self.clipboard = clipboard;
+        self.key_clipboard = Default::default();
+    }
+
+    /// 효과 컨트롤에 포커스가 있고 입력란에 커서가 없을 때 고른 키프레임(편집 ▸ 잘라내기·복사·지우기가 다룬다).
+    fn focused_keys(&self) -> Vec<katarina_core::keyframe_edit::KeyRef> {
+        if self.focused_panel() != Some(Panel::EffectControls) || self.ctx.text_edit_focused() {
+            return Vec::new();
+        }
+        effect_controls_keys::selected(&self.ctx)
+    }
+
+    /// 키프레임을 복사한다. 클립을 복사해 둔 것은 비운다(프리미어처럼 클립보드가 하나다).
+    fn copy_keys(&mut self, keys: &[katarina_core::keyframe_edit::KeyRef]) {
+        if let Some(sequence) = self.project.sequence() {
+            self.key_clipboard = sequence.copy_keyframes(keys);
+            self.clipboard = Clipboard::default();
+        }
+    }
+
+    /// 편집 ▸ 붙여넣기가 키프레임을 붙이는지: 효과 컨트롤에 포커스가 있고, 복사한 키프레임과 보이는 클립이 있다.
+    fn can_paste_keys(&self) -> bool {
+        self.focused_panel() == Some(Panel::EffectControls)
+            && !self.ctx.text_edit_focused()
+            && !self.key_clipboard.is_empty()
+            && effect_controls::chosen(self) != (None, None)
+    }
+
+    /// 복사한 키프레임을 효과 컨트롤의 클립들(고른 영상·소리 클립)에 붙여 넣는다: 가장 앞 키프레임이 재생 헤드에.
+    fn paste_keys(&mut self) {
+        let (video, audio) = effect_controls::chosen(self);
+        let clips = video.iter().chain(audio.iter()).map(|(c, _)| c.id).collect();
+        self.edit(EditCommand::PasteKeyframes {
+            clips,
+            keys: self.key_clipboard.clone(),
+            at: self.project.playhead(),
+        });
     }
 
     /// 단축키. 입력란에 글자를 치는 중에는 수식 키 없는 단축키와 편집(잘라내기·복사·붙여넣기·모두

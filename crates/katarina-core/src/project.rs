@@ -552,6 +552,16 @@ pub enum EditCommand {
     DeleteKeyframe {
         key: crate::keyframe_edit::KeyRef,
     },
+    /// 키프레임들을 지운다(효과 컨트롤의 지우기·잘라내기).
+    DeleteKeyframes {
+        keys: Vec<crate::keyframe_edit::KeyRef>,
+    },
+    /// 복사한 키프레임을 `clips`(효과 컨트롤에 보이는 클립)에 붙여 넣는다: 가장 앞 키프레임이 재생 헤드 `at`에.
+    PasteKeyframes {
+        clips: Vec<ClipId>,
+        keys: crate::keyframe_edit::KeyClipboard,
+        at: SeqFrame,
+    },
     /// 키프레임들을 시퀀스 프레임 `delta`만큼 함께 옮긴다.
     MoveKeyframes {
         keys: Vec<crate::keyframe_edit::KeyRef>,
@@ -825,7 +835,8 @@ impl EditCommand {
             EditCommand::AddTrackKeyframe { .. } => "트랙 키프레임 추가",
             EditCommand::MoveTrackKeyframe { .. } => "트랙 키프레임 이동",
             EditCommand::DeleteTrackKeyframe { .. } => "트랙 키프레임 삭제",
-            EditCommand::DeleteKeyframe { .. } => "키프레임 지우기",
+            EditCommand::DeleteKeyframe { .. } | EditCommand::DeleteKeyframes { .. } => "키프레임 지우기",
+            EditCommand::PasteKeyframes { .. } => "키프레임 붙여넣기",
             EditCommand::MoveKeyframes { .. } => "키프레임 이동",
             EditCommand::SetInterpolation { .. } => "키프레임 보간",
             EditCommand::SetKeyframe { .. } => "키프레임 편집",
@@ -2363,6 +2374,8 @@ fn execute(
         } => seq.move_lane_key(strip, lane, at, to, value)?,
         EditCommand::DeleteTrackKeyframe { strip, lane, at } => seq.delete_lane_key(strip, lane, at)?,
         EditCommand::DeleteKeyframe { key } => seq.delete_keyframe(key)?,
+        EditCommand::DeleteKeyframes { keys } => seq.delete_keyframes(&keys)?,
+        EditCommand::PasteKeyframes { clips, keys, at } => seq.paste_keyframes(&clips, &keys, at)?,
         EditCommand::MoveKeyframes { keys, delta } => seq.move_keyframes(&keys, delta)?,
         EditCommand::SetInterpolation { keys, interp } => seq.set_interpolation(&keys, interp)?,
         EditCommand::SetKeyframe { key, change } => seq.set_keyframe(key, change)?,

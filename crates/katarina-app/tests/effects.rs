@@ -408,6 +408,118 @@ fn keyframes_are_set_navigated_and_removed_from_effect_controls() {
 }
 
 #[test]
+fn keyframes_are_cut_copied_pasted_and_deleted_in_effect_controls() {
+    let mut e = editor();
+    let clip = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    // 비율 키프레임의 (시퀀스 프레임, 값).
+    let keys = |e: &Editor| -> Vec<(i64, i32)> {
+        let seq = e.app().project().sequence().unwrap();
+        let c = seq.clip(clip).unwrap().1;
+        c.keyframes
+            .scale
+            .iter()
+            .map(|k| (c.key_frame(k.at, seq.frame_rate()).0, k.value.0))
+            .collect()
+    };
+    let key = |n: usize| format!("비율 키프레임 {n}");
+    e.harness
+        .get_by_role_and_label(Role::Button, "비율 애니메이션 전환")
+        .click();
+    e.steps(2);
+    e.seek(90);
+    e.drag_number("비율", -100.0);
+    let [(0, big), (90, small)] = keys(&e)[..] else {
+        panic!("{:?}", keys(&e))
+    };
+
+    // 둘을 골라(Shift로 더한다) ⌘C, 재생 헤드를 200으로 옮기고 패널을 다시 눌러 ⌘V: 가장 앞이 재생 헤드에.
+    e.harness.get_by_role_and_label(Role::Button, &key(1)).click();
+    e.steps(2);
+    e.harness
+        .get_by_role_and_label(Role::Button, &key(2))
+        .click_modifiers(Modifiers::SHIFT);
+    e.steps(2);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::C);
+    e.steps(2);
+    e.seek(200);
+    e.tab("효과 컨트롤");
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::V);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"키프레임 붙여넣기"));
+    assert_eq!(keys(&e), [(0, big), (90, small), (200, big), (290, small)]);
+
+    // Delete는 고른 키프레임(0, 90)을 지운다.
+    e.harness.key_press(Key::Delete);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"키프레임 지우기"));
+    assert_eq!(keys(&e), [(200, big), (290, small)]);
+
+    // 오른쪽 클릭 ▸ 잘라내기(누른 것만 골라진다), 오른쪽 클릭 ▸ 붙여넣기는 재생 헤드(200)에.
+    let p = e.harness.get_by_role_and_label(Role::Button, &key(1)).rect().center();
+    e.right_click(p);
+    e.harness.get_by_label("잘라내기").click();
+    e.steps(2);
+    assert_eq!(keys(&e), [(290, small)]);
+    let p = e.harness.get_by_role_and_label(Role::Button, &key(1)).rect().center();
+    e.right_click(p);
+    e.harness.get_by_label("붙여넣기").click();
+    e.steps(2);
+    assert_eq!(keys(&e), [(200, big), (290, small)]);
+    common::check_names(&e.harness);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    e.steps(2);
+    assert_eq!(keys(&e), [(290, small)]);
+}
+
+#[test]
+fn time_remapping_speeds_up_a_segment_on_screen_and_ramps_into_it() {
+    let mut e = editor();
+    let clip = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let length = |e: &Editor| e.app().project().sequence().unwrap().clip(clip).unwrap().1.frames;
+    // 바꾸기 전 200의 그림(원본 200프레임).
+    e.seek(200);
+    e.wait_for_frame(200);
+    let before = e.picture();
+
+    // 120에서 시계를 켜면 그 자리에 키프레임, 뒤 구간을 200%로 하면 뒤 240프레임이 120프레임이 된다.
+    e.seek(120);
+    e.harness
+        .get_by_role_and_label(Role::Button, "시간 다시 매기기 속도 애니메이션 전환")
+        .click();
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"시간 다시 매기기"));
+    e.type_number("시간 다시 매기기 속도", "200");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"시간 다시 매기기 속도"));
+    assert_eq!(length(&e), 240);
+    // 프로그램 모니터: 160에 원본 200프레임(120 + 40×2)이 보인다.
+    e.seek(160);
+    e.wait_for_frame(160);
+    let after = e.picture();
+    let changed = after.iter().zip(&before).filter(|(a, b)| a.abs_diff(**b) > 30).count();
+    assert!(
+        changed < before.len() / 100,
+        "160 does not show source frame 200 ({changed})"
+    );
+
+    // 키프레임 자리에서 속도 전환 10프레임: 전환이 원본 15프레임을 쓰고 나머지 225프레임은 200%.
+    e.seek(120);
+    e.type_number("속도 전환", "10");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"속도 전환"));
+    assert!((242..=243).contains(&length(&e)), "{}", length(&e));
+    common::check_names(&e.harness);
+    // 시계를 끄면 100%로 돌아간다(같은 원본 끝까지, 반올림으로 한 프레임 안쪽일 수 있다).
+    e.harness
+        .get_by_role_and_label(Role::Button, "시간 다시 매기기 속도 애니메이션 전환")
+        .click();
+    e.steps(2);
+    assert!((359..=360).contains(&length(&e)), "{}", length(&e));
+}
+
+#[test]
 fn sequence_settings_change_the_frame_size_name_and_sample_rate() {
     let mut e = editor();
     let picture = e.app().program_picture().unwrap();

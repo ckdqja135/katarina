@@ -11,7 +11,9 @@
 //!   푼다. 빈 곳에서 끌면 사각형으로 고른다.
 //! - 키프레임을 끌면 고른 키프레임이 함께 프레임 단위로 옮겨진다(놓을 때 한 번 바꾼다). 클립 밖으로는 나가지
 //!   않고, Shift를 누르면 8점 안의 재생 헤드나 다른 키프레임에 붙는다. Esc는 끌기를 그만둔다.
-//! - 오른쪽 클릭 메뉴: 지우기(누른 키프레임만), 보간 7가지(누른 키프레임이 골라져 있으면 고른 것 모두).
+//! - 오른쪽 클릭 메뉴: 잘라내기, 복사, 붙여넣기, 지우기, 보간 7가지. 누른 키프레임이 골라져 있지 않으면 그것만
+//!   고르고, 메뉴는 고른 키프레임 모두에 한다. 편집 ▸ 잘라내기·복사·붙여넣기·지우기도 패널에 포커스가 있으면 고른
+//!   키프레임에 한다(프리미어와 같다).
 //!
 //! 줄은 그리면서 키프레임을 알리고([`register`]), 영역은 마지막에 한 번에 그리고 누르기를 받는다
 //! ([`finish`]). 선택은 화면 상태라 작업 내역에 남지 않는다.
@@ -103,6 +105,8 @@ struct State {
     menu: Option<KeyRef>,
     shown: Vec<Shown>,
     lane: Option<Lane>,
+    /// 복사한 키프레임이 있어 붙여 넣을 수 있는지(메뉴의 붙여넣기).
+    can_paste: bool,
 }
 
 fn state_id() -> egui::Id {
@@ -114,8 +118,8 @@ fn with_state<R>(ctx: &egui::Context, f: impl FnOnce(&mut State) -> R) -> R {
 }
 
 /// 영역을 시작한다: 패널 너비로 나눌 자리를 정하고 머리(눈금자, 클립 막대) 자리를 잡는다. `clip`은 보이는
-/// 첫 클립(영역은 그 클립 구간이다).
-pub(super) fn begin(ui: &mut Ui, clip: &Clip, rate: FrameRate, playhead: SeqFrame) -> Lane {
+/// 첫 클립(영역은 그 클립 구간이다). `can_paste`는 복사한 키프레임이 있는지.
+pub(super) fn begin(ui: &mut Ui, clip: &Clip, rate: FrameRate, playhead: SeqFrame, can_paste: bool) -> Lane {
     let full = ui.max_rect();
     let w = full.width();
     let split = (w * 0.58).max(LIST_MIN).min((w - 70.0).max(0.0));
@@ -132,6 +136,7 @@ pub(super) fn begin(ui: &mut Ui, clip: &Clip, rate: FrameRate, playhead: SeqFram
     with_state(ui.ctx(), |s| {
         s.shown.clear();
         s.lane = Some(lane);
+        s.can_paste = can_paste;
     });
     lane
 }
@@ -352,7 +357,12 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
         && let Some(p) = pointer
     {
         let key = hit(p).map(|s| s.key);
-        with_state(ui.ctx(), |s| s.menu = key);
+        with_state(ui.ctx(), |s| {
+            s.menu = key;
+            if let Some(k) = key.filter(|k| !s.selected.contains(k)) {
+                s.selected = vec![k];
+            }
+        });
     }
     let menu_key = with_state(ui.ctx(), |s| s.menu);
     if let Some(key) = menu_key {
@@ -499,11 +509,29 @@ pub(super) fn register_keys(
     }
 }
 
-/// 키프레임 메뉴: 지우기(누른 키프레임만), 보간 7가지(누른 키프레임이 골라져 있으면 고른 것 모두).
+/// 키프레임 메뉴: 잘라내기, 복사, 붙여넣기, 지우기, 보간 7가지. 누른 키프레임이 골라져 있으면 고른 것 모두에,
+/// 아니면 누른 것에만 한다.
 pub(super) fn menu_body(ui: &mut Ui, key: KeyRef, current: Option<Interp>, actions: &mut Vec<Action>) {
     theme::menu_style(ui.style_mut());
+    let (selected, can_paste) = with_state(ui.ctx(), |s| (s.selected.clone(), s.can_paste));
+    let keys = if selected.contains(&key) { selected } else { vec![key] };
+    for (label, cut) in [("잘라내기", true), ("복사", false)] {
+        if ui.button(label).clicked() {
+            actions.push(Action::CopyKeys {
+                keys: keys.clone(),
+                cut,
+            });
+            ui.close();
+        }
+    }
+    if ui.add_enabled(can_paste, egui::Button::new("붙여넣기")).clicked() {
+        actions.push(Action::PasteKeys);
+        ui.close();
+    }
     if ui.button("지우기").clicked() {
-        actions.push(Action::Edit(Box::new(EditCommand::DeleteKeyframe { key })));
+        actions.push(Action::Edit(Box::new(EditCommand::DeleteKeyframes {
+            keys: keys.clone(),
+        })));
         ui.close();
     }
     ui.separator();
@@ -512,12 +540,18 @@ pub(super) fn menu_body(ui: &mut Ui, key: KeyRef, current: Option<Interp>, actio
             ui.separator();
         }
         if ui.selectable_label(current == Some(interp), interp.name()).clicked() {
-            let selected = with_state(ui.ctx(), |s| s.selected.clone());
-            let keys = if selected.contains(&key) { selected } else { vec![key] };
-            actions.push(Action::Edit(Box::new(EditCommand::SetInterpolation { keys, interp })));
+            actions.push(Action::Edit(Box::new(EditCommand::SetInterpolation {
+                keys: keys.clone(),
+                interp,
+            })));
             ui.close();
         }
     }
+}
+
+/// 고른 키프레임.
+pub(super) fn selected(ctx: &egui::Context) -> Vec<KeyRef> {
+    with_state(ctx, |s| s.selected.clone())
 }
 
 /// 이번 프레임 키프레임 영역의 (왼쪽, 오른쪽, 시작 프레임, 끝 프레임).

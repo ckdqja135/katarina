@@ -78,7 +78,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
     let (rate, playhead) = (sequence.frame_rate(), app.project.playhead());
     // 오른쪽 키프레임 영역은 보이는 첫 클립의 구간이다.
     let first = video.as_ref().or(audio.as_ref()).map(|(c, _)| c).expect("a clip");
-    let lane = super::effect_controls_keys::begin(ui, first, rate, playhead);
+    let lane = super::effect_controls_keys::begin(ui, first, rate, playhead, !app.key_clipboard.is_empty());
     super::effect_controls_graph::begin(ui.ctx());
     // 줄은 왼쪽 칸에만 그린다(오른쪽은 키프레임 영역).
     let list_rect = Rect::from_min_max(ui.cursor().min, egui::pos2(lane.left - 4.0, ui.max_rect().bottom()));
