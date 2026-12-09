@@ -197,7 +197,7 @@ pub(crate) const FX_PREFIX: &str = "fx-";
 /// 그래픽 클립 그림 파일 이름의 앞([`katarina_core::Graphic::file_name`]).
 const GRAPHIC_PREFIX: &str = "graphic-";
 /// 이만큼 쓰이지 않은 색 보정 LUT·효과 파일은 지운다(값을 끌 때마다 새 파일이 생긴다).
-const GRADE_KEEP: Duration = Duration::from_secs(60);
+pub(crate) const GRADE_KEEP: Duration = Duration::from_secs(60);
 /// 살아 있는 [`FileHold`]의 수.
 static HOLDS: AtomicUsize = AtomicUsize::new(0);
 

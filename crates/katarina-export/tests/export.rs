@@ -549,10 +549,13 @@ fn failures_leave_no_output() {
         ffmpeg: fx.path("ffmpeg"),
         ffprobe: fx.path("ffprobe"),
     };
-    let error = ExportJob::start(&no_tools, plan.clone(), &out, &fast(), || {})
-        .err()
-        .unwrap();
-    assert!(matches!(error, ExportError::FfmpegUnavailable(_)), "{error:?}");
+    let status = ExportJob::start(&no_tools, plan.clone(), &out, &fast(), || {})
+        .unwrap()
+        .wait();
+    assert!(
+        matches!(status, ExportStatus::Failed(ExportError::FfmpegUnavailable(_))),
+        "{status:?}"
+    );
     assert_eq!(fx.files(), ["source.mp4"]);
 
     // 가져온 뒤 원본이 손상됐다: FFmpeg가 오류로 끝난다.

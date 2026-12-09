@@ -190,3 +190,25 @@ fn auto_align_moves_the_visible_box() {
     assert_eq!(px(&raw, 64, (10, 0)), [255, 255, 255]);
     assert_eq!(px(&raw, 64, (10, 10)), [0, 0, 0]);
 }
+
+#[test]
+fn analysing_a_clip_reports_its_progress() {
+    use std::sync::{Arc, Mutex};
+    // 분석을 시작하고 끝낼 때마다 그때의 진행을 적는다(이 시험들 가운데 여기서만 정한다).
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = seen.clone();
+    katarina_media::analysis::on_change(move || {
+        record.lock().unwrap().push(katarina_media::analysis::progress());
+    });
+    let fx = Fixture::new();
+    let info = fx.media("progress.mov", SUBJECT);
+    let plan = fx.plan(&info, Some((FxKind::AutoReframe, &[(4, 1)])), None);
+    fx.frame(&plan, 0, (160, 90));
+    let seen = seen.lock().unwrap();
+    // 시작할 때는 읽을 장 수(30장 이상, 다른 시험의 분석이 함께 돌 수 있다)가 보이고, 끝날 때 한 번 더 부른다.
+    assert!(seen.len() >= 2, "{seen:?}");
+    assert!(
+        seen.iter().flatten().any(|(read, total)| *total >= 30 && read <= total),
+        "{seen:?}"
+    );
+}

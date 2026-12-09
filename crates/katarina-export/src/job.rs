@@ -109,7 +109,8 @@ struct Shared {
 }
 
 impl ExportJob {
-    /// 내보내기를 시작한다. 목적지와 원본을 검사하고 FFmpeg를 띄운 뒤 바로 돌아온다.
+    /// 내보내기를 시작한다. 목적지와 원본을 검사하고 바로 돌아온다. 오래 걸릴 수 있는 준비(클립 분석, 장마다 그려
+    /// 두는 그림)와 FFmpeg는 작업 스레드가 맡는다: FFmpeg를 띄우지 못한 것도 [`ExportStatus::Failed`]로 알린다.
     /// `plan`은 이 시점의 스냅샷이라 이후의 편집과 무관하다. `wake`는 진행률이
     /// 바뀌거나 작업이 끝났을 때 작업 스레드에서 불린다.
     ///
@@ -159,11 +160,6 @@ impl ExportJob {
         }
         // 작업이 끝날 때까지 LUT 폴더의 그림(움직이는 마스크·그래픽)이 지워지지 않게 한다.
         let hold = hdr::hold_files();
-        // 클립의 장들을 분석하는 효과의 결과(미리 보기에서 이미 했으면 바로 끝난다).
-        katarina_media::analysis::prepare(tools, &plan);
-        // HDR 원본의 SDR 변환 LUT과 색 보정 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
-        let lut_dir = hdr::prepare_plan(&plan)
-            .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
 
         remove_stale_temps(&folder);
         // 임시 파일(그림 시퀀스는 폴더)을 직접 새로 만들어 폴더에 쓸 수 있는지 확인한다. 없을 때만 만들므로
@@ -199,39 +195,7 @@ impl ExportJob {
             .format
             .is_audio_only()
             .then(|| settings.estimated_bytes(&plan).unwrap_or(0).max(1));
-        let run = {
-            let (ffmpeg, plan, settings, target, pass_log) = (
-                tools.ffmpeg.clone(),
-                plan.clone(),
-                settings.clone(),
-                target.clone(),
-                pass_log.clone(),
-            );
-            move |pass: Pass| {
-                let mut cmd = command(&ffmpeg);
-                cmd.args(build_pass_args(&plan, &settings, &target, pass, pass_log.as_deref()))
-                    .stdout(Stdio::piped())
-                    .stderr(Stdio::piped());
-                if let Some(dir) = &lut_dir {
-                    cmd.current_dir(dir);
-                }
-                cmd.spawn()
-            }
-        };
-        let mut child = match run(passes[0]) {
-            Ok(child) => child,
-            Err(e) => {
-                remove_temp(&temp);
-                return Err(ExportError::FfmpegUnavailable(e.to_string()));
-            }
-        };
         let slot = ProcessSlot::default();
-        let first = (
-            child.stdout.take().expect("stdout is piped"),
-            drain_stderr(child.stderr.take().expect("stderr is piped")),
-        );
-        slot.put(child);
-
         let shared = Arc::new(Shared {
             outcome: Mutex::new(None),
             frames_done: AtomicU64::new(0),
@@ -239,31 +203,61 @@ impl ExportJob {
             cancelled: AtomicBool::new(false),
         });
         let (worker_shared, worker_slot) = (shared.clone(), slot.clone());
+        let tools = tools.clone();
         let worker = thread::spawn(move || {
             let _hold = hold;
-            let mut current = Some(first);
-            let mut result: Result<(), String> = Ok(());
+            // 클립의 장들을 분석하는 효과의 결과(미리 보기에서 이미 했으면 바로 끝난다).
+            katarina_media::analysis::prepare(&tools, &plan);
+            // HDR 원본의 SDR 변환 LUT과 색 보정 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
+            let lut_dir = hdr::prepare_plan(&plan);
+            let mut result = match &lut_dir {
+                Ok(_) => Ok(()),
+                Err(e) => Err(ExportError::EncodingFailed(format!(
+                    "could not write the HDR conversion table: {e}"
+                ))),
+            };
+            // 인자를 지으며 장마다 그려 두는 그림(글자 효과의 시간, 라이트 릭…)을 다 그린다. 그동안 취소하면 그리기를
+            // 그만두고 FFmpeg를 띄우지 않는다.
+            let run = |pass: Pass| {
+                let stop = worker_shared.clone();
+                let args = katarina_media::drawn::until(
+                    move || stop.cancelled.load(Ordering::Acquire),
+                    || build_pass_args(&plan, &settings, &target, pass, pass_log.as_deref()),
+                );
+                if worker_shared.cancelled.load(Ordering::Acquire) {
+                    return Err(std::io::Error::other("cancelled"));
+                }
+                let mut cmd = command(&tools.ffmpeg);
+                cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+                if let Ok(Some(dir)) = &lut_dir {
+                    cmd.current_dir(dir);
+                }
+                cmd.spawn()
+            };
             for (index, pass) in passes.iter().enumerate() {
-                let (stdout, stderr) = match current.take() {
-                    Some(streams) => streams,
-                    None => {
+                if result.is_err() || worker_shared.cancelled.load(Ordering::Acquire) {
+                    break;
+                }
+                let (stdout, stderr) = match run(*pass) {
+                    Ok(mut child) => {
+                        let streams = (
+                            child.stdout.take().expect("stdout is piped"),
+                            drain_stderr(child.stderr.take().expect("stderr is piped")),
+                        );
+                        worker_slot.put(child);
+                        // 준비하는 동안 취소했으면 막 띄운 것을 끝낸다.
                         if worker_shared.cancelled.load(Ordering::Acquire) {
-                            break;
+                            worker_slot.kill();
                         }
-                        match run(*pass) {
-                            Ok(mut child) => {
-                                let streams = (
-                                    child.stdout.take().expect("stdout is piped"),
-                                    drain_stderr(child.stderr.take().expect("stderr is piped")),
-                                );
-                                worker_slot.put(child);
-                                streams
-                            }
-                            Err(e) => {
-                                result = Err(format!("could not start ffmpeg: {e}"));
-                                break;
-                            }
-                        }
+                        streams
+                    }
+                    Err(e) if index == 0 => {
+                        result = Err(ExportError::FfmpegUnavailable(e.to_string()));
+                        break;
+                    }
+                    Err(e) => {
+                        result = Err(ExportError::EncodingFailed(format!("could not start ffmpeg: {e}")));
+                        break;
                     }
                 };
                 // FFmpeg는 `-progress`로 "frame=123", "total_size=4096" 같은 줄을 주기적으로 쓴다. 출력이
@@ -288,11 +282,11 @@ impl ExportJob {
                 let status = worker_slot.reap();
                 let log = stderr.join().unwrap_or_default();
                 if !status.is_some_and(|s| s.success()) {
-                    result = Err(if log.is_empty() {
+                    result = Err(ExportError::EncodingFailed(if log.is_empty() {
                         "ffmpeg exited with an error".into()
                     } else {
                         log
-                    });
+                    }));
                     break;
                 }
             }
@@ -304,7 +298,7 @@ impl ExportJob {
                 ExportStatus::Cancelled
             } else {
                 let placed = match (result, &stills) {
-                    (Err(log), _) => Err(ExportError::EncodingFailed(log)),
+                    (Err(error), _) => Err(error),
                     (Ok(()), Some(stills)) => place_stills(&temp, stills, cancelled, hard_link),
                     (Ok(()), None) if fs::metadata(&temp).is_ok_and(|m| m.len() > 0) => {
                         place(&temp, &destination, cancelled, hard_link).map(|placed| (placed, destination))

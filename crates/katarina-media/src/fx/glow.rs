@@ -919,7 +919,7 @@ fn light_leaks(fx: &Fx, size: (u32, u32), clock: &Clock) -> Option<String> {
         (key, clock.first)
     };
     let prefix = format!("{}leak-{key:016x}-", crate::hdr::FX_PREFIX);
-    let draw = |t: f32| {
+    let draw = move |t: f32| {
         let rgba = par_rows(lw as usize, lh as usize, 4, |y, line| {
             for (x, px) in line.chunks_mut(4).enumerate() {
                 // 작은 그림의 픽셀 중심이 늘린 그림에서 놓이는 자리.
@@ -945,16 +945,17 @@ fn light_leaks(fx: &Fx, size: (u32, u32), clock: &Clock) -> Option<String> {
         });
         crate::graphic::qoi(lw, lh, &rgba)
     };
-    {
-        let _hold = crate::hdr::hold_files();
-        for k in 0..clock.frames {
-            let number = start + k;
+    // 한 장을 그리는 일이 줄마다 스레드를 쓴다.
+    let frames = {
+        let (prefix, clock) = (prefix.clone(), clock.clone());
+        move |k: i64| {
             let t = clock.seconds(k) as f32 * speed;
-            if let Err(e) = crate::hdr::write_lut(&format!("{prefix}{number:06}.qoi"), || draw(t)) {
-                log::warn!("could not draw the light leaks: {e}");
-                return None;
-            }
+            crate::hdr::write_lut(&format!("{prefix}{:06}.qoi", start + k), || draw(t))
         }
+    };
+    if let Err(e) = crate::drawn::sequence(clock.frames, true, frames) {
+        log::warn!("could not draw the light leaks: {e}");
+        return None;
     }
     let p = label();
     let source = format!(

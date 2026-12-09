@@ -228,6 +228,7 @@ pub fn write_still(masks: &[Mask], raster: &Raster) -> io::Result<String> {
 }
 
 /// 움직이는 마스크의 프레임 `frames`(이름은 [`frame_name`]과 같다)를 LUT 폴더에 쓴다. 이미 있는 것은 건너뛴다.
+/// 미리 보기는 처음 읽는 것만 그린다([`crate::drawn`]).
 pub fn write_frames(
     masks: &[Mask],
     raster: &Raster,
@@ -235,14 +236,14 @@ pub fn write_frames(
     timing: Option<Timing>,
     frames: Range<i64>,
 ) -> io::Result<()> {
-    let _hold = crate::hdr::hold_files();
-    for frame in frames {
+    let (masks, raster, first) = (masks.to_vec(), *raster, frames.start);
+    crate::drawn::sequence(frames.end - first, false, move |k| {
+        let frame = first + k;
         let at = timing.map_or_else(|| rate.frame_to_tick(frame), |t| t.source_at(frame, rate));
-        crate::hdr::write_lut(&frame_name(masks, raster, rate, timing, frame), || {
-            crate::graphic::qoi(raster.size.0, raster.size.1, &rgba(masks, at, raster))
-        })?;
-    }
-    Ok(())
+        crate::hdr::write_lut(&frame_name(&masks, &raster, rate, timing, frame), || {
+            crate::graphic::qoi(raster.size.0, raster.size.1, &rgba(&masks, at, &raster))
+        })
+    })
 }
 
 #[cfg(test)]

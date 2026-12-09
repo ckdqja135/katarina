@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use katarina_core::essential::{DuckProbe, Envelope};
 use katarina_core::{Effects, FrameRate, MediaAsset, RenderPlan, Segment, SeqFrame, SrcFrame, VideoStreamInfo};
 
+use crate::drawn::Drawn;
 use crate::graph::{self, GLOBAL_ARGS};
 use crate::hdr;
 use crate::loudness::Loudness;
@@ -61,6 +62,26 @@ pub fn video_command(
 ) -> Result<Command, String> {
     // 클립의 장들을 분석하는 효과가 있으면 먼저 분석해 둔다(처음 한 번).
     crate::analysis::prepare(tools, plan);
+    frames_of(tools, plan, group, size)
+}
+
+/// [`video_command`]와 같은 명령. 다만 장마다 그려 두는 그림([`crate::drawn`]: 글자 효과의 시간, 라이트 릭, 움직이는
+/// 그래픽·마스크)은 처음 읽는 것만 그려 둔다: 명령이 낸 장을 받기 전마다 [`Drawn::before`]를 불러야 한다.
+pub fn preview_command(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    group: &[Segment],
+    size: (u32, u32),
+) -> Result<(Command, Drawn), String> {
+    crate::analysis::prepare(tools, plan);
+    let lead = crate::drawn::lead(size.0 as usize * size.1 as usize * 4);
+    let span = group.iter().map(Segment::frames).sum();
+    let (command, drawn) = crate::drawn::collect(lead, span, || frames_of(tools, plan, group, size));
+    Ok((command?, drawn))
+}
+
+/// [`video_command`]의 명령.
+fn frames_of(tools: &FfmpegTools, plan: &RenderPlan, group: &[Segment], size: (u32, u32)) -> Result<Command, String> {
     // 섞는 구간(교차 디졸브)과 겹쳐 그리는 구간은 원본 여럿을 함께 읽고, 속도가 바뀐 구간은 클립 시간으로 읽는다.
     // 원본이 중첩된 시퀀스면 그 시퀀스를 그려 읽고, 효과가 있으면 그 필터를 건다.
     let nested = |s: &Segment| s.asset.is_some_and(|id| plan.nest(id).is_some());

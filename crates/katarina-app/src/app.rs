@@ -624,6 +624,9 @@ impl KatarinaApp {
         theme::apply(&cc.egui_ctx);
         // 시스템 글꼴 목록을 미리 찾아 둔다(글꼴을 처음 고를 때 기다리지 않게).
         thread::spawn(katarina_text::fonts::scan_system_fonts);
+        // 클립을 분석하는 효과(워프 안정기 등)가 분석을 시작하거나 끝내면 상태 표시줄을 다시 그린다.
+        let ctx = cc.egui_ctx.clone();
+        katarina_media::analysis::on_change(move || ctx.request_repaint());
         let update_check = {
             let (tx, rx) = mpsc::channel();
             let cancel = Arc::new(AtomicBool::new(false));
@@ -3035,6 +3038,15 @@ impl KatarinaApp {
             }
             row.spinner();
             row.label(RichText::new("소리로 맞추는 중…").size(11.0).color(theme::TEXT_DIM));
+        }
+        // 클립을 분석하는 효과(워프 안정기·자동 리프레임·자동 정렬): 끝나야 그 클립이 보인다.
+        if let Some((read, total)) = katarina_media::analysis::progress() {
+            row.spinner();
+            row.label(
+                RichText::new(format!("클립 분석 중… {}%", (read * 100 / total.max(1)).min(99)))
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+            );
         }
 
         // 왼쪽: 알림, 도구 문제, 오디오 상태, 그 밖에는 도구 안내.

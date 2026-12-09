@@ -32,34 +32,14 @@ pub(crate) fn write_bars(size: (u32, u32)) -> std::io::Result<()> {
     })
 }
 
-/// 리더의 프레임 `range`(프레임 레이트 `rate`)를 쓴다. 이미 있는 것은 건너뛰고, 여러 스레드로 나눠 그린다.
+/// 리더의 프레임 `range`(프레임 레이트 `rate`)를 쓴다. 이미 있는 것은 건너뛰고, 여러 스레드로 나눠 그린다. 미리
+/// 보기는 처음 읽는 것만 그린다([`crate::drawn`]).
 pub(crate) fn write_leader(size: (u32, u32), rate: FrameRate, range: std::ops::Range<i64>) -> std::io::Result<()> {
-    let frames: Vec<i64> = range.collect();
-    if frames.is_empty() {
-        return Ok(());
-    }
-    let _hold = crate::hdr::hold_files();
-    let threads = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(frames.len());
-    let chunk = frames.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = frames
-            .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || -> std::io::Result<()> {
-                    for &f in part {
-                        crate::hdr::write_lut(&leader_name(size, rate, f), || {
-                            crate::graphic::qoi(size.0.max(1), size.1.max(1), &leader(size, rate, f))
-                        })?;
-                    }
-                    Ok(())
-                })
-            })
-            .collect();
-        jobs.into_iter().try_for_each(|j| {
-            j.join()
-                .unwrap_or_else(|_| Err(std::io::Error::other("drawing a frame panicked")))
+    let first = range.start;
+    crate::drawn::sequence(range.end - first, false, move |k| {
+        let f = first + k;
+        crate::hdr::write_lut(&leader_name(size, rate, f), || {
+            crate::graphic::qoi(size.0.max(1), size.1.max(1), &leader(size, rate, f))
         })
     })
 }

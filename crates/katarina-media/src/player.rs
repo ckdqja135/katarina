@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use katarina_core::{FrameRate, RenderPlan, Segment, SeqFrame};
 
 use crate::audio_out::{AudioOutput, Session, SessionClock, SimulatedAudio};
-use crate::decode::{VideoFrame, audio_command, preview_size, read_frame, video_command};
+use crate::decode::{VideoFrame, audio_command, preview_command, preview_size, read_frame, video_command};
 use crate::graph::group_segments;
 use crate::process::{ProcessSlot, drain_stderr};
 use crate::tools::FfmpegTools;
@@ -1066,7 +1066,8 @@ fn video_worker(
             }
             continue;
         }
-        let mut command = match video_command(tools, plan, &group, size) {
+        // 장마다 그려 두는 그림(글자 효과의 시간, 라이트 릭…)은 받아 가는 장 앞의 것만 그리며 따라간다.
+        let (mut command, mut drawn) = match preview_command(tools, plan, &group, size) {
             Ok(command) => command,
             Err(error) => return fail(error),
         };
@@ -1084,6 +1085,10 @@ fn video_worker(
         let expected: i64 = group.iter().map(Segment::frames).sum();
         let mut delivered = 0;
         while delivered < expected {
+            if let Err(e) = drawn.before(delivered) {
+                slot.kill();
+                return fail(format!("could not draw the pictures of an effect: {e}"));
+            }
             let mut rgba = vec![0u8; frame_bytes];
             if !matches!(read_frame(&mut stdout, &mut rgba), Ok(true)) {
                 break;

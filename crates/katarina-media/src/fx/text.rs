@@ -72,17 +72,17 @@ pub(super) fn video(fx: &Fx, size: (u32, u32), clock: Option<&Clock>) -> Option<
     let (source, sync) = match clock.filter(|_| per_frame) {
         Some(clock) => {
             let prefix = format!("{}text-{key:016x}-", crate::hdr::FX_PREFIX);
-            let _hold = crate::hdr::hold_files();
-            for (k, text) in texts.iter().enumerate() {
-                if let Err(e) = crate::hdr::write_lut(&format!("{prefix}{k:06}.qoi"), || paint(text, &look, area)) {
-                    log::warn!("could not draw the text: {e}");
-                    return None;
-                }
+            let source = format!("{},{},{pad},{}", numbered(&prefix, 0, clock), linear(), grid_pts(clock));
+            let draw = move |k: i64| {
+                crate::hdr::write_lut(&format!("{prefix}{k:06}.qoi"), || {
+                    paint(&texts[k as usize], &look, area)
+                })
+            };
+            if let Err(e) = crate::drawn::sequence(clock.frames, false, draw) {
+                log::warn!("could not draw the text: {e}");
+                return None;
             }
-            (
-                format!("{},{},{pad},{}", numbered(&prefix, 0, clock), linear(), grid_pts(clock)),
-                ":ts_sync_mode=nearest",
-            )
+            (source, ":ts_sync_mode=nearest")
         }
         None => {
             let name = format!("{}text-{key:016x}.qoi", crate::hdr::FX_PREFIX);

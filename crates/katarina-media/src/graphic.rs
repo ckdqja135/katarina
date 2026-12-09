@@ -336,39 +336,18 @@ fn draw_layers(graphic: &Graphic) -> Vec<u8> {
 }
 
 /// 움직이는 그래픽의 프레임 `range`(클립 시각, 프레임 레이트 `rate`)를 그림 파일로 작업 폴더에 쓴다. 이미 있는
-/// 것은 건너뛰고, 여러 스레드로 나눠 그린다.
+/// 것은 건너뛰고, 여러 스레드로 나눠 그린다. 미리 보기는 처음 읽는 것만 그린다([`crate::drawn`]).
 pub fn write_frames(
     graphic: &Graphic,
     rate: katarina_core::FrameRate,
     range: std::ops::Range<i64>,
 ) -> std::io::Result<()> {
-    let frames: Vec<i64> = range.collect();
-    if frames.is_empty() {
-        return Ok(());
-    }
-    let _hold = crate::hdr::hold_files();
-    let threads = std::thread::available_parallelism()
-        .map_or(4, |n| n.get())
-        .min(frames.len());
-    let chunk = frames.len().div_ceil(threads);
-    std::thread::scope(|scope| {
-        let jobs: Vec<_> = frames
-            .chunks(chunk)
-            .map(|part| {
-                scope.spawn(move || -> std::io::Result<()> {
-                    for &f in part {
-                        crate::hdr::write_lut(&graphic.frame_name(f), || {
-                            let g = resolved(graphic, f, rate);
-                            qoi(g.width.max(1), g.height.max(1), &draw_layers(&g))
-                        })?;
-                    }
-                    Ok(())
-                })
-            })
-            .collect();
-        jobs.into_iter().try_for_each(|j| {
-            j.join()
-                .unwrap_or_else(|_| Err(std::io::Error::other("drawing a frame panicked")))
+    let (graphic, first) = (graphic.clone(), range.start);
+    crate::drawn::sequence(range.end - first, false, move |k| {
+        let f = first + k;
+        crate::hdr::write_lut(&graphic.frame_name(f), || {
+            let g = resolved(&graphic, f, rate);
+            qoi(g.width.max(1), g.height.max(1), &draw_layers(&g))
         })
     })
 }

@@ -14,6 +14,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use katarina_core::grade::{linear_to_srgb, srgb_to_linear};
@@ -463,7 +464,7 @@ fn track_step(a: &[Gray], b: &[Gray], region: &[(f64, f64)], similarity: bool) -
 }
 
 /// `items`를 CPU 수만큼 나눠 동시에 `f`한다(순서는 그대로).
-fn par_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
+pub(crate) fn par_map<T: Sync, U: Send>(items: &[T], f: impl Fn(&T) -> U + Sync) -> Vec<U> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let chunk = items.len().div_ceil(threads).max(1);
     std::thread::scope(|scope| {
@@ -737,12 +738,39 @@ fn read_frames(tools: &FfmpegTools, src: &Source<'_>, size: (u32, u32)) -> Resul
     command.stderr(Stdio::null());
     let mut child = command.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
     let stdout = child.stdout.take().ok_or("no output")?;
+    let left = src.clip.frames.max(0) as usize;
+    RUNNING.fetch_add(1, Ordering::AcqRel);
+    TO_READ.fetch_add(left as u64, Ordering::AcqRel);
+    changed();
     Ok(Frames {
         child,
         stdout,
         size,
-        left: src.clip.frames.max(0) as usize,
+        left,
     })
+}
+
+/// 지금 읽고 있는 분석의 수, 그 분석들이 읽은 장 수와 읽을 장 수.
+static RUNNING: AtomicU64 = AtomicU64::new(0);
+static READ: AtomicU64 = AtomicU64::new(0);
+static TO_READ: AtomicU64 = AtomicU64::new(0);
+/// 분석이 시작하거나 끝날 때 부르는 것([`on_change`]).
+static CHANGED: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+
+/// 지금 클립을 분석하고 있으면 (읽은 장 수, 읽을 장 수). 분석이 끝날 때까지 그 효과를 그리는 쪽은 기다린다.
+pub fn progress() -> Option<(u64, u64)> {
+    (RUNNING.load(Ordering::Acquire) > 0).then(|| (READ.load(Ordering::Acquire), TO_READ.load(Ordering::Acquire)))
+}
+
+/// 분석이 시작하거나 끝날 때 `wake`를 부르게 한다(화면이 [`progress`]를 다시 보게). 처음 정한 것만 쓴다.
+pub fn on_change(wake: impl Fn() + Send + Sync + 'static) {
+    let _ = CHANGED.set(Box::new(wake));
+}
+
+fn changed() {
+    if let Some(wake) = CHANGED.get() {
+        wake();
+    }
 }
 
 /// 읽고 있는 클립의 장들.
@@ -764,6 +792,7 @@ impl Iterator for Frames {
         match read_frame(&mut self.stdout, &mut buf) {
             Ok(true) => {
                 self.left -= 1;
+                READ.fetch_add(1, Ordering::AcqRel);
                 Some(buf)
             }
             _ => {
@@ -778,6 +807,12 @@ impl Drop for Frames {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // 마지막 분석이 끝나면 센 것을 비운다.
+        if RUNNING.fetch_sub(1, Ordering::AcqRel) == 1 {
+            READ.store(0, Ordering::Release);
+            TO_READ.store(0, Ordering::Release);
+        }
+        changed();
     }
 }
 

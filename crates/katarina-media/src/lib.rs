@@ -9,6 +9,7 @@ mod animate;
 mod audio_out;
 pub mod blend;
 pub mod decode;
+pub mod drawn;
 mod fx;
 pub mod graph;
 pub mod graphic;
