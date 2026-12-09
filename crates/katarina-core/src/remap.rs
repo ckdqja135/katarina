@@ -185,6 +185,25 @@ impl Remap {
         Tick(s.round() as i64)
     }
 
+    /// 클립 머리를 `frames`프레임 앞으로 늘릴 때의 새 `source_in`: 늘린 곳도 그 원본 구간의 속도로 읽으므로, 새
+    /// 시작에서 `source_in`까지가 `frames`프레임이 되는 원본 시각(가장 가까운 틱).
+    pub fn source_before(&self, source_in: Tick, frames: f64, rate: FrameRate) -> Tick {
+        let fastest = self.keys.iter().map(|k| k.speed).fold(self.speed, u32::max);
+        let reach = (frames * tick_per_frame(rate) * f64::from(fastest) / f64::from(FULL_SPEED)).ceil() as i64 + 1;
+        // 앞으로 갈수록 `source_in`까지의 시간이 늘어난다: 그 시간이 `frames` 이상인 가장 늦은 시작을 찾는다.
+        let length = |from: i64| self.time_of(Tick(from), source_in, rate);
+        let (mut lo, mut hi) = (source_in.0 - reach, source_in.0);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if length(mid) >= frames { lo = mid } else { hi = mid }
+        }
+        if (length(hi) - frames).abs() < (length(lo) - frames).abs() {
+            Tick(hi)
+        } else {
+            Tick(lo)
+        }
+    }
+
     /// 원본 시각 `at`이 보이는 클립 시간(프레임, 소수).
     pub fn time_of(&self, source_in: Tick, at: Tick, rate: FrameRate) -> f64 {
         let pieces = self.pieces(source_in, tick_per_frame(rate));
@@ -248,6 +267,15 @@ impl Remap {
 }
 
 impl Clip {
+    /// 재생 헤드 `at`(클립 안으로 맞춘다)에 보이는 시간 다시 매기기 키프레임의 번호. 키프레임은 원본 시각에 붙어
+    /// 프레임 사이에 놓일 수 있으므로, 그 키프레임이 보이는 프레임([`Clip::key_frame`])으로 찾는다.
+    pub fn remap_key_at(&self, at: SeqFrame, rate: FrameRate) -> Option<usize> {
+        let last = (self.end().0 - 1).max(self.start.0);
+        let at = SeqFrame(at.0.clamp(self.start.0, last));
+        let remap = self.remap.as_ref()?;
+        remap.keys.iter().position(|k| self.key_frame(k.at, rate) == at)
+    }
+
     /// 시간 다시 매기기를 쓰는 클립의 클립 시간 `t`(클립 시작부터의 프레임)가 든 조각. 클립 밖은 가장 가까운 조각.
     pub fn remap_run(&self, t: i64, rate: FrameRate) -> Option<Run> {
         let runs = self.remap.as_ref()?.runs(self.source_in, self.frames, rate);
@@ -272,8 +300,9 @@ impl Sequence {
     pub fn toggle_remap_key(&mut self, clip: ClipId, at: SeqFrame, sources: SourceLength<'_>) -> Result<(), EditError> {
         self.change_remap(clip, sources, |c, rate| {
             let s = c.key_time(at, rate);
+            let found = c.remap_key_at(at, rate);
             let remap = c.remap.as_mut().ok_or(EditError::NotAnimated)?;
-            match remap.keys.iter().position(|k| k.at == s) {
+            match found {
                 Some(i) => {
                     remap.keys.remove(i);
                 }
@@ -317,9 +346,9 @@ impl Sequence {
         sources: SourceLength<'_>,
     ) -> Result<(), EditError> {
         self.change_remap(clip, sources, |c, rate| {
-            let s = c.key_time(at, rate);
+            let found = c.remap_key_at(at, rate);
             let remap = c.remap.as_mut().ok_or(EditError::NotAnimated)?;
-            let key = remap.keys.iter_mut().find(|k| k.at == s).ok_or(EditError::NoKeyframe)?;
+            let key = found.and_then(|i| remap.keys.get_mut(i)).ok_or(EditError::NoKeyframe)?;
             key.ramp = ramp.clamp(0, MAX_RAMP);
             Ok(())
         })

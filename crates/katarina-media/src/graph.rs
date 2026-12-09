@@ -1302,10 +1302,11 @@ impl Graph {
             .layers
             .iter()
             .any(|l| l.mix.is_none() && !l.effects.blend.is_normal());
+        // 전환 중인 조정 레이어(나가는 쪽이나 들어오는 쪽)도 같다.
         let adjusts = stack
             .layers
             .iter()
-            .any(|l| l.mix.is_none() && is_adjustment(plan, l.asset));
+            .any(|l| is_adjustment(plan, l.asset) || l.mix.as_ref().is_some_and(|m| is_adjustment(plan, m.asset)));
         // 조정 레이어는 아래가 비어 있는 곳을 투명한 채로 다룬다(효과가 빈 곳을 칠하지 않는다, FilmCraft와 같다).
         let clear = plan.transparent || ((blends || adjusts) && !stack.covered);
         let mut layers = stack.layers.iter();

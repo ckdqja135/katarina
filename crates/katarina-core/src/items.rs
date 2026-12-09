@@ -348,8 +348,18 @@ impl Sequence {
     pub(crate) fn renumbered(&self, ids: &mut Ids) -> Sequence {
         let mut copy = self.clone();
         copy.id = AssetId(ids.fresh());
+        let mut tracks = HashMap::new();
         for track in copy.video.iter_mut().chain(copy.audio.iter_mut()) {
-            track.id = TrackId(ids.fresh());
+            let id = TrackId(ids.fresh());
+            tracks.insert(track.id, id);
+            track.id = id;
+        }
+        // 멀티 카메라 소스 시퀀스의 카메라는 사본의 트랙을 가리킨다.
+        for camera in copy.multicam.iter_mut().flat_map(|m| m.cameras.iter_mut()) {
+            camera.video = tracks.get(&camera.video).copied().unwrap_or(camera.video);
+            for audio in &mut camera.audio {
+                *audio = tracks.get(audio).copied().unwrap_or(*audio);
+            }
         }
         for track in &mut copy.captions {
             track.id = TrackId(ids.fresh());

@@ -553,3 +553,41 @@ fn edited_cameras_keep_their_names_and_hidden_ones_leave_the_grid() {
         p.sequence_by_id(id).unwrap().multicam()
     );
 }
+
+#[test]
+fn a_duplicated_multicam_source_points_its_cameras_at_its_own_tracks() {
+    let (mut p, [ga, na, _]) = imported();
+    let source = create(&mut p, &[ga, na], MulticamAudio::Camera1);
+    p.apply(EditCommand::DuplicateItems { items: vec![source] }).unwrap();
+    let copy = p.sequences().last().unwrap();
+    assert_ne!(copy.id(), source);
+    let tracks: Vec<_> = copy.tracks().map(|t| t.id).collect();
+    let cameras = &copy.multicam().unwrap().cameras;
+    assert_eq!(cameras.len(), 2);
+    for camera in cameras {
+        assert!(tracks.contains(&camera.video), "{camera:?}");
+        assert!(camera.audio.iter().all(|a| tracks.contains(a)), "{camera:?}");
+    }
+}
+
+#[test]
+fn a_timecode_out_of_range_is_not_a_sync_point() {
+    assert_eq!(
+        katarina_core::parse_timecode("23:59:59:29"),
+        Some((23, 59, 59, 29, false))
+    );
+    assert_eq!(katarina_core::parse_timecode("99999999999999:00:00:00"), None);
+    assert_eq!(katarina_core::parse_timecode("01:00:00:99999999999"), None);
+    // 파일의 엉뚱한 태그는 시간이 넘치지 않고 맞출 수 없는 원본이 된다.
+    let mut p = Project::new();
+    for (name, tc) in [("가.mp4", "01:00:00:00"), ("나.mp4", "99999999999999:00:00:00")] {
+        let mut info = media(name, true);
+        info.timecode = Some(tc.into());
+        p.apply(EditCommand::Import(info)).unwrap();
+    }
+    let ids: Vec<AssetId> = p.assets().iter().map(|a| a.id).collect();
+    assert_eq!(
+        make(&mut p, &ids, SyncPoint::Timecode { ignore_hours: false }),
+        Err(EditError::NoSyncPoint)
+    );
+}

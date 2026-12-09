@@ -287,3 +287,47 @@ fn effect_keyframes_on_a_remapped_clip_move_by_sequence_frames() {
     p.apply(EditCommand::MoveKeyframes { keys: refs, delta: 10 }).unwrap();
     assert_eq!(keys(&p), [50, 70]);
 }
+
+#[test]
+fn a_key_between_frames_is_found_where_it_shows() {
+    let (mut p, v1) = project();
+    p.apply(EditCommand::ToggleRemap {
+        clip: v1,
+        at: SeqFrame(60),
+    })
+    .unwrap();
+    // 앞 구간 70%: 원본 60프레임은 85.71프레임에 보이고, 86에 표시된다.
+    speed(&mut p, v1, 0, 70).unwrap();
+    let shown = clip(&p, v1).key_frame(frames(60), rate());
+    assert_eq!(shown, SeqFrame(86));
+    assert_eq!(clip(&p, v1).remap_key_at(shown, rate()), Some(0));
+    // 그 자리에서 속도 전환을 주고, 키프레임을 뺀다(새 키프레임을 만들지 않는다).
+    p.apply(EditCommand::SetRemapRamp {
+        clip: v1,
+        at: shown,
+        ramp: 6,
+    })
+    .unwrap();
+    assert_eq!(clip(&p, v1).remap.unwrap().keys[0].ramp, 6);
+    p.apply(EditCommand::ToggleRemapKey { clip: v1, at: shown }).unwrap();
+    assert!(clip(&p, v1).remap.unwrap().keys.is_empty());
+}
+
+#[test]
+fn extending_the_head_reads_the_earlier_segment_at_its_own_speed() {
+    let (mut p, v1) = project();
+    p.apply(EditCommand::ToggleRemap {
+        clip: v1,
+        at: SeqFrame(60),
+    })
+    .unwrap();
+    // 원본 60프레임까지 100%, 그 뒤 200%. 원본 100프레임부터 보이는 조각(잘라 낸 오른쪽)을 머리로 30프레임 늘리면,
+    // 20프레임은 200%로 원본 60까지, 남은 10프레임은 100%로 원본 50까지 간다.
+    speed(&mut p, v1, 100, 200).unwrap();
+    let mut right = clip(&p, v1);
+    right.source_in = frames(100);
+    assert_eq!(right.source_in_after_start_move(-30, rate()), frames(50));
+    assert_eq!(right.source_in_after_start_move(-10, rate()), frames(80));
+    // 앞으로 줄이면 그대로 원본을 따라간다.
+    assert_eq!(right.source_in_after_start_move(10, rate()), frames(120));
+}

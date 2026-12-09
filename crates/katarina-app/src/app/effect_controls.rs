@@ -771,7 +771,7 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
     let keys: Vec<i64> = remap.map_or_else(Vec::new, |r| {
         r.keys.iter().map(|k| clip.key_frame(k.at, rate).0).collect()
     });
-    let on_key = remap.and_then(|r| r.keys.iter().find(|k| k.at == here));
+    let on_key = remap.zip(clip.remap_key_at(playhead, rate)).map(|(r, i)| &r.keys[i]);
     let edit = |command| Action::Edit(Box::new(command));
     let usable = !line.locked && clip.pace.is_normal();
     let lead = TWIRL_W + ICON + ui.spacing().item_spacing.x;

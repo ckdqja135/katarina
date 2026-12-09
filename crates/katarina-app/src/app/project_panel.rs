@@ -136,6 +136,20 @@ pub(super) fn label_color(asset: &MediaAsset) -> Color32 {
 }
 
 impl KatarinaApp {
+    /// 프로젝트 패널에 보이는 항목인지: 보는 빈 바로 안의 것, 검색하면 그 아래 모든 빈에서 이름이 맞는 것.
+    pub(super) fn project_item_shown(&self, id: AssetId) -> bool {
+        let search = self.project_view.search.trim().to_lowercase();
+        let shown = self.project.shown_bin();
+        if search.is_empty() {
+            self.project.bin_of(id) == shown
+        } else {
+            self.project.is_under(id, shown)
+                && self
+                    .item_name(id)
+                    .is_some_and(|name| name.to_lowercase().contains(&search))
+        }
+    }
+
     fn project_items(&self) -> Vec<Item> {
         let search = self.project_view.search.trim().to_lowercase();
         let sequence_rate = self.project.sequence().map(|s| s.frame_rate());

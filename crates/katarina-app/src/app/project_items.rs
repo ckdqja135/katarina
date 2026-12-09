@@ -49,12 +49,20 @@ impl KatarinaApp {
         }
     }
 
-    /// 지우기(Delete)가 지울 프로젝트 항목: 프로젝트 패널에 포커스가 있고 검색란에 커서가 없을 때 고른 항목.
+    /// 지우기(Delete)가 프로젝트 항목을 다루는지: 프로젝트 패널에 포커스가 있고 검색란에 커서가 없다(그러면
+    /// 타임라인의 선택은 지우지 않는다, 프리미어와 같다).
+    pub(super) fn project_panel_clears(&self) -> bool {
+        self.focused_panel() == Some(Panel::Project) && !self.ctx.text_edit_focused()
+    }
+
+    /// 지우기(Delete)가 지울 프로젝트 항목: [`Self::project_panel_clears`]일 때 고른 항목. 패널에 보이는 것만(다른
+    /// 빈으로 옮겼거나 검색에 걸리지 않으면 고른 것으로 치지 않는다).
     pub(super) fn project_item_to_clear(&self) -> Option<AssetId> {
-        if self.focused_panel() != Some(Panel::Project) || self.ctx.text_edit_focused() {
+        if !self.project_panel_clears() {
             return None;
         }
-        self.chosen_asset.filter(|id| self.project_item_ids().contains(id))
+        self.chosen_asset
+            .filter(|id| self.project_item_ids().contains(id) && self.project_item_shown(*id))
     }
 
     /// 항목들을 지운다. 시퀀스가 그 항목을(빈이면 그 안의 항목을) 쓰면 먼저 묻는다.

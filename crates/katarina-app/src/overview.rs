@@ -153,8 +153,12 @@ impl OverviewCache {
         }
     }
 
-    /// 원본의 `frame`(원본 프레임 격자) 썸네일. 아직 없으면 만들기를 시작하고 `None`.
+    /// 원본의 `frame`(원본 프레임 격자) 썸네일. 아직 없으면 만들기를 시작하고 `None`. 합성 항목은 읽을 파일이
+    /// 없어 `None`이다.
     pub fn thumbnail(&mut self, asset: &MediaAsset, frame: i64) -> Option<&TextureHandle> {
+        if asset.info.synthetic.is_some() {
+            return None;
+        }
         let key = (asset.info.path.clone(), frame);
         if !self.thumbnails.contains_key(&key) {
             let (Some(tools), Some(jobs)) = (&self.tools, &self.jobs) else {
@@ -175,8 +179,11 @@ impl OverviewCache {
         }
     }
 
-    /// 원본의 파형 요약. 아직 없으면 만들기를 시작하고 `None`.
+    /// 원본의 파형 요약. 아직 없으면 만들기를 시작하고 `None`. 합성 항목은 읽을 파일이 없어 `None`이다.
     pub fn peaks(&mut self, asset: &MediaAsset) -> Option<Arc<Peaks>> {
+        if asset.info.synthetic.is_some() {
+            return None;
+        }
         let path = &asset.info.path;
         if !self.peaks.contains_key(path) {
             let (Some(tools), Some(jobs)) = (&self.tools, &self.jobs) else {

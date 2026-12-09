@@ -43,7 +43,8 @@ pub(crate) struct SyncSource<'a> {
     pub markers: Vec<Tick>,
 }
 
-/// 타임코드 `HH:MM:SS:FF`(드롭 프레임이면 마지막 구분자가 `;`나 `.`)의 (시, 분, 초, 프레임, 드롭 프레임).
+/// 타임코드 `HH:MM:SS:FF`(드롭 프레임이면 마지막 구분자가 `;`나 `.`)의 (시, 분, 초, 프레임, 드롭 프레임). 시는
+/// 24 미만, 프레임은 1000 미만이다(파일의 엉뚱한 태그로 시간이 넘치지 않게).
 pub fn parse_timecode(text: &str) -> Option<(i64, i64, i64, i64, bool)> {
     let text = text.trim();
     let drop = text.contains([';', '.']);
@@ -52,7 +53,7 @@ pub fn parse_timecode(text: &str) -> Option<(i64, i64, i64, i64, bool)> {
         .map(|p| p.parse::<i64>().ok().filter(|n| *n >= 0))
         .collect::<Option<_>>()?;
     let [h, m, s, f] = parts[..] else { return None };
-    (m < 60 && s < 60).then_some((h, m, s, f, drop))
+    (h < 24 && m < 60 && s < 60 && f < 1000).then_some((h, m, s, f, drop))
 }
 
 /// 타임코드가 가리키는 시간(`rate`로 센 프레임 번호의 시간). 드롭 프레임은 29.97·59.94에서 10분마다가 아닌 매분 처음

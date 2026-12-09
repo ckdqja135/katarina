@@ -2246,7 +2246,11 @@ fn execute(
         let rate = output.frame_rate;
         let frames = match duration {
             Some(t) => rate.tick_to_frame(*t).max(1),
-            None => rate.tick_to_frame(Tick(SYNTHETIC_DEFAULT_SECONDS * crate::time::TICKS_PER_SECOND as i64)),
+            // 5초를 가장 가까운 프레임 수로(사진과 같다: 29.97fps에서 150프레임).
+            None => {
+                let (n, d) = (SYNTHETIC_DEFAULT_SECONDS * i64::from(rate.num()), i64::from(rate.den()));
+                ((2 * n + d) / (2 * d)).max(1)
+            }
         };
         let item = SyntheticItem {
             id: AssetId(ids.fresh()),

@@ -446,6 +446,13 @@ fn bins_hold_project_items_open_in_place_and_clear_with_their_contents() {
     assert_eq!(e.labels().last(), Some(&"빈으로 이동"));
     assert_eq!(e.app().project().bin_of(file), Some(shoot));
     assert!(!e.shows_item("원본.mp4"));
+    // 끌면서 고른 원본은 이제 보이지 않으니 프로젝트 패널의 Delete가 지우지 않는다(묻지도 않고, 타임라인의 선택도
+    // 지우지 않는다).
+    e.press(Modifiers::SHIFT, Key::Num1);
+    e.press(Modifiers::NONE, Key::Delete);
+    assert!(e.app().project().asset(file).is_some());
+    assert!(e.harness.query_by_label("시퀀스에서 사용 중인 항목입니다").is_none());
+    assert_eq!(e.labels().last(), Some(&"빈으로 이동"));
 
     // 두 번 누르면 그 자리에서 빈 안을 본다. 위에 경로가 보인다.
     common::double_click_item(&mut e.harness, "촬영본");

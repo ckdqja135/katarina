@@ -911,8 +911,10 @@ fn light_leaks(fx: &Fx, size: (u32, u32), clock: &Clock) -> Option<String> {
     let step = (scale / 64.0).floor().clamp(1.0, 8.0) as u32;
     let (lw, lh) = (size.0.div_ceil(step).max(1), size.1.div_ceil(step).max(1));
     let key = hash_of((VERSION, values(fx), size, clock.rate.num(), clock.rate.den()));
-    let (key, start) = if clock.reverse {
-        (hash_of((key, clock.first)), 0)
+    // 파일 번호는 클립 시간이다. 거꾸로 재생하거나 클립 앞(전환의 핸들)부터 읽으면 0부터 센다(FFmpeg의 `%06d`는
+    // 음수에 자리를 하나 더 쓰므로 음수 번호는 쓰지 않는다).
+    let (key, start) = if clock.reverse || clock.first < 0 {
+        (hash_of((key, clock.reverse, clock.first)), 0)
     } else {
         (key, clock.first)
     };
@@ -946,7 +948,7 @@ fn light_leaks(fx: &Fx, size: (u32, u32), clock: &Clock) -> Option<String> {
     {
         let _hold = crate::hdr::hold_files();
         for k in 0..clock.frames {
-            let number = if clock.reverse { k } else { clock.first + k };
+            let number = start + k;
             let t = clock.seconds(k) as f32 * speed;
             if let Err(e) = crate::hdr::write_lut(&format!("{prefix}{number:06}.qoi"), || draw(t)) {
                 log::warn!("could not draw the light leaks: {e}");

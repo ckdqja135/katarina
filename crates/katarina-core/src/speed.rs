@@ -99,7 +99,11 @@ impl Clip {
     /// 클립의 시작을 `delta`프레임 옮길 때(길이는 그만큼 줄어든다)의 `source_in`.
     pub fn source_in_after_start_move(&self, delta: i64, rate: FrameRate) -> Tick {
         if let Some(remap) = &self.remap {
-            remap.source_at(self.source_in, delta as f64, rate)
+            if delta < 0 {
+                remap.source_before(self.source_in, -delta as f64, rate)
+            } else {
+                remap.source_at(self.source_in, delta as f64, rate)
+            }
         } else if self.pace.hold.is_some() || self.pace.reverse {
             self.source_in
         } else {

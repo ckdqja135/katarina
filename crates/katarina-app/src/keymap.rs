@@ -176,12 +176,16 @@ impl Keymap {
             .collect()
     }
 
-    /// 설정 파일에서 읽는다. 모르는 명령은 버리고, 읽지 못한 단축키는 뺀다.
+    /// 설정 파일에서 읽는다. 모르는 명령은 버리고, 읽지 못한 단축키는 뺀다(하나도 읽지 못하면 그 명령은
+    /// 기본값이다. 빈 목록은 단축키를 모두 뺀 것이다).
     pub fn from_prefs(saved: &BTreeMap<String, Vec<String>>) -> Keymap {
         let mut map = Keymap::default();
         for command in menu::shortcut_commands() {
-            if let Some(keys) = saved.get(&format!("{command:?}")) {
-                let keys = keys.iter().filter_map(|k| parse_chord(k)).collect();
+            if let Some(names) = saved.get(&format!("{command:?}")) {
+                let keys: Vec<Chord> = names.iter().filter_map(|k| parse_chord(k)).collect();
+                if keys.is_empty() && !names.is_empty() {
+                    continue;
+                }
                 map.set(command, keys);
             }
         }
@@ -225,6 +229,11 @@ mod tests {
         ]);
         let read = Keymap::from_prefs(&odd);
         assert_eq!(read.keys(Command::Save), [(Modifiers::COMMAND, Key::Comma)]);
+        // 하나도 읽지 못하면 기본값이고, 빈 목록은 단축키를 모두 뺀 것이다.
+        let unreadable = BTreeMap::from([("NewBin".to_string(), vec!["Hyper+B".to_string()])]);
+        assert_eq!(Keymap::from_prefs(&unreadable), Keymap::default());
+        let none = BTreeMap::from([("NewBin".to_string(), Vec::new())]);
+        assert!(Keymap::from_prefs(&none).keys(Command::NewBin).is_empty());
         // 빼고 다시 기본값으로 돌아가면 바꾼 것에서 빠진다.
         map.remove(Command::NewBin, 1);
         map.remove(Command::NewBin, 0);

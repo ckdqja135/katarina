@@ -45,13 +45,17 @@ impl Offset {
 }
 
 /// 소리 구간들(원본, 원본 시작, 길이)의 기준점: 같은 순간 = 원본 시간 − 기준점, 첫 구간의 기준점이 0이다. 소리가
-/// 없는 원본이 있거나 맞는 곳을 믿을 만하게 찾지 못하면 `None`이다. `cancel`이 켜지면 멈추고 오류를 돌려준다.
+/// 없는 원본이나 합성 항목(파일이 없다)이 있거나 맞는 곳을 믿을 만하게 찾지 못하면 `None`이다. `cancel`이 켜지면
+/// 멈추고 오류를 돌려준다.
 pub fn audio_anchors(
     tools: &FfmpegTools,
     sources: &[(&MediaAsset, Tick, Tick)],
     cancel: &AtomicBool,
 ) -> Result<Option<Vec<Tick>>, String> {
-    if sources.iter().any(|(asset, _, _)| asset.info.audio.is_none()) {
+    if sources
+        .iter()
+        .any(|(asset, _, _)| asset.info.audio.is_none() || asset.info.synthetic.is_some())
+    {
         return Ok(None);
     }
     let seconds = |t: Tick| t.0 as f64 / TICKS_PER_SECOND as f64;

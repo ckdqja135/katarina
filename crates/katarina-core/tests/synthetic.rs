@@ -82,6 +82,8 @@ fn new_items_take_the_sequence_size_and_rate_and_last_five_seconds() {
         ("블랙 비디오", 1920, 1080)
     );
     assert_eq!(item.frame_rate, FrameRate::new(24_000, 1001).unwrap());
+    // 5초는 가장 가까운 프레임 수다(119.88 → 120, 사진과 같다).
+    assert_eq!(item.frames, 120);
     assert_eq!(empty.history().last().unwrap().label, "새 블랙 비디오");
 
     let mut p = loaded();

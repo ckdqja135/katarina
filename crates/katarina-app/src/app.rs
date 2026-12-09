@@ -1060,7 +1060,7 @@ impl KatarinaApp {
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
-            Command::Clear if self.project_item_to_clear().is_some() => true,
+            Command::Clear if self.project_panel_clears() => self.project_item_to_clear().is_some(),
             Command::Cut | Command::Copy | Command::Clear if !self.focused_keys().is_empty() => true,
             Command::Paste if self.can_paste_keys() => true,
             Command::Clear | Command::RippleDelete => {
@@ -1980,7 +1980,11 @@ impl KatarinaApp {
                 }
             }
             // 프로젝트 패널에서는 고른 항목을 지운다(타임라인의 선택보다 먼저).
-            Command::Clear if let Some(item) = self.project_item_to_clear() => self.ask_clear_items(vec![item]),
+            Command::Clear if self.project_panel_clears() => {
+                if let Some(item) = self.project_item_to_clear() {
+                    self.ask_clear_items(vec![item]);
+                }
+            }
             // 효과 컨트롤에서는 고른 키프레임을 자르고 복사하고 지운다(프리미어와 같다).
             Command::Cut | Command::Copy | Command::Clear if !self.focused_keys().is_empty() => {
                 let keys = self.focused_keys();
@@ -2832,18 +2836,27 @@ impl KatarinaApp {
     }
 
     /// 효과 컨트롤에 포커스가 있고 입력란에 커서가 없을 때 고른 키프레임(편집 ▸ 잘라내기·복사·지우기가 다룬다).
+    /// 효과 컨트롤에 보이는 클립의 것만(클립 선택이 바뀌면 앞 클립의 고른 키프레임은 보이지 않는다).
     fn focused_keys(&self) -> Vec<katarina_core::keyframe_edit::KeyRef> {
         if self.focused_panel() != Some(Panel::EffectControls) || self.ctx.text_edit_focused() {
             return Vec::new();
         }
-        effect_controls_keys::selected(&self.ctx)
+        let (video, audio) = effect_controls::chosen(self);
+        let shown: Vec<ClipId> = video.iter().chain(audio.iter()).map(|(c, _)| c.id).collect();
+        let mut keys = effect_controls_keys::selected(&self.ctx);
+        keys.retain(|k| shown.contains(&k.clip));
+        keys
     }
 
     /// 키프레임을 복사한다. 클립을 복사해 둔 것은 비운다(프리미어처럼 클립보드가 하나다).
+    /// Windows는 시스템 클립보드에 글자가 있을 때만 Ctrl+V가 붙여넣기로 들어오므로 클립처럼 글자를 올린다.
     fn copy_keys(&mut self, keys: &[katarina_core::keyframe_edit::KeyRef]) {
         if let Some(sequence) = self.project.sequence() {
             self.key_clipboard = sequence.copy_keyframes(keys);
             self.clipboard = Clipboard::default();
+            if !self.key_clipboard.is_empty() {
+                self.ctx.copy_text(format!("키프레임 {}개", keys.len()));
+            }
         }
     }
 
@@ -2882,6 +2895,8 @@ impl KatarinaApp {
             || self.recovery.is_some()
             || self.preferences.is_some()
             || self.shortcut_editor.is_some()
+            // 어떤 창(모달)이든 열려 있으면 키는 그 창 것이다(Escape는 창을 닫는다, 앞 프레임에 그린 창).
+            || ui.ctx().memory(|m| m.top_modal_layer()).is_some()
             // 메뉴나 목록이 열려 있으면 키는 그쪽 것이다(Escape는 그것을 닫는다).
             || egui::Popup::is_any_open(ui.ctx())
         {
@@ -2913,7 +2928,9 @@ impl KatarinaApp {
                     let Some(chord) = crate::keymap::clipboard_chord(event, held) else {
                         return true;
                     };
-                    if let Some(command) = self.keymap.owner(chord) {
+                    // Shift+Insert를 쓰는 명령이 없으면 Windows에서처럼 붙여넣기다.
+                    let paste = matches!(event, Event::Paste(_)).then_some((Modifiers::COMMAND, Key::V));
+                    if let Some(command) = self.keymap.owner(chord).or_else(|| self.keymap.owner(paste?)) {
                         actions.push(Action::Command(command));
                     }
                     false
@@ -2930,7 +2947,7 @@ impl KatarinaApp {
                 || self.asset_drag.is_some();
             for (command, slot, (modifiers, key)) in self.keymap.bindings() {
                 // 메뉴에 보이는 첫 단축키는 macOS 메뉴 막대가 받을 수 있다.
-                if native && slot == 0 && command.handled_by_native_menu(KeyboardShortcut::new(modifiers, key)) {
+                if native && slot == 0 && native_menu_takes(command, KeyboardShortcut::new(modifiers, key)) {
                     continue;
                 }
                 if text && text_field_command(command) {
@@ -3243,6 +3260,19 @@ fn to_text_field(ctx: &egui::Context, command: Command) -> bool {
         _ => {}
     }
     true
+}
+
+/// macOS 메뉴 막대가 `command`의 단축키를 받는지(그러면 창은 그 키를 건너뛴다).
+fn native_menu_takes(command: Command, shortcut: KeyboardShortcut) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crate::native_menu::takes(command, shortcut)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (command, shortcut);
+        false
+    }
 }
 
 fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key, once: bool) -> bool {

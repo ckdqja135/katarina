@@ -475,6 +475,16 @@ fn keyframes_are_cut_copied_pasted_and_deleted_in_effect_controls() {
     e.steps(2);
     assert_eq!(keys(&e), [(200, big), (290, small)]);
     common::check_names(&e.harness);
+    // 키프레임을 고른 채 클립 선택을 풀면(효과 컨트롤이 빈다) Delete는 보이지 않는 키프레임을 지우지 않는다.
+    e.harness.get_by_role_and_label(Role::Button, &key(1)).click();
+    e.steps(2);
+    e.harness.key_press(Key::Escape);
+    e.steps(2);
+    assert!(e.harness.query_by_role_and_label(Role::Button, &key(1)).is_none());
+    e.tab("효과 컨트롤");
+    e.harness.key_press(Key::Delete);
+    e.steps(2);
+    assert_eq!(keys(&e), [(200, big), (290, small)]);
     e.harness.key_press_modifiers(Modifiers::COMMAND, Key::Z);
     e.steps(2);
     assert_eq!(keys(&e), [(290, small)]);

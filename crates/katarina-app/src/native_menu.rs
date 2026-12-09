@@ -223,6 +223,12 @@ impl NativeMenu {
     }
 }
 
+/// 시스템 메뉴 막대가 `command`의 단축키 `shortcut`을 받는지: ⌘·⌥ 조합이고 메뉴 단축키로 둘 수 있는 키다(둘 수
+/// 없는 키, 예: `!`·`{`는 창이 받는다).
+pub fn takes(command: Command, shortcut: egui::KeyboardShortcut) -> bool {
+    accelerator(command, Some(shortcut)).is_some()
+}
+
 /// 메뉴가 받는 단축키. ⌘·⌥ 조합만 시스템 메뉴의 단축키로 둔다.
 fn accelerator(command: Command, shortcut: Option<egui::KeyboardShortcut>) -> Option<Accelerator> {
     let shortcut = shortcut.filter(|s| command.handled_by_native_menu(*s))?;
@@ -245,6 +251,15 @@ fn accelerator(command: Command, shortcut: Option<egui::KeyboardShortcut>) -> Op
         egui::Key::Num1 => "1",
         egui::Key::OpenBracket => "[",
         egui::Key::CloseBracket => "]",
+        egui::Key::Equals => "=",
+        egui::Key::Minus => "-",
+        egui::Key::Backtick => "`",
+        egui::Key::Comma => ",",
+        egui::Key::Period => ".",
+        egui::Key::Semicolon => ";",
+        egui::Key::Slash => "/",
+        egui::Key::Backslash => "\\",
+        egui::Key::Quote => "'",
         key => key.name(),
     });
     text.parse().ok()
@@ -270,6 +285,11 @@ mod tests {
                 "{command:?} has no key equivalent"
             );
         }
+        // 바꾼 단축키: 메뉴에 둘 수 있는 기호(⌘=)는 메뉴가, 둘 수 없는 것(⌘!)은 앱이 받는다.
+        let cmd = |key| egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, key);
+        assert!(takes(Command::ZoomIn, cmd(egui::Key::Equals)));
+        assert!(takes(Command::ZoomIn, cmd(egui::Key::Backtick)));
+        assert!(!takes(Command::ZoomIn, cmd(egui::Key::Exclamationmark)));
         // 수식 키가 없거나 Shift만 있는 단축키는 앱이 받는다(입력란에 글자를 칠 수 있게).
         for command in [
             Command::ZoomIn,

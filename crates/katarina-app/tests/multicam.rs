@@ -330,6 +330,13 @@ fn hidden_cameras_leave_the_keys_and_flattened_clips_can_be_synchronized() {
     e.press(Modifiers::COMMAND, Key::A);
     e.menu(&["클립", "동기화…"]);
     e.steps(2);
+    // Esc는 창을 닫는다(창 뒤의 단축키, 여기서는 선택 해제가 가져가지 않는다).
+    let chosen = e.app().project().selection().len();
+    e.press(Modifiers::NONE, Key::Escape);
+    assert!(e.harness.query_by_role_and_label(Role::Button, "확인").is_none());
+    assert_eq!(e.app().project().selection().len(), chosen);
+    e.menu(&["클립", "동기화…"]);
+    e.steps(2);
     e.screenshot("synchronize");
     e.harness.get_by_role_and_label(Role::Button, "확인").click();
     e.steps(2);
