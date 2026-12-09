@@ -56,6 +56,8 @@ pub enum Command {
     RecoverUnsaved,
     /// 설정 창을 그 쪽으로 연다(macOS는 Katarina ▸ 설정, 그 밖에서는 편집 ▸ 설정).
     Preferences(PrefsPage),
+    /// 편집 ▸ 키보드 단축키…(FilmCraft와 같다).
+    KeyboardShortcuts,
     Import,
     ExportMedia,
     /// 파일 ▸ 내보내기 ▸ EDL…, Avid Log Exchange…, 자막….
@@ -208,6 +210,7 @@ impl Command {
             Command::SaveAs => "다른 이름으로 저장…".into(),
             Command::RecoverUnsaved => "저장 안 된 변경 사항 복구…".into(),
             Command::Preferences(page) => format!("{}…", page.title()),
+            Command::KeyboardShortcuts => "키보드 단축키…".into(),
             Command::Import => "가져오기…".into(),
             Command::ExportMedia => "미디어…".into(),
             Command::ExportEdl => "EDL…".into(),
@@ -373,6 +376,7 @@ impl Command {
             Command::RecoverUnsaved => None,
             // ⌘,는 설정의 첫 쪽(FilmCraft는 일반).
             Command::Preferences(PrefsPage::AutoSave) => key(Modifiers::COMMAND, Key::Comma),
+            Command::KeyboardShortcuts => key(Modifiers::COMMAND | Modifiers::ALT, Key::K),
             Command::Import => key(Modifiers::COMMAND, Key::I),
             Command::ExportMedia => key(Modifiers::COMMAND, Key::M),
             Command::ExportEdl | Command::ExportAle | Command::ExportCaptions => None,
@@ -524,12 +528,11 @@ impl Command {
         }
     }
 
-    /// macOS 메뉴 막대가 대신 받는 단축키인지. ⌘·Ctrl·⌥가 붙은 단축키만 메뉴가 받고,
-    /// 수식 키 없는 키와 Shift 조합은 입력란에 글자를 칠 수 있게 앱 안에서 처리한다.
-    pub fn handled_by_native_menu(self) -> bool {
-        self.shortcut()
-            .is_some_and(|s| s.modifiers.command || s.modifiers.ctrl || s.modifiers.alt)
-            && (self == Command::Quit || menu_commands().contains(&self))
+    /// 메뉴에 보이는 단축키 `shortcut`을 macOS 메뉴 막대가 대신 받는지. ⌘·Ctrl·⌥가 붙은 단축키만 메뉴가
+    /// 받고, 수식 키 없는 키와 Shift 조합은 입력란에 글자를 칠 수 있게 앱 안에서 처리한다.
+    pub fn handled_by_native_menu(self, shortcut: KeyboardShortcut) -> bool {
+        let m = shortcut.modifiers;
+        (m.command || m.ctrl || m.alt) && (self == Command::Quit || menu_commands().contains(&self))
     }
 }
 
@@ -717,6 +720,8 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::DeselectAll),
             Item::Separator,
             Item::Command(Command::EditOriginal),
+            Item::Separator,
+            Item::Command(Command::KeyboardShortcuts),
             Item::Settings,
         ],
     },
@@ -969,67 +974,94 @@ pub const MENUS: &[Menu] = &[
     },
 ];
 
-/// 모든 메뉴 항목의 명령.
-pub fn menu_commands() -> Vec<Command> {
-    fn walk(items: &[Item], out: &mut Vec<Command>) {
-        for item in items {
-            match item {
-                Item::Command(command) | Item::Check(command) => out.push(*command),
-                Item::Submenu(_, items) => walk(items, out),
-                Item::Settings => walk(SETTINGS, out),
-                Item::Separator | Item::Recent => {}
-            }
+/// 메뉴 항목들의 명령과 하위 메뉴 이름을 붙인 이름("새로 만들기 ▸ 빈").
+fn walk(items: &[Item], path: &str, out: &mut Vec<(Command, String)>) {
+    for item in items {
+        match item {
+            Item::Command(command) | Item::Check(command) => out.push((*command, format!("{path}{}", command.label()))),
+            Item::Submenu(title, items) => walk(items, &format!("{path}{title} ▸ "), out),
+            Item::Settings => walk(SETTINGS, &format!("{path}설정 ▸ "), out),
+            Item::Separator | Item::Recent => {}
         }
     }
+}
+
+/// 모든 메뉴 항목의 명령.
+pub fn menu_commands() -> Vec<Command> {
     let mut out = Vec::new();
     for menu in MENUS {
-        walk(menu.items, &mut out);
+        walk(menu.items, "", &mut out);
     }
-    out
+    out.into_iter().map(|(command, _)| command).collect()
 }
 
 /// 단축키로 실행할 수 있는 모든 명령.
 pub fn shortcut_commands() -> Vec<Command> {
-    let mut commands = menu_commands();
-    commands.extend([
-        Command::Quit,
-        Command::PlayStop,
-        Command::ShuttleForward,
-        Command::ShuttleReverse,
-        Command::ShuttleStop,
-        Command::SlowForward,
-        Command::SlowReverse,
-        Command::StepBack,
-        Command::StepForward,
-        Command::StepBack5,
-        Command::StepForward5,
-        Command::PreviousEdit,
-        Command::NextEdit,
-        Command::GoToStart,
-        Command::GoToEnd,
-        Command::Deselect,
-        Command::ClipVolume(true, false),
-        Command::ClipVolume(false, false),
-        Command::ClipVolume(true, true),
-        Command::ClipVolume(false, true),
-        Command::MaximizeFrame,
-        Command::MaximizeFrameUnderCursor,
-    ]);
-    commands.extend(Tool::GROUPS.iter().flat_map(|g| g.iter()).map(|t| Command::Tool(*t)));
-    // Shift+←처럼 수식 키가 더 많은 단축키를 먼저 확인해야 ←가 가로채지 않는다.
-    commands.sort_by_key(|c| {
-        std::cmp::Reverse(c.shortcut().map_or(0, |s| {
-            let m = s.modifiers;
-            u8::from(m.alt) + u8::from(m.ctrl) + u8::from(m.shift) + u8::from(m.mac_cmd) + u8::from(m.command)
-        }))
-    });
-    commands
+    shortcut_groups()
+        .into_iter()
+        .flat_map(|(_, commands)| commands)
+        .map(|(command, _)| command)
+        .collect()
+}
+
+/// 단축키로 실행할 수 있는 명령과 그 이름을 묶음(메뉴, 그 밖의 명령, 도구)으로. 두 메뉴에 있는 명령은 앞의 것에만
+/// 둔다.
+pub fn shortcut_groups() -> Vec<(&'static str, Vec<(Command, String)>)> {
+    let mut groups: Vec<(&'static str, Vec<(Command, String)>)> = MENUS
+        .iter()
+        .map(|menu| {
+            let mut commands = Vec::new();
+            walk(menu.items, "", &mut commands);
+            (menu.title, commands)
+        })
+        .collect();
+    let named = |commands: &[Command]| commands.iter().map(|c| (*c, c.label())).collect::<Vec<_>>();
+    groups.push((
+        "그 밖의 명령",
+        named(&[
+            Command::Quit,
+            Command::PlayStop,
+            Command::ShuttleForward,
+            Command::ShuttleReverse,
+            Command::ShuttleStop,
+            Command::SlowForward,
+            Command::SlowReverse,
+            Command::StepBack,
+            Command::StepForward,
+            Command::StepBack5,
+            Command::StepForward5,
+            Command::PreviousEdit,
+            Command::NextEdit,
+            Command::GoToStart,
+            Command::GoToEnd,
+            Command::Deselect,
+            Command::ClipVolume(true, false),
+            Command::ClipVolume(false, false),
+            Command::ClipVolume(true, true),
+            Command::ClipVolume(false, true),
+            Command::MaximizeFrame,
+            Command::MaximizeFrameUnderCursor,
+        ]),
+    ));
+    let tools: Vec<Command> = Tool::GROUPS
+        .iter()
+        .flat_map(|g| g.iter())
+        .map(|t| Command::Tool(*t))
+        .collect();
+    groups.push(("도구", named(&tools)));
+    let mut seen = std::collections::HashSet::new();
+    for (_, commands) in &mut groups {
+        commands.retain(|(c, _)| seen.insert(*c));
+    }
+    groups
 }
 
 /// 메뉴 항목의 상태: 쓸 수 있는지, 켜져 있는지.
 pub struct MenuState<'a> {
     pub enabled: &'a dyn Fn(Command) -> bool,
     pub checked: &'a dyn Fn(Command) -> bool,
+    /// 메뉴에 보이는 단축키(키보드 단축키에서 바꾼 것).
+    pub shortcut: &'a dyn Fn(Command) -> Option<KeyboardShortcut>,
     /// 최근 프로젝트의 파일 이름(새것부터).
     pub recent: &'a [String],
 }
@@ -1064,7 +1096,7 @@ fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Com
                     _ => command.label(),
                 };
                 let mut button = egui::Button::new(label);
-                if let Some(shortcut) = command.shortcut() {
+                if let Some(shortcut) = (state.shortcut)(*command) {
                     button = button.shortcut_text(ui.ctx().format_shortcut(&shortcut));
                 }
                 if ui.add_enabled((state.enabled)(*command), button).clicked() {

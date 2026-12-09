@@ -15,15 +15,18 @@ use crate::text::{self, smpte};
 use crate::theme;
 use crate::timeline::{TimelineEvent, TimelineInput, Tool};
 
-/// 도구 이름과 단축키("선택 도구 (V)").
-fn shortcut_tip(tool: Tool) -> String {
-    match tool.command().shortcut() {
-        Some(s) => format!("{} ({})", tool.name(), shortcut_text(s)),
+/// 도구 이름과 단축키("선택 도구 (V)", 키보드 단축키에서 바꾼 것).
+fn shortcut_tip(ctx: &egui::Context, tool: Tool, keymap: &crate::keymap::Keymap) -> String {
+    match keymap.first(tool.command()) {
+        Some(s) => format!("{} ({})", tool.name(), shortcut_text(ctx, s)),
         None => tool.name().to_string(),
     }
 }
 
-fn shortcut_text(s: egui::KeyboardShortcut) -> String {
+fn shortcut_text(ctx: &egui::Context, s: egui::KeyboardShortcut) -> String {
+    if s.modifiers.command || s.modifiers.ctrl || s.modifiers.alt {
+        return ctx.format_shortcut(&s);
+    }
     let shift = if s.modifiers.shift { "⇧" } else { "" };
     format!("{shift}{}", s.logical_key.name())
 }
@@ -422,7 +425,7 @@ impl Body<'_> {
             }
             let tool = group[shown];
             let r = icons::square(pos2(full.center().x, full.min.y + 22.0 + 36.0 * i as f32), 32.0);
-            let tip = shortcut_tip(tool);
+            let tip = shortcut_tip(ui.ctx(), tool, &self.app.keymap);
             let response = ui
                 .interact(r, egui::Id::unique(("tool", i)), Sense::click())
                 .on_hover_text(&tip);
@@ -459,7 +462,11 @@ impl Body<'_> {
                     .show(|ui| {
                         crate::theme::menu_style(ui.style_mut());
                         for (k, t) in group.iter().enumerate() {
-                            let label = format!("{}  {}", if *t == current { "✓" } else { "  " }, shortcut_tip(*t));
+                            let label = format!(
+                                "{}  {}",
+                                if *t == current { "✓" } else { "  " },
+                                shortcut_tip(ui.ctx(), *t, &self.app.keymap)
+                            );
                             if ui.button(label).clicked() {
                                 ui.ctx().memory_mut(|m| m.data.insert_temp(memory, k));
                                 self.actions.push(Action::Command(Command::Tool(*t)));

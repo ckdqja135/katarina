@@ -54,25 +54,8 @@ impl KatarinaApp {
             .frame(modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(W);
-                // 제목 줄(프리미어처럼 창 이름은 "설정").
-                let (bar, _) = ui.allocate_exact_size(vec2(W, 30.0), Sense::hover());
-                ui.painter().rect_filled(
-                    bar,
-                    CornerRadius {
-                        nw: 10,
-                        ne: 10,
-                        sw: 0,
-                        se: 0,
-                    },
-                    theme::HEADER_BG,
-                );
-                ui.painter().text(
-                    bar.center(),
-                    Align2::CENTER_CENTER,
-                    "설정",
-                    theme::semibold(13.0),
-                    theme::TEXT_DIM,
-                );
+                // 프리미어처럼 창 이름은 "설정".
+                title_bar(ui, W, "설정");
                 ui.add_space(14.0);
                 ui.horizontal_top(|ui| {
                     ui.add_space(20.0);
@@ -141,6 +124,28 @@ impl KatarinaApp {
             p.set_prefs(self.prefs.auto_save.clone());
         }
     }
+}
+
+/// 창 맨 위의 제목 줄.
+pub(super) fn title_bar(ui: &mut Ui, width: f32, title: &str) {
+    let (bar, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
+    ui.painter().rect_filled(
+        bar,
+        CornerRadius {
+            nw: 10,
+            ne: 10,
+            sw: 0,
+            se: 0,
+        },
+        theme::HEADER_BG,
+    );
+    ui.painter().text(
+        bar.center(),
+        Align2::CENTER_CENTER,
+        title,
+        theme::semibold(13.0),
+        theme::TEXT_DIM,
+    );
 }
 
 /// 왼쪽의 쪽 목록.

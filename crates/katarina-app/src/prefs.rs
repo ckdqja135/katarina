@@ -7,6 +7,7 @@
 //! Katarina가 쓴 파일은 덮어쓰기 전에 `preferences.json.bak`(있으면 `preferences.json.1.bak`, …)으로
 //! 남기고, 남기지 못하면 이번 실행에서는 설정 파일을 쓰지 않는다.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub struct Prefs {
     pub auto_save: AutoSavePrefs,
     /// 오디오 미터의 표시(미터를 오른쪽 클릭해 고른다).
     pub meters: MeterPrefs,
+    /// 편집 ▸ 키보드 단축키에서 기본값과 다르게 바꾼 단축키: 명령 이름 → 단축키 글자([`crate::keymap`]).
+    pub shortcuts: BTreeMap<String, Vec<String>>,
     /// 읽을 수 없거나 더 새 버전인 원래 파일의 사본을 남기지 못했다: 그 파일을 덮어쓰지 않는다.
     #[serde(skip)]
     keep_file: bool,
@@ -43,6 +46,7 @@ impl Default for Prefs {
             recent_projects: Vec::new(),
             auto_save: AutoSavePrefs::default(),
             meters: MeterPrefs::default(),
+            shortcuts: BTreeMap::new(),
             keep_file: false,
         }
     }

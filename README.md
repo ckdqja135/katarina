@@ -47,9 +47,11 @@ cargo run --release -p katarina-app
 - 자막, 그래픽(타이틀)과 그래픽 템플릿
 - 속도·지속 시간, 시간 다시 매기기, 프레임 고정
 - 프로젝트 저장·열기, 내보내기
+- 키보드 단축키 설정
 
 | 동작 | 단축키 |
 | --- | --- |
+| 키보드 단축키 | Ctrl/⌘+Alt/⌥+K |
 | 새 프로젝트 / 열기 / 저장 / 다른 이름으로 저장 | Ctrl/⌘+Alt/⌥+N / Ctrl/⌘+O / Ctrl/⌘+S / Ctrl/⌘+Shift+S |
 | 가져오기 / 내보내기 화면 | Ctrl/⌘+I / Ctrl/⌘+M |
 | 실행 취소 / 다시 실행 | Ctrl/⌘+Z / Ctrl/⌘+Shift+Z |

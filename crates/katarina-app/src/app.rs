@@ -49,6 +49,7 @@ mod recovery;
 mod rename_dialog;
 mod scopes_panel;
 mod sequence_dialog;
+mod shortcuts_dialog;
 mod source;
 mod speed_dialog;
 mod templates;
@@ -64,7 +65,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
-use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2};
+use eframe::egui::{
+    self, Event, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2,
+};
 use katarina_core::{
     AssetId, CaptionId, ClipId, Clipboard, EditCommand, EffectEdit, Effects, MarkerId, MarkerOwner, MediaAsset,
     MediaInfo, Project, SeqFrame, TrackId, TrackKind, TransitionId, TransitionKind,
@@ -578,6 +581,10 @@ pub struct KatarinaApp {
     recovery: Option<usize>,
     /// 설정 창.
     preferences: Option<preferences::PrefsDraft>,
+    /// 편집 ▸ 키보드 단축키 창(열려 있으면).
+    shortcut_editor: Option<shortcuts_dialog::Editor>,
+    /// 명령마다의 단축키(설정 파일에 남는다).
+    keymap: crate::keymap::Keymap,
     /// 내보내기 화면의 입력.
     export_form: export_page::ExportForm,
     /// 내장·사용자 내보내기 사전 설정과 즐겨찾기.
@@ -616,6 +623,7 @@ impl KatarinaApp {
             .native_menu
             .then(|| crate::native_menu::NativeMenu::install(cc.egui_ctx.clone()));
         let prefs = services.preferences.as_deref().map(Prefs::load).unwrap_or_default();
+        let keymap = crate::keymap::Keymap::from_prefs(&prefs.shortcuts);
         // 자동 저장과 복구 사본은 설정 파일이 있는 앱 데이터 폴더에 둔다.
         let started = services.preferences.as_deref().and_then(Path::parent).map(|folder| {
             let ctx = cc.egui_ctx.clone();
@@ -729,6 +737,8 @@ impl KatarinaApp {
             persistence,
             recovery,
             preferences: None,
+            shortcut_editor: None,
+            keymap,
             export_form,
             presets,
             preset_manager: None,
@@ -1909,6 +1919,7 @@ impl KatarinaApp {
             }
             Command::RecoverUnsaved => self.recovery = Some(0),
             Command::Preferences(page) => self.open_preferences(page),
+            Command::KeyboardShortcuts => self.open_shortcuts(),
             Command::Import => self.start_import(None),
             Command::ExportMedia => self.mode = Mode::Export,
             Command::ExportEdl => self.export_edl(),
@@ -2810,6 +2821,7 @@ impl KatarinaApp {
             || self.flash_cue_dialog.is_some()
             || self.recovery.is_some()
             || self.preferences.is_some()
+            || self.shortcut_editor.is_some()
             // 메뉴나 목록이 열려 있으면 키는 그쪽 것이다(Escape는 그것을 닫는다).
             || egui::Popup::is_any_open(ui.ctx())
         {
@@ -2833,18 +2845,17 @@ impl KatarinaApp {
                     log::debug!("key reached the window: {key:?} {modifiers:?}");
                 }
             }
-            // Windows·Linux에서는 Ctrl+X·C·V가 키 대신 잘라내기·복사·붙여넣기 사건으로 들어온다.
+            // Windows·Linux에서는 Ctrl+X·C·V(Windows는 Shift+Delete 따위도)가 키 대신 잘라내기·복사·붙여넣기
+            // 사건으로 들어온다. 누른 키를 쓰는 명령을 부른다.
             if !text {
-                let shift = input.modifiers.shift;
+                let held = input.modifiers;
                 input.events.retain(|event| {
-                    let command = match event {
-                        Event::Cut => Command::Cut,
-                        Event::Copy => Command::Copy,
-                        Event::Paste(_) if shift => Command::PasteInsert,
-                        Event::Paste(_) => Command::Paste,
-                        _ => return true,
+                    let Some(chord) = crate::keymap::clipboard_chord(event, held) else {
+                        return true;
                     };
-                    actions.push(Action::Command(command));
+                    if let Some(command) = self.keymap.owner(chord) {
+                        actions.push(Action::Command(command));
+                    }
                     false
                 });
             }
@@ -2852,23 +2863,19 @@ impl KatarinaApp {
             if !typing {
                 mask_overlay::take_keys(self, input, actions);
             }
-            for command in menu::shortcut_commands() {
-                if native && command.handled_by_native_menu() {
+            // 타임라인에서 끄는 중이면 Esc는 끌기를 취소한다(타임라인이 받는다).
+            let dragging = self.timeline.is_dragging()
+                || self.program_view.is_dragging()
+                || self.source_view.is_dragging()
+                || self.asset_drag.is_some();
+            for (command, slot, (modifiers, key)) in self.keymap.bindings() {
+                // 메뉴에 보이는 첫 단축키는 macOS 메뉴 막대가 받을 수 있다.
+                if native && slot == 0 && command.handled_by_native_menu(KeyboardShortcut::new(modifiers, key)) {
                     continue;
                 }
                 if text && text_field_command(command) {
                     continue;
                 }
-                let keys = command
-                    .shortcut()
-                    .map(|s| (s.modifiers, s.logical_key))
-                    .into_iter()
-                    .chain(command.extra_keys().iter().copied());
-                // 타임라인에서 끄는 중이면 Esc는 끌기를 취소한다(타임라인이 받는다).
-                let dragging = self.timeline.is_dragging()
-                    || self.program_view.is_dragging()
-                    || self.source_view.is_dragging()
-                    || self.asset_drag.is_some();
                 if command == Command::Deselect && dragging {
                     continue;
                 }
@@ -2882,15 +2889,12 @@ impl KatarinaApp {
                         | Command::SlowForward
                         | Command::SlowReverse
                 );
-                for (modifiers, key) in keys {
-                    let plain = !(modifiers.command || modifiers.ctrl || modifiers.alt);
-                    if typing && plain {
-                        continue;
-                    }
-                    if consume(&mut input.events, modifiers, key, once) {
-                        actions.push(Action::Command(command));
-                        break;
-                    }
+                let plain = !(modifiers.command || modifiers.ctrl || modifiers.alt);
+                if typing && plain {
+                    continue;
+                }
+                if consume(&mut input.events, modifiers, key, once) {
+                    actions.push(Action::Command(command));
                 }
             }
         });
@@ -3217,6 +3221,8 @@ impl eframe::App for KatarinaApp {
             }
         }
         self.pointer = ui.ctx().input(|i| i.pointer.latest_pos());
+        // 키보드 단축키 창이 키를 기다리면 패널보다 먼저 받는다.
+        self.record_shortcut(ui.ctx());
         self.shortcuts(ui, &mut actions);
 
         let full = ui.max_rect();
@@ -3231,6 +3237,7 @@ impl eframe::App for KatarinaApp {
             menu: menu::MenuState {
                 enabled: &|command| self.enabled(command),
                 checked: &|command| self.checked(command),
+                shortcut: &|command| self.keymap.first(command),
                 recent: &recent,
             },
         }
@@ -3285,6 +3292,7 @@ impl eframe::App for KatarinaApp {
         self.quick_export_popup(ui.ctx());
         self.caption_export_dialog(ui.ctx());
         self.preferences_window(ui.ctx());
+        self.shortcuts_window(ui.ctx());
         self.recovery_dialog(ui.ctx());
 
         for action in actions {
@@ -3297,9 +3305,12 @@ impl eframe::App for KatarinaApp {
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.native_menu.take() {
             let recent = self.recent_names();
+            // 키보드 단축키 창이 열려 있으면 단축키를 떼어 ⌘ 조합도 창이 받게 한다.
+            let editing = self.shortcut_editor.is_some();
             menu.update(&menu::MenuState {
                 enabled: &|command| self.enabled(command),
                 checked: &|command| self.checked(command),
+                shortcut: &|command| if editing { None } else { self.keymap.first(command) },
                 recent: &recent,
             });
             self.native_menu = Some(menu);

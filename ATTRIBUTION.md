@@ -8,6 +8,7 @@ Katarina의 화면(메뉴, 패널 배치, 조작 방식)은 [FilmCraft](https://
 | 편집·색상 작업 영역의 패널 배치와 비율 | `crates/ui-egui/src/dock.rs` | `crates/katarina-app/src/dock.rs` |
 | 상단 바의 배치와 치수 | `crates/ui-egui/src/header.rs` | `crates/katarina-app/src/header.rs` |
 | 메뉴 구성과 기본 단축키 | `crates/ui-egui/src/menus.rs`, `crates/engine/src/shortcut_presets.rs` | `crates/katarina-app/src/menu.rs` |
+| 키보드 단축키 창(⌥⌘K, 찾을 수 있는 명령 목록, 단축키 칸을 누르고 키 누르기, +로 하나 더하기, 겹치는 키 알림, 취소하면 열 때로 되돌리기) | `crates/ui-egui/src/panels/shortcuts_dialog.rs`, `crates/ui-egui/src/menus.rs` | `crates/katarina-app/src/keymap.rs`, `crates/katarina-app/src/app/shortcuts_dialog.rs` |
 | 한국어 메뉴·패널 이름 | `crates/ui-egui/src/i18n/ko.tsv` | 화면 전체 |
 | 가져오기 화면의 카드 배치 | `crates/ui-egui/src/panels/import_mode.rs` | `crates/katarina-app/src/app/modes.rs` |
 | 타임라인의 배치와 치수(헤더 폭, 트랙 높이, 눈금자, 스크롤 막대), 트랙 헤더 단추의 자리와 색, 클립 색과 표시, 마우스 조작 규칙(편집점 거리, 스냅 거리와 대상, 수식 키), 도구 묶음 | `crates/ui-egui/src/panels/timeline.rs`, `crates/ui-egui/src/panels/timeline/`, `crates/ui-egui/src/panels/timeline_hit.rs`, `crates/ui-egui/src/panels/tools.rs`, `crates/ui-egui/src/state.rs` | `crates/katarina-app/src/timeline/`, `crates/katarina-app/src/app/panels.rs` |

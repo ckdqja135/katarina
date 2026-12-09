@@ -2,6 +2,7 @@
 //!
 //! 항목을 고르면 그 명령이 채널로 앱에 전달된다. 종료는 운영체제의 기본 항목 대신 앱의
 //! 명령으로 처리해, 창을 닫는 정상 경로(진행 중인 작업 취소, 띄운 프로세스 정리)를 거친다.
+//! 항목의 단축키는 키보드 단축키 설정을 따르고, 그 창이 열려 있는 동안은 뗀다(⌘ 조합을 창이 받게).
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Receiver, channel};
@@ -17,6 +18,8 @@ pub struct NativeMenu {
     items: Vec<(Command, Native)>,
     enabled: HashMap<Command, bool>,
     checked: HashMap<Command, bool>,
+    /// 항목에 붙인 단축키.
+    keys: HashMap<Command, Option<egui::KeyboardShortcut>>,
     recent: RecentItems,
 }
 
@@ -51,6 +54,16 @@ impl Native {
             Native::Check(item) => item.set_enabled(on),
         }
     }
+
+    fn set_accelerator(&self, accelerator: Option<Accelerator>) {
+        let result = match self {
+            Native::Plain(item) => item.set_accelerator(accelerator),
+            Native::Check(item) => item.set_accelerator(accelerator),
+        };
+        if let Err(error) = result {
+            log::warn!("could not set a menu key equivalent: {error}");
+        }
+    }
 }
 
 impl NativeMenu {
@@ -72,20 +85,9 @@ impl NativeMenu {
         let mut item = |command: Command, check: bool| {
             let id = format!("{command:?}");
             let native = if check {
-                Native::Check(CheckMenuItem::with_id(
-                    id.clone(),
-                    command.label(),
-                    true,
-                    false,
-                    accelerator(command),
-                ))
+                Native::Check(CheckMenuItem::with_id(id.clone(), command.label(), true, false, None))
             } else {
-                Native::Plain(MenuItem::with_id(
-                    id.clone(),
-                    command.label(),
-                    true,
-                    accelerator(command),
-                ))
+                Native::Plain(MenuItem::with_id(id.clone(), command.label(), true, None))
             };
             ids.insert(id, command);
             items.push((command, native.clone()));
@@ -172,6 +174,7 @@ impl NativeMenu {
             items,
             enabled: HashMap::new(),
             checked: HashMap::new(),
+            keys: HashMap::new(),
             recent: RecentItems {
                 position: recent_menu.as_ref().map_or(0, |(_, p)| *p),
                 menu: recent_menu.map(|(m, _)| m),
@@ -186,12 +189,16 @@ impl NativeMenu {
         self.events.try_iter().collect()
     }
 
-    /// 항목을 쓸 수 있는지와 ✓를 반영한다. 바뀐 항목만 건드린다.
+    /// 항목을 쓸 수 있는지, ✓, 단축키를 반영한다. 바뀐 항목만 건드린다.
     pub fn update(&mut self, state: &crate::menu::MenuState<'_>) {
         for (command, native) in &self.items {
             let now = (state.enabled)(*command);
             if self.enabled.insert(*command, now) != Some(now) {
                 native.set_enabled(now);
+            }
+            let key = (state.shortcut)(*command);
+            if self.keys.insert(*command, key) != Some(key) {
+                native.set_accelerator(accelerator(*command, key));
             }
             if let Native::Check(check) = native {
                 let on = (state.checked)(*command);
@@ -217,11 +224,8 @@ impl NativeMenu {
 }
 
 /// 메뉴가 받는 단축키. ⌘·⌥ 조합만 시스템 메뉴의 단축키로 둔다.
-fn accelerator(command: Command) -> Option<Accelerator> {
-    if !command.handled_by_native_menu() {
-        return None;
-    }
-    let shortcut = command.shortcut()?;
+fn accelerator(command: Command, shortcut: Option<egui::KeyboardShortcut>) -> Option<Accelerator> {
+    let shortcut = shortcut.filter(|s| command.handled_by_native_menu(*s))?;
     let mut text = String::new();
     // ⌃(Control). ⌘와 함께 쓰는 단축키는 없다.
     if shortcut.modifiers.ctrl {
@@ -255,10 +259,16 @@ mod tests {
     fn menu_shortcuts_become_key_equivalents_and_plain_keys_stay_in_the_app() {
         let mut commands = menu_commands();
         commands.push(Command::Quit);
-        let native: Vec<Command> = commands.into_iter().filter(|c| c.handled_by_native_menu()).collect();
+        let native: Vec<Command> = commands
+            .into_iter()
+            .filter(|c| c.shortcut().is_some_and(|s| c.handled_by_native_menu(s)))
+            .collect();
         assert!(native.contains(&Command::Import) && native.contains(&Command::ResetWorkspace));
         for command in native {
-            assert!(accelerator(command).is_some(), "{command:?} has no key equivalent");
+            assert!(
+                accelerator(command, command.shortcut()).is_some(),
+                "{command:?} has no key equivalent"
+            );
         }
         // 수식 키가 없거나 Shift만 있는 단축키는 앱이 받는다(입력란에 글자를 칠 수 있게).
         for command in [
@@ -267,7 +277,7 @@ mod tests {
             Command::RippleDelete,
             Command::ShowPanel(crate::dock::Panel::Project),
         ] {
-            assert!(accelerator(command).is_none(), "{command:?}");
+            assert!(accelerator(command, command.shortcut()).is_none(), "{command:?}");
         }
     }
 }
