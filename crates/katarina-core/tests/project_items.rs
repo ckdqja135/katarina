@@ -38,6 +38,7 @@ fn loaded() -> Project {
             channels: 2,
         }),
         notices: Vec::new(),
+        timecode: None,
     };
     let mut p = Project::new();
     p.apply(EditCommand::Import(info)).unwrap();

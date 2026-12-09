@@ -533,6 +533,7 @@ mod tests {
                     channels,
                 }),
                 notices: Vec::new(),
+                timecode: None,
             },
             name: None,
             channel_map: None,

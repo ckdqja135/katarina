@@ -25,6 +25,7 @@ use crate::model::{
     AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MarkerId, MediaAsset, MediaInfo, MediaKind, TrackId,
     TransitionId,
 };
+use crate::multicam::MAX_CAMERAS;
 use crate::render::{RenderError, RenderPlan};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{
@@ -711,6 +712,49 @@ pub enum EditCommand {
     MakeSubsequence {
         clips: Vec<ClipId>,
     },
+    /// 클립 ▸ 멀티 카메라 소스 시퀀스 만들기…: 원본들을 `sync`로 시간을 맞춰 새 멀티 카메라 소스 시퀀스에 놓는다.
+    /// 이름을 비우면 "<첫 카메라> 멀티캠"이다.
+    CreateMulticam {
+        items: Vec<AssetId>,
+        name: String,
+        sync: crate::sync::SyncPoint,
+        audio: crate::multicam::MulticamAudio,
+    },
+    /// 멀티 카메라 클립들(과 연결 클립)이 카메라 `angle`(0부터)을 보이게 한다.
+    SwitchCamera {
+        clips: Vec<ClipId>,
+        angle: u16,
+    },
+    /// 카메라로 자르기: `at`의 멀티 카메라 클립을 `at`에서 나누고 뒤쪽이 카메라 `angle`을 보이게 한다.
+    CutToCamera {
+        at: SeqFrame,
+        angle: u16,
+    },
+    /// 멀티 카메라 녹화를 멈출 때: 재생하며 고른 카메라들(시퀀스 위치, 카메라)을 `end`까지 한꺼번에.
+    RecordCameras {
+        source: AssetId,
+        cuts: Vec<(SeqFrame, u16)>,
+        end: SeqFrame,
+    },
+    /// 클립 ▸ 멀티 카메라 ▸ 사용: 고른 멀티 카메라 클립들을 켜거나 끈다.
+    ToggleMulticam {
+        clips: Vec<ClipId>,
+    },
+    /// 클립 ▸ 멀티 카메라 ▸ 멀티카메라 클립 펼치기: 고른 멀티 카메라 클립들을 보이는 카메라의 원래 클립들로 바꾼다.
+    FlattenMulticam {
+        clips: Vec<ClipId>,
+    },
+    /// 카메라 편집: 멀티 카메라 소스 시퀀스 `sequence`의 카메라마다 (이름, 켜기)와 오디오 설정.
+    EditCameras {
+        sequence: AssetId,
+        cameras: Vec<(String, bool)>,
+        audio: crate::multicam::MulticamAudio,
+    },
+    /// 클립 ▸ 동기화…: 고른 클립들(연결 묶음마다)을 기준 묶음에 맞춰 옮긴다.
+    Synchronize {
+        clips: Vec<ClipId>,
+        point: crate::sync::SyncPoint,
+    },
     /// 기본 사운드: 고른 오디오 클립들의 오디오 유형을 지정한다(이미 그 유형인 클립은 설정을 지킨다). 바뀐 값은 재생
     /// 헤드 `at`에 쓴다.
     SetAudioType {
@@ -881,6 +925,14 @@ impl EditCommand {
             EditCommand::NewBin => "새 빈",
             EditCommand::MoveToBin { .. } => "빈으로 이동",
             EditCommand::MakeSubsequence { .. } => "하위 시퀀스 만들기",
+            EditCommand::CreateMulticam { .. } => "멀티 카메라 소스 시퀀스 만들기",
+            EditCommand::SwitchCamera { .. } => "카메라 바꾸기",
+            EditCommand::CutToCamera { .. } => "카메라로 자르기",
+            EditCommand::RecordCameras { .. } => "멀티 카메라 녹화",
+            EditCommand::ToggleMulticam { .. } => "멀티 카메라 사용",
+            EditCommand::FlattenMulticam { .. } => "멀티카메라 클립 펼치기",
+            EditCommand::EditCameras { .. } => "카메라 편집",
+            EditCommand::Synchronize { .. } => "동기화",
             EditCommand::SetAudioType { kind, .. } => kind.assign_label(),
             EditCommand::ClearAudioType { .. } => "오디오 유형 지우기",
             EditCommand::SetEssential { .. } => "기본 사운드",
@@ -1402,6 +1454,25 @@ impl Project {
         )
     }
 
+    /// 멀티 카메라 소스 시퀀스 `asset`의 카메라 수.
+    pub fn camera_count(&self, asset: AssetId) -> Option<usize> {
+        self.doc.sequence(asset)?.multicam().map(|m| m.cameras.len())
+    }
+
+    /// 보는 시퀀스에서 `at`을 품은 멀티 카메라 클립(사용 중인 것)과 그 원본의 카메라들.
+    pub fn multicam_at(&self, at: SeqFrame) -> Option<(&crate::timeline::Clip, &crate::multicam::MulticamSource)> {
+        let clip = self.sequence()?.multicam_clip_at(at, |id| self.camera_count(id))?;
+        Some((clip, self.doc.sequence(clip.asset)?.multicam()?))
+    }
+
+    /// 멀티 카메라 보기의 카메라 격자 계획(보는 시퀀스와 같은 시간)과 한 줄의 칸 수. 멀티 카메라 클립이 없으면
+    /// `None`.
+    pub fn camera_grid(&self, at: SeqFrame) -> Option<(RenderPlan, usize)> {
+        let shown = |id: AssetId| Some(self.doc.sequence(id)?.multicam()?.shown());
+        let (grid, columns) = self.sequence()?.camera_grid(at, shown)?;
+        Some((self.plan_of(&grid).ok()?, columns))
+    }
+
     /// 시퀀스 `id`의 스냅샷(보는 시퀀스가 아니어도 된다: 소스 모니터에 연 시퀀스).
     pub fn sequence_plan(&self, id: AssetId) -> Result<RenderPlan, RenderError> {
         let sequence = self.doc.sequence(id).ok_or(RenderError::Empty)?;
@@ -1821,6 +1892,15 @@ impl Project {
             if bad_remap {
                 return Err(ProjectFileError::Damaged("bad time remapping".into()));
             }
+            let bad_cameras = seq
+                .multicam()
+                .is_some_and(|m| m.cameras.is_empty() || m.cameras.len() > MAX_CAMERAS)
+                || seq
+                    .clips()
+                    .any(|c| c.multicam.is_some_and(|m| usize::from(m.angle) >= MAX_CAMERAS));
+            if bad_cameras {
+                return Err(ProjectFileError::Damaged("bad multi-camera settings".into()));
+            }
             if let Some(clip) = seq.clips().find(|c| !known(c)) {
                 return Err(ProjectFileError::Damaged(format!(
                     "clip {} uses a missing asset",
@@ -2119,6 +2199,52 @@ fn execute(
         return Ok(effect);
     }
 
+    if let EditCommand::CreateMulticam {
+        items: chosen,
+        name,
+        sync,
+        audio,
+    } = &command
+    {
+        let output = |a: &MediaAsset| {
+            let rate = a.info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |x| x.sample_rate);
+            (first_sequence_output(&a.info), rate)
+        };
+        // 시퀀스와 소스 그래픽은 카메라가 될 수 없다.
+        if chosen
+            .iter()
+            .any(|id| sequences.iter().any(|s| s.id == *id) || source_graphics.iter().any(|g| g.id == *id))
+        {
+            return Err(EditError::NoCameraClips);
+        }
+        let made = crate::multicam::create(
+            assets,
+            doc_marks,
+            source_markers,
+            chosen,
+            name,
+            sync,
+            *audio,
+            output,
+            ids,
+        )?;
+        sequences.push(Arc::new(made));
+        return Ok(Effect::default());
+    }
+    if let EditCommand::EditCameras {
+        sequence,
+        cameras,
+        audio,
+    } = &command
+    {
+        let found = sequences
+            .iter_mut()
+            .find(|s| s.id == *sequence)
+            .ok_or(EditError::NotMulticam)?;
+        Arc::make_mut(found).edit_cameras(cameras, *audio)?;
+        return Ok(Effect::default());
+    }
+
     // 프로젝트 항목(보는 시퀀스가 아니어도 된다).
     let mut items = crate::items::Items {
         assets,
@@ -2195,6 +2321,18 @@ fn execute(
     sources.push(crate::graphic::canvas(output.width, output.height, output.frame_rate));
     let assets = &sources;
     let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(|a| a.info.duration());
+    // 멀티 카메라 소스 시퀀스의 카메라 수.
+    let counts: HashMap<AssetId, usize> = sequences
+        .iter()
+        .filter_map(|s| s.multicam().map(|m| (s.id, m.cameras.len())))
+        .collect();
+    let cameras = |id: AssetId| counts.get(&id).copied();
+    // 펼칠 멀티 카메라 소스 시퀀스들(보는 시퀀스를 고치는 동안 읽는다).
+    let sources_of_multicam: HashMap<AssetId, Arc<Sequence>> = sequences
+        .iter()
+        .filter(|s| s.multicam().is_some())
+        .map(|s| (s.id, s.clone()))
+        .collect();
     let mut effect = Effect::default();
     if let EditCommand::MakeSubsequence { clips } = command {
         // `assets`에는 시퀀스와 소스 그래픽도 원본처럼 들어 있다.
@@ -2226,6 +2364,8 @@ fn execute(
         | EditCommand::NewBin
         | EditCommand::MoveToBin { .. }
         | EditCommand::MakeSubsequence { .. }
+        | EditCommand::CreateMulticam { .. }
+        | EditCommand::EditCameras { .. }
         | EditCommand::ReplaceFonts { .. }
         | EditCommand::EditMarkers { .. }
         | EditCommand::DeleteMarkers { .. }
@@ -2235,6 +2375,24 @@ fn execute(
         }
         EditCommand::AddEdit { at } => {
             seq.add_edit(at, false, ids)?;
+        }
+        EditCommand::SwitchCamera { clips, angle } => seq.switch_camera(&clips, angle, cameras)?,
+        EditCommand::CutToCamera { at, angle } => seq.cut_to_camera(at, angle, cameras, ids)?,
+        EditCommand::RecordCameras { source, cuts, end } => seq.record_cameras(source, &cuts, end, cameras, ids)?,
+        EditCommand::ToggleMulticam { clips } => seq.toggle_multicam(&clips, cameras)?,
+        EditCommand::FlattenMulticam { clips } => {
+            let made = seq.flatten_multicam(&clips, |id| sources_of_multicam.get(&id).map(|s| &**s), ids)?;
+            effect.select = Some(made);
+        }
+        EditCommand::Synchronize { clips, point } => {
+            let source = |id: AssetId| {
+                let asset = assets.iter().find(|a| a.id == id)?;
+                let markers = source_markers
+                    .get(&id)
+                    .map_or_else(Vec::new, |l| l.iter().map(|m| m.at).collect());
+                Some((&asset.info, markers))
+            };
+            seq.synchronize(&clips, &point, source, ids)?;
         }
         EditCommand::AddEditAllTracks { at } => {
             seq.add_edit(at, true, ids)?;

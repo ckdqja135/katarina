@@ -80,7 +80,7 @@ fn unit(color: i32) -> [f32; 3] {
 }
 
 /// `h`줄 × `w`픽셀 × `bpp`바이트의 그림을 줄마다 `row`(줄 번호, 그 줄의 바이트)로 채운다(줄을 여러 스레드로 나눈다).
-fn par_rows(w: usize, h: usize, bpp: usize, row: impl Fn(usize, &mut [u8]) + Sync) -> Vec<u8> {
+pub(super) fn par_rows(w: usize, h: usize, bpp: usize, row: impl Fn(usize, &mut [u8]) + Sync) -> Vec<u8> {
     let mut out = vec![0u8; w * h * bpp];
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())

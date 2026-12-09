@@ -1427,6 +1427,77 @@ fn a_nested_sequence_is_exported_as_its_own_edit() {
 }
 
 #[test]
+fn a_multicam_clip_exports_the_camera_it_shows() {
+    let fx = Fixture::new();
+    let spec = ClipSpec::standard();
+    let rate = spec.frame_rate();
+    let mut project = Project::new();
+    for name in ["가.mp4", "나.mp4"] {
+        project.apply(EditCommand::Import(fx.clip(name, &spec))).unwrap();
+    }
+    let ids: Vec<_> = project.assets().iter().map(|a| a.id).collect();
+    // 나의 시작 표시 100: 멀티 카메라 시퀀스에서 가는 100부터, 나는 0부터.
+    project
+        .apply(EditCommand::SourceMarks {
+            asset: ids[1],
+            marks: katarina_core::Marks {
+                mark_in: Some(rate.frame_to_tick(100)),
+                mark_out: None,
+            },
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::CreateMulticam {
+            items: ids.clone(),
+            name: String::new(),
+            sync: katarina_core::SyncPoint::InPoints,
+            audio: katarina_core::MulticamAudio::Camera1,
+        })
+        .unwrap();
+    let source = project.sequences().last().unwrap().id();
+    project
+        .apply(EditCommand::NewSequence {
+            name: String::new(),
+            width: 320,
+            height: 180,
+            frame_rate: rate,
+            sample_rate: 48_000,
+        })
+        .unwrap();
+    let seq = project.sequence().unwrap();
+    let (video, audio) = (seq.video_tracks()[0].id, seq.audio_tracks()[0].id);
+    // 멀티 카메라 시퀀스의 100–300을 놓고 100에서 카메라 2로 자른다.
+    project
+        .apply(EditCommand::Place {
+            asset: source,
+            source_in: rate.frame_to_tick(100),
+            frames: 200,
+            at: SeqFrame(0),
+            video: Some(katarina_core::PlaceTrack::Track(video)),
+            audio: Some(katarina_core::PlaceTrack::Track(audio)),
+            insert: false,
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::CutToCamera {
+            at: SeqFrame(100),
+            angle: 1,
+        })
+        .unwrap();
+
+    let out = fx.path("multicam.mp4");
+    let status = fx
+        .start(project.render_plan().unwrap(), &out, &fast())
+        .expect("export starts")
+        .wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_frame_numbers(&fx.tools, &out);
+    // 앞 100은 카메라 1(가의 0–100), 뒤 100은 카메라 2(나의 200–300).
+    let want: Vec<u32> = (0..100).chain(200..300).collect();
+    assert_eq!(frames, want);
+}
+
+#[test]
 fn clip_effects_are_exported_on_reversed_and_dissolved_clips() {
     use katarina_core::FxKind;
     let fx = Fixture::new();

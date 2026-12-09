@@ -92,6 +92,20 @@ pub enum EditError {
     NotRemappable,
     /// 시간 다시 매기기를 쓰는 클립은 속도/지속 시간을 바꿀 수 없다.
     Remapped,
+    /// 멀티 카메라 클립이 없다(고른 것에도, 재생 헤드에도).
+    NotMulticam,
+    /// 멀티 카메라 소스 시퀀스에 그 카메라가 없다.
+    NoSuchCamera,
+    /// 멀티 카메라 소스 시퀀스는 영상이 있는 파일 원본으로 만든다.
+    NoCameraClips,
+    /// 카메라는 [`crate::multicam::MAX_CAMERAS`]대까지다.
+    TooManyCameras,
+    /// 속도를 바꾸었거나 프레임 레이트가 다른 멀티 카메라 클립은 펼칠 수 없다.
+    NotFlattenable,
+    /// 동기화할 기준점(타임코드, 클립 마커, 소리)을 찾지 못한 클립이 있다.
+    NoSyncPoint,
+    /// 동기화는 서로 다른 클립 둘 이상을 고른다.
+    NothingToSync,
     /// 속도는 0.01%–10000%, 길이는 한 프레임 이상이어야 한다.
     BadSpeed,
     /// 재생 헤드가 영상 클립 위에 있지 않다.
@@ -552,6 +566,7 @@ impl Sequence {
                     keyframes: Keyframes::default(),
                     pace: Pace::default(),
                     remap: None,
+                    multicam: None,
                     fx: Vec::new(),
                     graphic: None,
                     masks: Vec::new(),

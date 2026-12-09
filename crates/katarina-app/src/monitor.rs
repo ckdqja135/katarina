@@ -89,6 +89,32 @@ pub struct MonitorInput<'a> {
     pub motion: Option<MotionTarget>,
     /// 작은 눈금자에 그릴 마커: 프로그램은 시퀀스 마커, 소스는 연 원본의 소스 마커(화면 프레임).
     pub markers: Vec<RulerMarker>,
+    /// 멀티 카메라 보기: 화면 왼쪽에 그릴 카메라 격자(프로그램 모니터만).
+    pub cameras: Option<CameraGrid<'a>>,
+}
+
+/// 멀티 카메라 보기의 카메라 격자(FilmCraft와 같다): 칸마다 카메라 하나, 보이는 카메라는 노란 테두리(녹화 중이면
+/// 빨강).
+pub struct CameraGrid<'a> {
+    /// 격자를 그린 화면(시퀀스 크기, 칸은 왼쪽 위부터 한 줄에 `columns`개).
+    pub texture: Option<&'a TextureHandle>,
+    pub columns: usize,
+    /// 재생 헤드의 멀티 카메라 클립의 카메라 이름들. 비면 그 자리에 멀티 카메라 클립이 없다.
+    pub names: Vec<String>,
+    /// 보이는 카메라.
+    pub shown: Option<usize>,
+    /// 녹화 켜짐과 녹화하며 재생 중인지.
+    pub armed: bool,
+    pub recording: bool,
+    /// 녹화하며 고른 카메라: 오른쪽 화면은 격자의 이 칸을 보인다.
+    pub live: Option<usize>,
+}
+
+/// 격자 화면에서 칸 `k`의 자리(0–1).
+fn tile_uv(k: usize, columns: usize) -> Rect {
+    let n = columns.max(1) as f32;
+    let (col, row) = ((k % columns.max(1)) as f32, (k / columns.max(1)) as f32);
+    Rect::from_min_size(pos2(col / n, row / n), vec2(1.0 / n, 1.0 / n))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +134,8 @@ pub enum MonitorEvent {
     PictureDoubleClicked(Pos2),
     /// 눈금자의 마커를 두 번 눌렀거나 마커 메뉴에서 골랐다(누름은 [`MonitorEvent::Seek`]).
     Marker(katarina_core::MarkerId, MarkerAction),
+    /// 멀티 카메라 격자의 칸(카메라, 0부터)을 눌렀다.
+    Camera(usize),
 }
 
 impl MonitorView {
@@ -156,11 +184,17 @@ impl MonitorView {
         painter.rect_filled(full, 0.0, theme::PANEL_BG);
         let stacked = full.width() < STACKED_BELOW;
         let controls = CONTROLS_H + if stacked { STACKED_EXTRA } else { 0.0 };
-        let picture_area = Rect::from_min_max(
+        let mut picture_area = Rect::from_min_max(
             full.min,
             pos2(full.right(), (full.bottom() - controls).max(full.top() + 20.0)),
         )
         .shrink(4.0);
+        // 멀티 카메라 보기: 왼쪽 반은 카메라 격자, 오른쪽 반은 프로그램(FilmCraft와 같다).
+        if let Some(grid) = &input.cameras {
+            let (left, right) = picture_area.split_left_right_at_fraction(0.5);
+            self.camera_grid(ui, left.shrink2(vec2(2.0, 0.0)), input, grid, &mut events);
+            picture_area = right.shrink2(vec2(2.0, 0.0));
+        }
 
         let picture = self.picture(&painter, picture_area, input);
         self.picture_rect = picture;
@@ -327,13 +361,14 @@ impl MonitorView {
         let target = Rect::from_center_size(area.center(), size * scale);
         let clipped = painter.with_clip_rect(area);
         clipped.rect_filled(target, 0.0, theme::MONITOR_BG);
-        if let Some(texture) = input.texture {
-            clipped.image(
-                texture.id(),
-                target,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+        // 멀티 카메라 녹화 중에는 고른 카메라의 칸을 보인다.
+        let live = input
+            .cameras
+            .as_ref()
+            .and_then(|g| Some((g.texture?, tile_uv(g.live?, g.columns))));
+        let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        if let Some((texture, uv)) = live.or(input.texture.map(|t| (t, full))) {
+            clipped.image(texture.id(), target, uv, Color32::WHITE);
         }
         crate::captions::paint(&clipped, target, &input.captions);
         if let Some(error) = input.error {
@@ -347,6 +382,96 @@ impl MonitorView {
             );
         }
         Some(target)
+    }
+
+    /// 멀티 카메라 격자: 칸을 누르면 [`MonitorEvent::Camera`], 왼쪽 위의 녹화 단추는 녹화 켜기/끄기.
+    fn camera_grid(
+        &self,
+        ui: &mut Ui,
+        area: Rect,
+        input: &MonitorInput<'_>,
+        grid: &CameraGrid<'_>,
+        events: &mut Vec<MonitorEvent>,
+    ) {
+        let painter = ui.painter().with_clip_rect(area);
+        let Some((w, h)) = input.picture.filter(|_| !grid.names.is_empty()) else {
+            painter.text(
+                area.center(),
+                Align2::CENTER_CENTER,
+                "재생 헤드에 멀티 카메라 클립 없음",
+                theme::ui(12.0),
+                theme::TEXT_FAINT,
+            );
+            return;
+        };
+        let size = vec2(w.max(1) as f32, h.max(1) as f32);
+        let pic = Rect::from_center_size(
+            area.center(),
+            size * (area.width() / size.x).min(area.height() / size.y),
+        );
+        painter.rect_filled(pic, 0.0, theme::MONITOR_BG);
+        if let Some(texture) = grid.texture {
+            painter.image(
+                texture.id(),
+                pic,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        for (k, name) in grid.names.iter().enumerate() {
+            let uv = tile_uv(k, grid.columns);
+            let cell = Rect::from_min_max(pic.lerp_inside(uv.min.to_vec2()), pic.lerp_inside(uv.max.to_vec2()));
+            let label = format!("카메라 {}", k + 1);
+            let response = ui
+                .interact(cell, Id::unique(("multicam-camera", k)), Sense::click())
+                .on_hover_text(format!("{label} — {name}"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            if response.clicked() {
+                events.push(MonitorEvent::Camera(k));
+            }
+            if response.hovered() {
+                painter.rect_stroke(
+                    cell.shrink(1.0),
+                    0.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(90)),
+                    StrokeKind::Inside,
+                );
+            }
+            if grid.shown == Some(k) {
+                let color = if grid.recording { theme::DANGER } else { theme::WARNING };
+                painter.rect_stroke(cell.shrink(1.5), 0.0, Stroke::new(3.0, color), StrokeKind::Inside);
+            }
+            let galley = painter.layout_no_wrap(format!("{}  {name}", k + 1), theme::ui(11.0), Color32::WHITE);
+            let tag = Rect::from_min_size(
+                cell.left_bottom() + vec2(6.0, -galley.size().y - 8.0),
+                galley.size() + vec2(8.0, 4.0),
+            );
+            painter.rect_filled(tag, 3.0, Color32::from_black_alpha(160));
+            painter.galley(tag.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+        }
+        // 녹화 켜기/끄기(0).
+        let button = Rect::from_min_size(pic.min + vec2(8.0, 8.0), vec2(64.0, 18.0));
+        let response = ui
+            .interact(button, Id::unique("multicam-record"), Sense::click())
+            .on_hover_text("멀티 카메라 녹화 켬/끔(0)");
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "멀티 카메라 녹화 켜기/끄기"));
+        let dot = match (grid.recording, grid.armed) {
+            (true, _) => theme::DANGER,
+            (false, true) => theme::DANGER.gamma_multiply(0.6),
+            _ => theme::TEXT_FAINT,
+        };
+        painter.rect_filled(button, 3.0, Color32::from_black_alpha(140));
+        painter.circle_filled(button.left_center() + vec2(9.0, 0.0), 4.5, dot);
+        painter.text(
+            button.left_center() + vec2(18.0, 0.0),
+            Align2::LEFT_CENTER,
+            if grid.recording { "REC" } else { "녹화" },
+            theme::ui(10.5),
+            Color32::WHITE,
+        );
+        if response.clicked() {
+            events.push(MonitorEvent::Command(Command::MulticamRecord));
+        }
     }
 
     /// 작은 눈금자의 보이는 구간(프레임).

@@ -20,6 +20,7 @@ mod player;
 pub mod probe;
 pub mod process;
 mod reverb;
+pub mod sync;
 pub mod tools;
 
 pub use audio_out::SimulatedAudio;

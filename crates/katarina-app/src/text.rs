@@ -234,6 +234,19 @@ pub fn edit_error(error: &EditError) -> Option<String> {
             "시간 다시 매기기는 속도/지속 시간을 바꾸지 않은 영상 클립에만 쓸 수 있습니다.".into()
         }
         EditError::Remapped => "시간 다시 매기기를 쓰는 클립은 속도/지속 시간을 바꿀 수 없습니다.".into(),
+        EditError::NotMulticam => "멀티 카메라 클립이 없습니다. 멀티 카메라 소스 시퀀스를 놓은 클립을 고르세요.".into(),
+        EditError::NoSuchCamera => "멀티 카메라 소스 시퀀스에 그 카메라가 없습니다.".into(),
+        EditError::NoCameraClips => {
+            "멀티 카메라 소스 시퀀스는 영상이 있는 클립으로 만듭니다. 프로젝트 패널에서 영상 클립을 고르세요.".into()
+        }
+        EditError::TooManyCameras => format!("카메라는 {}대까지입니다.", katarina_core::MAX_CAMERAS),
+        EditError::NotFlattenable => {
+            "속도를 바꾸었거나 프레임 레이트가 다른 멀티 카메라 클립은 펼칠 수 없습니다.".into()
+        }
+        EditError::NoSyncPoint => {
+            "동기화 지점을 찾지 못한 클립이 있습니다(타임코드나 클립 마커가 없거나, 속도를 바꾼 클립입니다).".into()
+        }
+        EditError::NothingToSync => "동기화할 클립을 둘 이상 고르세요(연결된 영상과 소리는 하나로 셉니다).".into(),
         EditError::NoTargetTrack => "대상 트랙이 없습니다. 트랙 헤더에서 대상을 켜세요.".into(),
         EditError::NoSourcePatch => "소스를 놓을 트랙이 없습니다. 트랙 헤더 왼쪽에서 소스 패치를 켜세요.".into(),
         EditError::SourceRange(_) => "원본보다 긴 구간은 넣을 수 없습니다.".into(),

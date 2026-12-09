@@ -239,6 +239,7 @@ impl Body<'_> {
                 .active_sequence()
                 .map(|id| app.ruler_markers(katarina_core::MarkerOwner::Sequence(id)))
                 .unwrap_or_default(),
+            cameras: app.camera_grid_input(),
         };
         let mut events = view.show(ui, &input);
         let picture = view.picture_rect();
@@ -296,6 +297,7 @@ impl Body<'_> {
             markers: source
                 .map(|s| app.ruler_markers(katarina_core::MarkerOwner::Source(s.asset)))
                 .unwrap_or_default(),
+            cameras: None,
         };
         let events = view.show(ui, &input);
         self.app.source_view = view;

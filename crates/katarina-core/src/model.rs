@@ -147,6 +147,9 @@ pub struct MediaInfo {
     pub video: Option<VideoStreamInfo>,
     pub audio: Option<AudioStreamInfo>,
     pub notices: Vec<MediaNotice>,
+    /// 파일에 적힌 시작 타임코드(`01:00:00:00`, 드롭 프레임은 `;`). 동기화의 타임코드 기준점에 쓴다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timecode: Option<String>,
 }
 
 impl MediaInfo {

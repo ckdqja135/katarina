@@ -65,9 +65,9 @@ const MAX_PIXEL_ASPECT: f64 = 8.0;
 /// ffprobe에 요청하는 항목. 판정에 쓰는 것만 읽는다.
 const PROBE_ENTRIES: &str = "stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,avg_frame_rate,\
 time_base,start_pts,duration_ts,nb_frames,sample_rate,channels,field_order,color_transfer,color_space,\
-sample_aspect_ratio:stream_disposition=attached_pic:stream_tags=rotate:\
+sample_aspect_ratio:stream_disposition=attached_pic:stream_tags=rotate,timecode:\
 stream_side_data=rotation,max_content,max_luminance:\
-format=format_name,start_time,duration";
+format=format_name,start_time,duration:format_tags=timecode";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unsupported {
@@ -231,6 +231,8 @@ struct ProbeFormat {
     format_name: Option<String>,
     start_time: Option<String>,
     duration: Option<String>,
+    #[serde(default)]
+    tags: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -372,6 +374,14 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
     if !problems.is_empty() {
         return Err(ProbeError::Unsupported(problems));
     }
+    // 시작 타임코드: 영상 스트림, 다른 스트림(MOV의 tmcd), 컨테이너 순서로 찾는다.
+    let timecode = video_stream
+        .into_iter()
+        .chain(probe.streams.iter())
+        .find_map(|s| s.tags.get("timecode"))
+        .or_else(|| format.and_then(|f| f.tags.get("timecode")))
+        .map(|tc| tc.trim().to_string())
+        .filter(|tc| katarina_core::parse_timecode(tc).is_some());
     Ok(MediaInfo {
         path,
         kind,
@@ -380,6 +390,7 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
         video,
         audio,
         notices,
+        timecode,
     })
 }
 
@@ -927,6 +938,21 @@ mod tests {
         let mut v = base();
         v["streams"][0]["avg_frame_rate"] = json!("2997/100");
         assert!(run(&v).unwrap().notices.is_empty());
+    }
+
+    #[test]
+    fn the_start_timecode_is_read_from_the_video_stream_or_the_container() {
+        assert_eq!(run(&base()).unwrap().timecode, None);
+        let mut v = base();
+        v["streams"][0]["tags"] = json!({ "timecode": "01:00:10;02" });
+        assert_eq!(run(&v).unwrap().timecode.as_deref(), Some("01:00:10;02"));
+        let mut v = base();
+        v["format"]["tags"] = json!({ "timecode": "10:00:00:00" });
+        assert_eq!(run(&v).unwrap().timecode.as_deref(), Some("10:00:00:00"));
+        // 읽을 수 없는 값은 없는 것으로 본다.
+        let mut v = base();
+        v["format"]["tags"] = json!({ "timecode": "soon" });
+        assert_eq!(run(&v).unwrap().timecode, None);
     }
 
     #[test]

@@ -38,6 +38,7 @@ mod mask_overlay;
 mod mixer;
 mod modes;
 mod motion_path;
+mod multicam;
 mod nest_dialog;
 mod panels;
 mod preferences;
@@ -285,6 +286,8 @@ enum Action {
     QuickExport(eframe::egui::Pos2),
     CancelImport,
     CancelExtraction,
+    /// 소리로 맞추기 취소.
+    CancelAudioSync,
     CancelExport,
     Seek(SeqFrame),
     Step(i64),
@@ -514,6 +517,16 @@ pub struct KatarinaApp {
     speed_dialog: Option<speed_dialog::SpeedDraft>,
     /// 중첩 시퀀스 이름 대화상자의 입력.
     nest_dialog: Option<String>,
+    /// 클립 ▸ 멀티 카메라 소스 시퀀스 만들기… 창.
+    create_multicam: Option<multicam::CreateDialog>,
+    /// 클립 ▸ 동기화… 창.
+    sync_dialog: Option<multicam::SyncDialog>,
+    /// 클립 ▸ 멀티 카메라 ▸ 카메라 편집… 창.
+    cameras_dialog: Option<multicam::CamerasDialog>,
+    /// 진행 중인 소리로 맞추기.
+    audio_sync: Option<multicam::AudioSync>,
+    /// 보기 ▸ 멀티 카메라 보기.
+    cameras: Option<multicam::CameraView>,
     /// 오디오 게인 대화상자(입력과 잰 피크는 닫아도 남는다).
     gain: gain_dialog::GainState,
     /// 클립 이름 바꾸기 대화상자의 입력.
@@ -702,6 +715,11 @@ impl KatarinaApp {
             sequence_dialog: None,
             speed_dialog: None,
             nest_dialog: None,
+            create_multicam: None,
+            sync_dialog: None,
+            cameras_dialog: None,
+            audio_sync: None,
+            cameras: None,
             gain: Default::default(),
             rename_dialog: None,
             channels_dialog: None,
@@ -998,6 +1016,9 @@ impl KatarinaApp {
 
     /// 메뉴 항목을 지금 쓸 수 있는지.
     fn enabled(&self, command: Command) -> bool {
+        if let Some(on) = self.multicam_enabled(command) {
+            return on;
+        }
         let has_sequence = self.project.duration() > 0;
         let target = || graphics::target_graphic(self);
         let chosen = || target().map_or(0, |c| graphics::selected_layers(self, c.id).len());
@@ -1147,6 +1168,9 @@ impl KatarinaApp {
 
     /// 켜고 끄는 메뉴 항목이 켜져 있는지.
     fn checked(&self, command: Command) -> bool {
+        if let Some(on) = self.multicam_checked(command) {
+            return on;
+        }
         match command {
             Command::WorkspaceEditing => self.layout.workspace() == dock::Workspace::Editing,
             Command::WorkspaceColor => self.layout.workspace() == dock::Workspace::Color,
@@ -1177,6 +1201,7 @@ impl KatarinaApp {
         self.poll_persistence();
         self.overview.pump();
         self.pump_extraction();
+        self.pump_audio_sync();
         if let Some(result) = self.encoder_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.encoder_check = None;
             self.encoders = Some(result);
@@ -1265,6 +1290,7 @@ impl KatarinaApp {
             }
         }
         self.pump_source();
+        self.pump_cameras();
 
         // 오디오 미터: 두 모니터 가운데 재생 중인 쪽의 소리.
         let source_player = self.source.as_ref().and_then(|s| s.player.as_ref());
@@ -1500,6 +1526,7 @@ impl KatarinaApp {
             player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
         }
         self.sync_source_sequence();
+        self.sync_camera_grid();
     }
 
     /// 보는 시퀀스가 바뀐 뒤: 모션 상자를 놓고 프로그램 모니터가 새 시퀀스를 보이게 한다.
@@ -1565,8 +1592,8 @@ impl KatarinaApp {
         };
         match applied {
             Ok(()) => {
-                // 중첩으로 만든 시퀀스는 프로젝트 패널에서 고른 채로 둔다(FilmCraft와 같다).
-                if label == "중첩" {
+                // 중첩이나 멀티 카메라로 만든 시퀀스는 프로젝트 패널에서 고른 채로 둔다(FilmCraft와 같다).
+                if label == "중첩" || label == "멀티 카메라 소스 시퀀스 만들기" {
                     self.chosen_asset = self.project.sequences().last().map(|s| s.id());
                 }
                 if marker {
@@ -2124,6 +2151,18 @@ impl KatarinaApp {
                 }
             }
             Command::Nest => self.nest_dialog = Some(self.project.next_nested_name()),
+            Command::CreateMulticam
+            | Command::EnableMulticam
+            | Command::FlattenMulticam
+            | Command::EditCameras
+            | Command::Synchronize
+            | Command::Camera(_)
+            | Command::SelectCamera(_)
+            | Command::CutToCamera(_)
+            | Command::MulticamView
+            | Command::MulticamRecord => {
+                self.run_multicam(command);
+            }
             Command::RevealNested => {
                 if let Some(clip) = self.project.nested_clip() {
                     self.reveal_nested(clip);
@@ -2272,6 +2311,7 @@ impl KatarinaApp {
             Action::QuickExport(anchor) => self.toggle_quick_export(anchor),
             Action::CancelImport => self.cancel_import(),
             Action::CancelExtraction => self.cancel_extraction(),
+            Action::CancelAudioSync => self.cancel_audio_sync(),
             Action::CancelExport => match &self.export {
                 Some(job) => job.cancel(),
                 None => self.queue.cancel_current(),
@@ -2434,6 +2474,7 @@ impl KatarinaApp {
                     }
                 }
                 MonitorEvent::Motion(MotionEvent::LetGo) => self.motion_box = None,
+                MonitorEvent::Camera(tile) => self.select_camera(tile),
                 MonitorEvent::PictureDoubleClicked(at) => {
                     // 그 자리에 화면이 보이는 맨 위 클립을 고르고 모션 상자를 그린다.
                     if let Some(clip) = self.clip_picture_at(at) {
@@ -2952,6 +2993,13 @@ impl KatarinaApp {
             row.spinner();
             row.label(RichText::new("오디오 추출 중…").size(11.0).color(theme::TEXT_DIM));
         }
+        if self.audio_syncing() {
+            if row.small_button("소리로 맞추기 취소").clicked() {
+                actions.push(Action::CancelAudioSync);
+            }
+            row.spinner();
+            row.label(RichText::new("소리로 맞추는 중…").size(11.0).color(theme::TEXT_DIM));
+        }
 
         // 왼쪽: 알림, 도구 문제, 오디오 상태, 그 밖에는 도구 안내.
         row.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -3281,6 +3329,7 @@ impl eframe::App for KatarinaApp {
         self.rename_dialog(ui.ctx(), &mut actions);
         self.audio_channels_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
+        self.multicam_dialogs(ui.ctx(), &mut actions);
         self.text_properties_dialog(ui.ctx());
         self.fonts_dialog(ui.ctx());
         self.template_export_dialog(ui.ctx());
@@ -3330,6 +3379,7 @@ impl eframe::App for KatarinaApp {
             let _ = check.thread.join();
         }
         self.stop_extraction();
+        self.stop_audio_sync();
         self.stop_frame_export();
         self.export = None;
         self.queue = Default::default();

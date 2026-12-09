@@ -38,6 +38,7 @@ fn media(name: &str, frames: i64) -> MediaInfo {
             channels: 2,
         }),
         notices: Vec::new(),
+        timecode: None,
     }
 }
 

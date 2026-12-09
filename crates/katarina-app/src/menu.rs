@@ -88,6 +88,26 @@ pub enum Command {
     BreakoutToMono,
     Nest,
     RevealNested,
+    /// 클립 ▸ 멀티 카메라 소스 시퀀스 만들기….
+    CreateMulticam,
+    /// 클립 ▸ 멀티 카메라 ▸ 사용.
+    EnableMulticam,
+    /// 클립 ▸ 멀티 카메라 ▸ 펼치기: 고른 멀티 카메라 클립을 보이는 카메라의 원래 클립들로 바꾼다.
+    FlattenMulticam,
+    /// 클립 ▸ 멀티 카메라 ▸ 카메라 편집…: 카메라 이름·보이기와 오디오 설정.
+    EditCameras,
+    /// 클립 ▸ 동기화…: 고른 클립들을 기준(시작·끝 표시, 타임코드, 클립 마커, 소리)에 맞춰 옮긴다.
+    Synchronize,
+    /// 클립 ▸ 멀티 카메라 ▸ 카메라 n+1: 고른 멀티 카메라 클립이 그 카메라를 보인다.
+    Camera(u8),
+    /// 카메라 n+1 선택(1–9): 재생 헤드의 멀티 카메라 클립이 그 카메라를 보인다. 녹화하며 재생 중이면 그 자리부터.
+    SelectCamera(u8),
+    /// 카메라 n+1로 전환(⌘1–9): 재생 헤드에서 멀티 카메라 클립을 자르고 뒤쪽이 그 카메라를 보인다.
+    CutToCamera(u8),
+    /// 보기 ▸ 멀티 카메라 보기: 프로그램 모니터 왼쪽에 카메라 격자.
+    MulticamView,
+    /// 멀티 카메라 녹화 켜기/끄기(0).
+    MulticamRecord,
     AddFrameHold,
     InsertFrameHoldSegment,
     FitToFrame,
@@ -248,6 +268,21 @@ impl Command {
             Command::BreakoutToMono => "모노로 분리".into(),
             Command::Nest => "중첩…".into(),
             Command::RevealNested => "중첩 시퀀스 표시".into(),
+            Command::CreateMulticam => "멀티 카메라 소스 시퀀스 만들기…".into(),
+            Command::EnableMulticam => "사용".into(),
+            Command::FlattenMulticam => "펼치기".into(),
+            Command::EditCameras => "카메라 편집…".into(),
+            Command::Synchronize => "동기화…".into(),
+            Command::Camera(n) => format!("카메라 {}", n + 1),
+            Command::SelectCamera(n) => format!("카메라 {} 선택", n + 1),
+            // 3(삼)·6(육)은 받침이 있다.
+            Command::CutToCamera(n) => format!(
+                "카메라 {}{} 전환",
+                n + 1,
+                if matches!(n, 2 | 5) { "으로" } else { "로" }
+            ),
+            Command::MulticamView => "멀티 카메라 보기".into(),
+            Command::MulticamRecord => "멀티 카메라 녹화 켜기/끄기".into(),
             Command::AddFrameHold => "프레임 고정 추가".into(),
             Command::InsertFrameHoldSegment => "프레임 고정 세그먼트 삽입".into(),
             Command::FitToFrame => "프레임에 맞춤".into(),
@@ -414,6 +449,16 @@ impl Command {
             Command::ExtractAudio | Command::RenameClip | Command::BreakoutToMono => None,
             Command::Nest => key(Modifiers::ALT, Key::G),
             Command::RevealNested => key(Modifiers::COMMAND | Modifiers::ALT, Key::F),
+            Command::CreateMulticam
+            | Command::EnableMulticam
+            | Command::FlattenMulticam
+            | Command::EditCameras
+            | Command::Synchronize
+            | Command::Camera(_) => None,
+            Command::SelectCamera(n) => key(Modifiers::NONE, digit(n + 1)?),
+            Command::CutToCamera(n) => key(Modifiers::COMMAND, digit(n + 1)?),
+            Command::MulticamView => key(Modifiers::SHIFT, Key::Num0),
+            Command::MulticamRecord => key(Modifiers::NONE, Key::Num0),
             Command::AddFrameHold | Command::InsertFrameHoldSegment | Command::FitToFrame | Command::FillFrame => None,
             Command::Clear => key(Modifiers::NONE, Key::Delete),
             Command::RippleDelete => key(Modifiers::SHIFT, Key::Delete),
@@ -534,6 +579,23 @@ impl Command {
         let m = shortcut.modifiers;
         (m.command || m.ctrl || m.alt) && (self == Command::Quit || menu_commands().contains(&self))
     }
+}
+
+/// 숫자 키 `n`(0–9).
+fn digit(n: u8) -> Option<Key> {
+    Some(match n {
+        0 => Key::Num0,
+        1 => Key::Num1,
+        2 => Key::Num2,
+        3 => Key::Num3,
+        4 => Key::Num4,
+        5 => Key::Num5,
+        6 => Key::Num6,
+        7 => Key::Num7,
+        8 => Key::Num8,
+        9 => Key::Num9,
+        _ => return None,
+    })
 }
 
 /// 새 레이어의 종류(메뉴).
@@ -752,8 +814,28 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::SpeedDuration),
             Item::Separator,
+            Item::Command(Command::Synchronize),
             Item::Command(Command::Nest),
             Item::Command(Command::RevealNested),
+            Item::Command(Command::CreateMulticam),
+            Item::Submenu(
+                "멀티 카메라",
+                &[
+                    Item::Check(Command::EnableMulticam),
+                    Item::Command(Command::FlattenMulticam),
+                    Item::Command(Command::EditCameras),
+                    Item::Separator,
+                    Item::Check(Command::Camera(0)),
+                    Item::Check(Command::Camera(1)),
+                    Item::Check(Command::Camera(2)),
+                    Item::Check(Command::Camera(3)),
+                    Item::Check(Command::Camera(4)),
+                    Item::Check(Command::Camera(5)),
+                    Item::Check(Command::Camera(6)),
+                    Item::Check(Command::Camera(7)),
+                    Item::Check(Command::Camera(8)),
+                ],
+            ),
             Item::Separator,
             Item::Command(Command::Insert),
             Item::Command(Command::Overwrite),
@@ -929,6 +1011,8 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ZoomIn),
             Item::Command(Command::ZoomOut),
             Item::Command(Command::ZoomToSequence),
+            Item::Separator,
+            Item::Check(Command::MulticamView),
         ],
     },
     Menu {
@@ -1041,8 +1125,14 @@ pub fn shortcut_groups() -> Vec<(&'static str, Vec<(Command, String)>)> {
             Command::ClipVolume(false, true),
             Command::MaximizeFrame,
             Command::MaximizeFrameUnderCursor,
+            Command::MulticamRecord,
         ]),
     ));
+    let cameras: Vec<Command> = (0..9)
+        .map(Command::SelectCamera)
+        .chain((0..9).map(Command::CutToCamera))
+        .collect();
+    groups.push(("멀티 카메라", named(&cameras)));
     let tools: Vec<Command> = Tool::GROUPS
         .iter()
         .flat_map(|g| g.iter())

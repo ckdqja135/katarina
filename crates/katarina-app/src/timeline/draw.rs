@@ -141,6 +141,10 @@ pub(super) fn clips(
             if body.width() > 24.0 {
                 // 원본을 1:1이 아니게 읽으면 이름 뒤에 속도를 붙인다(예: `[200%]`, FilmCraft와 같다).
                 let mut name = clip.label(project.asset(clip.asset));
+                // 멀티 카메라 클립은 보이는 카메라를 앞에 붙인다(예: `[MC2]`, 프리미어와 같다).
+                if project.camera_count(clip.asset).is_some() && clip.camera().enabled {
+                    name = format!("[MC{}] {name}", clip.camera().angle + 1);
+                }
                 if let Some(speed) = clip.speed_label() {
                     name = format!("{name} {speed}");
                 }

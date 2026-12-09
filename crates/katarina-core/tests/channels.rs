@@ -37,6 +37,7 @@ fn media(name: &str, channels: u16) -> MediaInfo {
             channels,
         }),
         notices: Vec::new(),
+        timecode: None,
     }
 }
 

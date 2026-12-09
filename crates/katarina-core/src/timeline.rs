@@ -77,6 +77,9 @@ pub struct Clip {
     /// 기본 사운드 패널의 오디오 유형과 설정([`crate::essential`]). 없으면 유형이 없는 클립이다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub essential: Option<crate::essential::EssentialSound>,
+    /// 멀티 카메라 클립(원본이 멀티 카메라 소스 시퀀스)이 보이는 카메라와 사용. 없으면 카메라 1, 사용.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multicam: Option<crate::multicam::MulticamAngle>,
 }
 
 impl Clip {
@@ -600,6 +603,7 @@ impl Track {
             name: left.name.clone(),
             channels: left.channels.clone(),
             essential: left.essential.clone(),
+            multicam: left.multicam,
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;
@@ -711,6 +715,9 @@ pub struct Sequence {
     /// 믹스(마스터) 트랙.
     #[serde(default, skip_serializing_if = "is_default")]
     pub(crate) mix: MixStrip,
+    /// 멀티 카메라 소스 시퀀스이면 그 카메라들.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) multicam: Option<crate::multicam::MulticamSource>,
 }
 
 /// 아직 번호를 받지 않은 시퀀스의 식별자.
@@ -789,6 +796,7 @@ impl Sequence {
             markers: Vec::new(),
             captions: Vec::new(),
             mix: MixStrip::default(),
+            multicam: None,
         }
     }
 

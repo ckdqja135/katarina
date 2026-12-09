@@ -32,6 +32,7 @@ fn loaded() -> (Project, ClipId) {
             channels: 2,
         }),
         notices: Vec::new(),
+        timecode: None,
     });
     let clip = p.sequence().unwrap().video_tracks()[0].clips()[0].id;
     (p, clip)

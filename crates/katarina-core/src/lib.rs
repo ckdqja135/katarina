@@ -20,11 +20,13 @@ mod label;
 mod marker;
 pub mod mask;
 mod model;
+mod multicam;
 mod nest;
 mod project;
 mod remap;
 mod render;
 mod speed;
+mod sync;
 pub mod template;
 mod time;
 mod timeline;
@@ -54,6 +56,7 @@ pub use model::{
     AssetId, AudioChannels, AudioStreamInfo, CaptionId, ChannelMap, ClipId, Hdr, LinkId, MarkerId, MediaAsset,
     MediaInfo, MediaKind, MediaNotice, STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
 };
+pub use multicam::{Camera, MAX_CAMERAS, MulticamAngle, MulticamAudio, MulticamSource};
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
     ProjectSnapshot, RelinkError, TrackChange, playhead_after_removal,
@@ -64,6 +67,7 @@ pub use render::{
     Stack, Timing, TrackStrip, tail_of,
 };
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
+pub use sync::{SyncPoint, SyncUnit, parse_timecode};
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{
     AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marks, MixStrip, OutputSettings, Sequence, Strip,

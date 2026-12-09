@@ -8,6 +8,7 @@
 //! - 중첩 명령([`nest`])은 고른 클립들을 새 시퀀스로 옮기고 그 자리에 새 시퀀스를 클립으로 놓는다.
 //! - 렌더 계획([`plan`])은 안에 놓인 시퀀스들의 계획을 함께 만든다.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +49,7 @@ impl Sequence {
                     channels: 2,
                 }),
                 notices: Vec::new(),
+                timecode: None,
             },
             name: None,
             channel_map: None,
@@ -93,31 +95,42 @@ pub(crate) fn plan(
 ) -> Result<RenderPlan, RenderError> {
     let mut sources = assets.to_vec();
     let mut nests = Vec::new();
+    // 멀티 카메라 클립은 고른 카메라로 본 시퀀스([`Sequence::angle_view`])를 원본으로 읽는다.
+    let mut shown = Cow::Borrowed(sequence);
     for clip in sequence.clips() {
         let Some(inner) = sequences.iter().find(|s| s.id == clip.asset) else {
             continue;
         };
-        if nests.iter().any(|(id, _)| *id == inner.id) {
+        let angle = crate::multicam::shown_angle(clip, inner);
+        let key = angle.map_or(inner.id, |a| crate::multicam::angle_source(inner.id, a));
+        if angle.is_some() {
+            shown.to_mut().clip_mut(clip.id).expect("listed above").asset = key;
+        }
+        if nests.iter().any(|(id, _)| *id == key) {
             continue;
         }
-        let built = match memo.get(&inner.id) {
+        let built = match memo.get(&key) {
             Some(built) => built.clone(),
             None => {
-                let built = Arc::new(match plan(inner, assets, sequences, memo, true) {
-                    Ok(built) => built,
-                    Err(RenderError::Empty) => RenderPlan::blank(inner),
-                    Err(e) => return Err(e),
-                });
-                memo.insert(inner.id, built.clone());
+                let view = angle.and_then(|a| inner.angle_view(a));
+                let built = Arc::new(
+                    match plan(view.as_ref().unwrap_or(inner), assets, sequences, memo, true) {
+                        Ok(built) => built,
+                        Err(RenderError::Empty) => RenderPlan::blank(inner),
+                        Err(e) => return Err(e),
+                    },
+                );
+                memo.insert(key, built.clone());
                 built
             }
         };
         let mut source = inner.as_source();
+        source.id = key;
         if let Some(video) = source.info.video.as_mut().filter(|_| built.transparent) {
             video.pix_fmt = "yuva420p".into();
         }
         sources.push(source);
-        nests.push((inner.id, built));
+        nests.push((key, built));
     }
     // 그래픽 클립: 내용마다 그 그림을 원본으로.
     let mut graphics: Vec<(AssetId, Arc<crate::graphic::Graphic>)> = Vec::new();
@@ -131,7 +144,7 @@ pub(crate) fn plan(
             graphics.push((id, graphic));
         }
     }
-    let mut plan = RenderPlan::build(sequence, &sources, nested)?;
+    let mut plan = RenderPlan::build(&shown, &sources, nested)?;
     plan.nests = nests;
     plan.graphics = graphics;
     Ok(plan)

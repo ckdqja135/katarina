@@ -864,6 +864,7 @@ mod tests {
                 channels: 2,
             }),
             notices: Vec::new(),
+            timecode: None,
         }
     }
 

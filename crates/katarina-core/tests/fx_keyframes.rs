@@ -36,6 +36,7 @@ fn with(kind: FxKind) -> (Project, ClipId) {
             channels: 2,
         }),
         notices: Vec::new(),
+        timecode: None,
     });
     let seq = p.sequence().unwrap();
     let track = match kind.track() {
