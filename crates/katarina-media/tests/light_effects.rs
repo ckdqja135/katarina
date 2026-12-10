@@ -175,8 +175,9 @@ fn brightness(img: &[[f64; 3]]) -> Vec<[f64; 3]> {
         .collect()
 }
 
-/// yuv420으로 얹힌 그림의 밝기 차이 한도(가장 큰 차이, 평균).
-const OVERLAID: (f64, f64) = (2.5, 0.6);
+/// yuv420으로 얹힌 그림의 밝기 차이 한도(가장 큰 차이, 평균). x86의 FFmpeg(같은 9.1)는 얹을 때의 변환 반올림이 더
+/// 달라 Windows CI에서 평균이 1.2쯤 된다(macOS ARM은 0.45쯤). 효과가 틀리면 수십 코드가 어긋나므로 그래도 잡힌다.
+const OVERLAID: (f64, f64) = (2.5, if cfg!(target_arch = "x86_64") { 1.0 } else { 0.6 });
 
 /// `got`과 `want`의 `[from, to)`열·모든 줄의 평균 색이 `tolerance` 코드 안에서 같은지(색차가 섞여도 평균은 같다).
 #[track_caller]

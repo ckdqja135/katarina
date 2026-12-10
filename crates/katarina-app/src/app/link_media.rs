@@ -568,17 +568,22 @@ impl KatarinaApp {
         }
         let mut text = format!("항목 {}개를 오프라인으로 만들었습니다.", d.items.len());
         if d.delete {
-            let (mut deleted, mut kept) = (0, 0);
+            let (mut deleted, mut kept, mut busy) = (0, 0, 0);
             let mut seen: Vec<&Path> = Vec::new();
             for (path, identity) in &files {
                 if seen.contains(&path.as_path()) {
                     continue;
                 }
                 seen.push(path);
-                if deletable(path, *identity) && std::fs::remove_file(path).is_ok() {
-                    deleted += 1;
-                } else {
+                if !deletable(path, *identity) {
                     kept += 1;
+                    continue;
+                }
+                // 미리보기나 썸네일을 읽던 FFmpeg가 아직 쥐고 있을 수 있다(Windows).
+                match super::in_use::retry(|| std::fs::remove_file(path)) {
+                    Ok(()) => deleted += 1,
+                    Err(e) if super::in_use::is_in_use(&e) => busy += 1,
+                    Err(_) => kept += 1,
                 }
             }
             if deleted > 0 {
@@ -588,6 +593,9 @@ impl KatarinaApp {
                 text.push_str(&format!(
                     " {kept}개는 가져온 파일과 같은지 확인할 수 없거나 이미지 시퀀스라 지우지 않았습니다."
                 ));
+            }
+            if busy > 0 {
+                text.push_str(&format!(" {busy}개는 다른 프로그램이 쓰고 있어 지우지 못했습니다."));
             }
         }
         self.say(MessageKind::Success, text);

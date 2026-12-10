@@ -2,7 +2,7 @@
 //! 새 프로젝트가 옮긴 파일을 가리키고 통합한 파일의 원본 시각을 당기기.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use katarina_core::{
     AudioStreamInfo, ClipId, EditCommand, FrameRate, MarkerOwner, MediaInfo, MediaKind, Moved, Project, SeqFrame,
@@ -148,8 +148,9 @@ fn collect_copies_every_file_and_subclips_widen_the_consolidated_range() {
         })
         .collect();
     let copy = p.managed_copy(&plan, &moved);
-    let paths: Vec<&str> = copy.assets().iter().map(|a| a.info.path.to_str().unwrap()).collect();
-    assert_eq!(paths, ["/out/a.mov", "/out/b.mov", "/out/a.mov"]);
+    let paths: Vec<&Path> = copy.assets().iter().map(|a| a.info.path.as_path()).collect();
+    let out = |name: &str| Path::new("/out").join(name);
+    assert_eq!(paths, [out("a.mov"), out("b.mov"), out("a.mov")]);
     // 원본 시각은 그대로다.
     let clip = copy.sequence_by_id(seq).unwrap().clips().next().unwrap().source_in;
     assert_eq!(clip, f(60));

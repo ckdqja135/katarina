@@ -101,10 +101,10 @@ fn dir_for(project: &Path) -> PathBuf {
     project.parent().unwrap_or(Path::new(".")).join(FOLDER).join(stem)
 }
 
-/// 파일을 옮긴다(다른 디스크면 복사하고 지운다).
+/// 파일을 옮긴다(다른 디스크면 복사하고 지운다). 정지 화면을 읽는 FFmpeg가 막 렌더한 파일을 잠깐 쥐고 있을 수 있다.
 fn move_file(from: &Path, to: &Path) {
-    if std::fs::rename(from, to).is_err() && std::fs::copy(from, to).is_ok() {
-        let _ = std::fs::remove_file(from);
+    if super::in_use::retry(|| std::fs::rename(from, to)).is_err() && std::fs::copy(from, to).is_ok() {
+        let _ = super::in_use::retry(|| std::fs::remove_file(from));
     }
 }
 

@@ -148,7 +148,12 @@ fn a_copy_is_saved_beside_the_project_and_revert_goes_back_to_the_saved_file() {
     assert!(harness.state().project().sequence().is_none());
     // 프로젝트는 하나만 열리므로 다른 프로젝트 모두 닫기는 늘 꺼져 있다.
     menu(&mut harness, &["파일"]);
-    assert!(harness.get_by_label("다른 프로젝트 모두 닫기").accesskit_node().is_disabled());
+    assert!(
+        harness
+            .get_by_label("다른 프로젝트 모두 닫기")
+            .accesskit_node()
+            .is_disabled()
+    );
     harness.key_press(Key::Escape);
     steps(&mut harness, 2);
 

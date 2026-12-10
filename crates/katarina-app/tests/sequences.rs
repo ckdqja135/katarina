@@ -347,6 +347,16 @@ impl Editor {
         self.harness.get_by_role_and_label(Role::ListItem, name).rect().center()
     }
 
+    /// 프로젝트 패널의 썸네일을 가장 작게 한다. 아이콘 보기는 보이지 않는 칸을 그리지 않으므로(접근성 트리에도
+    /// 없다) 항목이 많은 시험은 모든 칸이 보여야 한다. 패널 크기는 창·글꼴에 따라 달라, 기본 크기로는 Windows에서
+    /// 뒤의 항목이 보이지 않았다.
+    fn small_icons(&mut self) {
+        self.harness
+            .get_by_role_and_label(Role::Slider, "확대/축소")
+            .set_value_accesskit(48.0);
+        self.steps(2);
+    }
+
     fn shows_item(&self, name: &str) -> bool {
         self.harness.query_by_role_and_label(Role::ListItem, name).is_some()
     }
@@ -474,6 +484,7 @@ impl Editor {
 #[test]
 fn several_project_items_are_chosen_and_duplicated_placed_moved_and_cleared_together() {
     let mut e = editor();
+    e.small_icons();
     let file = e.app().project().assets()[0].id;
     // 하위 시퀀스 둘을 만들어 항목을 넷으로 한다.
     e.press(Modifiers::SHIFT, Key::U);
@@ -689,6 +700,7 @@ fn bins_hold_project_items_open_in_place_and_clear_with_their_contents() {
 #[test]
 fn new_synthetic_items_are_placed_like_footage_and_a_matte_asks_for_its_colour() {
     let mut e = editor();
+    e.small_icons();
 
     // 파일 ▸ 새로 만들기 ▸ 조정 레이어…: 바로 생겨 골라지고, V2에 놓으면 V1의 클립 위에 층으로 그린다.
     e.menu(&["파일", "새로 만들기", "조정 레이어…"]);

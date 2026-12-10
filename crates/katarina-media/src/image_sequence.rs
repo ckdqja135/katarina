@@ -51,6 +51,8 @@ fn text(info: &MediaInfo) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
     use katarina_core::image_sequence::ImageSequence;
     use katarina_core::{FrameRate, MediaKind};
 
@@ -69,13 +71,21 @@ mod tests {
             identity: None,
             image_sequence: Some(ImageSequence { missing: vec![2] }),
         };
+        // 장 파일은 이 시스템의 구분자로 이어 붙인다(Windows에서는 `\`). 작은따옴표 안이라 그대로 읽힌다.
+        let file = |n: u32| {
+            let path = Path::new("/d").join(format!("it's_{n:04}.png"));
+            path.to_str().unwrap().replace('\'', r"'\''")
+        };
+        let entry = |n: u32, us: u32| format!("file '{}'\noption framerate 30000/1001\nduration 0.{us:06}\n", file(n));
         assert_eq!(
             text(&info),
-            "ffconcat version 1.0\n\
-             file '/d/it'\\''s_0001.png'\noption framerate 30000/1001\nduration 0.033367\n\
-             file '/d/it'\\''s_0002.png'\noption framerate 30000/1001\nduration 0.033366\n\
-             file '/d/it'\\''s_0002.png'\noption framerate 30000/1001\nduration 0.033367\n\
-             file '/d/it'\\''s_0004.png'\noption framerate 30000/1001\nduration 0.033367\n"
+            format!(
+                "ffconcat version 1.0\n{}{}{}{}",
+                entry(1, 33_367),
+                entry(2, 33_366),
+                entry(2, 33_367),
+                entry(4, 33_367)
+            )
         );
     }
 }

@@ -39,6 +39,7 @@ mod graphics_overlay;
 mod graphics_panel;
 mod guide_dialog;
 mod help;
+mod in_use;
 mod interchange_export;
 mod interpret_dialog;
 mod link_media;
