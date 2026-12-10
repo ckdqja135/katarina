@@ -38,6 +38,8 @@ fn media(name: &str, width: u32, height: u32, pix_fmt: &str) -> MediaInfo {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     }
 }
 
@@ -437,6 +439,7 @@ fn the_frame_size_changes_and_positions_keep_their_place_in_the_picture() {
         height,
         sample_rate: 48_000,
         scale_motion,
+        sdr: Default::default(),
     };
     // 홀수·너무 작은 크기는 거부하고, 같은 크기면 바꿀 것이 없다.
     assert_eq!(p.apply(frame_size(721, 1280, true)), Err(EditError::BadFrameSize));
@@ -463,12 +466,66 @@ fn the_frame_size_changes_and_positions_keep_their_place_in_the_picture() {
         height: 720,
         sample_rate,
         scale_motion: true,
+        sdr: Default::default(),
     };
     assert_eq!(p.apply(settings("", 4_000)), Err(EditError::BadSampleRate));
     p.apply(settings("세로 쇼츠", 44_100)).unwrap();
     let seq = p.sequence().unwrap();
     assert_eq!((seq.name.as_str(), seq.sample_rate()), ("세로 쇼츠", 44_100));
     assert_eq!(p.render_plan().unwrap().sample_rate, 44_100);
+}
+
+#[test]
+fn sequence_color_management_picks_how_hdr_and_log_media_become_sdr() {
+    use katarina_core::{ColorSpace, Hdr, HlgSdr, SdrConversion};
+    let mut info = media("휴대폰", 1280, 720, "yuv420p10le");
+    info.video.as_mut().unwrap().hdr = Some(Hdr::Hlg);
+    let mut p = Project::new();
+    p.load_media(info);
+    let hdr = |p: &Project| p.render_plan().unwrap().assets[0].info.video.as_ref().unwrap().hdr;
+    // 기본값: 미디어 자동 톤 매핑이 켜져 있고 HLG는 OOTF로 바꾼다.
+    assert_eq!(p.sequence().unwrap().sdr(), SdrConversion::default());
+    assert_eq!(hdr(&p), Some(Hdr::Hlg));
+    let settings = |sdr| EditCommand::SequenceSettings {
+        name: String::new(),
+        width: 1280,
+        height: 720,
+        sample_rate: 48_000,
+        scale_motion: true,
+        sdr,
+    };
+    let bt2446 = SdrConversion {
+        tone_map: true,
+        hlg: HlgSdr::Bt2446,
+    };
+    p.apply(settings(bt2446)).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "시퀀스 설정");
+    assert_eq!(hdr(&p), Some(Hdr::HlgBt2446));
+    // 톤 매핑을 끄면 HLG 방법과 상관없이 자른다. 같은 설정이면 바꿀 것이 없다.
+    let off = SdrConversion {
+        tone_map: false,
+        ..bt2446
+    };
+    p.apply(settings(off)).unwrap();
+    assert_eq!(hdr(&p), Some(Hdr::Unmapped(ColorSpace::Rec2100Hlg)));
+    assert_eq!(p.apply(settings(off)), Err(EditError::Unchanged));
+    p.undo();
+    p.undo();
+    assert_eq!(hdr(&p), Some(Hdr::Hlg));
+    // 로그는 톤 매핑만, SDR 색 공간은 그대로다.
+    assert_eq!(
+        Hdr::Space(ColorSpace::VLogVGamut).managed(off),
+        Hdr::Unmapped(ColorSpace::VLogVGamut)
+    );
+    assert_eq!(
+        Hdr::Space(ColorSpace::VLogVGamut).managed(bt2446),
+        Hdr::Space(ColorSpace::VLogVGamut)
+    );
+    assert_eq!(
+        Hdr::Space(ColorSpace::P3D65).managed(off),
+        Hdr::Space(ColorSpace::P3D65)
+    );
+    assert_eq!(Hdr::Pq { peak_nits: 4000 }.managed(bt2446), Hdr::Pq { peak_nits: 4000 });
 }
 
 #[test]
@@ -582,4 +639,115 @@ fn clip_volume_moves_the_level_and_every_volume_key() {
         })
         .is_err()
     );
+}
+
+/// 영상 클립의 효과 종류들.
+fn fx_kinds(p: &Project, clip: ClipId) -> Vec<katarina_core::FxKind> {
+    p.sequence()
+        .unwrap()
+        .clip(clip)
+        .unwrap()
+        .1
+        .fx
+        .iter()
+        .map(|f| f.kind)
+        .collect()
+}
+
+#[test]
+fn attributes_are_pasted_onto_other_clips_and_removed_back_to_defaults() {
+    use katarina_core::FxKind;
+    use katarina_core::attributes::Attributes;
+    let mut p = loaded();
+    let (_, v2) = place_on_v2(&mut p, media("산", 1920, 1080, "yuv420p"), 0, 90);
+    let v1 = clip_on(&p, "V1");
+    let a1 = clip_on(&p, "A1");
+    // V1에 비율 50%·불투명도 40%·흐림, A1에 볼륨 -6dB·앰프.
+    let motion = Effects {
+        scale: 500,
+        ..Effects::default()
+    };
+    set(&mut p, v1, motion, EffectEdit::Motion).unwrap();
+    let faded = Effects {
+        opacity: 400,
+        ..effects_of(&p, v1)
+    };
+    set(&mut p, v1, faded, EffectEdit::Opacity).unwrap();
+    let quiet = Effects {
+        volume: -60,
+        ..effects_of(&p, a1)
+    };
+    set(&mut p, a1, quiet, EffectEdit::Volume).unwrap();
+    for (clip, kind) in [(v1, FxKind::GaussianBlur), (a1, FxKind::Amplify)] {
+        p.apply(EditCommand::ApplyFx {
+            clips: vec![clip],
+            kind,
+        })
+        .unwrap();
+    }
+    p.apply(EditCommand::ToggleAnimation {
+        clip: v1,
+        property: Property::Scale,
+        at: SeqFrame(30),
+    })
+    .unwrap();
+    let clipboard = p.sequence().unwrap().copy(&[v1]);
+    // 모션과 흐림만 V2에 붙인다(불투명도는 그대로).
+    let what = Attributes {
+        motion: true,
+        effects: vec![FxKind::GaussianBlur],
+        ..Attributes::default()
+    };
+    p.apply(EditCommand::PasteAttributes {
+        clips: vec![v2],
+        clipboard: clipboard.clone(),
+        what,
+        scale_times: false,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "특성 붙여넣기");
+    let pasted = effects_of(&p, v2);
+    assert_eq!((pasted.scale, pasted.opacity), (500, 1000));
+    assert_eq!(fx_kinds(&p, v2), [FxKind::GaussianBlur]);
+    // 키프레임은 클립 시작에서 같은 거리(1초)에 놓인다.
+    let keys = p
+        .sequence()
+        .unwrap()
+        .clip(v2)
+        .unwrap()
+        .1
+        .keyframes
+        .of(Property::Scale)
+        .to_vec();
+    assert_eq!(keys.len(), 1);
+    assert_eq!(keys[0].at, fps30().frame_to_tick(30));
+    // 특성 제거: V1의 모션과 불투명도는 기본값이 되고, 연결된 A1의 볼륨과 앰프도 지워진다.
+    let all = Attributes {
+        motion: true,
+        opacity: true,
+        time_remap: true,
+        volume: true,
+        channel_volume: true,
+        panner: true,
+        effects: vec![FxKind::GaussianBlur, FxKind::Amplify],
+    };
+    p.apply(EditCommand::RemoveAttributes {
+        clips: vec![v1],
+        what: all.clone(),
+    })
+    .unwrap();
+    assert_eq!(effects_of(&p, v1), Effects::default());
+    assert_eq!(effects_of(&p, a1).volume, 0);
+    assert!(fx_kinds(&p, v1).is_empty() && fx_kinds(&p, a1).is_empty());
+    let v1_clip = p.sequence().unwrap().clip(v1).unwrap().1.clone();
+    assert!(v1_clip.keyframes.is_empty());
+    assert_eq!(
+        p.apply(EditCommand::RemoveAttributes {
+            clips: vec![v1],
+            what: all,
+        }),
+        Err(EditError::Unchanged)
+    );
+    p.undo();
+    assert_eq!(effects_of(&p, v1).scale, 500);
 }

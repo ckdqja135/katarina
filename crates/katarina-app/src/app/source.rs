@@ -12,13 +12,15 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, TextureHandle, TextureOptions};
-use katarina_core::{AssetId, ClipId, EditCommand, FrameRate, Marks, MediaKind, RenderPlan, SeqFrame, Tick};
+use katarina_core::{
+    AssetId, ClipId, EditCommand, FrameRate, Marks, MediaAsset, MediaKind, RenderPlan, SeqFrame, Tick,
+};
 use katarina_media::{Player, Snapshot, VideoFrame};
 
 use super::{AssetDrag, KatarinaApp, MessageKind};
 use crate::dock::Panel;
 use crate::menu::Command;
-use crate::monitor::MonitorKind;
+use crate::monitor::{DisplayMode, MonitorKind};
 use crate::timeline::Dropping;
 
 /// 소스 모니터에 연 원본.
@@ -33,6 +35,8 @@ pub(super) struct SourceMonitor {
     pub total: i64,
     /// 화면 크기(원본의 보이는 크기).
     pub picture: Option<(u32, u32)>,
+    /// 읽고 있는 파일 항목(시퀀스면 `None`). 하위 클립 구간이나 푸티지 해석이 바뀌면 다시 읽는다.
+    read: Option<MediaAsset>,
 }
 
 impl SourceMonitor {
@@ -45,24 +49,31 @@ impl SourceMonitor {
     }
 }
 
-/// 프레임을 텍스처에 올린다. 같은 프레임이면 그대로 둔다.
+/// 프레임을 `mode`(보기 ▸ 표시 모드)로 텍스처에 올린다. 같은 프레임을 같은 모드로 올렸으면 그대로 둔다.
 pub(super) fn show_frame(
     ctx: &egui::Context,
     name: &str,
     frame: Option<&Arc<VideoFrame>>,
+    mode: DisplayMode,
     texture: &mut Option<TextureHandle>,
     shown: &mut Option<Arc<VideoFrame>>,
 ) {
+    let mode_id = egui::Id::unique(("display mode", name));
+    let same_mode = ctx.data(|d| d.get_temp::<DisplayMode>(mode_id)) == Some(mode);
     match frame {
         None => {
             *texture = None;
             *shown = None;
         }
-        Some(frame) if shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, frame)) => {}
+        Some(frame) if same_mode && shown.as_ref().is_some_and(|s| Arc::ptr_eq(s, frame)) => {}
         Some(frame) => {
+            ctx.data_mut(|d| d.insert_temp(mode_id, mode));
             // 알파가 항상 255라 미리 곱한 값과 같다. 변환 없이 그대로 올린다.
-            let image =
-                egui::ColorImage::from_rgba_premultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            let size = [frame.width as usize, frame.height as usize];
+            let image = match mode {
+                DisplayMode::Composite => egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba),
+                _ => egui::ColorImage::from_rgba_premultiplied(size, &mode.apply(&frame.rgba)),
+            };
             match texture {
                 Some(texture) => texture.set(image, TextureOptions::LINEAR),
                 None => *texture = Some(ctx.load_texture(name, image, TextureOptions::LINEAR)),
@@ -101,7 +112,8 @@ impl KatarinaApp {
             let player = Player::new(tools.clone(), self.services.audio.clone(), move || {
                 ctx.request_repaint()
             });
-            player.set_playback_resolution(self.source_view.resolution());
+            super::set_resolutions(&player, &self.source_view);
+            player.set_proxies(self.prefs.proxies);
             player
         });
         if let Some(player) = &player {
@@ -116,24 +128,41 @@ impl KatarinaApp {
             rate,
             total,
             picture: found.info.video.as_ref().map(|v| (v.width, v.height)),
+            read: (found.info.kind != MediaKind::Sequence).then_some(found),
         });
         self.source_view.reset_range();
         self.layout.show_panel(Panel::Source);
     }
 
-    /// 소스 모니터에 연 시퀀스를 편집에 맞춰 다시 그린다. 그 시퀀스가 없어졌거나 비었으면 닫는다.
+    /// 소스 모니터에 연 시퀀스를 편집에 맞춰 다시 그린다. 그 시퀀스가 없어졌거나 비었으면 닫는다. 파일 항목은
+    /// 하위 클립 구간이나 푸티지 해석이 바뀌었을 때 파일의 같은 자리에 서서 다시 읽는다.
     pub(super) fn sync_source_sequence(&mut self) {
         let Some(asset) = self.source.as_ref().map(|s| s.asset) else {
             return;
         };
-        if self
-            .project
-            .asset(asset)
-            .is_none_or(|a| a.info.kind != MediaKind::Sequence)
-        {
-            if self.project.asset(asset).is_none() {
-                self.source = None;
+        let Some(found) = self.project.asset(asset).cloned() else {
+            self.source = None;
+            return;
+        };
+        if found.info.kind != MediaKind::Sequence {
+            let fallback = self
+                .project
+                .sequence()
+                .map_or(FrameRate::new(30, 1).expect("valid"), |s| s.frame_rate());
+            let source = self.source.as_mut().expect("checked above");
+            let Some(read) = source.read.as_ref().filter(|read| **read != found) else {
+                return;
+            };
+            let at = Tick(source.rate.frame_to_tick(source.position()).0 + read.source_offset().0);
+            let plan = RenderPlan::source(&found, fallback);
+            let (rate, total) = (plan.output.frame_rate, plan.total_frames);
+            let frame = rate
+                .tick_to_frame(Tick(at.0 - found.source_offset().0))
+                .clamp(0, total - 1);
+            if let Some(player) = &source.player {
+                player.set_plan(Some(Arc::new(plan)), SeqFrame(frame));
             }
+            (source.rate, source.total, source.read) = (rate, total, Some(found));
             return;
         }
         match self.project.sequence_plan(asset) {
@@ -171,7 +200,8 @@ impl KatarinaApp {
             clip.source_in
         };
         let grid = asset.info.monitor_rate(rate);
-        let (id, at) = (asset.id, grid.tick_to_frame(source));
+        // 하위 클립의 소스 모니터는 그 시작부터 센다.
+        let (id, at) = (asset.id, grid.tick_to_frame(Tick(source.0 - asset.source_offset().0)));
         self.open_source(id, at);
     }
 
@@ -180,7 +210,8 @@ impl KatarinaApp {
         let Some(source) = self.source.as_mut() else { return };
         source.snapshot = source.player.as_ref().map(Player::poll);
         let frame = source.snapshot.as_ref().and_then(|s| s.frame.as_ref());
-        show_frame(&self.ctx, "source", frame, &mut source.texture, &mut source.shown);
+        let mode = self.source_view.display();
+        show_frame(&self.ctx, "source", frame, mode, &mut source.texture, &mut source.shown);
         if source.playing() {
             self.ctx.request_repaint();
         }
@@ -285,6 +316,32 @@ impl KatarinaApp {
                 ..marks
             }),
             Command::ClearInOut => self.set_source_marks(Marks::default()),
+            Command::MarkSplit(side) => {
+                let asset = self.source.as_ref().map(|s| s.asset);
+                let rate = self.source.as_ref().map(|s| s.rate);
+                if let (Some(asset), Some(rate)) = (asset, rate) {
+                    let mut split = self.project.source_split(asset);
+                    *side.of(&mut split) = Some(rate.frame_to_tick(position));
+                    self.edit(EditCommand::SourceSplit { asset, split });
+                }
+            }
+            Command::GoToSplit(side) => {
+                let split = self
+                    .source
+                    .as_ref()
+                    .map(|s| (self.project.source_split(s.asset), s.rate));
+                if let Some((split, rate)) = split {
+                    let split = katarina_core::SplitMarks {
+                        video_in: split.video_in.map(|t| rate.tick_to_frame(t)),
+                        video_out: split.video_out.map(|t| rate.tick_to_frame(t)),
+                        audio_in: split.audio_in.map(|t| rate.tick_to_frame(t)),
+                        audio_out: split.audio_out.map(|t| rate.tick_to_frame(t)),
+                    };
+                    if let Some(frame) = side.get(split, marks) {
+                        self.seek_source(frame);
+                    }
+                }
+            }
             Command::Insert => self.place_source(true),
             Command::Overwrite => self.place_source(false),
             Command::ExportFrame => self.open_frame_export(MonitorKind::Source),
@@ -336,6 +393,17 @@ impl KatarinaApp {
                 ..marks
             }),
             Command::ClearInOut => self.set_sequence_marks(Marks::default()),
+            Command::MarkSplit(side) => {
+                let mut split = sequence.split_marks();
+                *side.of(&mut split) = Some(SeqFrame(position));
+                self.edit(EditCommand::SequenceSplit(split));
+            }
+            Command::GoToSplit(side) => {
+                let marks = sequence.marks();
+                if let Some(at) = side.get(sequence.split_marks(), marks) {
+                    self.seek(at);
+                }
+            }
             Command::MarkClip => self.mark_clip(),
             Command::ExportFrame => self.open_frame_export(MonitorKind::Program),
             Command::AddMarker => self.edit(EditCommand::AddMarker { at: SeqFrame(position) }),
@@ -438,6 +506,23 @@ impl KatarinaApp {
             return;
         };
         let at = sequence.marks().mark_in.unwrap_or(self.project.playhead());
+        if let Some((video, audio)) = self.split_ranges(asset) {
+            // 분할 표시(J·L 컷): 영상과 소리가 저마다의 구간을 쓰고, 시작 표시의 차이만큼 어긋나 놓인다
+            // (FilmCraft `edit_at_source`).
+            let (base, rate) = (video.0.min(audio.0), sequence.frame_rate());
+            let offset = |t: Tick| SeqFrame(at.0 + rate.tick_to_frame(Tick(t.0 - base.0)));
+            self.edit(EditCommand::PlaceSplit {
+                asset,
+                source_in: video.0,
+                frames: video.1,
+                at: offset(video.0),
+                audio_in: audio.0,
+                audio_frames: audio.1,
+                audio_at: offset(audio.0),
+                insert,
+            });
+            return;
+        }
         self.edit(if insert {
             EditCommand::Insert {
                 asset,
@@ -455,31 +540,80 @@ impl KatarinaApp {
         });
     }
 
+    /// 분할 표시가 있는 원본(영상과 소리가 모두 있는)의 영상 구간과 소리 구간: (시작, 시퀀스 프레임 수). 없는
+    /// 쪽은 보통 표시의 구간을 따른다(FilmCraft `split_source_ranges`). 두 구간이 같으면 `None`.
+    fn split_ranges(&self, asset: AssetId) -> Option<((Tick, i64), (Tick, i64))> {
+        let split = self.project.source_split(asset);
+        let found = self.project.asset(asset)?;
+        let info = &found.info;
+        if split.is_empty() || info.video.is_none() || info.audio.is_none() {
+            return None;
+        }
+        let sequence = self.project.sequence()?;
+        let rate = info.monitor_rate(sequence.frame_rate());
+        let marks = self.project.source_marks(asset);
+        let end = |o: Option<Tick>| {
+            o.map_or(rate.frame_to_tick(found.placement_frames(rate).max(1)), |o| {
+                rate.frame_to_tick(rate.tick_to_frame(o) + 1)
+            })
+        };
+        // 표시는 소스 모니터의 시각(하위 클립이면 그 시작부터)이다. 놓을 구간은 파일 시각이다.
+        let offset = found.source_offset();
+        let range = |i: Option<Tick>, o: Option<Tick>| {
+            let a = i.or(marks.mark_in).unwrap_or(Tick(0));
+            let b = end(o.or(marks.mark_out));
+            (
+                Tick(a.0 + offset.0),
+                sequence.frame_rate().tick_to_frame(Tick(b.0 - a.0)).max(1),
+            )
+        };
+        let video = range(split.video_in, split.video_out);
+        let audio = range(split.audio_in, split.audio_out);
+        (video != audio).then_some((video, audio))
+    }
+
     /// 원본을 시퀀스에 놓을 구간: 소스 표시(없으면 원본 전체)의 시작과 시퀀스 프레임 수.
     /// 프레임 격자는 소스 모니터와 같다.
     pub(super) fn source_span(&self, asset: AssetId) -> Option<(Tick, i64)> {
         let sequence = self.project.sequence()?;
-        let info = &self.project.asset(asset)?.info;
-        let rate = info.monitor_rate(sequence.frame_rate());
-        let total = info.placement_frames(rate).max(1);
+        let found = self.project.asset(asset)?;
+        let rate = found.info.monitor_rate(sequence.frame_rate());
+        let total = found.placement_frames(rate).max(1);
         let marks = self.project.source_marks(asset);
         let start = marks.mark_in.unwrap_or(Tick(0));
         let end = marks.mark_out.map_or(rate.frame_to_tick(total), |o| {
             rate.frame_to_tick(rate.tick_to_frame(o) + 1)
         });
-        Some((start, sequence.frame_rate().tick_to_frame(Tick(end.0 - start.0)).max(1)))
+        // 표시는 소스 모니터의 시각(하위 클립이면 그 시작부터)이다. 놓을 구간은 파일 시각이다.
+        Some((
+            Tick(start.0 + found.source_offset().0),
+            sequence.frame_rate().tick_to_frame(Tick(end.0 - start.0)).max(1),
+        ))
     }
 
     /// 타임라인으로 끄는 원본이 놓일 구간과 놓을 것.
     pub(super) fn dropping(&self, drag: AssetDrag) -> Option<Dropping> {
-        let (source_in, frames) = self.source_span(drag.asset)?;
+        let (source_in, mut frames) = self.source_span(drag.asset)?;
         let info = &self.project.asset(drag.asset)?.info;
+        let (mut video, mut audio) = (info.video.is_some(), info.audio.is_some());
+        // 고른 것 가운데 하나를 끌면 모두를 이어 놓는다: 놓일 구간은 그 합이고, 어느 하나에라도 있는 것(영상·소리)을
+        // 놓는다.
+        for other in self.dragged_items(drag) {
+            let (Some((_, length)), Some(asset)) = (self.source_span(other), self.project.asset(other)) else {
+                continue;
+            };
+            if other != drag.asset {
+                frames += length;
+                video |= asset.info.video.is_some();
+                audio |= asset.info.audio.is_some();
+            }
+        }
         Some(Dropping {
             asset: drag.asset,
             source_in,
             frames,
-            video: drag.video && info.video.is_some(),
-            audio: drag.audio && info.audio.is_some(),
+            video: drag.video && video,
+            audio: drag.audio && audio,
             strict: drag.from_source,
         })
     }

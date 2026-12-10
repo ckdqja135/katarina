@@ -1,5 +1,5 @@
-//! 멀티 카메라를 실제 앱으로: 클립 ▸ 멀티 카메라 소스 시퀀스 만들기…(소리로 맞추기도), 그 시퀀스를 타임라인에
-//! 덮어쓰기, 보기 ▸ 멀티 카메라 보기(⇧0)의 칸 누르기·1–9·⌘1–9, 녹화(0), 클립 ▸ 멀티 카메라 ▸ 사용·펼치기·카메라
+//! 멀티 카메라를 실제 앱으로: 클립 ▸ 멀티 카메라 소스 시퀀스 만들기…(소리로 맞추기도), 클립 ▸ 클립 병합…, 그 시퀀스를
+//! 타임라인에 덮어쓰기, 보기 ▸ 멀티 카메라 보기(⇧0)의 칸 누르기·1–9·⌘1–9, 녹화(0), 클립 ▸ 멀티 카메라 ▸ 사용·펼치기·카메라
 //! 편집…, 클립 ▸ 동기화….
 
 mod common;
@@ -170,9 +170,14 @@ fn editor() -> Editor {
 
 /// `make`(도구, 경로, 0부터의 순서)로 만든 영상 둘(가, 나)을 가져온 편집 화면.
 fn editor_with(make: impl Fn(&FfmpegTools, &Path, usize)) -> Editor {
+    editor_of(&["가.mp4", "나.mp4"], make)
+}
+
+/// `make`(도구, 경로, 0부터의 순서)로 만든 영상들(`names`)을 가져온 편집 화면.
+fn editor_of(names: &[&str], make: impl Fn(&FfmpegTools, &Path, usize)) -> Editor {
     let dir = tempfile::tempdir().unwrap();
     let tools = kit::tools();
-    let files: Vec<PathBuf> = ["가.mp4", "나.mp4"].iter().map(|n| dir.path().join(n)).collect();
+    let files: Vec<PathBuf> = names.iter().map(|n| dir.path().join(n)).collect();
     for (k, file) in files.iter().enumerate() {
         make(&tools, file, k);
     }
@@ -186,7 +191,7 @@ fn editor_with(make: impl Fn(&FfmpegTools, &Path, usize)) -> Editor {
         _dir: dir,
     };
     e.steps(1);
-    for n in 1..=2 {
+    for n in 1..=names.len() {
         e.press(Modifiers::COMMAND, Key::I);
         e.until("the import", |app| {
             app.project().assets().len() == n && !app.is_importing()
@@ -346,6 +351,104 @@ fn hidden_cameras_leave_the_keys_and_flattened_clips_can_be_synchronized() {
     let moved = &seq.video_tracks()[1].clips()[0];
     let partner = seq.clips().find(|c| c.link == moved.link && c.id != moved.id).unwrap();
     assert_eq!(partner.start.0, 0);
+
+    // 오프셋 12: 기준(V1의 나)이 아닌 가는 맞춘 자리에서 12프레임 뒤에 놓인다.
+    let offset = |e: &mut Editor| {
+        e.menu(&["클립", "동기화…"]);
+        e.steps(2);
+        e.harness.get_by_role_and_label(Role::SpinButton, "오프셋").click();
+        e.steps(2);
+        e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        e.steps(1);
+        e.harness
+            .get_by_role_and_label(Role::SpinButton, "오프셋")
+            .type_text("12");
+        e.steps(1);
+        e.harness.key_press(Key::Tab);
+        e.steps(2);
+    };
+    offset(&mut e);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(2);
+    assert_eq!(v2_start(&e), 12);
+    // 기준 트랙을 V2로 하면 가는 그대로 있고 나가 거기서 12프레임 뒤(24)로 간다.
+    offset(&mut e);
+    e.harness.get_by_role_and_label(Role::ComboBox, "기준 트랙").click();
+    e.steps(2);
+    e.harness.query_all_by_label("V2").last().unwrap().click();
+    e.steps(2);
+    // 클립 마커를 고르면 마커 이름을 적는 칸이 나온다.
+    assert!(
+        e.harness
+            .query_by_role_and_label(Role::TextInput, "마커 이름")
+            .is_none()
+    );
+    e.harness.get_by_label("클립 마커").click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::TextInput, "마커 이름");
+    e.screenshot("synchronize-options");
+    e.harness.get_by_label("시작 표시").click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(2);
+    assert_eq!(v2_start(&e), 12);
+    assert_eq!(
+        e.app().project().sequence().unwrap().video_tracks()[0].clips()[0]
+            .start
+            .0,
+        24
+    );
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn more_than_sixteen_cameras_are_paged_in_the_multicam_view() {
+    // 카메라 17대: 한 영상을 만들어 이름만 바꿔 쓴다.
+    let names: Vec<String> = (1..=17).map(|k| format!("c{k:02}.mp4")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut e = editor_of(&names, |tools, path, k| {
+        let first = path.with_file_name("c01.mp4");
+        if k == 0 {
+            kit::make_clip(tools, path, &ClipSpec::standard());
+        } else {
+            std::fs::copy(first, path).unwrap();
+        }
+    });
+    // 프로젝트 패널에서 항목을 모두 고르면(하나를 누르고 ⌘A) 만들기 창에 영상이 모두 골라져 있다.
+    let p = e
+        .harness
+        .get_by_role_and_label(Role::ListItem, "c01.mp4")
+        .rect()
+        .center();
+    e.click_point(p);
+    e.press(Modifiers::COMMAND, Key::A);
+    e.menu(&["클립", "멀티 카메라 소스 시퀀스 만들기…"]);
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(2);
+    assert_eq!(e.last_edit(), "멀티 카메라 소스 시퀀스 만들기");
+    let source = e.app().project().sequences().last().unwrap();
+    assert_eq!(source.multicam().unwrap().cameras.len(), 17);
+    let to = e.lane(0);
+    e.drag_item("c01.mp4 멀티캠", to);
+    assert_eq!(e.v1(), [(0, 360, 0, true)]);
+
+    // ⇧0: 첫 쪽에는 카메라 1–16이 있다. 다음 쪽으로 넘기면 카메라 17이 보이고, 숫자 1은 그 쪽의 첫 칸이다.
+    e.seek(0);
+    e.press(Modifiers::SHIFT, Key::Num0);
+    let has = |e: &Editor, name: &str| e.harness.query_by_role_and_label(Role::Button, name).is_some();
+    assert!(has(&e, "카메라 16") && !has(&e, "카메라 17"));
+    e.harness.get_by_role_and_label(Role::Button, "다음 카메라 쪽").click();
+    e.steps(2);
+    assert!(has(&e, "카메라 17") && !has(&e, "카메라 1"));
+    e.screenshot("pages");
+    e.press(Modifiers::NONE, Key::Num1);
+    assert_eq!(e.v1(), [(0, 360, 16, true)]);
+    e.harness.get_by_role_and_label(Role::Button, "이전 카메라 쪽").click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "카메라 2").click();
+    e.steps(2);
+    assert_eq!(e.v1(), [(0, 360, 1, true)]);
     common::check_names(&e.harness);
 }
 
@@ -386,4 +489,51 @@ fn cameras_are_lined_up_by_their_sound() {
     let starts: Vec<i64> = source.video_tracks().iter().map(|t| t.clips()[0].start.0).collect();
     // 나의 처음은 가의 2초(60프레임)와 같은 순간이다.
     assert_eq!(starts, [0, 60]);
+}
+
+#[test]
+fn a_video_and_its_separate_sound_are_merged_into_one_clip() {
+    // 가는 영상, 나는 따로 녹음한 소리(소리만 있는 파일).
+    let mut e = editor_with(|tools, path, k| match k {
+        0 => kit::make_clip(tools, path, &ClipSpec::standard()),
+        _ => kit::make_sound(tools, path, &ClipSpec::standard(), &["-c:a", "aac"]),
+    });
+    e.menu(&["클립", "클립 병합…"]);
+    e.steps(2);
+    // 고른 항목(나중에 가져온 나)만으로는 병합할 수 없다: 가도 고른다.
+    let ok = |e: &Editor| {
+        e.harness
+            .get_by_role_and_label(Role::Button, "확인")
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(ok(&e));
+    e.harness.get_by_role_and_label(Role::CheckBox, "가.mp4").click();
+    e.steps(2);
+    assert!(!ok(&e));
+    e.harness
+        .get_by_role_and_label(Role::CheckBox, "AV 클립에서 오디오 제거")
+        .click();
+    e.steps(2);
+    e.screenshot("merge");
+    common::check_names(&e.harness);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(2);
+    assert_eq!(e.last_edit(), "클립 병합");
+    let merged = e.app().project().sequences().last().unwrap();
+    let id = merged.id();
+    assert!(merged.is_merged());
+    assert_eq!(merged.name, "가.mp4 - 병합됨");
+    // 영상 클립의 소리는 빼고 따로 녹음한 소리만: V1에 가, A1에 나.
+    assert_eq!((merged.video_tracks().len(), merged.audio_tracks().len()), (1, 1));
+    let sound = &merged.audio_tracks()[0].clips()[0];
+    assert_eq!(e.app().project().asset(sound.asset).unwrap().name(), "나.mp4");
+    assert_eq!(merged.video_tracks()[0].clips()[0].link, sound.link);
+
+    // 프로젝트 패널에서 타임라인에 놓으면 한 클립이다.
+    let to = e.lane(0);
+    e.drag_item("가.mp4 - 병합됨", to);
+    assert_eq!(e.last_edit(), "클립 놓기");
+    let seq = e.app().project().sequence().unwrap();
+    assert_eq!(seq.video_tracks()[0].clips()[0].asset, id);
 }

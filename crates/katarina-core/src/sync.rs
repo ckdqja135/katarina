@@ -9,11 +9,13 @@
 //! | 시작 표시 | 시작 표시(프로젝트 항목은 소스의 시작 표시, 없으면 처음. 타임라인 클립은 쓰는 구간의 시작) |
 //! | 끝 표시 | 끝 표시(끝은 들지 않는다) |
 //! | 타임코드 | −(시작 타임코드), 시를 무시할 수 있다 |
-//! | 클립 마커 | 첫 소스 마커(타임라인 클립은 쓰는 구간 안의 것) |
+//! | 클립 마커 | 첫 소스 마커(이름을 주면 그 이름의 첫 마커. 타임라인 클립은 쓰는 구간 안의 것) |
 //! | 오디오 | 소리 파형을 맞대어 찾은 값(앱이 미디어 계층으로 찾아 명령에 담는다) |
+//!
+//! **오프셋**(프레임)은 기준 클립이 아닌 클립들을 그만큼 뒤로 민다(알고 있는 지연을 바로잡는다).
 
 use crate::edit::EditError;
-use crate::model::{AssetId, ClipId, MediaInfo};
+use crate::model::{AssetId, ClipId, MediaAsset, MediaInfo, TrackId};
 use crate::speed::FULL_SPEED;
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{Clip, Ids, Sequence, TrackKind};
@@ -27,7 +29,10 @@ pub enum SyncPoint {
     Timecode {
         ignore_hours: bool,
     },
-    ClipMarkers,
+    /// 이름이 `name`인 첫 소스 마커(대소문자는 가리지 않는다). 비우면 첫 마커.
+    ClipMarkers {
+        name: String,
+    },
     /// 소리로 찾은 기준점(원본 시간, 음수일 수 있다): (원본 번호나 대표 클립 번호, 기준점).
     Audio(Vec<(u64, Tick)>),
 }
@@ -37,10 +42,12 @@ pub(crate) struct SyncSource<'a> {
     /// 오디오 기준점을 찾는 열쇠(원본 번호나 대표 클립 번호).
     pub key: u64,
     pub info: &'a MediaInfo,
+    /// 항목의 시작 타임코드([`crate::MediaAsset::start_timecode`]).
+    pub timecode: Option<&'a str>,
     /// 시작·끝 표시(원본 시간).
     pub marks: (Tick, Tick),
-    /// 쓸 수 있는 소스 마커(원본 시간).
-    pub markers: Vec<Tick>,
+    /// 쓸 수 있는 소스 마커(원본 시간, 이름).
+    pub markers: Vec<(Tick, &'a str)>,
 }
 
 /// 타임코드 `HH:MM:SS:FF`(드롭 프레임이면 마지막 구분자가 `;`나 `.`)의 (시, 분, 초, 프레임, 드롭 프레임). 시는
@@ -58,7 +65,7 @@ pub fn parse_timecode(text: &str) -> Option<(i64, i64, i64, i64, bool)> {
 
 /// 타임코드가 가리키는 시간(`rate`로 센 프레임 번호의 시간). 드롭 프레임은 29.97·59.94에서 10분마다가 아닌 매분 처음
 /// 2·4개 번호를 건너뛴다.
-pub(crate) fn timecode_time(text: &str, rate: FrameRate, ignore_hours: bool) -> Option<Tick> {
+pub fn timecode_time(text: &str, rate: FrameRate, ignore_hours: bool) -> Option<Tick> {
     let (h, m, s, f, drop) = parse_timecode(text)?;
     let h = if ignore_hours { 0 } else { h };
     let fps = rate.as_f64().round().max(1.0) as i64;
@@ -77,12 +84,18 @@ pub(crate) fn anchor(point: &SyncPoint, source: &SyncSource<'_>) -> Result<Tick,
         SyncPoint::InPoints => Some(source.marks.0),
         SyncPoint::OutPoints => Some(source.marks.1),
         SyncPoint::Timecode { ignore_hours } => source
-            .info
             .timecode
-            .as_deref()
             .and_then(|tc| timecode_time(tc, source.info.frame_rate, *ignore_hours))
             .map(|t| Tick(-t.0)),
-        SyncPoint::ClipMarkers => source.markers.iter().min().copied(),
+        SyncPoint::ClipMarkers { name } => {
+            let wanted = name.trim().to_lowercase();
+            source
+                .markers
+                .iter()
+                .filter(|(_, n)| wanted.is_empty() || n.trim().to_lowercase() == wanted)
+                .map(|(t, _)| *t)
+                .min()
+        }
         SyncPoint::Audio(found) => found.iter().find(|(key, _)| *key == source.key).map(|(_, t)| *t),
     };
     found.ok_or(EditError::NoSyncPoint)
@@ -165,28 +178,40 @@ impl Sequence {
     }
 
     /// 클립 ▸ 동기화…: 묶음마다 기준점이 기준 묶음의 기준점과 같은 시퀀스 시간에 오게 옮긴다(덮어쓰기, 프레임 단위).
-    /// 시퀀스 처음보다 앞으로 가는 묶음이 있으면 모두를 그만큼 뒤로 민다. `source`는 원본의 정보와 소스 마커다.
+    /// 기준 묶음은 `reference` 트랙에 클립이 있는 것이다(없으면 [`Self::sync_units`]가 고른 것). 다른 묶음은 거기서
+    /// `offset`프레임 더 뒤에 놓는다. 시퀀스 처음보다 앞으로 가는 묶음이 있으면 모두를 그만큼 뒤로 민다. `source`는
+    /// 원본의 정보와 소스 마커(시간, 이름)다.
     pub(crate) fn synchronize<'a>(
         &mut self,
         clips: &[ClipId],
         point: &SyncPoint,
-        source: impl Fn(AssetId) -> Option<(&'a MediaInfo, Vec<Tick>)>,
+        offset: i64,
+        reference: Option<TrackId>,
+        source: impl Fn(AssetId) -> Option<(&'a MediaAsset, Vec<(Tick, &'a str)>)>,
         ids: &mut Ids,
     ) -> Result<(), EditError> {
-        let (units, reference) = self.sync_units(clips, matches!(point, SyncPoint::Audio(_)))?;
+        let (units, lowest) = self.sync_units(clips, matches!(point, SyncPoint::Audio(_)))?;
+        let reference = match reference {
+            Some(track) => units
+                .iter()
+                .position(|u| u.members.iter().any(|m| self.track_of(*m).ok() == Some(track)))
+                .ok_or(EditError::NoSyncPoint)?,
+            None => lowest,
+        };
         let rate = self.frame_rate();
         let mut times = Vec::new();
         for unit in &units {
             let (_, clip) = self.clip(unit.representative).expect("listed");
             let ((from, to), at) = timing(clip, rate).ok_or(EditError::NoSyncPoint)?;
-            let (info, markers) = source(clip.asset).ok_or(EditError::NoSyncPoint)?;
+            let (asset, markers) = source(clip.asset).ok_or(EditError::NoSyncPoint)?;
             let found = anchor(
                 point,
                 &SyncSource {
                     key: clip.id.0,
-                    info,
+                    info: &asset.info,
+                    timecode: asset.start_timecode(),
                     marks: (from, to),
-                    markers: markers.into_iter().filter(|m| from <= *m && *m < to).collect(),
+                    markers: markers.into_iter().filter(|(m, _)| from <= *m && *m < to).collect(),
                 },
             )?;
             times.push(at(found));
@@ -194,13 +219,15 @@ impl Sequence {
         let frame = i128::from(rate.frame_to_tick(1).0);
         let mut deltas: Vec<i64> = times
             .iter()
-            .map(|t| {
+            .enumerate()
+            .map(|(i, t)| {
                 let d = times[reference] - t;
-                (if d >= 0 {
+                let frames = (if d >= 0 {
                     (d + frame / 2) / frame
                 } else {
                     -((-d + frame / 2) / frame)
-                }) as i64
+                }) as i64;
+                if i == reference { frames } else { frames + offset }
             })
             .collect();
         let earliest = units
@@ -231,13 +258,18 @@ impl Sequence {
     }
 }
 
-/// 원본들을 `point`로 맞출 때 원본마다 놓을 시퀀스 프레임(가장 이른 것이 0).
+/// 원본들을 `point`로 맞출 때 원본마다 놓을 시퀀스 프레임(가장 이른 것이 0). 첫 원본이 기준이고, 다른 원본은
+/// `offset`프레임 더 뒤에 놓는다.
 pub(crate) fn placements(
     point: &SyncPoint,
+    offset: i64,
     sources: &[SyncSource<'_>],
     rate: FrameRate,
 ) -> Result<Vec<SeqFrame>, EditError> {
-    let anchors: Vec<Tick> = sources.iter().map(|s| anchor(point, s)).collect::<Result<_, _>>()?;
+    let mut anchors: Vec<Tick> = sources.iter().map(|s| anchor(point, s)).collect::<Result<_, _>>()?;
+    // 기준점이 이르면 그만큼 뒤에 놓인다.
+    let shift = rate.frame_to_tick(offset);
+    anchors.iter_mut().skip(1).for_each(|a| a.0 -= shift.0);
     let latest = anchors.iter().copied().max().unwrap_or(Tick(0));
     Ok(anchors
         .iter()

@@ -1185,3 +1185,129 @@ fn the_program_monitor_shows_the_fade_while_paused_and_playing() {
         "no frame of the fade was shown: {seen:?}"
     );
 }
+
+#[test]
+fn edit_points_are_picked_and_trimmed_from_the_keyboard_and_the_trim_monitor() {
+    use egui_kittest::kittest::Queryable;
+    use katarina_core::{Edge, TrimKind};
+    let mut e = editor();
+    e.cut_at(120);
+    let p = e.ruler(110);
+    e.click(p);
+    // 트림 편집(⇧T): 재생 헤드에 가장 가까운 컷(120)의 롤 편집점을 V1·A1에서 고르고, 프로그램 모니터가 트림
+    // 모니터가 된다.
+    e.chord(Modifiers::SHIFT, Key::T);
+    let points = e.app().edit_points().to_vec();
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|p| p.kind == TrimKind::Roll));
+    e.harness.get_by_label("기본 전환 적용");
+    // ⌥→는 한 프레임, ⌥⇧→는 다섯 프레임 굴린다. 트림 모니터의 +1도.
+    e.chord(Modifiers::ALT, Key::ArrowRight);
+    assert_eq!(e.lane("V1"), [(0, 121, 0), (121, 360, 121)]);
+    assert_eq!(e.labels().last(), Some(&"앞으로 트림"));
+    e.chord(Modifiers::ALT | Modifiers::SHIFT, Key::ArrowRight);
+    assert_eq!(e.lane("A1"), [(0, 126, 0), (126, 360, 126)]);
+    e.harness.get_by_label("+1").click();
+    e.steps(2);
+    assert_eq!(e.lane("V1"), [(0, 127, 0), (127, 360, 127)]);
+    // E: 재생 헤드(110)까지.
+    e.press(Key::E);
+    assert_eq!(e.lane("V1"), [(0, 110, 0), (110, 360, 110)]);
+    assert_eq!(e.labels().last(), Some(&"선택한 편집을 재생 헤드까지 확장"));
+    // 트림 모드 종료.
+    e.harness.get_by_label("트림 모드 종료").click();
+    e.steps(2);
+    assert!(e.app().edit_points().is_empty());
+
+    // 선택 도구로 끝을 누르면 그 끝의 다듬기 편집점(연결된 소리도)을 고른다. ⌥←는 끝을 당겨 간격을 남긴다.
+    let p = e.edge("V1", 110, -3.0);
+    e.click(p);
+    let points = e.app().edit_points().to_vec();
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|p| p.kind == TrimKind::Trim && p.edge == Edge::Out));
+    assert!(e.app().project().selection().is_empty());
+    e.chord(Modifiers::ALT, Key::ArrowLeft);
+    assert_eq!(e.lane("V1"), [(0, 109, 0), (110, 360, 110)]);
+    assert_eq!(e.lane("A1"), e.lane("V1"));
+    e.chord(Modifiers::COMMAND, Key::Z);
+    // 빈 곳을 누르면 편집점을 놓는다.
+    let p = e.at("V2", 50);
+    e.click(p);
+    assert!(e.app().edit_points().is_empty());
+
+    // Q: 재생 헤드(150)와 앞 편집점(110) 사이를 지우고 당긴다.
+    let p = e.ruler(150);
+    e.click(p);
+    e.press(Key::Q);
+    assert_eq!(e.lane("V1"), [(0, 110, 0), (110, 320, 150)]);
+    assert_eq!(e.labels().last(), Some(&"이전 편집점을 재생 헤드까지 리플 트림"));
+    assert_eq!(e.app().project().playhead(), katarina_core::SeqFrame(110));
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn scene_edit_detection_finds_the_hard_cuts_in_the_background_and_cuts_there() {
+    // 서로 다른 세 장면(움직이는 시험 무늬, 컬러 바, RGB 시험 무늬)을 1초씩 이은 3초짜리 영상.
+    let dir = tempfile::tempdir().unwrap();
+    let tools = kit::tools();
+    let path = dir.path().join("장면.mp4");
+    kit::run(
+        std::process::Command::new(&tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=30:d=1"])
+            .args(["-f", "lavfi", "-i", "smptebars=s=320x180:r=30:d=1"])
+            .args(["-f", "lavfi", "-i", "rgbtestsrc=s=320x180:r=30:d=1"])
+            .args(["-filter_complex", "[0][1][2]concat=n=3:v=1:a=0"])
+            .args(["-c:v", "libx264", "-pix_fmt", "yuv420p"])
+            .arg(&path),
+    );
+    let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(VecDeque::from([path])));
+    let services = Services {
+        pick_import: Box::new(move || imports.borrow_mut().pop_front()),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    let started = Instant::now();
+    while harness.state().project().duration() != 90 {
+        harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the clip did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut e = Editor { harness, _dir: dir };
+    e.steps(2);
+    // 클립을 고르기 전에는 할 수 없다.
+    e.menu(&["클립"]);
+    assert!(e.harness.get_by_label("장면 편집 감지…").accesskit_node().is_disabled());
+    e.harness.key_press(Key::Escape);
+    e.steps(2);
+    let p = e.at("V1", 10);
+    e.click(p);
+    e.open_dialog(&["클립", "장면 편집 감지…"]);
+    common::check_names(&e.harness);
+    // 기본은 자르기만. 마커도 만든다.
+    e.harness.get_by_label("감지된 각 컷 지점에 클립 마커 만들기").click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(2);
+    let started = Instant::now();
+    while e.app().project().history().last().map(|h| h.label) != Some("장면 편집 감지") {
+        e.steps(1);
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "scene edit detection did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(e.lane("V1"), [(0, 30, 0), (30, 60, 30), (60, 90, 60)]);
+    let file = e.app().project().assets()[0].id;
+    let markers = e
+        .app()
+        .project()
+        .markers_of(katarina_core::MarkerOwner::Source(file))
+        .unwrap();
+    let rate = katarina_core::FrameRate::new(30, 1).unwrap();
+    let at: Vec<_> = markers.iter().map(|m| m.at).collect();
+    assert_eq!(at, [rate.frame_to_tick(30), rate.frame_to_tick(60)]);
+}

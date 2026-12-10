@@ -9,7 +9,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{EditError, SourceLength};
-use crate::model::ClipId;
+use crate::model::{AssetId, ClipId};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{Clip, Ids, LinkMap, Sequence, TrackKind};
 
@@ -68,9 +68,20 @@ impl Clip {
             return rate.frame_to_tick(1);
         }
         if let Some(remap) = &self.remap {
-            return Tick(remap.source_at(self.source_in, self.frames as f64, rate).0 - self.source_in.0);
+            // 정지 구간이나 거꾸로 재생 안에서 끝나는 클립도 한 프레임은 쓴다.
+            let span = remap.source_at(self.source_in, self.frames as f64, rate).0 - self.source_in.0;
+            return Tick(span.max(rate.frame_to_tick(1).0));
         }
         self.pace.scale(rate.frame_to_tick(self.frames))
+    }
+
+    /// 원본 시각 `source`의 프레임(`source_rate` 격자)이 처음 보이는 시퀀스 위치(역방향 프레임 일치). 클립이 그
+    /// 프레임을 보이지 않으면 `None`.
+    pub fn frame_showing(&self, source: Tick, source_rate: FrameRate, rate: FrameRate) -> Option<SeqFrame> {
+        let want = source_rate.tick_to_frame(source);
+        (self.start.0..self.end().0)
+            .map(SeqFrame)
+            .find(|at| source_rate.tick_to_frame(self.source_at(*at, rate)) == want)
     }
 
     /// 시퀀스 위치 `at`에 보이는 원본 시각. 클립 밖의 위치도 같은 식으로 잇는다(전환의 여분).
@@ -99,16 +110,19 @@ impl Clip {
     /// 클립의 시작을 `delta`프레임 옮길 때(길이는 그만큼 줄어든다)의 `source_in`.
     pub fn source_in_after_start_move(&self, delta: i64, rate: FrameRate) -> Tick {
         if let Some(remap) = &self.remap {
-            if delta < 0 {
-                remap.source_before(self.source_in, -delta as f64, rate)
-            } else {
-                remap.source_at(self.source_in, delta as f64, rate)
-            }
+            remap.head_moved(self.source_in, delta, rate).0
         } else if self.pace.hold.is_some() || self.pace.reverse {
             self.source_in
         } else {
             Tick(self.source_in.0 + self.pace.scale(rate.frame_to_tick(delta)).0)
         }
+    }
+
+    /// 클립의 시작을 `delta`프레임 옮길 때의 시간 다시 매기기([`Remap::head_moved`]): 머리가 정지 구간이나 거꾸로
+    /// 재생 안에 놓이면 남은 만큼만 남는다. [`Clip::source_in_after_start_move`]와 함께 쓴다.
+    pub fn remap_after_start_move(&self, delta: i64, rate: FrameRate) -> Option<crate::remap::Remap> {
+        let remap = self.remap.as_ref()?;
+        Some(remap.head_moved(self.source_in, delta, rate).1)
     }
 
     /// 클립의 끝을 `delta`프레임 옮길 때(길이는 그만큼 늘어난다)의 `source_in`.
@@ -168,6 +182,9 @@ impl Clip {
         }
         if let Some(remap) = &self.remap {
             return seconds(remap.source_at(self.source_in, offset, rate));
+        }
+        if let Some(remix) = self.active_remix() {
+            return remix.source_seconds(seconds(self.source_in) - seconds(remix.anchor) + offset / rate.as_f64());
         }
         let v = f64::from(self.pace.speed) / f64::from(FULL_SPEED);
         let moved = offset / rate.as_f64() * v;
@@ -255,7 +272,7 @@ impl Sequence {
                     ..old.clone()
                 };
                 // 반올림으로 원본 끝을 넘으면 한 프레임씩 줄인다.
-                let length = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
+                let (_, length) = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
                 while new.frames > 1 && new.source_out(rate) > length {
                     new.frames -= 1;
                 }
@@ -297,7 +314,81 @@ impl Sequence {
     }
 }
 
+/// 클립 ▸ 비디오 옵션 ▸ 프레임 고정 옵션…의 고정할 프레임(FilmCraft `clip.frameHoldOptions`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HoldOn {
+    /// 클립의 시작 프레임.
+    In,
+    /// 클립의 끝 프레임.
+    Out,
+    /// 재생 헤드의 프레임(클립 밖이면 가까운 끝).
+    Playhead(SeqFrame),
+    /// 이 원본 시각(원본 타임코드).
+    Source(Tick),
+}
+
 impl Sequence {
+    /// 프레임 고정 옵션: 고른 영상 클립이 `hold`의 한 장을 클립 내내 보이게 하거나(`None`이면) 고정을 푼다. 고정할
+    /// 프레임은 고정하지 않았을 때 그 자리에 보이는 원본 프레임이다. `source`는 원본의 프레임 레이트와 길이.
+    pub fn frame_hold_options(
+        &mut self,
+        clips: &[ClipId],
+        hold: Option<HoldOn>,
+        source: &dyn Fn(AssetId) -> Option<(FrameRate, Tick)>,
+    ) -> Result<(), EditError> {
+        let rate = self.frame_rate();
+        let targets: Vec<ClipId> = clips
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.clip(*id)
+                    .is_some_and(|(t, c)| t.kind == TrackKind::Video && c.graphic.is_none())
+            })
+            .collect();
+        if targets.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        self.transaction(|seq| {
+            let mut changed = false;
+            for id in targets {
+                let track = seq.track_of(id)?;
+                seq.unlocked(track)?;
+                let clip = seq.clip_copy(id)?;
+                let mut free = clip.clone();
+                free.pace.hold = None;
+                let (source_rate, length) = source(clip.asset).ok_or(EditError::UnknownAsset(clip.asset))?;
+                let wanted = match hold {
+                    None => {
+                        if free.remap.is_none() && free.source_out(rate) > length {
+                            return Err(EditError::MediaTooShort);
+                        }
+                        None
+                    }
+                    Some(on) => {
+                        let last = SeqFrame((clip.end().0 - 1).max(clip.start.0));
+                        let at = match on {
+                            HoldOn::In => free.source_at(clip.start, rate),
+                            HoldOn::Out => free.source_at(last, rate),
+                            HoldOn::Playhead(at) => free.source_at(SeqFrame(at.0.clamp(clip.start.0, last.0)), rate),
+                            HoldOn::Source(at) => at,
+                        };
+                        // 원본 프레임 격자에 맞추고 원본 안에 둔다.
+                        let frame = source_rate
+                            .tick_to_frame(at)
+                            .clamp(0, (source_rate.tick_to_frame(length) - 1).max(0));
+                        Some(source_rate.frame_to_tick(frame))
+                    }
+                };
+                if clip.pace.hold != wanted {
+                    let t = seq.track_mut(track).expect("found");
+                    t.clip_mut(id).expect("found").pace.hold = wanted;
+                    changed = true;
+                }
+            }
+            if changed { Ok(()) } else { Err(EditError::Unchanged) }
+        })
+    }
+
     /// 프레임 고정 추가: 재생 헤드 `at`이 안에 있는 영상 클립들을 `at`에서 나누고(클립 시작이면 나누지
     /// 않는다), 그 뒤쪽 조각이 `at`의 한 장을 끝까지 보인다. 연결된 소리는 그대로 이어진다. 고정한 조각들을
     /// 돌려준다.

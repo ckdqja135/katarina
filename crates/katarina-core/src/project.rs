@@ -25,7 +25,6 @@ use crate::model::{
     AssetId, AudioChannels, CaptionId, ChannelMap, ClipId, MarkerId, MediaAsset, MediaInfo, MediaKind, TrackId,
     TransitionId,
 };
-use crate::multicam::MAX_CAMERAS;
 use crate::render::{RenderError, RenderPlan};
 use crate::synthetic::{SYNTHETIC_DEFAULT_SECONDS, Synthetic, SyntheticItem};
 use crate::time::{FrameRate, SeqFrame, Tick};
@@ -33,6 +32,9 @@ use crate::timeline::{
     AutomationMode, Ids, Lane, Marks, OutputSettings, Sequence, Strip, TrackChannels, TrackKind, TransitionKind,
 };
 use crate::transition::Align;
+
+mod manager;
+pub use manager::{ManagedFile, ManagerPlan, Moved};
 
 /// 되돌릴 수 있는 단계 수.
 pub const HISTORY_LIMIT: usize = 200;
@@ -57,6 +59,9 @@ pub struct Document {
     /// 원본마다 소스 모니터에서 찍은 시작·끝 표시(원본 시각).
     #[serde(default)]
     source_marks: BTreeMap<AssetId, Marks<Tick>>,
+    /// 원본마다 소스 모니터에서 찍은 분할 표시(원본 시각).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    source_splits: BTreeMap<AssetId, crate::SplitMarks<Tick>>,
     /// 소스 그래픽: 여러 그래픽 클립이 함께 쓰는 그래픽(프로젝트 패널의 항목).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     source_graphics: Vec<crate::graphic::SourceGraphic>,
@@ -72,6 +77,9 @@ pub struct Document {
     /// 빈에 든 항목(원본, 시퀀스, 소스 그래픽, 빈) → 그 빈. 없는 항목은 맨 위에 있다.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     placed: BTreeMap<AssetId, AssetId>,
+    /// 편집 ▸ 레이블로 항목(빈 포함)에 붙인 색. 없는 항목은 종류의 기본 레이블이다([`Project::item_label`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    labels: BTreeMap<AssetId, crate::label::Label>,
 }
 
 impl Document {
@@ -101,7 +109,7 @@ impl Document {
         };
         for item in self.item_ids() {
             if !before.contains(&item) {
-                self.placed.insert(item, bin);
+                self.placed.entry(item).or_insert(bin);
             }
         }
     }
@@ -262,6 +270,10 @@ pub enum EditCommand {
     },
     /// 새 자막 트랙을 더한다.
     AddCaptionTrack,
+    /// 시퀀스 ▸ 자막 ▸ 모든 자막 트랙 표시·숨기기: 모든 자막 트랙의 눈을 켜거나 끈다.
+    ShowCaptionTracks {
+        on: bool,
+    },
     /// 자막 글을 바꾼다.
     SetCaptionText {
         caption: CaptionId,
@@ -316,10 +328,20 @@ pub enum EditCommand {
         ripple: bool,
         duration: Option<i64>,
     },
+    /// 클립 ▸ 리믹스: 오디오 클립을 `remix`로 리믹스하거나(`None`이면) 리믹스하기 전으로 되돌린다.
+    Remix {
+        clip: ClipId,
+        remix: Option<crate::remix::Remix>,
+    },
     /// 프레임 고정 추가: 재생 헤드 `at`의 영상 클립들을 나누고 뒤쪽을 그 한 장으로 멈춘다.
     AddFrameHold {
         clips: Vec<ClipId>,
         at: SeqFrame,
+    },
+    /// 클립 ▸ 비디오 옵션 ▸ 프레임 고정 옵션…: 고른 영상 클립을 `hold`의 프레임으로 고정하거나(`None`이면) 푼다.
+    FrameHoldOptions {
+        clips: Vec<ClipId>,
+        hold: Option<crate::speed::HoldOn>,
     },
     /// 프레임 고정 세그먼트 삽입: `at`에 그 자리의 한 장을 2초 보이는 조각을 끼워 넣는다.
     InsertFrameHoldSegment {
@@ -333,6 +355,80 @@ pub enum EditCommand {
         at: SeqFrame,
         fill: bool,
     },
+    /// 클립 ▸ 수정 ▸ 타임코드…(FilmCraft `modify_timecode`): 항목의 시작 타임코드(`None`이면 파일의 것으로
+    /// 되돌린다)와 테이프 이름(비우면 지운다).
+    ModifyTimecode {
+        asset: AssetId,
+        timecode: Option<String>,
+        tape_name: String,
+    },
+    /// 클립 ▸ 수정 ▸ 푸티지 해석…(FilmCraft `clip.interpretFootage`의 색 공간): 파일 항목들(영상이 있는 것)의 원본
+    /// 색 공간을 정한다(`None`이면 파일 메타데이터대로 되돌린다).
+    InterpretFootage {
+        items: Vec<AssetId>,
+        color_space: Option<crate::ColorSpace>,
+    },
+    /// 클립 ▸ 장면 편집 감지…의 결과(FilmCraft `crates/engine/src/scene_detect.rs`의 `apply_results`): 클립마다 새
+    /// 장면이 시작하는 시퀀스 프레임들. `cuts`면 그 자리에서 클립(연결 클립 포함)을 자르고, `markers`면 클립의 원본
+    /// 항목에 "장면 편집" 마커를, `subclips`면 맨 위의 새 빈 "이름 장면"에 장면마다 하위 클립("이름 장면 01")을
+    /// 만든다. 마커와 하위 클립은 동영상 파일 항목에만 만든다.
+    SceneEditDetection {
+        scenes: Vec<(ClipId, Vec<SeqFrame>)>,
+        cuts: bool,
+        subclips: bool,
+        markers: bool,
+    },
+    /// 파일 ▸ 미디어 연결…(FilmCraft `crates/engine/src/relink.rs`의 `apply`): 항목마다 다시 찾은 파일의 정보로
+    /// 바꾸고 오프라인을 푼다. 같은 파일을 쓰는 다른 항목(하위 클립, 모노로 분리한 항목)도 함께 바뀐다. 파일은
+    /// 미리 검사해 둔다([`crate::relink::check`]).
+    LinkMedia {
+        links: Vec<(AssetId, MediaInfo)>,
+    },
+    /// 파일 ▸ 오프라인으로 만들기…(FilmCraft `make_offline`, 미디어 연결의 오프라인·모두 오프라인): 파일에서 온
+    /// 항목들을 오프라인으로 만든다. 같은 파일을 쓰는 다른 항목도 함께다.
+    MakeOffline {
+        items: Vec<AssetId>,
+    },
+    /// 클립 ▸ 프록시 ▸ 프록시 연결…과 프록시 만들기…가 끝났을 때(FilmCraft `crates/engine/src/proxies.rs`의
+    /// `attach`): 항목마다 프록시 파일을 붙인다. 같은 파일을 쓰는 다른 항목(하위 클립, 모노로 분리한 항목)도 함께다.
+    AttachProxies {
+        pairs: Vec<(AssetId, PathBuf)>,
+    },
+    /// 클립 ▸ 프록시 ▸ 프록시 분리: 항목들(과 같은 파일을 쓰는 항목)의 프록시를 뗀다. 파일은 지우지 않는다.
+    DetachProxies {
+        items: Vec<AssetId>,
+    },
+    /// 클립 ▸ 하위 클립 만들기…(FilmCraft `crates/engine/src/clip_ops/subclip.rs`의 `make_subclip`): 동영상·소리
+    /// 파일 항목 `item`(하위 클립이어도 된다)의 구간을 새 하위 클립 항목 `name`으로 만든다. 라벨과 구간 안의 소스
+    /// 마커를 물려받고, 원래 항목이 든 빈에 들어간다.
+    MakeSubclip {
+        item: AssetId,
+        name: String,
+        subclip: crate::Subclip,
+    },
+    /// 클립 ▸ 하위 클립 편집…(FilmCraft `edit_subclip`): 하위 클립의 구간과 트림 제한을 바꾸거나, `None`이면
+    /// 마스터 클립으로 바꾼다(파일 전체가 보이고 지금 구간이 표시가 된다).
+    EditSubclip {
+        item: AssetId,
+        subclip: Option<crate::Subclip>,
+    },
+    /// 클립 ▸ 비디오 옵션 ▸ 시간 보간(FilmCraft `clip.setTimeInterpolation`): 영상 클립들(동영상 원본)의 시간 보간을
+    /// 정한다.
+    TimeInterpolation {
+        clips: Vec<ClipId>,
+        mode: crate::TimeInterpolation,
+    },
+    /// 클립 ▸ 비디오 옵션 ▸ 필드 옵션…: 영상 클립들의 필드 옵션을 정한다.
+    FieldOptions {
+        clips: Vec<ClipId>,
+        options: crate::FieldOptions,
+    },
+    /// 클립 ▸ 비디오 옵션 ▸ 프레임 크기로 비율 조정: 영상 클립들의 기준 크기를 화면에 맞춘 크기(`on`)나 원본
+    /// 크기로 바꾼다. 비율 값은 그대로 둔다.
+    ScaleToFrame {
+        clips: Vec<ClipId>,
+        on: bool,
+    },
     /// 시퀀스 설정: 이름, 프레임 크기, 오디오 샘플 레이트. `scale_motion`이면 프레임 크기를 바꿀 때 위치를 새
     /// 화면에 맞춰 옮긴다.
     SequenceSettings {
@@ -341,6 +437,8 @@ pub enum EditCommand {
         height: u32,
         sample_rate: u32,
         scale_motion: bool,
+        /// 색상 관리(HDR·로그 원본을 SDR로 바꾸는 방법).
+        sdr: crate::SdrConversion,
     },
     /// `track`에서 `at`을 품은 빈 구간을 닫는다(빈 구간에 리플 삭제).
     CloseGap {
@@ -448,6 +546,33 @@ pub enum EditCommand {
         asset: AssetId,
         marks: Marks<Tick>,
     },
+    /// 마커 ▸ 분할 표시: 시퀀스의 분할 표시를 바꾼다.
+    SequenceSplit(crate::SplitMarks<SeqFrame>),
+    /// 마커 ▸ 분할 표시: 원본의 분할 표시(소스 모니터)를 바꾼다.
+    SourceSplit {
+        asset: AssetId,
+        split: crate::SplitMarks<Tick>,
+    },
+    /// 클립 ▸ 시퀀스로 자동화…: `items`(이 순서로)를 보는 시퀀스에 놓는다. 차례로 놓기는 `at`부터이고, 정지
+    /// 이미지는 `still_frames`프레임(없으면 기본 길이)이다. 원본의 시작·끝 표시 구간을 쓴다.
+    AutomateToSequence {
+        items: Vec<AssetId>,
+        at: SeqFrame,
+        still_frames: Option<i64>,
+        options: crate::Automate,
+    },
+    /// 분할 표시가 있는 원본의 삽입·덮어쓰기(J·L 컷): 영상은 `[source_in, source_in + frames)`를 `at`에,
+    /// 소리는 `[audio_in, audio_in + audio_frames)`를 `audio_at`에 놓고 서로 연결한다.
+    PlaceSplit {
+        asset: AssetId,
+        source_in: Tick,
+        frames: i64,
+        at: SeqFrame,
+        audio_in: Tick,
+        audio_frames: i64,
+        audio_at: SeqFrame,
+        insert: bool,
+    },
     /// 자막 트랙의 스타일을 바꾼다.
     SetCaptionStyle {
         track: TrackId,
@@ -539,6 +664,24 @@ pub enum EditCommand {
         strip: Strip,
         mode: AutomationMode,
     },
+    /// 시퀀스 ▸ 오디오 서브믹스 트랙 추가(FilmCraft와 같다): 믹서의 믹스 앞에 새 서브믹스.
+    AddSubmix {
+        channels: TrackChannels,
+    },
+    /// 믹서 ▸ 서브믹스 트랙 삭제: 그리로 보내던 줄은 믹스로 보낸다.
+    DeleteSubmix {
+        track: TrackId,
+    },
+    /// 믹서의 출력 지정: 오디오 트랙이나 서브믹스의 소리를 서브믹스(없으면 믹스)로 보낸다.
+    SetOutput {
+        track: TrackId,
+        output: Option<TrackId>,
+    },
+    /// 시퀀스 ▸ 믹스 트랙 정규화…: 잰 피크가 목표가 되도록 믹스 페이더(고정 값과 키프레임 모두)를 `gain`(0.1 dB)만큼
+    /// 옮긴다(FilmCraft와 같다).
+    NormalizeMix {
+        gain: i32,
+    },
     /// 트랙 키프레임을 넣는다(같은 시각이면 값을 바꾼다).
     AddTrackKeyframe {
         strip: Strip,
@@ -584,6 +727,18 @@ pub enum EditCommand {
         clip: ClipId,
         at: SeqFrame,
         ramp: i64,
+    },
+    /// 시간 다시 매기기: `key`번째 키프레임을 시퀀스 프레임 `to`에 보이게 옮긴다.
+    MoveRemapKey {
+        clip: ClipId,
+        key: usize,
+        to: SeqFrame,
+    },
+    /// 시간 다시 매기기: `key`번째 키프레임에 정지 구간이나 거꾸로 재생을 두거나, 그 속도 전환의 곡선을 바꾼다.
+    SetRemapKey {
+        clip: ClipId,
+        key: usize,
+        change: crate::remap::RemapKeyChange,
     },
     /// 키프레임들을 지운다(효과 컨트롤의 지우기·잘라내기).
     DeleteKeyframes {
@@ -710,8 +865,95 @@ pub enum EditCommand {
     ClearItems {
         items: Vec<AssetId>,
     },
+    /// 편집 ▸ 레이블: 항목들과 클립들(어느 시퀀스에 있든)에 레이블을 붙인다.
+    SetLabel {
+        items: Vec<AssetId>,
+        clips: Vec<ClipId>,
+        label: crate::label::Label,
+    },
+    /// 편집 ▸ 사용하지 않는 항목 제거: 어느 시퀀스도 쓰지 않는 원본과 합성 항목을 지운다.
+    RemoveUnused,
+    /// 편집 ▸ 중복 항목 통합: 같은 원본을 가리키는 항목들을 가장 먼저 들어온 것 하나로 합친다.
+    ConsolidateDuplicates,
+    /// 트림 편집(FilmCraft `trim.nudge`·`trim.extendToPlayhead`): 고른 편집점들을 옮긴다(⌥←·⌥→ 한 프레임,
+    /// ⌥⇧←·⌥⇧→ 여러 프레임, E 재생 헤드까지). 연결 클립은 `linked`면 함께다.
+    TrimEditPoints {
+        points: Vec<crate::EditPoint>,
+        by: crate::TrimBy,
+        linked: bool,
+    },
+    /// 이전·다음 편집점을 재생 헤드까지 리플 트림(Q·W, `ripple`)·트림(⌥Q·⌥W): 고른 클립 `clips`(연결 클립 포함)가
+    /// 재생 헤드 `at` 아래에 있으면 그 트랙, 아니면 대상 트랙에서.
+    TrimToPlayhead {
+        clips: Vec<ClipId>,
+        at: SeqFrame,
+        next: bool,
+        ripple: bool,
+    },
+    /// 트림 모니터의 기본 전환 적용(FilmCraft `trim.applyDefaultTransition`): 고른 편집점(클립의 끝)마다 그 트랙의
+    /// 기본 전환을 컷 중앙에 놓는다.
+    ApplyTransitionsAtEdits {
+        edits: Vec<(ClipId, Edge)>,
+    },
+    /// 이전·다음 편집을 재생 헤드 `at`까지 확장(⇧Q·⇧W): 대상 트랙마다 가장 가까운 편집점을 옮긴다.
+    ExtendEdit {
+        at: SeqFrame,
+        next: bool,
+    },
+    /// 편집 ▸ 앞 프레임 리플 삭제: 고른 클립(연결 클립 포함)의 시작부터 재생 헤드 `at`까지를 지우고 뒤를 당긴다.
+    /// 재생 헤드가 묶음의 끝을 지나면 묶음을 통째로 리플 삭제한다.
+    RippleDeleteHead {
+        clips: Vec<ClipId>,
+        at: SeqFrame,
+    },
+    /// 클립 ▸ 클립으로 바꾸기 ▸ 소스 모니터에서·프레임 일치·빈에서: 고른 클립(연결 클립 포함)의 원본을 `item`으로
+    /// 바꾼다. `matched`는 (소스 모니터의 원본 시각, 시퀀스 재생 헤드).
+    ReplaceWithClip {
+        clips: Vec<ClipId>,
+        item: AssetId,
+        source_in: Tick,
+        matched: Option<(Tick, SeqFrame)>,
+    },
+    /// 시퀀스 ▸ 선택 항목에 기본 전환 적용(⇧D): 고른 클립의 양 끝에 기본 영상·소리 전환을 놓는다.
+    ApplyDefaultTransitions {
+        clips: Vec<ClipId>,
+    },
+    /// 통과 편집점 결합: `clips`(비면 모두)가 낀 통과 편집점을 이어 붙인다.
+    JoinThroughEdits {
+        clips: Vec<ClipId>,
+    },
+    /// 클립 ▸ 그룹(⌘G).
+    Group {
+        clips: Vec<ClipId>,
+    },
+    /// 클립 ▸ 그룹 해제(⇧⌘G).
+    Ungroup {
+        clips: Vec<ClipId>,
+    },
+    /// 편집 ▸ 특성 붙여넣기…: 복사한 첫 영상·소리 클립의 특성을 고른 클립(연결 클립 포함)에 붙여 넣는다.
+    /// `scale_times`는 키프레임을 원본 구간의 비율로 옮길지.
+    PasteAttributes {
+        clips: Vec<ClipId>,
+        clipboard: Clipboard,
+        what: crate::attributes::Attributes,
+        scale_times: bool,
+    },
+    /// 편집 ▸ 특성 제거…: 고른 클립(연결 클립 포함)의 특성을 기본값으로 되돌린다.
+    RemoveAttributes {
+        clips: Vec<ClipId>,
+        what: crate::attributes::Attributes,
+    },
     /// 파일 ▸ 새로 만들기 ▸ 빈: 프로젝트 패널이 보는 빈 안에 "새 빈"을 만든다.
     NewBin,
+    /// 파일 ▸ 새로 만들기 ▸ 선택 항목으로 빈 만들기(⇧B): 새 빈을 만들고 고른 항목을 그 안으로 옮긴다.
+    NewBinFromSelection {
+        items: Vec<AssetId>,
+    },
+    /// 파일 ▸ 새로 만들기 ▸ 클립으로 시퀀스 만들기: 항목의 이름과 크기·프레임 레이트(시퀀스면 그 설정)로 새
+    /// 시퀀스를 만들어 항목 전체를 0에 놓고 연다.
+    SequenceFromClip {
+        item: AssetId,
+    },
     /// 파일 ▸ 새로 만들기 ▸ 조정 레이어·색상 매트…·블랙 비디오·투명 비디오: 합성 항목을 만든다. 크기는 `size`(없으면
     /// 보는 시퀀스의 프레임 크기), 프레임 레이트는 보는 시퀀스의 것, 처음 놓을 때의 길이는 `duration`(없으면 5초),
     /// 이름이 비면 종류의 이름이다.
@@ -736,13 +978,43 @@ pub enum EditCommand {
     MakeSubsequence {
         clips: Vec<ClipId>,
     },
+    /// 시퀀스 ▸ 시퀀스 단순화…: 보는 시퀀스를 정리한 사본을 만든다([`crate::simplify`]).
+    SimplifySequence {
+        options: crate::simplify::Simplify,
+    },
+    /// 파일 ▸ 가져오기…로 고른 타임라인 문서(FCP7 XML, FCPXML, OTIO): 문서의 파일들을 프로젝트에 더하고(같은 파일의
+    /// 항목이 이미 있으면 그것을 쓴다) 새 시퀀스를 만들어 연다. `media[i]`가 `timeline.media[i]`의 정보다.
+    ImportTimeline {
+        timeline: Box<crate::exchange::Timeline>,
+        media: Vec<MediaInfo>,
+    },
+    /// 미디어 브라우저 ▸ 가져오기(FilmCraft `media_browser.rs`): 파일들을 맨 위에, 폴더는 그 이름의 빈으로(하위
+    /// 폴더는 그 안의 빈으로) 한 번에 가져온다. 시퀀스가 없으면 [`EditCommand::Import`]처럼 영상이 있는 첫 파일로
+    /// 시퀀스를 만든다.
+    ImportMedia {
+        files: Vec<MediaInfo>,
+        folders: Vec<ImportFolder>,
+    },
     /// 클립 ▸ 멀티 카메라 소스 시퀀스 만들기…: 원본들을 `sync`로 시간을 맞춰 새 멀티 카메라 소스 시퀀스에 놓는다.
     /// 이름을 비우면 "<첫 카메라> 멀티캠"이다.
     CreateMulticam {
         items: Vec<AssetId>,
         name: String,
         sync: crate::sync::SyncPoint,
+        /// 첫 카메라가 아닌 원본들을 그만큼(프레임) 뒤에 놓는다.
+        offset: i64,
         audio: crate::multicam::MulticamAudio,
+    },
+    /// 클립 ▸ 클립 병합…: 영상 클립 하나(없어도 된다)와 따로 녹음한 소리 클립들을 `sync`로 시간을 맞춰 새 시퀀스(병합된
+    /// 클립)에 연결된 클립들로 놓는다. 이름을 비우면 "<첫 클립> - 병합됨"이고, `remove_video_audio`면 영상 클립의
+    /// 소리는 넣지 않는다.
+    MergeClips {
+        items: Vec<AssetId>,
+        name: String,
+        sync: crate::sync::SyncPoint,
+        /// 기준 클립이 아닌 클립들을 그만큼(프레임) 뒤에 놓는다.
+        offset: i64,
+        remove_video_audio: bool,
     },
     /// 멀티 카메라 클립들(과 연결 클립)이 카메라 `angle`(0부터)을 보이게 한다.
     SwitchCamera {
@@ -774,10 +1046,13 @@ pub enum EditCommand {
         cameras: Vec<(String, bool)>,
         audio: crate::multicam::MulticamAudio,
     },
-    /// 클립 ▸ 동기화…: 고른 클립들(연결 묶음마다)을 기준 묶음에 맞춰 옮긴다.
+    /// 클립 ▸ 동기화…: 고른 클립들(연결 묶음마다)을 기준 묶음에 맞춰 옮긴다. 기준 묶음은 `reference` 트랙의 것(없으면
+    /// 가장 아래 비디오 트랙의 것)이고, 다른 묶음은 맞춘 자리에서 `offset`프레임 더 뒤에 놓는다.
     Synchronize {
         clips: Vec<ClipId>,
         point: crate::sync::SyncPoint,
+        offset: i64,
+        reference: Option<TrackId>,
     },
     /// 기본 사운드: 고른 오디오 클립들의 오디오 유형을 지정한다(이미 그 유형인 클립은 설정을 지킨다). 바뀐 값은 재생
     /// 헤드 `at`에 쓴다.
@@ -837,7 +1112,7 @@ impl EditCommand {
     /// 작업 내역 패널에 보이는 이름(FilmCraft 한국어 용어).
     pub fn label(&self) -> &'static str {
         match self {
-            EditCommand::Import(_) => "가져오기",
+            EditCommand::Import(_) | EditCommand::ImportMedia { .. } => "가져오기",
             EditCommand::AddEdit { .. } => "편집점 추가",
             EditCommand::AddEditAllTracks { .. } => "모든 트랙에 편집점 추가",
             EditCommand::Razor { .. } => "자르기",
@@ -851,6 +1126,8 @@ impl EditCommand {
             EditCommand::SetTransitionSpan { .. } => "전환 지속 시간 설정",
             EditCommand::AddCaption { .. } => "자막 추가",
             EditCommand::AddCaptionTrack => "자막 트랙 추가",
+            EditCommand::ShowCaptionTracks { on: true } => "모든 자막 트랙 표시",
+            EditCommand::ShowCaptionTracks { on: false } => "모든 자막 트랙 숨기기",
             EditCommand::SetCaptionText { .. } => "자막 텍스트 편집",
             EditCommand::MoveCaptions { .. } => "자막 이동",
             EditCommand::TrimCaption { .. } => "자막 다듬기",
@@ -861,10 +1138,29 @@ impl EditCommand {
             EditCommand::ToggleKeyframe { .. } | EditCommand::ToggleFxKeyframe { .. } => "키프레임 추가/제거",
             EditCommand::SequenceSettings { .. } => "시퀀스 설정",
             EditCommand::SetSpeed { .. } => "속도/지속 시간",
+            EditCommand::Remix { remix: Some(_), .. } => "리믹스",
+            EditCommand::Remix { remix: None, .. } => "리믹스 되돌리기",
             EditCommand::AddFrameHold { .. } => "프레임 고정 추가",
+            EditCommand::FrameHoldOptions { .. } => "프레임 고정 옵션",
             EditCommand::InsertFrameHoldSegment { .. } => "프레임 고정 세그먼트 삽입",
             EditCommand::FitFrame { fill: false, .. } => "프레임에 맞춤",
             EditCommand::FitFrame { fill: true, .. } => "프레임 채우기",
+            EditCommand::ScaleToFrame { .. } => "프레임 크기로 비율 조정",
+            EditCommand::FieldOptions { .. } => "필드 옵션",
+            EditCommand::TimeInterpolation { mode, .. } => match mode {
+                crate::TimeInterpolation::FrameSampling => "시간 보간: 프레임 샘플링",
+                crate::TimeInterpolation::FrameBlending => "시간 보간: 프레임 혼합",
+                crate::TimeInterpolation::OpticalFlow => "시간 보간: 광학 흐름",
+            },
+            EditCommand::ModifyTimecode { .. } => "클립 수정: 타임코드",
+            EditCommand::InterpretFootage { .. } => "푸티지 해석",
+            EditCommand::LinkMedia { .. } => "미디어 연결",
+            EditCommand::MakeOffline { .. } => "오프라인으로 만들기",
+            EditCommand::AttachProxies { .. } => "프록시 연결",
+            EditCommand::DetachProxies { .. } => "프록시 분리",
+            EditCommand::MakeSubclip { .. } => "하위 클립 만들기",
+            EditCommand::SceneEditDetection { .. } => "장면 편집 감지",
+            EditCommand::EditSubclip { .. } => "하위 클립 편집",
             EditCommand::SetTransitionKind { kind, .. } => match kind {
                 TransitionKind::CrossDissolve => "교차 디졸브 적용",
                 TransitionKind::DipToBlack => "검정으로 물들이기 적용",
@@ -901,6 +1197,10 @@ impl EditCommand {
             EditCommand::Slip { .. } => "밀어넣기",
             EditCommand::Slide { .. } => "슬라이드",
             EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
+            EditCommand::SequenceSplit(_) | EditCommand::SourceSplit { .. } => "분할 표시",
+            EditCommand::AutomateToSequence { .. } => "시퀀스로 자동화",
+            EditCommand::PlaceSplit { insert: true, .. } => "삽입",
+            EditCommand::PlaceSplit { insert: false, .. } => "덮어쓰기",
             EditCommand::ApplyFx { .. } => "효과 적용",
             EditCommand::NewGraphic { .. } => "새 그래픽",
             EditCommand::SetCaptionStyle { .. } => "자막 스타일",
@@ -921,7 +1221,10 @@ impl EditCommand {
             EditCommand::SetChannelMap { .. } | EditCommand::SetClipChannels { .. } => "오디오 채널 수정",
             EditCommand::BreakoutToMono { .. } => "모노로 분리",
             EditCommand::SetStripValue { .. } => "트랙 믹서 조정",
-            EditCommand::SetAutomation { .. } => "트랙 믹서 설정",
+            EditCommand::SetAutomation { .. } | EditCommand::SetOutput { .. } => "트랙 믹서 설정",
+            EditCommand::AddSubmix { .. } => "오디오 서브믹스 트랙 추가",
+            EditCommand::NormalizeMix { .. } => "믹스 트랙 노멀라이즈",
+            EditCommand::DeleteSubmix { .. } => "서브믹스 트랙 삭제",
             EditCommand::AddTrackKeyframe { .. } => "트랙 키프레임 추가",
             EditCommand::MoveTrackKeyframe { .. } => "트랙 키프레임 이동",
             EditCommand::DeleteTrackKeyframe { .. } => "트랙 키프레임 삭제",
@@ -931,6 +1234,12 @@ impl EditCommand {
             EditCommand::ToggleRemapKey { .. } => "키프레임 추가/제거",
             EditCommand::SetRemapSpeed { .. } => "시간 다시 매기기 속도",
             EditCommand::SetRemapRamp { .. } => "속도 전환",
+            EditCommand::MoveRemapKey { .. } => "키프레임 이동",
+            EditCommand::SetRemapKey { change, .. } => match change {
+                crate::remap::RemapKeyChange::Hold(_) => "정지 구간",
+                crate::remap::RemapKeyChange::Reverse(_) => "거꾸로 재생",
+                crate::remap::RemapKeyChange::Ease(_) => "속도 전환 곡선",
+            },
             EditCommand::MoveKeyframes { .. } => "키프레임 이동",
             EditCommand::SetInterpolation { .. } => "키프레임 보간",
             EditCommand::SetKeyframe { .. } => "키프레임 편집",
@@ -946,7 +1255,56 @@ impl EditCommand {
             EditCommand::RenameItem { .. } => "이름 바꾸기",
             EditCommand::DuplicateItems { .. } => "복제",
             EditCommand::ClearItems { .. } => "지우기",
+            EditCommand::SetLabel { .. } => "레이블",
+            EditCommand::RemoveUnused => "사용하지 않는 항목 제거",
+            EditCommand::ConsolidateDuplicates => "중복 항목 통합",
+            EditCommand::RippleDeleteHead { .. } => "앞 프레임 리플 삭제",
+            EditCommand::TrimEditPoints {
+                by: crate::TrimBy::To(_),
+                ..
+            } => "선택한 편집을 재생 헤드까지 확장",
+            EditCommand::TrimEditPoints {
+                by: crate::TrimBy::Frames(n),
+                ..
+            } => match n {
+                ..-2 => "여러 프레임 뒤로 트림",
+                ..0 => "뒤로 트림",
+                0..2 => "앞으로 트림",
+                _ => "여러 프레임 앞으로 트림",
+            },
+            EditCommand::TrimToPlayhead {
+                next: false,
+                ripple: true,
+                ..
+            } => "이전 편집점을 재생 헤드까지 리플 트림",
+            EditCommand::TrimToPlayhead {
+                next: true,
+                ripple: true,
+                ..
+            } => "다음 편집점을 재생 헤드까지 리플 트림",
+            EditCommand::TrimToPlayhead {
+                next: false,
+                ripple: false,
+                ..
+            } => "이전 편집점을 재생 헤드까지 트림",
+            EditCommand::TrimToPlayhead {
+                next: true,
+                ripple: false,
+                ..
+            } => "다음 편집점을 재생 헤드까지 트림",
+            EditCommand::ApplyTransitionsAtEdits { .. } => "기본 전환 적용",
+            EditCommand::ExtendEdit { next: false, .. } => "이전 편집을 재생 헤드까지 확장",
+            EditCommand::ExtendEdit { next: true, .. } => "다음 편집을 재생 헤드까지 확장",
+            EditCommand::PasteAttributes { .. } => "특성 붙여넣기",
+            EditCommand::Group { .. } => "그룹",
+            EditCommand::JoinThroughEdits { .. } => "통과 편집 결합",
+            EditCommand::ApplyDefaultTransitions { .. } => "선택 항목에 기본 전환 적용",
+            EditCommand::ReplaceWithClip { .. } => "클립으로 바꾸기",
+            EditCommand::Ungroup { .. } => "그룹 해제",
+            EditCommand::RemoveAttributes { .. } => "특성 제거",
             EditCommand::NewBin => "새 빈",
+            EditCommand::NewBinFromSelection { .. } => "선택 항목으로 빈 만들기",
+            EditCommand::SequenceFromClip { .. } => "클립으로 시퀀스 만들기",
             EditCommand::NewSynthetic { kind, .. } => match kind {
                 crate::synthetic::Synthetic::Adjustment => "새 조정 레이어",
                 crate::synthetic::Synthetic::ColorMatte { .. } => "새 색상 매트",
@@ -958,7 +1316,10 @@ impl EditCommand {
             EditCommand::SetMatteColor { .. } => "색상 매트 색상",
             EditCommand::MoveToBin { .. } => "빈으로 이동",
             EditCommand::MakeSubsequence { .. } => "하위 시퀀스 만들기",
+            EditCommand::SimplifySequence { .. } => "시퀀스 단순화",
             EditCommand::CreateMulticam { .. } => "멀티 카메라 소스 시퀀스 만들기",
+            EditCommand::ImportTimeline { .. } => "타임라인 가져오기",
+            EditCommand::MergeClips { .. } => "클립 병합",
             EditCommand::SwitchCamera { .. } => "카메라 바꾸기",
             EditCommand::CutToCamera { .. } => "카메라로 자르기",
             EditCommand::RecordCameras { .. } => "멀티 카메라 녹화",
@@ -1043,6 +1404,9 @@ pub struct Project {
     copy_markers: bool,
     /// 프로젝트 패널이 보는 빈(`None`이면 맨 위). 새로 생기는 항목이 여기에 들어간다. 저장하지 않는다.
     bin: Option<AssetId>,
+    /// 마지막으로 살펴봤을 때 없던 파일들([`Project::refresh_missing`]). 그 파일의 클립은 오프라인 화면과 무음으로
+    /// 그린다. 경로로 적어 두므로 다시 연결을 되돌려 옛 경로로 돌아가도 오프라인이다. 저장하지 않는다.
+    missing_files: std::collections::HashSet<PathBuf>,
 }
 
 /// 타임라인에서 고른 빈 구간: 한 트랙의 `[start, end)`.
@@ -1101,6 +1465,7 @@ impl Project {
             ripple_markers: false,
             copy_markers: false,
             bin: None,
+            missing_files: Default::default(),
         };
         let mut seen = Vec::new();
         project.open.retain(|id| {
@@ -1149,6 +1514,41 @@ impl Project {
     /// 프로젝트 패널의 빈들(만든 순서).
     pub fn bins(&self) -> &[Bin] {
         &self.doc.bins
+    }
+
+    /// 항목(빈 포함)의 레이블: 편집 ▸ 레이블로 붙인 색, 없으면 종류의 기본 레이블(FilmCraft의 레이블 기본값: 영상과
+    /// 소리가 다 있는 원본과 병합된 클립 Iris, 영상만 Violet, 소리만 Caribbean, 사진과 합성 항목 Lavender, 시퀀스
+    /// Forest, 그래픽 Rose, 빈 Mango).
+    pub fn item_label(&self, item: AssetId) -> crate::label::Label {
+        use crate::label::Label;
+        if let Some(label) = self.doc.labels.get(&item) {
+            return *label;
+        }
+        if self.doc.bins.iter().any(|b| b.id == item) {
+            return Label::Mango;
+        }
+        if self.sequence_by_id(item).is_some_and(Sequence::is_merged) {
+            return Label::Iris;
+        }
+        if item == crate::graphic::GRAPHIC_ASSET || self.doc.source_graphics.iter().any(|g| g.id == item) {
+            return Label::Rose;
+        }
+        if self.doc.synthetic.iter().any(|g| g.id == item) {
+            return Label::Lavender;
+        }
+        match self.asset(item).map(|a| &a.info) {
+            Some(info) if matches!(info.kind, MediaKind::Still | MediaKind::Synthetic) => Label::Lavender,
+            Some(info) if info.kind == MediaKind::Graphic => Label::Rose,
+            Some(info) if info.kind == MediaKind::Sequence => Label::Forest,
+            Some(info) if info.video.is_some() && info.audio.is_some() => Label::Iris,
+            Some(info) if info.video.is_some() => Label::Violet,
+            _ => Label::Caribbean,
+        }
+    }
+
+    /// 클립의 레이블: 붙인 색, 없으면 원본 항목의 레이블.
+    pub fn clip_label(&self, clip: &crate::timeline::Clip) -> crate::label::Label {
+        clip.label.unwrap_or_else(|| self.item_label(clip.asset))
     }
 
     /// 항목(빈 포함)이 든 빈. 맨 위에 있으면 `None`.
@@ -1314,6 +1714,11 @@ impl Project {
         self.doc.source_marks.get(&asset).copied().unwrap_or_default()
     }
 
+    /// 원본의 분할 표시(소스 모니터).
+    pub fn source_split(&self, asset: AssetId) -> crate::SplitMarks<Tick> {
+        self.doc.source_splits.get(&asset).copied().unwrap_or_default()
+    }
+
     /// 마커 ▸ 시퀀스 마커 리플이 켜져 있는지.
     pub fn ripple_markers(&self) -> bool {
         self.ripple_markers
@@ -1476,11 +1881,17 @@ impl Project {
 
     /// 렌더 계획이 읽는 원본: 파일 원본과 합성 항목.
     fn plan_sources(&self) -> std::borrow::Cow<'_, [MediaAsset]> {
-        if self.doc.synthetic.is_empty() {
+        let offline = |a: &MediaAsset| a.has_file() && (a.offline || self.missing_files.contains(&a.info.path));
+        if self.doc.synthetic.is_empty() && !self.doc.assets.iter().any(offline) {
             return std::borrow::Cow::Borrowed(&self.doc.assets);
         }
+        let assets = self
+            .doc
+            .assets
+            .iter()
+            .map(|a| if offline(a) { a.as_offline() } else { a.clone() });
         let made = self.doc.synthetic.iter().map(SyntheticItem::as_source);
-        std::borrow::Cow::Owned(self.doc.assets.iter().cloned().chain(made).collect())
+        std::borrow::Cow::Owned(assets.chain(made).collect())
     }
 
     /// 지금 보는 시퀀스의 스냅샷(그 안에 놓인 다른 시퀀스들의 계획 포함).
@@ -1517,12 +1928,12 @@ impl Project {
         Some((clip, self.doc.sequence(clip.asset)?.multicam()?))
     }
 
-    /// 멀티 카메라 보기의 카메라 격자 계획(보는 시퀀스와 같은 시간)과 한 줄의 칸 수. 멀티 카메라 클립이 없으면
+    /// 멀티 카메라 보기의 카메라 격자 `page`쪽의 계획(보는 시퀀스와 같은 시간)과 그 쪽. 멀티 카메라 클립이 없으면
     /// `None`.
-    pub fn camera_grid(&self, at: SeqFrame) -> Option<(RenderPlan, usize)> {
+    pub fn camera_grid(&self, at: SeqFrame, page: usize) -> Option<(RenderPlan, crate::multicam::CameraPage)> {
         let shown = |id: AssetId| Some(self.doc.sequence(id)?.multicam()?.shown());
-        let (grid, columns) = self.sequence()?.camera_grid(at, shown)?;
-        Some((self.plan_of(&grid).ok()?, columns))
+        let (grid, layout) = self.sequence()?.camera_grid(at, page, shown)?;
+        Some((self.plan_of(&grid).ok()?, layout))
     }
 
     /// 시퀀스 `id`의 스냅샷(보는 시퀀스가 아니어도 된다: 소스 모니터에 연 시퀀스).
@@ -1814,42 +2225,74 @@ impl Project {
         self.state
     }
 
-    /// 원본 파일의 새 위치를 알려 준다(파일을 옮긴 뒤 다시 찾기). 같은 원본이어야 한다:
-    /// 종류, 프레임 레이트, 해상도가 같고 시퀀스가 쓰는 구간보다 짧지 않아야 한다.
-    /// 되돌리기 기록에는 남지 않지만 바뀐 내용으로 친다.
-    pub fn relink(&mut self, asset: AssetId, info: MediaInfo) -> Result<(), RelinkError> {
-        let current = self.asset(asset).ok_or(RelinkError::UnknownAsset)?;
-        let old = &current.info;
-        let size = |i: &MediaInfo| i.video.as_ref().map(|v| (v.width, v.height));
-        if old.kind != info.kind || old.frame_rate != info.frame_rate || size(old) != size(&info) {
-            return Err(RelinkError::DifferentMedia);
-        }
-        for seq in &self.doc.sequences {
-            let rate = seq.frame_rate();
-            let used = seq
-                .clips()
-                .filter(|c| c.asset == asset)
-                .map(|c| c.source_out(rate))
-                .max();
-            if used.is_some_and(|end| end > info.duration()) {
-                return Err(RelinkError::TooShort);
+    /// 원본 파일이 있는지 다시 살펴본다(`exists`): 없는 파일을 적어 두고(전에 없던 파일은 아직 없으면 그대로
+    /// 둔다) 파일이 없는 항목을 돌려준다([`Project::missing_media`]). 프로젝트를 열 때와 미디어 연결 창을 열 때
+    /// 부른다. 그린 계획이 바뀔 수 있다.
+    pub fn refresh_missing(&mut self, exists: impl Fn(&std::path::Path) -> bool) -> Vec<AssetId> {
+        self.missing_files.retain(|p| !exists(p));
+        for a in self.doc.assets.iter().filter(|a| a.has_file()) {
+            if !self.missing_files.contains(&a.info.path) && !exists(&a.info.path) {
+                self.missing_files.insert(a.info.path.clone());
             }
         }
-        let slot = self.doc.assets.iter_mut().find(|a| a.id == asset).expect("found above");
-        slot.info = info;
-        // 바뀐 문서는 모두 새 상태 번호를 받는다(같은 번호는 같은 문서: 자동 저장이 이것으로 바뀜을 안다).
-        self.state = self.next_state;
-        self.next_state += 1;
-        for step in self.past.iter_mut().chain(self.future.iter_mut()) {
-            if let Some(a) = step.doc.assets.iter_mut().find(|a| a.id == asset) {
-                a.info = slot.info.clone();
-                step.state = self.next_state;
-                self.next_state += 1;
+        self.missing_media()
+    }
+
+    /// 파일이 없는 항목(오프라인으로 만든 것 제외): 같은 파일을 쓰는 항목(하위 클립, 모노로 분리한 항목) 가운데
+    /// 하나만, 프로젝트 순서로.
+    pub fn missing_media(&self) -> Vec<AssetId> {
+        self.file_items(|a| !a.offline && self.missing_files.contains(&a.info.path))
+    }
+
+    /// 항목의 파일이 마지막으로 살펴봤을 때 없었는지.
+    pub fn is_missing(&self, asset: AssetId) -> bool {
+        self.asset(asset)
+            .is_some_and(|a| a.has_file() && self.missing_files.contains(&a.info.path))
+    }
+
+    /// 오프라인으로 만든 항목(같은 파일을 쓰는 항목 가운데 하나만, 프로젝트 순서로).
+    pub fn offline_media(&self) -> Vec<AssetId> {
+        self.file_items(|a| a.offline)
+    }
+
+    fn file_items(&self, pick: impl Fn(&MediaAsset) -> bool) -> Vec<AssetId> {
+        let mut seen: Vec<&std::path::Path> = Vec::new();
+        let mut out = Vec::new();
+        // 같은 파일이면 원래 항목(하위 클립도 이름을 붙인 것도 아닌 것)을 앞세운다.
+        let mut files: Vec<&MediaAsset> = self.doc.assets.iter().filter(|a| a.has_file() && pick(a)).collect();
+        files.sort_by_key(|a| a.subclip.is_some() || a.name.is_some());
+        for a in files {
+            if !seen.contains(&a.info.path.as_path()) {
+                seen.push(&a.info.path);
+                out.push(a.id);
             }
         }
-        // 기록에 없는 변경이므로 저장한 상태와 다르다고 표시한다.
-        self.saved_state = u64::MAX;
-        Ok(())
+        out.sort_by_key(|id| self.doc.assets.iter().position(|a| a.id == *id));
+        out
+    }
+
+    /// 시퀀스들이 `asset`의 파일(같은 파일을 쓰는 항목 포함)에서 쓰는 구간의 끝(파일 시각). 다시 연결할 파일이
+    /// 이보다 짧으면 안 된다.
+    pub fn media_used_until(&self, asset: AssetId) -> Option<Tick> {
+        let path = &self.asset(asset)?.info.path;
+        let users: Vec<AssetId> = self
+            .doc
+            .assets
+            .iter()
+            .filter(|a| a.has_file() && a.info.path == *path)
+            .map(|a| a.id)
+            .collect();
+        self.doc
+            .sequences
+            .iter()
+            .flat_map(|seq| {
+                let rate = seq.frame_rate();
+                seq.clips()
+                    .filter(|c| users.contains(&c.asset))
+                    .map(move |c| c.source_out(rate))
+                    .collect::<Vec<_>>()
+            })
+            .max()
     }
 
     /// 프로젝트 파일 내용(JSON).
@@ -1950,12 +2393,15 @@ impl Project {
             if bad_remap {
                 return Err(ProjectFileError::Damaged("bad time remapping".into()));
             }
-            let bad_cameras = seq
-                .multicam()
-                .is_some_and(|m| m.cameras.is_empty() || m.cameras.len() > MAX_CAMERAS)
-                || seq
-                    .clips()
-                    .any(|c| c.multicam.is_some_and(|m| usize::from(m.angle) >= MAX_CAMERAS));
+            // 멀티 카메라 클립은 그 원본에 있는 카메라를 보인다.
+            let bad_cameras = seq.multicam().is_some_and(|m| m.cameras.is_empty())
+                || seq.clips().any(|c| {
+                    let cameras = doc
+                        .sequence(c.asset)
+                        .and_then(|s| s.multicam())
+                        .map(|m| m.cameras.len());
+                    c.multicam.zip(cameras).is_some_and(|(m, n)| usize::from(m.angle) >= n)
+                });
             if bad_cameras {
                 return Err(ProjectFileError::Damaged("bad multi-camera settings".into()));
             }
@@ -1977,6 +2423,7 @@ impl Project {
         let bins: Vec<AssetId> = doc.bins.iter().map(|b| b.id).collect();
         doc.placed
             .retain(|item, bin| items.contains(item) && bins.contains(bin));
+        doc.labels.retain(|item, _| items.contains(item));
         if bins.iter().any(|b| crate::items::inside_itself(&doc.placed, *b)) {
             return Err(ProjectFileError::Damaged("a bin inside itself".into()));
         }
@@ -2031,15 +2478,6 @@ impl fmt::Display for ProjectFileError {
 
 impl std::error::Error for ProjectFileError {}
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RelinkError {
-    UnknownAsset,
-    /// 프레임 레이트나 해상도가 다른 영상이다.
-    DifferentMedia,
-    /// 시퀀스가 쓰는 구간보다 짧다.
-    TooShort,
-}
-
 /// 처음 가져온 원본으로 만드는 시퀀스의 영상 설정(FilmCraft의 New Sequence From Clip과 같다).
 /// 영상은 그 크기와 프레임 레이트, 사진은 그 크기에 29.97fps, 소리 파일은 FilmCraft의 기본
 /// 시퀀스(1920×1080, 23.976fps)다. H.264로 내보낼 수 있게 크기는 짝수로 내린다.
@@ -2084,6 +2522,61 @@ fn source_range<'a>(
 }
 
 /// `active`(지금 보는 시퀀스)에 명령을 실행한다. `marker_ripple`이면 리플 편집이 시퀀스 마커를 옮긴다.
+/// 가져온 파일의 항목(이름·해석 없이).
+fn imported(id: AssetId, info: MediaInfo) -> MediaAsset {
+    MediaAsset {
+        id,
+        info,
+        name: None,
+        channel_map: None,
+        timecode: None,
+        tape_name: None,
+        color_space: None,
+        subclip: None,
+        offline: false,
+        proxy: None,
+    }
+}
+
+/// 시퀀스가 없을 때 가져온 항목으로 첫 시퀀스를 만들어 그 전체를 놓고 연다.
+fn first_sequence(
+    asset: &MediaAsset,
+    sequences: &mut Vec<Arc<Sequence>>,
+    ids: &mut Ids,
+    effect: &mut Effect,
+) -> Result<(), EditError> {
+    let info = &asset.info;
+    let output = first_sequence_output(info);
+    let mut seq = Sequence::new(
+        "시퀀스 01",
+        output,
+        info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |a| a.sample_rate),
+        ids,
+    );
+    let source = SourceRange {
+        asset: asset.id,
+        info,
+        source_in: Tick(0),
+        frames: info.placement_frames(output.frame_rate),
+        channels: &[],
+    };
+    seq.insert(&source, SeqFrame(0), ids)?;
+    seq.id = AssetId(ids.fresh());
+    effect.open = Some(seq.id);
+    sequences.push(Arc::new(seq));
+    effect.playhead = Some(SeqFrame(0));
+    effect.clear_selection = true;
+    Ok(())
+}
+
+/// 가져오는 폴더(미디어 브라우저): 빈 이름, 그 안의 파일, 하위 폴더.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportFolder {
+    pub name: String,
+    pub media: Vec<MediaInfo>,
+    pub folders: Vec<ImportFolder>,
+}
+
 fn execute(
     doc: &mut Document,
     active: Option<AssetId>,
@@ -2095,11 +2588,13 @@ fn execute(
         sequences,
         ids,
         source_marks: doc_marks,
+        source_splits,
         source_graphics,
         source_markers,
         bins,
         placed,
         synthetic,
+        labels,
         ..
     } = doc;
     if let EditCommand::ReplaceFonts { from, to } = &command {
@@ -2118,36 +2613,126 @@ fn execute(
     }
     if let EditCommand::Import(info) = command {
         let asset = AssetId(ids.fresh());
-        assets.push(MediaAsset {
-            id: asset,
-            info,
-            name: None,
-            channel_map: None,
-        });
+        assets.push(imported(asset, info));
         let mut effect = Effect::default();
         if sequences.is_empty() {
-            let info = &assets.last().expect("just pushed").info;
-            let output = first_sequence_output(info);
-            let mut seq = Sequence::new(
-                "시퀀스 01",
-                output,
-                info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |a| a.sample_rate),
-                ids,
-            );
-            let source = SourceRange {
-                asset,
-                info,
-                source_in: Tick(0),
-                frames: info.placement_frames(output.frame_rate),
-                channels: &[],
-            };
-            seq.insert(&source, SeqFrame(0), ids)?;
-            seq.id = AssetId(ids.fresh());
-            effect.open = Some(seq.id);
-            sequences.push(Arc::new(seq));
-            effect.playhead = Some(SeqFrame(0));
-            effect.clear_selection = true;
+            first_sequence(assets.last().expect("just pushed"), sequences, ids, &mut effect)?;
         }
+        return Ok(effect);
+    }
+    if let EditCommand::ImportMedia { files, folders } = command {
+        if files.is_empty() && folders.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        let first = assets.len();
+        for info in files {
+            assets.push(imported(AssetId(ids.fresh()), info));
+        }
+        // 폴더는 빈으로: 깊이 우선, 만든 순서대로.
+        let mut todo: Vec<(ImportFolder, Option<AssetId>)> = folders.into_iter().rev().map(|f| (f, None)).collect();
+        while let Some((folder, parent)) = todo.pop() {
+            let bin = AssetId(ids.fresh());
+            bins.push(Bin {
+                id: bin,
+                name: folder.name,
+            });
+            if let Some(parent) = parent {
+                placed.insert(bin, parent);
+            }
+            for info in folder.media {
+                let asset = AssetId(ids.fresh());
+                assets.push(imported(asset, info));
+                placed.insert(asset, bin);
+            }
+            todo.extend(folder.folders.into_iter().rev().map(|f| (f, Some(bin))));
+        }
+        let mut effect = Effect::default();
+        if sequences.is_empty()
+            && let Some(asset) = assets[first..].iter().find(|a| a.info.video.is_some())
+        {
+            first_sequence(asset, sequences, ids, &mut effect)?;
+        }
+        return Ok(effect);
+    }
+    if let EditCommand::ImportTimeline { timeline, media } = command {
+        if media.len() != timeline.media.len() {
+            return Err(EditError::EmptyRange);
+        }
+        let mut chosen = Vec::with_capacity(media.len());
+        for info in media {
+            let found = assets
+                .iter()
+                .find(|a| a.info.path == info.path && a.subclip.is_none() && a.info.image_sequence.is_none());
+            let source = |a: &MediaAsset| crate::exchange::Source {
+                asset: a.id,
+                picture: a.info.video.is_some(),
+                sound: a.info.audio.is_some(),
+            };
+            let source = match found {
+                Some(a) => source(a),
+                None => {
+                    let id = AssetId(ids.fresh());
+                    assets.push(MediaAsset {
+                        id,
+                        info,
+                        name: None,
+                        channel_map: None,
+                        timecode: None,
+                        tape_name: None,
+                        color_space: None,
+                        subclip: None,
+                        offline: false,
+                        proxy: None,
+                    });
+                    source(assets.last().expect("pushed above"))
+                }
+            };
+            chosen.push(source);
+        }
+        let seq = timeline.build(&chosen, ids);
+        let effect = Effect {
+            open: Some(seq.id),
+            playhead: Some(SeqFrame(0)),
+            clear_selection: true,
+            ..Effect::default()
+        };
+        sequences.push(Arc::new(seq));
+        return Ok(effect);
+    }
+    if let EditCommand::SequenceFromClip { item } = &command {
+        let mut sources = assets.clone();
+        sources.extend(sequences.iter().map(|s| s.as_source()));
+        sources.extend(synthetic.iter().map(|s| s.as_source()));
+        let found = sources
+            .iter()
+            .find(|a| a.id == *item)
+            .ok_or(EditError::UnknownAsset(*item))?;
+        let (output, sample_rate) = match sequences.iter().find(|s| s.id == *item) {
+            Some(s) => (s.output(), s.sample_rate()),
+            None => (
+                first_sequence_output(&found.info),
+                found.info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |a| a.sample_rate),
+            ),
+        };
+        let mut seq = Sequence::new(found.name(), output, sample_rate, ids);
+        let source = SourceRange {
+            asset: *item,
+            info: &found.info,
+            source_in: found.source_offset(),
+            frames: found.placement_frames(output.frame_rate),
+            channels: found.channel_map.as_ref().map_or(&[], |m| m.clips.as_slice()),
+        };
+        let video = found.info.video.is_some().then_some(seq.video_tracks()[0].id);
+        let audio = found.info.audio.is_some().then_some(seq.audio_tracks()[0].id);
+        seq.place(&source, SeqFrame(0), (video, audio), false, true, ids)?;
+        seq.id = AssetId(ids.fresh());
+        let mut effect = Effect {
+            open: Some(seq.id),
+            playhead: Some(SeqFrame(0)),
+            ..Effect::default()
+        };
+        effect.clear_selection = true;
+        sequences.push(Arc::new(seq));
         return Ok(effect);
     }
     if let EditCommand::SetChannelMap { asset, map } = &command {
@@ -2169,6 +2754,234 @@ fn execute(
             return Err(EditError::Unchanged);
         }
         found.channel_map = map;
+        return Ok(Effect::default());
+    }
+    if let EditCommand::ModifyTimecode {
+        asset,
+        timecode,
+        tape_name,
+    } = &command
+    {
+        let found = assets
+            .iter_mut()
+            .find(|a| a.id == *asset)
+            .ok_or(EditError::UnknownAsset(*asset))?;
+        // 파일에서 온 항목만(시퀀스·그래픽·합성 항목에는 타임코드가 없다).
+        let file =
+            found.info.synthetic.is_none() && !matches!(found.info.kind, MediaKind::Sequence | MediaKind::Graphic);
+        let timecode = timecode.as_deref().map(str::trim);
+        if !file || timecode.is_some_and(|tc| crate::sync::parse_timecode(tc).is_none()) {
+            return Err(EditError::BadTimecode);
+        }
+        let timecode = timecode.map(str::to_string);
+        let tape_name = Some(tape_name.trim().to_string()).filter(|t| !t.is_empty());
+        if (&found.timecode, &found.tape_name) == (&timecode, &tape_name) {
+            return Err(EditError::Unchanged);
+        }
+        (found.timecode, found.tape_name) = (timecode, tape_name);
+        return Ok(Effect::default());
+    }
+    if let EditCommand::InterpretFootage { items, color_space } = &command {
+        let mut changed = false;
+        for id in items {
+            let found = assets
+                .iter_mut()
+                .find(|a| a.id == *id)
+                .ok_or(EditError::UnknownAsset(*id))?;
+            // 영상이 있는 파일 항목만(시퀀스·그래픽·합성 항목은 색 공간이 없다).
+            let file = found.info.synthetic.is_none()
+                && !matches!(found.info.kind, MediaKind::Sequence | MediaKind::Graphic)
+                && found.info.video.is_some();
+            if file && found.color_space != *color_space {
+                found.color_space = *color_space;
+                changed = true;
+            }
+        }
+        return if changed {
+            Ok(Effect::default())
+        } else {
+            Err(EditError::Unchanged)
+        };
+    }
+    if let EditCommand::LinkMedia { links } = &command {
+        let mut changed = false;
+        for (id, info) in links {
+            let found = assets
+                .iter()
+                .find(|a| a.id == *id)
+                .ok_or(EditError::UnknownAsset(*id))?;
+            if !found.has_file() {
+                return Err(EditError::UnknownAsset(*id));
+            }
+            let old = found.info.path.clone();
+            for a in assets.iter_mut().filter(|a| a.has_file() && a.info.path == old) {
+                changed |= a.offline || a.info != *info;
+                a.info = info.clone();
+                a.offline = false;
+            }
+        }
+        return if changed {
+            Ok(Effect::default())
+        } else {
+            Err(EditError::Unchanged)
+        };
+    }
+    if let EditCommand::MakeOffline { items } = &command {
+        let paths: Vec<PathBuf> = items
+            .iter()
+            .filter_map(|id| assets.iter().find(|a| a.id == *id))
+            .filter(|a| a.has_file())
+            .map(|a| a.info.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        let mut changed = false;
+        for a in assets
+            .iter_mut()
+            .filter(|a| a.has_file() && paths.contains(&a.info.path))
+        {
+            changed |= !a.offline;
+            a.offline = true;
+        }
+        return if changed {
+            Ok(Effect::default())
+        } else {
+            Err(EditError::Unchanged)
+        };
+    }
+    if let EditCommand::AttachProxies { pairs } = &command {
+        let mut changed = false;
+        for (item, proxy) in pairs {
+            let path = assets
+                .iter()
+                .find(|a| a.id == *item && a.has_file())
+                .map(|a| a.info.path.clone())
+                .ok_or(EditError::UnknownAsset(*item))?;
+            for a in assets.iter_mut().filter(|a| a.has_file() && a.info.path == path) {
+                changed |= a.proxy.as_ref() != Some(proxy);
+                a.proxy = Some(proxy.clone());
+            }
+        }
+        return if changed {
+            Ok(Effect::default())
+        } else {
+            Err(EditError::Unchanged)
+        };
+    }
+    if let EditCommand::DetachProxies { items } = &command {
+        let paths: Vec<PathBuf> = items
+            .iter()
+            .filter_map(|id| assets.iter().find(|a| a.id == *id && a.proxy.is_some()))
+            .map(|a| a.info.path.clone())
+            .collect();
+        let mut changed = false;
+        for a in assets.iter_mut().filter(|a| paths.contains(&a.info.path)) {
+            changed |= a.proxy.take().is_some();
+        }
+        return if changed {
+            Ok(Effect::default())
+        } else {
+            Err(EditError::Unchanged)
+        };
+    }
+    if let EditCommand::MakeSubclip { item, name, subclip } = &command {
+        let found = assets
+            .iter()
+            .find(|a| a.id == *item)
+            .ok_or(EditError::UnknownAsset(*item))?;
+        check_subclip(found, subclip)?;
+        let id = AssetId(ids.fresh());
+        let offset = found.source_offset();
+        let markers: Vec<Marker<Tick>> = source_markers
+            .get(item)
+            .into_iter()
+            .flatten()
+            .filter(|m| {
+                let at = Tick(m.at.0 + offset.0);
+                at >= subclip.start && at < subclip.end
+            })
+            .map(|m| Marker {
+                id: MarkerId(ids.fresh()),
+                at: Tick(m.at.0 + offset.0 - subclip.start.0),
+                ..m.clone()
+            })
+            .collect();
+        if !markers.is_empty() {
+            source_markers.insert(id, markers);
+        }
+        assets.push(MediaAsset {
+            id,
+            name: Some(match name.trim() {
+                "" => format!("{}.Subclip", found.name()),
+                name => name.to_string(),
+            }),
+            subclip: Some(*subclip),
+            ..found.clone()
+        });
+        if let Some(label) = labels.get(item).copied() {
+            labels.insert(id, label);
+        }
+        if let Some(bin) = placed.get(item).copied() {
+            placed.insert(id, bin);
+        }
+        return Ok(Effect::default());
+    }
+    if let EditCommand::EditSubclip { item, subclip } = &command {
+        let found = assets
+            .iter_mut()
+            .find(|a| a.id == *item)
+            .ok_or(EditError::UnknownAsset(*item))?;
+        let old = found.subclip.ok_or(EditError::BadSubclip)?;
+        if let Some(new) = subclip {
+            check_subclip(found, new)?;
+        }
+        if found.subclip == *subclip {
+            return Err(EditError::Unchanged);
+        }
+        // 소스 모니터의 시각은 하위 클립의 시작부터 센다: 표시와 마커를 새 시작에 맞춰 옮긴다.
+        let (start, length) = match subclip {
+            Some(new) => (new.start, Tick(new.end.0 - new.start.0)),
+            None => (Tick(0), found.info.duration()),
+        };
+        let shift = |t: Tick| Some(Tick(t.0 + old.start.0 - start.0)).filter(|t| t.0 >= 0 && *t < length);
+        let marks = match subclip {
+            Some(_) => {
+                let marks = doc_marks.get(item).copied().unwrap_or_default();
+                Marks {
+                    mark_in: marks.mark_in.and_then(shift),
+                    mark_out: marks.mark_out.and_then(shift),
+                }
+            }
+            // 마스터 클립: 지금 구간이 표시가 된다(끝 표시는 마지막 프레임).
+            None => {
+                let rate = found.info.monitor_rate(active_rate(active, sequences));
+                Marks {
+                    mark_in: Some(old.start),
+                    mark_out: Some(
+                        rate.frame_to_tick((rate.tick_to_frame(old.end) - 1).max(rate.tick_to_frame(old.start))),
+                    ),
+                }
+            }
+        };
+        if marks == Marks::default() {
+            doc_marks.remove(item);
+        } else {
+            doc_marks.insert(*item, marks);
+        }
+        if let Some(list) = source_markers.get_mut(item) {
+            list.retain_mut(|m| match shift(m.at) {
+                Some(at) => {
+                    m.at = at;
+                    true
+                }
+                None => false,
+            });
+            if list.is_empty() {
+                source_markers.remove(item);
+            }
+        }
+        found.subclip = *subclip;
         return Ok(Effect::default());
     }
     if let EditCommand::BreakoutToMono { assets: chosen } = &command {
@@ -2199,6 +3012,12 @@ fn execute(
                         format: AudioChannels::Mono,
                         clips: vec![vec![c]],
                     }),
+                    timecode: None,
+                    tape_name: None,
+                    color_space: None,
+                    subclip: None,
+                    offline: false,
+                    proxy: asset.proxy.clone(),
                 });
             }
         }
@@ -2221,6 +3040,12 @@ fn execute(
                 info,
                 name: None,
                 channel_map: None,
+                timecode: None,
+                tape_name: None,
+                color_space: None,
+                subclip: None,
+                offline: false,
+                proxy: None,
             });
         }
         return Ok(Effect::default());
@@ -2321,6 +3146,7 @@ fn execute(
         items: chosen,
         name,
         sync,
+        offset,
         audio,
     } = &command
     {
@@ -2341,8 +3167,34 @@ fn execute(
             source_markers,
             chosen,
             name,
-            sync,
+            (sync, *offset),
             *audio,
+            output,
+            ids,
+        )?;
+        sequences.push(Arc::new(made));
+        return Ok(Effect::default());
+    }
+    if let EditCommand::MergeClips {
+        items: chosen,
+        name,
+        sync,
+        offset,
+        remove_video_audio,
+    } = &command
+    {
+        let output = |a: &MediaAsset| {
+            let rate = a.info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |x| x.sample_rate);
+            (first_sequence_output(&a.info), rate)
+        };
+        let made = crate::multicam::merge(
+            assets,
+            doc_marks,
+            source_markers,
+            chosen,
+            name,
+            (sync, *offset),
+            *remove_video_audio,
             output,
             ids,
         )?;
@@ -2373,9 +3225,26 @@ fn execute(
         source_markers,
         bins,
         placed,
+        labels,
         ids,
     };
     match &command {
+        EditCommand::SetLabel {
+            items: chosen,
+            clips,
+            label,
+        } => {
+            items.set_label(chosen, clips, *label)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::RemoveUnused => {
+            items.remove_unused()?;
+            return Ok(Effect::default());
+        }
+        EditCommand::ConsolidateDuplicates => {
+            items.consolidate_duplicates()?;
+            return Ok(Effect::default());
+        }
         EditCommand::RenameItem { item, name } => {
             items.rename(*item, name)?;
             return Ok(Effect::default());
@@ -2386,6 +3255,15 @@ fn execute(
         }
         EditCommand::ClearItems { items: chosen } => {
             items.clear(chosen)?;
+            return Ok(Effect::default());
+        }
+        EditCommand::NewBinFromSelection { items: chosen } => {
+            if chosen.is_empty() {
+                return Err(EditError::NothingSelected);
+            }
+            items.new_bin();
+            let bin = items.bins.last().expect("just made").id;
+            items.move_to(chosen, Some(bin))?;
             return Ok(Effect::default());
         }
         EditCommand::NewBin => {
@@ -2429,6 +3307,96 @@ fn execute(
         .iter()
         .position(|s| s.id == active)
         .ok_or(EditError::NoSequence)?;
+    if let EditCommand::SceneEditDetection {
+        scenes,
+        cuts,
+        subclips,
+        markers,
+    } = &command
+    {
+        if !(*cuts || *subclips || *markers) || scenes.iter().all(|(_, at)| at.is_empty()) {
+            return Err(EditError::Unchanged);
+        }
+        let rate = sequences[index].frame_rate();
+        // 자르기 전에 원본 시각을 읽는다: 클립의 원본 항목, 그 클립이 보이는 원본 구간, 컷마다의 원본 시각.
+        let mut found = Vec::new();
+        for (clip, at) in scenes {
+            let (_, c) = sequences[index].clip(*clip).ok_or(EditError::ClipNotFound(*clip))?;
+            let times: Vec<Tick> = at.iter().map(|f| c.source_at(*f, rate)).collect();
+            found.push((c.asset, (c.source_in, c.source_out(rate)), times));
+        }
+        for (asset, (lo, hi), times) in found {
+            let Some(item) = assets
+                .iter()
+                .find(|a| a.id == asset && a.info.kind == MediaKind::Movie && a.info.synthetic.is_none())
+                .cloned()
+            else {
+                continue;
+            };
+            let offset = item.source_offset();
+            if *markers {
+                let list = source_markers.entry(asset).or_default();
+                for t in &times {
+                    let at = Tick(t.0 - offset.0);
+                    if at.0 < 0 || list.iter().any(|m| m.at == at) {
+                        continue;
+                    }
+                    list.push(Marker {
+                        id: MarkerId(ids.fresh()),
+                        name: "장면 편집".to_string(),
+                        ..Marker::new(at)
+                    });
+                }
+                list.sort_by_key(|m| m.at);
+            }
+            if *subclips {
+                let base = item.name();
+                let bin = AssetId(ids.fresh());
+                bins.push(crate::items::Bin {
+                    id: bin,
+                    name: format!("{base} 장면"),
+                });
+                let mut bounds = vec![lo, hi];
+                bounds.extend(times.iter().copied().filter(|t| lo < *t && *t < hi));
+                bounds.sort();
+                bounds.dedup();
+                for (n, pair) in bounds.windows(2).enumerate() {
+                    let subclip = crate::Subclip {
+                        start: pair[0],
+                        end: pair[1],
+                        restrict_trims: false,
+                    };
+                    if check_subclip(&item, &subclip).is_err() {
+                        continue;
+                    }
+                    let id = AssetId(ids.fresh());
+                    assets.push(MediaAsset {
+                        id,
+                        name: Some(format!("{base} 장면 {:02}", n + 1)),
+                        subclip: Some(subclip),
+                        ..item.clone()
+                    });
+                    if let Some(label) = labels.get(&asset).copied() {
+                        labels.insert(id, label);
+                    }
+                    placed.insert(id, bin);
+                }
+            }
+        }
+        if *cuts {
+            let seq = Arc::make_mut(&mut sequences[index]);
+            for (clip, at) in scenes {
+                let mut at = at.clone();
+                at.sort();
+                at.dedup();
+                // 늦은 컷부터: 왼쪽 조각이 클립의 번호를 지녀 앞의 컷도 같은 클립을 자른다.
+                for frame in at.into_iter().rev() {
+                    seq.razor(*clip, frame, ids)?;
+                }
+            }
+        }
+        return Ok(Effect::default());
+    }
     // 시퀀스는 원본처럼 놓을 수 있다(중첩). 자기 자신을 품게 되는 편집은 끝에서 거부한다.
     let mut sources = assets.clone();
     sources.extend(sequences.iter().map(|s| s.as_source()));
@@ -2440,7 +3408,7 @@ fn execute(
     let output = sequences[index].output();
     sources.push(crate::graphic::canvas(output.width, output.height, output.frame_rate));
     let assets = &sources;
-    let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(|a| a.info.duration());
+    let lengths = |id: AssetId| assets.iter().find(|a| a.id == id).map(MediaAsset::trim_bounds);
     // 멀티 카메라 소스 시퀀스의 카메라 수.
     let counts: HashMap<AssetId, usize> = sequences
         .iter()
@@ -2461,6 +3429,13 @@ fn execute(
         sequences.push(Arc::new(made));
         return Ok(effect);
     }
+    if let EditCommand::SimplifySequence { options } = &command {
+        let graphics: std::collections::HashSet<AssetId> = source_graphics.iter().map(|g| g.id).collect();
+        let is_graphic = |c: &crate::timeline::Clip| c.graphic.is_some() || graphics.contains(&c.asset);
+        let made = crate::simplify::simplified(&sequences[index], options, is_graphic, ids)?;
+        sequences.push(Arc::new(made));
+        return Ok(effect);
+    }
     if let EditCommand::Nest { clips, name } = command {
         let inner = crate::nest::nest(sequences, index, &clips, &name, ids)?;
         sequences.push(Arc::new(inner));
@@ -2473,20 +3448,38 @@ fn execute(
     let mut pushed: Option<(i64, i64)> = None;
     match command {
         EditCommand::Import(_)
+        | EditCommand::ImportMedia { .. }
         | EditCommand::ExtractAudio(_)
         | EditCommand::SetChannelMap { .. }
+        | EditCommand::ModifyTimecode { .. }
+        | EditCommand::InterpretFootage { .. }
+        | EditCommand::LinkMedia { .. }
+        | EditCommand::MakeOffline { .. }
+        | EditCommand::AttachProxies { .. }
+        | EditCommand::DetachProxies { .. }
+        | EditCommand::MakeSubclip { .. }
+        | EditCommand::EditSubclip { .. }
+        | EditCommand::SceneEditDetection { .. }
         | EditCommand::BreakoutToMono { .. }
         | EditCommand::NewSequence { .. }
         | EditCommand::Nest { .. }
         | EditCommand::RenameItem { .. }
         | EditCommand::DuplicateItems { .. }
         | EditCommand::ClearItems { .. }
+        | EditCommand::SetLabel { .. }
+        | EditCommand::RemoveUnused
+        | EditCommand::ConsolidateDuplicates
         | EditCommand::NewBin
+        | EditCommand::NewBinFromSelection { .. }
+        | EditCommand::SequenceFromClip { .. }
         | EditCommand::NewSynthetic { .. }
         | EditCommand::SetMatteColor { .. }
         | EditCommand::MoveToBin { .. }
         | EditCommand::MakeSubsequence { .. }
+        | EditCommand::SimplifySequence { .. }
         | EditCommand::CreateMulticam { .. }
+        | EditCommand::ImportTimeline { .. }
+        | EditCommand::MergeClips { .. }
         | EditCommand::EditCameras { .. }
         | EditCommand::ReplaceFonts { .. }
         | EditCommand::EditMarkers { .. }
@@ -2506,15 +3499,21 @@ fn execute(
             let made = seq.flatten_multicam(&clips, |id| sources_of_multicam.get(&id).map(|s| &**s), ids)?;
             effect.select = Some(made);
         }
-        EditCommand::Synchronize { clips, point } => {
+        EditCommand::Synchronize {
+            clips,
+            point,
+            offset,
+            reference,
+        } => {
             let source = |id: AssetId| {
                 let asset = assets.iter().find(|a| a.id == id)?;
-                let markers = source_markers
-                    .get(&id)
-                    .map_or_else(Vec::new, |l| l.iter().map(|m| m.at).collect());
-                Some((&asset.info, markers))
+                let offset = asset.source_offset();
+                let markers = source_markers.get(&id).map_or_else(Vec::new, |l| {
+                    l.iter().map(|m| (Tick(m.at.0 + offset.0), m.name.as_str())).collect()
+                });
+                Some((asset, markers))
             };
-            seq.synchronize(&clips, &point, source, ids)?;
+            seq.synchronize(&clips, &point, offset, reference, source, ids)?;
         }
         EditCommand::AddEditAllTracks { at } => {
             seq.add_edit(at, true, ids)?;
@@ -2613,6 +3612,86 @@ fn execute(
             effect.removed = seq.ripple_delete(&clips)?;
             effect.clear_selection = true;
         }
+        EditCommand::RippleDeleteHead { clips, at } => {
+            effect.removed = seq.ripple_delete_head(&clips, at, &lengths)?;
+        }
+        EditCommand::TrimEditPoints { points, by, linked } => {
+            seq.trim_edit_points(&points, by, linked, &lengths)?;
+        }
+        EditCommand::TrimToPlayhead {
+            clips,
+            at,
+            next,
+            ripple,
+        } => {
+            let (start, end) = seq.trim_to_playhead(at, next, ripple, &clips, ids)?;
+            if ripple {
+                // 재생 헤드는 지운 구간의 시작(이전 편집점)으로 간다.
+                effect.removed.push(Removed {
+                    start,
+                    len: end.0 - start.0,
+                });
+            }
+        }
+        EditCommand::ExtendEdit { at, next } => seq.extend_edit(at, next, &lengths)?,
+        EditCommand::ApplyTransitionsAtEdits { edits } => {
+            // 한 컷의 두 편집점(롤)이나 연결된 영상·소리는 한 번만 놓인다: 놓을 수 없는 것은 건너뛴다.
+            let mut placed = false;
+            for (clip, edge) in edits {
+                let Some((track, _)) = seq.clip(clip) else { continue };
+                let kind = TransitionKind::for_track(track.kind);
+                placed |= seq.place_transition_at(kind, clip, edge, Align::Center, ids).is_ok();
+            }
+            if !placed {
+                return Err(EditError::NoEditPoint);
+            }
+        }
+        EditCommand::PasteAttributes {
+            clips,
+            clipboard,
+            what,
+            scale_times,
+        } => {
+            let first = |kind| clipboard.clips.iter().find(|(k, ..)| *k == kind).map(|(.., c)| c);
+            let (video, audio) = (first(TrackKind::Video), first(TrackKind::Audio));
+            seq.paste_attributes(&clips, video, audio, &what, scale_times, &lengths)?;
+        }
+        EditCommand::RemoveAttributes { clips, what } => seq.remove_attributes(&clips, &what, &lengths)?,
+        EditCommand::Group { clips } => seq.group_clips(&clips, ids)?,
+        EditCommand::ApplyDefaultTransitions { clips } => {
+            let clips = seq.with_links(&clips)?;
+            let placed: Vec<bool> = [TrackKind::Video, TrackKind::Audio]
+                .into_iter()
+                .map(|kind| {
+                    seq.apply_transitions_to_clips(TransitionKind::for_track(kind), &clips, ids)
+                        .is_ok()
+                })
+                .collect();
+            if !placed.contains(&true) {
+                return Err(EditError::NoEditPoint);
+            }
+        }
+        EditCommand::JoinThroughEdits { clips } => {
+            let only = if clips.is_empty() {
+                clips
+            } else {
+                seq.with_links(&clips)?
+            };
+            seq.join_through_edits(&only)?;
+        }
+        EditCommand::ReplaceWithClip {
+            clips,
+            item,
+            source_in,
+            matched,
+        } => {
+            let item = assets
+                .iter()
+                .find(|a| a.id == item)
+                .ok_or(EditError::UnknownAsset(item))?;
+            seq.replace_with_clip(&clips, item, source_in, matched)?;
+        }
+        EditCommand::Ungroup { clips } => seq.ungroup_clips(&clips)?,
         EditCommand::CloseGap { track, at } => effect.removed.push(seq.close_gap(track, at)?),
         EditCommand::ApplyTransition { kind, at, clips } => {
             if clips.is_empty() {
@@ -2640,6 +3719,14 @@ fn execute(
         }
         EditCommand::AddCaptionTrack => {
             seq.add_caption_track(ids);
+        }
+        EditCommand::ShowCaptionTracks { on } => {
+            if seq.caption_tracks().iter().all(|t| t.visible == on) {
+                return Err(EditError::Unchanged);
+            }
+            for t in &mut seq.captions {
+                t.visible = on;
+            }
         }
         EditCommand::SetCaptionText { caption, text } => seq.set_caption_text(caption, &text)?,
         EditCommand::MoveCaptions { captions, delta } => seq.move_captions(&captions, delta)?,
@@ -2681,6 +3768,12 @@ fn execute(
         EditCommand::SetClipChannels { clips, channels } => seq.set_clip_channels(&clips, &channels)?,
         EditCommand::SetStripValue { strip, lane, value, at } => seq.set_strip_value(strip, lane, value, at)?,
         EditCommand::SetAutomation { strip, mode } => seq.set_automation(strip, mode)?,
+        EditCommand::AddSubmix { channels } => {
+            seq.add_submix(channels, ids);
+        }
+        EditCommand::DeleteSubmix { track } => seq.delete_submix(track)?,
+        EditCommand::SetOutput { track, output } => seq.set_output(track, output)?,
+        EditCommand::NormalizeMix { gain } => seq.shift_mix(gain)?,
         EditCommand::AddTrackKeyframe { strip, lane, at, value } => seq.add_lane_key(strip, lane, at, value)?,
         EditCommand::MoveTrackKeyframe {
             strip,
@@ -2697,6 +3790,8 @@ fn execute(
         EditCommand::ToggleRemapKey { clip, at } => seq.toggle_remap_key(clip, at, &lengths)?,
         EditCommand::SetRemapSpeed { clip, segment, speed } => seq.set_remap_speed(clip, segment, speed, &lengths)?,
         EditCommand::SetRemapRamp { clip, at, ramp } => seq.set_remap_ramp(clip, at, ramp, &lengths)?,
+        EditCommand::MoveRemapKey { clip, key, to } => seq.move_remap_key(clip, key, to, &lengths)?,
+        EditCommand::SetRemapKey { clip, key, change } => seq.set_remap_key(clip, key, change, &lengths)?,
         EditCommand::MoveKeyframes { keys, delta } => seq.move_keyframes(&keys, delta)?,
         EditCommand::SetInterpolation { keys, interp } => seq.set_interpolation(&keys, interp)?,
         EditCommand::SetKeyframe { key, change } => seq.set_keyframe(key, change)?,
@@ -2749,8 +3844,18 @@ fn execute(
             ripple,
             duration,
         } => seq.set_speed(&clips, speed, reverse, maintain_pitch, ripple, duration, &lengths)?,
+        EditCommand::Remix { clip, remix } => seq.remix(clip, remix)?,
         EditCommand::AddFrameHold { clips, at } => {
             effect.select = Some(seq.add_frame_hold(&clips, at, ids)?);
+        }
+        EditCommand::FrameHoldOptions { clips, hold } => {
+            let source = |id: AssetId| {
+                assets
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| (a.info.frame_rate, a.info.duration()))
+            };
+            seq.frame_hold_options(&clips, hold, &source)?;
         }
         EditCommand::InsertFrameHoldSegment { clip, at } => {
             effect.select = Some(vec![seq.insert_frame_hold_segment(clip, at, ids)?]);
@@ -2777,9 +3882,74 @@ fn execute(
                 let effects = Effects {
                     scale,
                     position: None,
+                    scale_to_frame: true,
                     ..clip.effects_at(at, output.frame_rate)
                 };
                 match seq.set_effects(id, effects, at) {
+                    Ok(()) => changed += 1,
+                    Err(EditError::Unchanged) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            if changed == 0 {
+                return Err(EditError::Unchanged);
+            }
+        }
+        EditCommand::FieldOptions { clips, options } => {
+            let mut changed = 0;
+            for id in clips {
+                let (track, _) = seq.clip(id).ok_or(EditError::ClipNotFound(id))?;
+                if track.kind != TrackKind::Video {
+                    continue;
+                }
+                let clip = seq.clip_mut(id).expect("found above");
+                if clip.effects.field != options {
+                    clip.effects.field = options;
+                    changed += 1;
+                }
+            }
+            if changed == 0 {
+                return Err(EditError::Unchanged);
+            }
+        }
+        EditCommand::TimeInterpolation { clips, mode } => {
+            let mut changed = 0;
+            for id in clips {
+                let (track, clip) = seq.clip(id).ok_or(EditError::ClipNotFound(id))?;
+                // 동영상만(스틸·그래픽·합성 항목·중첩 시퀀스는 사이 장이 없다).
+                let movie = assets
+                    .iter()
+                    .any(|a| a.id == clip.asset && a.info.kind == MediaKind::Movie && a.info.synthetic.is_none());
+                if track.kind != TrackKind::Video || !movie {
+                    continue;
+                }
+                let clip = seq.clip_mut(id).expect("found above");
+                if clip.effects.interpolation != mode {
+                    clip.effects.interpolation = mode;
+                    changed += 1;
+                }
+            }
+            if changed == 0 {
+                return Err(EditError::Unchanged);
+            }
+        }
+        EditCommand::ScaleToFrame { clips, on } => {
+            let rate = seq.frame_rate();
+            let mut changed = 0;
+            for id in clips {
+                let Some((track, clip)) = seq.clip(id) else {
+                    return Err(EditError::ClipNotFound(id));
+                };
+                let video = assets.iter().any(|a| a.id == clip.asset && a.info.video.is_some());
+                if track.kind != TrackKind::Video || !video {
+                    continue;
+                }
+                // 키프레임이 있는 속성은 그 자리의 값 그대로라 바뀌지 않는다.
+                let effects = Effects {
+                    scale_to_frame: on,
+                    ..clip.effects_at(clip.start, rate)
+                };
+                match seq.set_effects(id, effects, clip.start) {
                     Ok(()) => changed += 1,
                     Err(EditError::Unchanged) => {}
                     Err(e) => return Err(e),
@@ -2795,7 +3965,8 @@ fn execute(
             height,
             sample_rate,
             scale_motion,
-        } => seq.set_settings(&name, (width, height), sample_rate, scale_motion)?,
+            sdr,
+        } => seq.set_settings(&name, (width, height), sample_rate, scale_motion, sdr)?,
         EditCommand::SetTransitionKind { transitions, kind } => seq.set_transition_kind(&transitions, kind)?,
         EditCommand::CloseGaps => {
             let (start, end) = seq.marked_range();
@@ -2823,6 +3994,59 @@ fn execute(
             };
             // 재생 헤드는 놓은 클립 끝으로 가고, 놓은 클립이 선택된다(FilmCraft와 같다).
             effect.playhead = Some(SeqFrame(at.0 + frames));
+            effect.select = Some(placed);
+        }
+        EditCommand::AutomateToSequence {
+            items,
+            at,
+            still_frames,
+            options,
+        } => {
+            let rate = seq.frame_rate();
+            let mut sources = Vec::new();
+            for item in items.iter().filter(|i| **i != seq.id) {
+                let Some(found) = assets.iter().find(|a| a.id == *item) else {
+                    continue;
+                };
+                if found.info.kind == MediaKind::Graphic {
+                    continue;
+                }
+                // 소스 모니터와 같은 구간: 표시(없으면 전체), 끝 표시 프레임까지.
+                let marks = doc_marks.get(item).copied().unwrap_or_default();
+                let monitor = found.info.monitor_rate(rate);
+                let start = marks.mark_in.unwrap_or(Tick(0));
+                let end = marks
+                    .mark_out
+                    .map_or(monitor.frame_to_tick(found.placement_frames(monitor).max(1)), |o| {
+                        monitor.frame_to_tick(monitor.tick_to_frame(o) + 1)
+                    });
+                let frames = match still_frames {
+                    Some(n) if found.info.kind == MediaKind::Still => n.max(1),
+                    _ => rate.tick_to_frame(Tick(end.0 - start.0)).max(1),
+                };
+                let start = Tick(start.0 + found.source_offset().0);
+                sources.push(source_range(assets, seq, *item, start, frames)?);
+            }
+            let (placed, span) = seq.automate(&sources, at, &options, ids)?;
+            pushed = span.map(|(at, len)| (at.0, len));
+            effect.select = Some(placed);
+        }
+        EditCommand::PlaceSplit {
+            asset,
+            source_in,
+            frames,
+            at,
+            audio_in,
+            audio_frames,
+            audio_at,
+            insert,
+        } => {
+            let source = source_range(assets, seq, asset, source_in, frames)?;
+            let (placed, span) = seq.place_split(&source, at, (audio_in, audio_frames, audio_at), insert, ids)?;
+            if insert {
+                pushed = Some((span.0.0, span.1.0 - span.0.0));
+            }
+            effect.playhead = Some(span.1);
             effect.select = Some(placed);
         }
         EditCommand::Place {
@@ -2854,6 +4078,7 @@ fn execute(
             effect.removed.push(seq.extract(start, end, ids)?);
             // 표시는 지우고 재생 헤드는 구간 시작으로 간다(FilmCraft와 같다).
             seq.marks = Marks::default();
+            seq.split = crate::SplitMarks::default();
             effect.playhead = Some(start);
         }
         EditCommand::AddTracks {
@@ -2874,15 +4099,36 @@ fn execute(
         EditCommand::DeleteTracks { tracks } => {
             seq.delete_tracks(&tracks)?;
         }
-        EditCommand::SequenceMarks(marks) => seq.marks = marks,
+        EditCommand::SequenceMarks(marks) => {
+            let old = seq.marks;
+            seq.split.follow(old, marks);
+            seq.marks = marks;
+        }
+        EditCommand::SequenceSplit(split) => seq.split = split,
         EditCommand::SourceMarks { asset, marks } => {
             if !assets.iter().any(|a| a.id == asset) {
                 return Err(EditError::UnknownAsset(asset));
+            }
+            if let Some(split) = source_splits.get_mut(&asset) {
+                split.follow(doc_marks.get(&asset).copied().unwrap_or_default(), marks);
+                if split.is_empty() {
+                    source_splits.remove(&asset);
+                }
             }
             if marks.is_empty() {
                 doc_marks.remove(&asset);
             } else {
                 doc_marks.insert(asset, marks);
+            }
+        }
+        EditCommand::SourceSplit { asset, split } => {
+            if !assets.iter().any(|a| a.id == asset) {
+                return Err(EditError::UnknownAsset(asset));
+            }
+            if split.is_empty() {
+                source_splits.remove(&asset);
+            } else {
+                source_splits.insert(asset, split);
             }
         }
         EditCommand::Move {
@@ -2978,6 +4224,28 @@ fn new_marker(at: SeqFrame, ids: &mut Ids) -> Marker {
     }
 }
 
+/// 하위 클립으로 만들 수 있는 항목(동영상·소리 파일)과 구간(파일 안, 끝이 시작 뒤)인지.
+fn check_subclip(asset: &MediaAsset, subclip: &crate::Subclip) -> Result<(), EditError> {
+    if !matches!(asset.info.kind, MediaKind::Movie | MediaKind::AudioOnly) || asset.info.synthetic.is_some() {
+        return Err(EditError::BadSubclip);
+    }
+    if subclip.end <= subclip.start {
+        return Err(EditError::EmptyRange);
+    }
+    if subclip.start.0 < 0 || subclip.end > asset.info.duration() {
+        return Err(EditError::SourceRange(asset.id));
+    }
+    Ok(())
+}
+
+/// 보는 시퀀스(없으면 첫 시퀀스)의 프레임 레이트. 시퀀스가 없으면 30fps.
+fn active_rate(active: Option<AssetId>, sequences: &[Arc<Sequence>]) -> FrameRate {
+    active
+        .and_then(|id| sequences.iter().find(|s| s.id == id))
+        .or(sequences.first())
+        .map_or(FrameRate::new(30, 1).expect("valid"), |s| s.frame_rate())
+}
+
 /// 주인의 마커를 고치거나(`change`) 지운다. 원본이 시퀀스면 그 시퀀스 마커를 고치고, 바꿀 시간(틱)은 그 시퀀스의
 /// 프레임으로 바꾼다. 소스 마커는 원본 안(`[0, 길이)`)에 있어야 한다.
 fn owned_markers(
@@ -3017,7 +4285,7 @@ fn owned_markers(
         .ok_or(EditError::UnknownAsset(id))?;
     let list = source_markers.entry(id).or_default();
     let done = match change {
-        Some(c) => crate::marker::edit(list, chosen, c, Some(asset.info.duration().0)),
+        Some(c) => crate::marker::edit(list, chosen, c, Some(asset.marker_length().0)),
         None => crate::marker::delete(list, chosen),
     };
     if list.is_empty() {
@@ -3047,7 +4315,7 @@ fn add_source_marker(
         .iter()
         .find(|a| a.id == asset && a.info.kind != MediaKind::Graphic)
         .ok_or(EditError::UnknownAsset(asset))?;
-    if at.0 < 0 || at >= found.info.duration() {
+    if at.0 < 0 || at >= found.marker_length() {
         return Err(EditError::BadMarker);
     }
     let list = source_markers.entry(asset).or_default();

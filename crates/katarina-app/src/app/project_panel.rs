@@ -11,13 +11,15 @@ use eframe::egui::{
 };
 use katarina_core::{AssetId, FrameRate, MediaAsset, MediaInfo, MediaKind, Synthetic};
 
-use super::{Action, KatarinaApp};
+use super::{Action, KatarinaApp, Pick};
 use crate::icons::{self, Icon};
 use crate::menu::Command;
 use crate::text::{self, smpte};
 use crate::theme;
 
 const HEADER_H: f32 = 26.0;
+/// 빈 탭 줄의 높이.
+const TAB_H: f32 = 24.0;
 const FOOTER_H: f32 = 32.0;
 const ROW_H: f32 = 24.0;
 const LIST_HEADER_H: f32 = 22.0;
@@ -55,6 +57,10 @@ pub struct ProjectView {
     pub sort: SortBy,
     pub descending: bool,
     pub search: String,
+    /// 빈 ▸ 새 탭에서 열기로 연 탭들(FilmCraft `crates/ui-egui/src/panels/project.rs`의 빈 탭): 맨 앞은 프로젝트
+    /// 탭이다. 고르지 않은 탭은 거기서 보던 빈(`None`이면 맨 위)을 기억하고, 고른 탭은 프로젝트가 보는 빈이다.
+    tabs: Vec<Option<AssetId>>,
+    active_tab: usize,
 }
 
 impl Default for ProjectView {
@@ -65,12 +71,63 @@ impl Default for ProjectView {
             sort: SortBy::Name,
             descending: false,
             search: String::new(),
+            tabs: vec![None],
+            active_tab: 0,
+        }
+    }
+}
+
+impl ProjectView {
+    /// 다른 프로젝트를 열면 빈 탭을 닫는다.
+    pub(super) fn reset_tabs(&mut self) {
+        self.tabs = vec![None];
+        self.active_tab = 0;
+    }
+}
+
+impl KatarinaApp {
+    /// 빈을 새 탭에서 열고 그 탭을 고른다.
+    pub(super) fn open_bin_tab(&mut self, bin: AssetId) {
+        let view = &mut self.project_view;
+        view.tabs[view.active_tab] = self.project.shown_bin();
+        view.tabs.push(Some(bin));
+        view.active_tab = view.tabs.len() - 1;
+        self.project.show_bin(Some(bin));
+        self.choose(None);
+    }
+
+    pub(super) fn switch_bin_tab(&mut self, tab: usize) {
+        let view = &mut self.project_view;
+        if tab >= view.tabs.len() || tab == view.active_tab {
+            return;
+        }
+        view.tabs[view.active_tab] = self.project.shown_bin();
+        view.active_tab = tab;
+        // 그사이 지운 빈이면 맨 위를 본다.
+        if !self.project.show_bin(view.tabs[tab]) {
+            self.project.show_bin(None);
+        }
+        self.choose(None);
+    }
+
+    /// 빈 탭을 닫는다(프로젝트 탭은 닫지 않는다). 고른 탭이면 앞 탭을 고른다.
+    pub(super) fn close_bin_tab(&mut self, tab: usize) {
+        if tab == 0 || tab >= self.project_view.tabs.len() {
+            return;
+        }
+        if tab == self.project_view.active_tab {
+            self.switch_bin_tab(tab - 1);
+        }
+        let view = &mut self.project_view;
+        view.tabs.remove(tab);
+        if view.active_tab > tab {
+            view.active_tab -= 1;
         }
     }
 }
 
 /// 목록 보기의 열: 이름, 정렬 기준, 폭.
-const COLUMNS: [(&str, Option<SortBy>, f32); 12] = [
+pub(super) const COLUMNS: [(&str, Option<SortBy>, f32); 12] = [
     ("이름", Some(SortBy::Name), 220.0),
     ("프레임 속도", Some(SortBy::FrameRate), 80.0),
     ("미디어 시작", Some(SortBy::MediaStart), 110.0),
@@ -112,6 +169,38 @@ struct Item {
     cells: [String; 12],
     /// 색상 매트인지(두 번 누르면 색을 고른다).
     matte: bool,
+    /// 하위 클립을 만들 수 있는 파일(동영상·소리)인지, 하위 클립인지.
+    subclippable: bool,
+    subclip: bool,
+    /// 파일에서 온 항목인지(미디어 연결·오프라인으로 만들기를 할 수 있다).
+    file: bool,
+    /// 오프라인이면 그 표시("오프라인", 파일이 없으면 "미디어 누락", FilmCraft와 같다).
+    offline: Option<&'static str>,
+    /// 프록시가 붙어 있는지("P" 표시, FilmCraft와 같다).
+    proxy: bool,
+}
+
+/// 오프라인 표시의 색.
+const OFFLINE: Color32 = Color32::from_rgb(0xe0, 0x5a, 0x5a);
+
+/// 오프라인 표시: 빨간 바탕에 흰 글자. `anchor`가 표시의 `align` 자리다.
+fn offline_badge(painter: &Painter, anchor: egui::Pos2, align: Align2, text: &str) {
+    let galley = painter.layout_no_wrap(text.to_string(), theme::ui(10.0), Color32::WHITE);
+    let rect = align.anchor_size(anchor, galley.size() + vec2(8.0, 2.0));
+    painter.rect_filled(rect, 3.0, OFFLINE);
+    painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
+/// 프록시 표시: "P". 프록시 전환이 켜져 있으면 강조색, 꺼져 있으면 회색(FilmCraft와 같다).
+fn proxy_badge(painter: &Painter, rect: Rect, on: bool) {
+    painter.rect_filled(rect, 2.0, if on { theme::ACCENT } else { Color32::from_gray(70) });
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "P",
+        theme::ui(10.0),
+        Color32::WHITE,
+    );
 }
 
 /// 원본 길이를 보여 줄 격자와 프레임 수. 영상은 원본의 프레임 레이트, 사진은 기본 길이(5초),
@@ -121,21 +210,27 @@ pub(super) fn media_length(info: &MediaInfo, sequence_rate: Option<FrameRate>) -
     (rate, info.placement_frames(rate))
 }
 
-/// 클립 라벨 색(타임라인과 같다).
-pub(super) fn label_color(asset: &MediaAsset) -> Color32 {
-    let info = &asset.info;
-    match info.kind {
-        // 합성 항목은 FilmCraft처럼 Lavender(사진과 같다).
-        MediaKind::Still | MediaKind::Synthetic => theme::LABEL_STILL,
-        MediaKind::Sequence => theme::LABEL_SEQUENCE,
-        MediaKind::Graphic => theme::LABEL_GRAPHIC,
-        _ if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
-        _ if info.video.is_some() => theme::LABEL_VIDEO,
-        _ => theme::LABEL_AUDIO,
-    }
+/// 항목의 레이블 색(편집 ▸ 레이블로 붙인 색, 없으면 종류의 기본 레이블).
+pub(super) fn label_color(project: &katarina_core::Project, asset: &MediaAsset) -> Color32 {
+    crate::markers::color32(project.item_label(asset.id).rgb())
 }
 
 impl KatarinaApp {
+    /// 프로젝트 패널에 보이는 항목들(보이는 순서).
+    pub(super) fn shown_item_ids(&self) -> Vec<AssetId> {
+        self.project_items().iter().map(|i| i.asset).collect()
+    }
+
+    /// 타임라인이나 빈으로 끄는 항목들: 고른 것 가운데 하나를 끌면 고른 것 모두(고른 순서), 아니면 그것만. 소스
+    /// 모니터에서 끄는 것은 그것뿐이다(FilmCraft와 같다).
+    pub(super) fn dragged_items(&self, drag: super::AssetDrag) -> Vec<AssetId> {
+        if drag.from_source {
+            vec![drag.asset]
+        } else {
+            self.item_targets(drag.asset)
+        }
+    }
+
     /// 프로젝트 패널에 보이는 항목인지: 보는 빈 바로 안의 것, 검색하면 그 아래 모든 빈에서 이름이 맞는 것.
     pub(super) fn project_item_shown(&self, id: AssetId) -> bool {
         let search = self.project_view.search.trim().to_lowercase();
@@ -151,12 +246,36 @@ impl KatarinaApp {
     }
 
     fn project_items(&self) -> Vec<Item> {
-        let search = self.project_view.search.trim().to_lowercase();
+        self.listed_items(false)
+    }
+
+    /// 프로젝트 패널에 보이는 항목의 순서(정렬 기준대로).
+    pub(super) fn shown_order(&self) -> Vec<AssetId> {
+        self.listed_items(false).into_iter().map(|i| i.asset).collect()
+    }
+
+    /// 찾기(편집 ▸ 찾기…)가 뒤지는 프로젝트의 모든 항목(모든 빈, 검색과 상관없이). (항목, 열마다의 글자).
+    pub(super) fn every_item_cells(&self) -> Vec<(AssetId, [String; 12])> {
+        self.listed_items(true)
+            .into_iter()
+            .map(|i| (i.asset, i.cells))
+            .collect()
+    }
+
+    /// 프로젝트 패널의 항목들. `everywhere`면 보는 빈과 검색과 상관없이 모두.
+    fn listed_items(&self, everywhere: bool) -> Vec<Item> {
+        let search = if everywhere {
+            String::new()
+        } else {
+            self.project_view.search.trim().to_lowercase()
+        };
         let sequence_rate = self.project.sequence().map(|s| s.frame_rate());
         // 보는 빈 바로 안의 항목. 검색하면 그 아래 모든 빈의 항목.
         let shown = self.project.shown_bin();
         let here = |id: AssetId| {
-            if search.is_empty() {
+            if everywhere {
+                true
+            } else if search.is_empty() {
                 self.project.bin_of(id) == shown
             } else {
                 self.project.is_under(id, shown)
@@ -178,7 +297,8 @@ impl KatarinaApp {
                 if !here(asset.id) || !search.is_empty() && !name.to_lowercase().contains(&search) {
                     return None;
                 }
-                let (rate, frames) = media_length(info, sequence_rate);
+                let (rate, _) = media_length(info, sequence_rate);
+                let frames = asset.placement_frames(rate);
                 let marks = self.project.source_marks(asset.id);
                 let marked = (
                     marks.mark_in.map_or(0, |t| rate.tick_to_frame(t)),
@@ -228,6 +348,18 @@ impl KatarinaApp {
                     marked,
                     cells,
                     matte: matches!(info.synthetic, Some(katarina_core::Synthetic::ColorMatte { .. })),
+                    subclippable: matches!(info.kind, MediaKind::Movie | MediaKind::AudioOnly)
+                        && info.synthetic.is_none(),
+                    subclip: asset.subclip.is_some(),
+                    file: asset.has_file(),
+                    offline: if asset.has_file() && asset.offline {
+                        Some("오프라인")
+                    } else if self.project.is_missing(asset.id) {
+                        Some("미디어 누락")
+                    } else {
+                        None
+                    },
+                    proxy: asset.proxy.is_some(),
                 })
             })
             .collect();
@@ -250,6 +382,11 @@ impl KatarinaApp {
             marked: (0, 0),
             cells: std::array::from_fn(|i| if i == 0 { bin.name.clone() } else { String::new() }),
             matte: false,
+            subclippable: false,
+            subclip: false,
+            file: false,
+            offline: None,
+            proxy: false,
         }));
         let seconds = |i: &Item, frames: i64| frames as f64 / i.rate.as_f64();
         let kind_order = |i: &Item| match i.kind {
@@ -285,8 +422,14 @@ impl KatarinaApp {
 }
 
 pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
-    let full = ui.max_rect();
+    let mut full = ui.max_rect();
     let painter = ui.painter().clone();
+    // 빈 탭이 열려 있으면 맨 위에 탭 줄.
+    if app.project_view.tabs.len() > 1 {
+        let strip = Rect::from_min_size(full.min, vec2(full.width(), TAB_H));
+        bin_tabs(app, ui, strip, actions);
+        full.min.y = strip.bottom();
+    }
     let items = app.project_items();
     let shown = app.project.shown_bin();
     let total = app
@@ -359,16 +502,20 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
             .desired_width(search_rect.width()),
     );
     search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "검색"));
-    let chosen_bin = app
-        .chosen_asset
-        .filter(|id| app.project.bins().iter().any(|b| b.id == *id));
-    // 보이지 않는 항목(다른 빈에 있다)은 고른 것으로 치지 않는다.
-    let chosen = chosen_bin
-        .or_else(|| app.chosen_item())
-        .filter(|id| items.iter().any(|i| i.asset == *id));
-    let count = match chosen {
-        Some(_) => format!("{total}개 중 1개 항목 선택됨"),
-        None => format!("항목 {total}개"),
+    // 보이지 않는 항목(다른 빈에 있다)은 고른 것으로 치지 않는다. 고른 것이 없으면 하나뿐인 원본을 고른 것으로 본다.
+    let mut chosen: Vec<AssetId> = app
+        .chosen_assets
+        .iter()
+        .copied()
+        .filter(|id| items.iter().any(|i| i.asset == *id))
+        .collect();
+    if app.chosen_assets.is_empty() {
+        chosen.extend(app.chosen_item().filter(|id| items.iter().any(|i| i.asset == *id)));
+    }
+    let chosen = &chosen[..];
+    let count = match chosen.len() {
+        0 => format!("항목 {total}개"),
+        n => format!("{total}개 중 {n}개 항목 선택됨"),
     };
     painter.text(
         pos2(search_row.right() - 10.0, search_row.center().y),
@@ -399,6 +546,71 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     );
 }
 
+/// 빈 탭 줄: 탭을 누르면 그 탭이 보던 빈을 보고, 빈 탭의 ×는 탭을 닫는다. 탭 이름은 보는 빈(맨 위면 프로젝트)의
+/// 이름이다.
+fn bin_tabs(app: &KatarinaApp, ui: &Ui, strip: Rect, actions: &mut Vec<Action>) {
+    let painter = ui.painter().with_clip_rect(strip);
+    painter.rect_filled(strip, 0.0, theme::PANEL_BG.gamma_multiply(0.85));
+    let project = app
+        .project_path
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map_or_else(|| "제목 없음".to_string(), |n| n.to_string_lossy().into_owned());
+    let (tabs, active) = (&app.project_view.tabs, app.project_view.active_tab);
+    let mut x = strip.left() + 6.0;
+    for (i, bin) in tabs.iter().enumerate() {
+        let bin = if i == active { app.project.shown_bin() } else { *bin };
+        let name = bin
+            .and_then(|b| app.project.bins().iter().find(|x| x.id == b))
+            .map_or_else(|| project.clone(), |b| b.name.clone());
+        let label = if i == 0 {
+            format!("프로젝트: {name}")
+        } else {
+            format!("빈: {name}")
+        };
+        let galley = painter.layout_no_wrap(label.clone(), theme::ui(11.5), theme::TEXT);
+        let close_w = if i == 0 { 0.0 } else { 16.0 };
+        let rect = Rect::from_min_size(
+            pos2(x, strip.top() + 2.0),
+            vec2(galley.size().x + 16.0 + close_w, TAB_H - 2.0),
+        );
+        let response = ui.interact(rect, Id::unique(("bin tab", i)), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, i == active, &label));
+        let fill = if i == active {
+            theme::ROW_SELECTED
+        } else if response.hovered() {
+            theme::HOVER
+        } else {
+            theme::PANEL_BG
+        };
+        painter.rect_filled(rect, 3.0, fill);
+        let color = if i == active { theme::TEXT } else { theme::TEXT_DIM };
+        painter.galley(
+            pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            color,
+        );
+        if response.clicked() {
+            actions.push(Action::SwitchBinTab(i));
+        }
+        if i > 0 {
+            let close = Rect::from_center_size(pos2(rect.right() - 11.0, rect.center().y), vec2(14.0, 14.0));
+            let hit = ui.interact(close, Id::unique(("bin tab close", i)), Sense::click());
+            let name = format!("{label} 닫기");
+            hit.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+            let c = if hit.hovered() { theme::TEXT } else { theme::TEXT_FAINT };
+            let d = 3.5;
+            let stroke = Stroke::new(1.2, c);
+            painter.line_segment([close.center() - vec2(d, d), close.center() + vec2(d, d)], stroke);
+            painter.line_segment([close.center() + vec2(-d, d), close.center() + vec2(d, -d)], stroke);
+            if hit.clicked() {
+                actions.push(Action::CloseBinTab(i));
+            }
+        }
+        x = rect.right() + 4.0;
+    }
+}
+
 /// 끄는 프로젝트 항목을 `rect`에 놓으면 빈 `bin`으로(`None`이면 맨 위로) 옮긴다. 놓을 수 있으면 테두리를 그린다.
 fn drop_target(app: &KatarinaApp, ui: &Ui, rect: Rect, bin: Option<AssetId>, actions: &mut Vec<Action>) {
     let Some(drag) = app.asset_drag.filter(|d| !d.from_source) else {
@@ -410,14 +622,38 @@ fn drop_target(app: &KatarinaApp, ui: &Ui, rect: Rect, bin: Option<AssetId>, act
     ui.painter()
         .rect_stroke(rect, 3.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
     if ui.input(|i| i.pointer.any_released()) {
-        actions.push(Action::MoveToBin(vec![drag.asset], bin));
+        // 고른 것 가운데 하나를 끌었으면 고른 것 모두를 옮긴다(놓는 빈 자신은 뺀다).
+        let items = app
+            .dragged_items(drag)
+            .into_iter()
+            .filter(|id| Some(*id) != bin)
+            .collect();
+        actions.push(Action::MoveToBin(items, bin));
     }
+}
+
+/// 항목을 누른 방법: ⌘(Ctrl)는 더 고르거나 빼고, Shift는 범위를 고른다. 오른쪽 단추는 고른 것을 그대로 둔다.
+fn pick(response: &egui::Response) -> Option<Pick> {
+    if response.secondary_clicked() {
+        return Some(Pick::Keep);
+    }
+    if !response.clicked() {
+        return None;
+    }
+    let modifiers = response.ctx.input(|i| i.modifiers);
+    Some(if modifiers.shift {
+        Pick::Range { add: modifiers.command }
+    } else if modifiers.command {
+        Pick::Toggle
+    } else {
+        Pick::Only
+    })
 }
 
 /// 빈을 누르면 고르고, 두 번 누르면 그 안을 본다. 끌어서 다른 빈에 넣을 수 있다. 오른쪽 단추는 메뉴.
 fn bin_response(response: &egui::Response, bin: AssetId, actions: &mut Vec<Action>) {
-    if response.clicked() || response.secondary_clicked() {
-        actions.push(Action::ChooseAsset(bin));
+    if let Some(pick) = pick(response) {
+        actions.push(Action::ChooseAsset(bin, pick));
     }
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(Action::DragAsset(bin));
@@ -429,6 +665,10 @@ fn bin_response(response: &egui::Response, bin: AssetId, actions: &mut Vec<Actio
         theme::menu_style(ui.style_mut());
         if ui.button("열기").clicked() {
             actions.push(Action::ShowBin(Some(bin)));
+            ui.close();
+        }
+        if ui.button("새 탭에서 열기").clicked() {
+            actions.push(Action::OpenBinTab(bin));
             ui.close();
         }
         ui.separator();
@@ -448,8 +688,8 @@ fn bin_response(response: &egui::Response, bin: AssetId, actions: &mut Vec<Actio
 /// 있다(시퀀스는 중첩 클립이 된다). 오른쪽 단추는 메뉴.
 fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path, actions: &mut Vec<Action>) {
     let sequence = item.kind == Some(MediaKind::Sequence);
-    if response.clicked() || response.secondary_clicked() {
-        actions.push(Action::ChooseAsset(item.asset));
+    if let Some(pick) = pick(response) {
+        actions.push(Action::ChooseAsset(item.asset, pick));
     }
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(Action::DragAsset(item.asset));
@@ -465,7 +705,8 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
             Action::OpenSource(item.asset)
         });
     }
-    let asset = item.asset;
+    let (asset, subclip, subclippable, file) = (item.asset, item.subclip, item.subclippable, item.file);
+    let movie = item.kind == Some(MediaKind::Movie);
     let path = path.to_path_buf();
     let has_audio = item.has_audio
         && !matches!(
@@ -507,6 +748,45 @@ fn item_response(response: &egui::Response, item: &Item, path: &std::path::Path,
             actions.push(Action::DuplicateItem(asset));
             ui.close();
         }
+        // 하위 클립(FilmCraft와 같다): 파일은 만들기, 하위 클립은 편집과 마스터 클립으로 변환.
+        if subclip {
+            if ui.button(Command::EditSubclip.label()).clicked() {
+                actions.push(Action::EditSubclip(asset));
+                ui.close();
+            }
+            if ui.button("마스터 클립으로 변환").clicked() {
+                actions.push(Action::ConvertToMaster(asset));
+                ui.close();
+            }
+        } else if subclippable && ui.button(Command::MakeSubclip.label()).clicked() {
+            actions.push(Action::MakeSubclip(asset));
+            ui.close();
+        }
+        if let Some(label) = crate::menu::label_menu(ui, true) {
+            actions.push(Action::LabelItem(asset, label));
+            ui.close();
+        }
+        // 파일 항목은 다시 연결하거나 오프라인으로 만들 수 있다(FilmCraft와 같다).
+        if file {
+            ui.separator();
+            for command in [Command::LinkMedia, Command::MakeOffline] {
+                if ui.button(command.label()).clicked() {
+                    actions.push(Action::Command(command));
+                    ui.close();
+                }
+            }
+            // 프록시(FilmCraft와 같다): 고른 항목 모두에 만들고 뗀다.
+            if movie {
+                ui.menu_button("프록시", |ui| {
+                    for command in [Command::CreateProxies, Command::AttachProxy, Command::DetachProxies] {
+                        if ui.button(command.label()).clicked() {
+                            actions.push(Action::Command(command));
+                            ui.close();
+                        }
+                    }
+                });
+            }
+        }
         ui.separator();
         if ui.button("지우기").clicked() {
             actions.push(Action::ClearItem(asset));
@@ -538,7 +818,11 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
             let seconds = d.frames as f64 / sequence.frame_rate().as_f64();
             format!("{name} · {what} · {seconds:.2}초")
         }
-        _ => name,
+        // 고른 것 가운데 하나를 끌면 모두를 끈다.
+        _ => match app.dragged_items(drag).len() {
+            0 | 1 => name,
+            n => format!("{name} 외 {}개", n - 1),
+        },
     };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, Id::unique("asset-drag-ghost")));
     let galley = painter.layout_no_wrap(label, theme::ui(11.5), Color32::WHITE);
@@ -547,7 +831,7 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
     painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
 }
 
-fn reveal_label() -> &'static str {
+pub(super) fn reveal_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "Finder에서 보기"
     } else {
@@ -556,7 +840,7 @@ fn reveal_label() -> &'static str {
 }
 
 /// 원본 파일을 운영체제 파일 관리자에서 고른 채로 보여 준다.
-fn reveal(path: &std::path::Path) {
+pub(super) fn reveal(path: &std::path::Path) {
     let result = if cfg!(target_os = "macos") {
         std::process::Command::new("open").arg("-R").arg(path).spawn()
     } else if cfg!(target_os = "windows") {
@@ -622,7 +906,7 @@ fn empty_area(ui: &mut Ui, rest: Rect, empty: bool, actions: &mut Vec<Action>) {
 }
 
 /// 아이콘 보기: 16:9 썸네일 칸을 격자로 늘어놓는다.
-fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<AssetId>, actions: &mut Vec<Action>) {
+fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: &[AssetId], actions: &mut Vec<Action>) {
     let size = app.project_view.icon_size;
     let (cell_w, cell_h) = (size + 20.0, size * 9.0 / 16.0 + 34.0);
     let area = ui.max_rect();
@@ -650,7 +934,7 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                 pos2(thumb.right() + 6.0, cell.bottom() - 2.0),
             );
             let response = ui.interact(card, Id::unique(("project-icon", item.asset)), Sense::click_and_drag());
-            let selected = chosen == Some(item.asset);
+            let selected = chosen.contains(&item.asset);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &item.name));
             if selected {
                 painter.rect_filled(card, 4.0, theme::ROW_SELECTED);
@@ -699,12 +983,19 @@ fn icon_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                 continue;
             };
             thumbnail(app, &painter, thumb, &asset, item);
+            if let Some(badge) = item.offline {
+                offline_badge(&painter, thumb.left_top() + vec2(4.0, 4.0), Align2::LEFT_TOP, badge);
+            }
+            if item.proxy {
+                let chip = Rect::from_min_size(pos2(thumb.right() - 22.0, thumb.top() + 4.0), vec2(18.0, 14.0));
+                proxy_badge(&painter, chip, app.prefs.proxies);
+            }
             // 이름 줄: 레이블, 이름, 길이.
             let y = thumb.bottom() + 15.0;
             painter.rect_filled(
                 Rect::from_center_size(pos2(thumb.left() + 4.0, y), vec2(8.0, 10.0)),
                 1.0,
-                label_color(&asset),
+                label_color(&app.project, &asset),
             );
             let duration = short_duration(item.frames as f64 / item.rate.as_f64());
             let duration_w = painter
@@ -957,7 +1248,7 @@ fn short_duration(seconds: f64) -> String {
 }
 
 /// 목록 보기: 열 머리글(누르면 정렬)과 줄.
-fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<AssetId>, actions: &mut Vec<Action>) {
+fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: &[AssetId], actions: &mut Vec<Action>) {
     let width: f32 = LEAD_IN + COLUMNS.iter().map(|c| c.2).sum::<f32>();
     let mut sort_clicked = None;
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
@@ -1003,7 +1294,7 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                 vec2(width, ROW_H),
             );
             let response = ui.interact(row, Id::unique(("project-row", item.asset)), Sense::click_and_drag());
-            let selected = chosen == Some(item.asset);
+            let selected = chosen.contains(&item.asset);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &item.name));
             if selected {
                 painter.rect_filled(row, 0.0, theme::ROW_SELECTED);
@@ -1015,7 +1306,11 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
             }
             let lead = pos2(row.left() + LEAD_IN / 2.0, row.center().y);
             if let Some(asset) = app.project.asset(item.asset) {
-                painter.rect_filled(Rect::from_center_size(lead, vec2(12.0, 12.0)), 2.0, label_color(asset));
+                painter.rect_filled(
+                    Rect::from_center_size(lead, vec2(12.0, 12.0)),
+                    2.0,
+                    label_color(&app.project, asset),
+                );
             } else if item.kind.is_none() {
                 icons::paint(&painter, icons::square(lead, 16.0), Icon::Folder, theme::TEXT_DIM);
             }
@@ -1031,6 +1326,16 @@ fn list_view(app: &mut KatarinaApp, ui: &mut Ui, items: &[Item], chosen: Option<
                         theme::ui(11.5),
                         if i == 0 { theme::TEXT } else { theme::TEXT_DIM },
                     );
+                if i == 0 && item.proxy {
+                    let chip = Rect::from_min_size(pos2(r.right() - 20.0, r.center().y - 7.0), vec2(16.0, 14.0));
+                    proxy_badge(&painter, chip, app.prefs.proxies);
+                }
+                if i == 0
+                    && let Some(badge) = item.offline
+                {
+                    let right = if item.proxy { r.right() - 24.0 } else { r.right() - 4.0 };
+                    offline_badge(&painter, pos2(right, r.center().y), Align2::RIGHT_CENTER, badge);
+                }
                 x += w;
             }
             if item.kind.is_none() {

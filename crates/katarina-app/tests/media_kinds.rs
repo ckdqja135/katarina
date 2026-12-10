@@ -131,3 +131,68 @@ fn edit_original_opens_the_chosen_clips_file_once() {
     assert_eq!(*opened.borrow(), [source]);
     common::check_names(&harness);
 }
+
+/// 파일 ▸ 이미지 시퀀스 가져오기…: 번호 붙은 사진 하나를 고르면 그 번호부터 가장 큰 번호까지가 한 영상이 된다.
+#[test]
+fn numbered_stills_import_as_one_image_sequence() {
+    use eframe::egui::Role;
+    use egui_kittest::kittest::NodeT;
+    let dir = tempfile::tempdir().unwrap();
+    let tools = kit::tools();
+    for n in [1, 2, 3, 5] {
+        kit::make_still(
+            &tools,
+            &dir.path().join(format!("렌더_{n:03}.png")),
+            n * 10,
+            (320, 180),
+            &[],
+        );
+    }
+    let plain = dir.path().join("표지.png");
+    kit::make_still(&tools, &plain, 9, (320, 180), &[]);
+    let first = dir.path().join("렌더_001.png");
+    let imports: Rc<RefCell<VecDeque<PathBuf>>> = Rc::new(RefCell::new(VecDeque::from([plain, first.clone()])));
+    let services = Services {
+        pick_import: Box::new({
+            let imports = imports.clone();
+            move || imports.borrow_mut().pop_front()
+        }),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    let import_sequence = |harness: &mut egui_kittest::Harness<'static, KatarinaApp>| {
+        for name in ["파일", "이미지 시퀀스 가져오기…"] {
+            harness
+                .get_all_by_role(Role::Button)
+                .find(|node| node.accesskit_node().label().is_some_and(|label| label == name))
+                .unwrap_or_else(|| panic!("no menu item {name:?}"))
+                .click();
+            harness.step();
+            harness.step();
+        }
+    };
+
+    // 번호가 없는 사진은 이미지 시퀀스로 가져올 수 없다.
+    import_sequence(&mut harness);
+    until(&mut harness, "the refusal", |app| !app.is_importing());
+    harness.step();
+    let message = harness.state().message().unwrap().text.clone();
+    assert!(message.contains("번호가 붙은 사진"), "{message}");
+    assert!(harness.state().project().assets().is_empty());
+
+    // 1·2·3·5번: 4번은 빠졌지만 다섯 장의 영상이다(4번 자리는 3번을 보여 준다).
+    import_sequence(&mut harness);
+    until(&mut harness, "the image sequence", |app| app.project().duration() > 0);
+    let app = harness.state();
+    let info = &app.project().assets()[0].info;
+    assert_eq!(info.path, first);
+    assert_eq!(info.frame_count, 5);
+    assert_eq!(info.image_sequence.as_ref().unwrap().missing, [3]);
+    assert_eq!(
+        app.project().sequence().unwrap().frame_rate(),
+        FrameRate::new(30_000, 1001).unwrap()
+    );
+    assert_eq!(app.project().duration(), 5);
+    common::check_names(&harness);
+}

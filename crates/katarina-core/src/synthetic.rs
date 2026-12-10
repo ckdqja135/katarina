@@ -122,10 +122,18 @@ impl SyntheticItem {
                 notices: Vec::new(),
                 timecode: None,
                 synthetic: Some(self.kind),
+                identity: None,
+                image_sequence: None,
             },
             // 이름에 `/`나 `.`이 있어도 그대로 보이게 경로에서 뽑지 않는다.
             name: Some(self.name.clone()),
             channel_map: None,
+            timecode: None,
+            tape_name: None,
+            color_space: None,
+            subclip: None,
+            offline: false,
+            proxy: None,
         }
     }
 

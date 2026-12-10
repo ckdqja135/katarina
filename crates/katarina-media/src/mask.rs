@@ -439,6 +439,7 @@ mod tests {
                 speed: 5000,
                 ..katarina_core::Pace::default()
             },
+            interpolation: katarina_core::TimeInterpolation::FrameSampling,
         };
         assert_ne!(
             frame_name(&moving, &r, rate, None, 10),

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use katarina_core::{
     Align, AssetId, AudioStreamInfo, ClipId, Clipboard, Edge, EditCommand, EditError, Fade, FrameRate, Gap,
-    HISTORY_LIMIT, Marks, MediaInfo, MediaKind, Mix, PlaceTrack, Project, ProjectFileError, RelinkError, RenderError,
+    HISTORY_LIMIT, Marks, MediaInfo, MediaKind, Mix, PlaceTrack, Project, ProjectFileError, RenderError,
     STILL_DEFAULT_SECONDS, SeqFrame, SrcFrame, Tick, TrackChange, TrackChannels, TrackId, TransitionKind,
     VideoStreamInfo,
 };
@@ -39,6 +39,8 @@ fn media(name: &str, frames: i64, audio: bool) -> MediaInfo {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     }
 }
 
@@ -70,6 +72,8 @@ fn sound(name: &str, sample_rate: u32, samples: i64) -> MediaInfo {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     }
 }
 
@@ -1307,46 +1311,163 @@ fn project_files_round_trip_and_bad_files_are_refused() {
 }
 
 #[test]
-fn moved_media_can_be_found_again_if_it_is_the_same_video() {
+fn linking_media_is_one_undo_step_and_moves_every_item_of_that_file() {
     let mut p = loaded();
     p.mark_saved();
     let id = asset(&p, 0);
+    p.apply(EditCommand::MakeSubclip {
+        item: id,
+        name: "부분".into(),
+        subclip: katarina_core::Subclip {
+            start: Tick(0),
+            end: fps30().frame_to_tick(30),
+            restrict_trims: false,
+        },
+    })
+    .unwrap();
+    let sub = p.assets().last().unwrap().id;
+    let old = p.asset(id).unwrap().info.path.clone();
+    // 원래 항목만 묻는다(하위 클립은 같은 파일이다).
+    assert_eq!(p.refresh_missing(|_| false), [id]);
+    assert!(p.is_missing(sub));
+    let plan = p.render_plan().unwrap();
+    assert!(
+        plan.assets.iter().find(|a| a.id == id).unwrap().offline,
+        "drawn as offline"
+    );
+    assert!(p.refresh_missing(|_| true).is_empty());
+    assert!(!p.render_plan().unwrap().assets.iter().any(|a| a.offline));
     let mut moved = media("해변", 360, true);
     moved.path = PathBuf::from("/새 폴더/해변.mp4");
     let before = p.revision();
-    p.relink(id, moved.clone()).unwrap();
+    p.apply(EditCommand::LinkMedia {
+        links: vec![(id, moved.clone())],
+    })
+    .unwrap();
     assert_eq!(p.asset(id).unwrap().info.path, moved.path);
-    assert!(p.is_dirty());
-    // 문서가 바뀌었으니 상태 번호도 바뀐다(자동 저장이 이것을 보고 새 사본을 쓴다).
+    assert_eq!(
+        p.asset(sub).unwrap().info.path,
+        moved.path,
+        "the subclip follows its file"
+    );
+    assert!(p.asset(sub).unwrap().subclip.is_some());
     assert_ne!(p.revision(), before);
-
-    let mut other_rate = moved.clone();
-    other_rate.frame_rate = FrameRate::new(25, 1).unwrap();
-    assert_eq!(p.relink(id, other_rate), Err(RelinkError::DifferentMedia));
-    assert_eq!(p.relink(id, media("짧은", 100, true)), Err(RelinkError::TooShort));
-    assert_eq!(p.relink(AssetId(99), moved), Err(RelinkError::UnknownAsset));
+    assert_eq!(p.undo(), Some("미디어 연결"));
+    assert_eq!(p.asset(id).unwrap().info.path, old);
+    assert_eq!(p.asset(sub).unwrap().info.path, old);
+    p.redo();
+    assert_eq!(
+        p.apply(EditCommand::LinkMedia {
+            links: vec![(id, moved)]
+        }),
+        Err(EditError::Unchanged)
+    );
+    assert!(matches!(
+        p.apply(EditCommand::LinkMedia {
+            links: vec![(AssetId(99), media("x", 1, false))]
+        }),
+        Err(EditError::UnknownAsset(_))
+    ));
+    // 시퀀스가 쓰는 구간의 끝(클립이 놓인 120프레임).
+    assert_eq!(p.media_used_until(sub), p.media_used_until(id));
+    assert!(p.media_used_until(id).is_some());
 }
 
 #[test]
-fn relinking_renumbers_every_document_it_changes() {
+fn media_made_offline_is_not_asked_for_and_linking_brings_it_back() {
     let mut p = loaded();
     let id = asset(&p, 0);
-    p.apply(EditCommand::SequenceMarks(Marks {
-        mark_in: Some(SeqFrame(10)),
-        mark_out: None,
-    }))
+    p.apply(EditCommand::MakeOffline { items: vec![id] }).unwrap();
+    assert!(p.asset(id).unwrap().offline);
+    assert_eq!(p.offline_media(), [id]);
+    assert!(
+        p.refresh_missing(|_| false).is_empty(),
+        "offline on purpose is not missing"
+    );
+    assert!(p.render_plan().unwrap().assets.iter().any(|a| a.id == id && a.offline));
+    assert_eq!(
+        p.apply(EditCommand::MakeOffline { items: vec![id] }),
+        Err(EditError::Unchanged)
+    );
+    assert_eq!(
+        p.apply(EditCommand::MakeOffline {
+            items: vec![AssetId(99)]
+        }),
+        Err(EditError::NothingSelected)
+    );
+    let info = p.asset(id).unwrap().info.clone();
+    p.apply(EditCommand::LinkMedia {
+        links: vec![(id, info)],
+    })
     .unwrap();
+    assert!(!p.asset(id).unwrap().offline);
+    assert!(p.offline_media().is_empty());
     p.undo();
-    let imported = p.revision();
-    p.redo();
-    let mut moved = media("해변", 360, true);
-    moved.path = PathBuf::from("/새 폴더/해변.mp4");
-    p.relink(id, moved.clone()).unwrap();
-    // 되돌린 문서에도 새 경로가 들어갔으니 예전 번호가 아니다.
-    p.undo();
-    assert_eq!(p.asset(id).unwrap().info.path, moved.path);
-    assert_ne!(p.revision(), imported);
-    assert!(p.is_dirty());
+    assert!(p.asset(id).unwrap().offline);
+}
+
+#[test]
+fn link_candidates_are_checked_against_the_original_file() {
+    use katarina_core::relink::{MatchOptions, check, identity_of};
+    let dir = std::env::temp_dir().join(format!("katarina-relink-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let same = dir.join("해변.mp4");
+    let other = dir.join("다른.mp4");
+    std::fs::write(&same, vec![7u8; 3 << 20]).unwrap();
+    std::fs::write(&other, vec![8u8; 1000]).unwrap();
+    let mut old = media("해변", 360, true);
+    old.identity = Some(identity_of(&same).unwrap());
+    let probe = |info: MediaInfo| {
+        move |path: &std::path::Path| {
+            Ok(MediaInfo {
+                path: path.into(),
+                ..info
+            })
+        }
+    };
+    let options = MatchOptions::default();
+
+    let found = check(&old, None, &same, &options, probe(old.clone()));
+    assert!(found.ok, "{:?}", found.problems);
+    assert_eq!(found.same_file, Some(true));
+    assert_eq!(found.info.unwrap().identity, old.identity);
+
+    // 이름도 내용도 다르면 열어 보지도 않는다.
+    let refused = check(&old, None, &other, &options, |_| panic!("not opened"));
+    assert!(!refused.ok);
+    assert_eq!(refused.same_file, Some(false));
+    assert_eq!(refused.problems.len(), 2, "{:?}", refused.problems);
+    assert!(refused.score < found.score);
+
+    // 지문을 보지 않으면 다른 내용도 열어 보고, 스트림 정보로 견준다.
+    let loose = MatchOptions {
+        file_name: false,
+        clip_id: false,
+        ..options
+    };
+    let mut other_rate = old.clone();
+    other_rate.frame_rate = FrameRate::new(25, 1).unwrap();
+    other_rate.frame_count = 300;
+    let refused = check(&old, None, &other, &loose, probe(other_rate));
+    assert_eq!(refused.problems.len(), 1, "only the frame rate: {:?}", refused.problems);
+    assert!(refused.problems[0].starts_with("영상이 다릅니다"));
+    // 시퀀스가 쓰는 구간보다 짧으면 언제나 거절한다.
+    let no_duration = MatchOptions {
+        duration: false,
+        ..loose
+    };
+    let short = check(
+        &old,
+        Some(fps30().frame_to_tick(200)),
+        &other,
+        &no_duration,
+        probe(media("다른", 100, true)),
+    );
+    assert_eq!(short.problems, ["시퀀스에서 쓰는 구간보다 짧습니다"]);
+    // 사진은 동영상을 바꿔 넣을 수 없다.
+    let photo = check(&old, None, &other, &loose, probe(still("다른", 1280, 720)));
+    assert!(photo.problems[0].starts_with("종류가 다릅니다"));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -1470,15 +1591,6 @@ fn a_sound_file_goes_on_audio_tracks_only() {
         }),
         Err(EditError::NoSourcePatch)
     );
-}
-
-#[test]
-fn relinking_needs_the_same_kind_of_media() {
-    let mut p = loaded();
-    let movie = asset(&p, 0);
-    let mut photo = still("해변", 1280, 720);
-    photo.frame_rate = fps30();
-    assert_eq!(p.relink(movie, photo), Err(RelinkError::DifferentMedia));
 }
 
 #[test]
@@ -2147,4 +2259,148 @@ fn a_transition_dropped_on_a_clip_edge_is_aligned_and_can_be_resized() {
         }),
         Err(EditError::NoTransition)
     );
+}
+
+/// 트랙의 (시작, 끝) 목록.
+fn spans(p: &Project, name: &str) -> Vec<(i64, i64)> {
+    lane(p, name).into_iter().map(|(s, e, _, _)| (s, e)).collect()
+}
+
+#[test]
+fn trim_edit_moves_the_selected_edit_points_and_clamps_to_what_fits() {
+    use katarina_core::{EditPoint, TrimBy, TrimKind};
+    let mut p = split_twice();
+    let v1 = ids_on(&p, "V1");
+    let seq = p.sequence().unwrap();
+    // 트림 편집(⇧T): 대상 트랙(V1·A1)마다 재생 헤드에 가장 가까운 롤 편집점, 120의 컷.
+    let points = seq.nearest_edit_points(SeqFrame(118), TrimKind::Roll, true);
+    assert_eq!(points.len(), 2);
+    assert!(points.iter().all(|e| seq.edit_point_at(e) == Some(SeqFrame(120))));
+    assert_eq!(seq.trim_sides(&points[0]), (Some(v1[0]), Some(v1[1])));
+    let trim = |p: &mut Project, points: &[EditPoint], by: TrimBy| {
+        p.apply(EditCommand::TrimEditPoints {
+            points: points.to_vec(),
+            by,
+            linked: true,
+        })
+    };
+    // ⌥⇧→: 롤은 컷을 옮기고 길이는 그대로다(연결된 소리도 한 번만).
+    trim(&mut p, &points, TrimBy::Frames(5)).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "여러 프레임 앞으로 트림");
+    assert_eq!(spans(&p, "V1"), [(0, 125), (125, 240), (240, 360)]);
+    assert_eq!(spans(&p, "A1"), [(0, 125), (125, 240), (240, 360)]);
+    // E: 재생 헤드까지.
+    trim(&mut p, &points, TrimBy::To(SeqFrame(100))).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "선택한 편집을 재생 헤드까지 확장");
+    assert_eq!(spans(&p, "V1"), [(0, 100), (100, 240), (240, 360)]);
+    assert_eq!(
+        trim(&mut p, &points, TrimBy::To(SeqFrame(100))),
+        Err(EditError::Unchanged)
+    );
+    // 리플: 끝을 당기면 뒤가 따라온다.
+    let ripple = [EditPoint {
+        clip: v1[0],
+        edge: Edge::Out,
+        kind: TrimKind::Ripple,
+    }];
+    trim(&mut p, &ripple, TrimBy::Frames(-10)).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "여러 프레임 뒤로 트림");
+    assert_eq!(spans(&p, "V1"), [(0, 90), (90, 230), (230, 350)]);
+    assert_eq!(spans(&p, "A1"), [(0, 90), (90, 230), (230, 350)]);
+    // 트림: 두 번째 클립의 머리를 3프레임 잘라 간격을 만들면, 첫 클립의 끝은 그 3프레임까지만 늘어난다.
+    let head = [EditPoint {
+        clip: v1[1],
+        edge: Edge::In,
+        kind: TrimKind::Trim,
+    }];
+    trim(&mut p, &head, TrimBy::Frames(3)).unwrap();
+    let tail = [EditPoint {
+        clip: v1[0],
+        edge: Edge::Out,
+        kind: TrimKind::Trim,
+    }];
+    trim(&mut p, &tail, TrimBy::Frames(5)).unwrap();
+    assert_eq!(spans(&p, "V1"), [(0, 93), (93, 230), (230, 350)]);
+    // 한 프레임도 안 되면 그 오류다(원본 앞).
+    let first_in = [EditPoint {
+        clip: v1[0],
+        edge: Edge::In,
+        kind: TrimKind::Trim,
+    }];
+    assert_eq!(
+        trim(&mut p, &first_in, TrimBy::Frames(-1)),
+        Err(EditError::OutOfSource(v1[0]))
+    );
+    assert_eq!(TrimKind::Ripple.next(), TrimKind::Roll);
+    assert_eq!(TrimKind::Roll.next(), TrimKind::Trim);
+    assert_eq!(TrimKind::Trim.next(), TrimKind::Ripple);
+}
+
+#[test]
+fn q_w_trim_to_the_playhead_and_shift_q_w_extend_the_nearest_edit() {
+    let to_playhead = |p: &mut Project, at: i64, next: bool, ripple: bool| {
+        p.apply(EditCommand::TrimToPlayhead {
+            clips: Vec::new(),
+            at: SeqFrame(at),
+            next,
+            ripple,
+        })
+    };
+    // Q: 이전 편집점(120)부터 재생 헤드(150)까지를 지우고 당긴다. 재생 헤드는 그 편집점으로 간다.
+    let mut p = split_twice();
+    p.set_playhead(SeqFrame(150));
+    to_playhead(&mut p, 150, false, true).unwrap();
+    assert_eq!(
+        p.history().last().unwrap().label,
+        "이전 편집점을 재생 헤드까지 리플 트림"
+    );
+    assert_eq!(spans(&p, "V1"), [(0, 120), (120, 210), (210, 330)]);
+    assert_eq!(spans(&p, "A1"), [(0, 120), (120, 210), (210, 330)]);
+    assert_eq!(p.playhead(), SeqFrame(120));
+    // W: 재생 헤드(150)부터 다음 편집점(210)까지.
+    to_playhead(&mut p, 150, true, true).unwrap();
+    assert_eq!(spans(&p, "V1"), [(0, 120), (120, 150), (150, 270)]);
+    // ⌥W: 지우기만 하고 당기지 않는다.
+    let mut p = split_twice();
+    to_playhead(&mut p, 150, true, false).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "다음 편집점을 재생 헤드까지 트림");
+    assert_eq!(spans(&p, "V1"), [(0, 120), (120, 150), (240, 360)]);
+    // 대상 트랙이 아니면 고른 클립의 트랙에서.
+    let mut p = split_twice();
+    target(&mut p, "V1", false);
+    target(&mut p, "A1", false);
+    assert_eq!(to_playhead(&mut p, 150, false, true), Err(EditError::NoClipAtPlayhead));
+    let clip = ids_on(&p, "V1")[1];
+    p.apply(EditCommand::TrimToPlayhead {
+        clips: vec![clip],
+        at: SeqFrame(150),
+        next: false,
+        ripple: true,
+    })
+    .unwrap();
+    assert_eq!(spans(&p, "A1"), [(0, 120), (120, 210), (210, 330)]);
+
+    // ⇧W: 재생 헤드 뒤의 가장 가까운 편집점(240)을 재생 헤드(200)로 굴린다. ⇧Q: 앞의 것(120)을 150으로.
+    let mut p = split_twice();
+    p.apply(EditCommand::ExtendEdit {
+        at: SeqFrame(200),
+        next: true,
+    })
+    .unwrap();
+    assert_eq!(p.history().last().unwrap().label, "다음 편집을 재생 헤드까지 확장");
+    assert_eq!(spans(&p, "V1"), [(0, 120), (120, 200), (200, 360)]);
+    assert_eq!(spans(&p, "A1"), [(0, 120), (120, 200), (200, 360)]);
+    p.apply(EditCommand::ExtendEdit {
+        at: SeqFrame(150),
+        next: false,
+    })
+    .unwrap();
+    assert_eq!(spans(&p, "V1"), [(0, 150), (150, 200), (200, 360)]);
+    // 끝에 이웃이 없으면 그 끝을 다듬는다.
+    p.apply(EditCommand::ExtendEdit {
+        at: SeqFrame(300),
+        next: true,
+    })
+    .unwrap();
+    assert_eq!(spans(&p, "V1"), [(0, 150), (150, 200), (200, 300)]);
 }

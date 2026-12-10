@@ -1,4 +1,5 @@
-//! 파일 ▸ 내보내기의 EDL…, Avid Log Exchange…, 자막…(FilmCraft `ui/app/files.rs`, `ui/panels/caption_export.rs`).
+//! 파일 ▸ 내보내기의 EDL…, Avid Log Exchange…, 타임라인 문서(OTIO, Final Cut Pro XML, FCPXML), 자막…(FilmCraft
+//! `ui/app/files.rs`, `ui/panels/caption_export.rs`).
 //!
 //! 저장할 곳을 물은 뒤 쓴다. 취소하면 아무것도 쓰지 않는다. 다른 내보내기처럼 이미 있는 파일은 덮어쓰지 않는다.
 //! 성공하면 "{경로} 내보냄"을 알리고, 쓰면서 생긴 경고(빠진 트랙 같은 것)도 함께 보인다.
@@ -8,6 +9,7 @@ use std::io::Write;
 use std::path::Path;
 
 use eframe::egui::{self, ComboBox, Key, RichText};
+use katarina_core::exchange::{Format, Timeline};
 
 use super::export_page::SidecarFormat;
 use super::{KatarinaApp, MessageKind};
@@ -22,7 +24,7 @@ pub(super) struct CaptionDialog {
 }
 
 /// 파일 이름 줄기: 시퀀스(없으면 프로젝트) 이름에서 `/`, `\`, 제어 문자를 `-`로. 비면 "제목 없음".
-fn stem(name: &str) -> String {
+pub(super) fn stem(name: &str) -> String {
     let stem: String = name
         .chars()
         .map(|c| {
@@ -42,7 +44,7 @@ fn stem(name: &str) -> String {
 }
 
 /// 새 파일로만 쓴다(있으면 실패하고 그 파일은 건드리지 않는다).
-fn write_new(path: &Path, text: &str) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, data: impl AsRef<[u8]>) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -54,7 +56,7 @@ fn write_new(path: &Path, text: &str) -> Result<(), String> {
             ),
             _ => format!("파일을 쓸 수 없습니다: {e}"),
         })?;
-    file.write_all(text.as_bytes())
+    file.write_all(data.as_ref())
         .map_err(|e| format!("파일을 쓸 수 없습니다: {e}"))
 }
 
@@ -98,6 +100,19 @@ impl KatarinaApp {
         });
     }
 
+    /// 파일 ▸ 내보내기 ▸ OpenTimelineIO…, Final Cut Pro XML…, FCPXML…: 지금 시퀀스의 타임라인 문서. 형식이 담지
+    /// 못한 것(효과, 그래픽 같은)은 경고로 알린다.
+    pub(super) fn export_timeline(&mut self, format: Format) {
+        let Some(sequence) = self.project.sequence() else {
+            return;
+        };
+        let (timeline, mut warnings) = Timeline::from_sequence(sequence, self.project.assets());
+        warnings.extend(format.losses(&timeline));
+        let name = format!("{}.{}", stem(&sequence.name), format.extension());
+        let text = format.write(&timeline);
+        self.save_text(format.name(), format.extension(), &name, |_| (text, warnings));
+    }
+
     /// 마커 ▸ 마커를 CSV로 내보내기…: 지금 시퀀스의 시퀀스 마커 보고서. 파일 이름은 시퀀스 이름이다.
     pub(super) fn export_markers_csv(&mut self) {
         let Some(sequence) = self.project.sequence() else {
@@ -114,10 +129,10 @@ impl KatarinaApp {
     pub(super) fn export_ale(&mut self) {
         let assets = self.project.assets();
         let chosen: Vec<_> = self
-            .chosen_asset
-            .and_then(|id| assets.iter().find(|a| a.id == id))
+            .chosen_assets
+            .iter()
+            .filter_map(|id| assets.iter().find(|a| a.id == *id))
             .filter(|a| loggable(a))
-            .into_iter()
             .collect();
         let items = if chosen.is_empty() {
             assets.iter().collect()

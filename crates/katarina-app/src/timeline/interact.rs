@@ -22,8 +22,8 @@
 
 use eframe::egui::{Button, Color32, CursorIcon, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, pos2};
 use katarina_core::{
-    Align, ClipId, Edge, EditCommand, MarkerChange, MarkerColor, MarkerId, MarkerOwner, PlaceTrack, Project, SeqFrame,
-    Sequence, Track, TrackId, TrackKind, TransitionId, TransitionKind,
+    Align, ClipId, Edge, EditCommand, EditPoint, MarkerChange, MarkerColor, MarkerId, MarkerOwner, PlaceTrack, Project,
+    SeqFrame, Sequence, Track, TrackId, TrackKind, TransitionId, TransitionKind, TrimKind,
 };
 
 use super::layout::Layout;
@@ -295,7 +295,8 @@ pub(super) fn handle(
         };
     }
     if let Some(target) = view.menu {
-        response.context_menu(|ui| context_menu(ui, project, sequence, target, events));
+        let (copied, source_open) = (input.copied, input.source_open);
+        response.context_menu(|ui| context_menu(ui, project, sequence, target, (copied, source_open), events));
     }
 
     // 끌기가 없을 때: 커서와 편집점 괄호, 자르기 자리.
@@ -611,6 +612,7 @@ fn context_menu(
     project: &Project,
     sequence: &Sequence,
     target: MenuTarget,
+    (copied, source_open): (bool, bool),
     events: &mut Vec<TimelineEvent>,
 ) {
     theme::menu_style(ui.style_mut());
@@ -651,42 +653,69 @@ fn context_menu(
                 .is_some_and(|(t, _)| t.kind == katarina_core::TrackKind::Video)
     });
     // FilmCraft와 같은 묶음과 순서(속도/지속 시간, 비디오 옵션).
-    let groups: [&[Command]; 5] = [
-        &[Command::Cut, Command::Copy, Command::Clear, Command::RippleDelete],
+    let groups: [&[Command]; 7] = [
+        &[
+            Command::Cut,
+            Command::Copy,
+            Command::PasteAttributes,
+            Command::RemoveAttributes,
+            Command::Clear,
+            Command::RippleDelete,
+        ],
+        &[Command::ReplaceFromSource],
         &[
             Command::Enable,
             Command::Link,
+            Command::Group,
+            Command::Ungroup,
             Command::Synchronize,
             Command::Nest,
             Command::RevealNested,
         ],
         &[Command::AddMarker],
-        &[Command::SpeedDuration],
+        &[Command::SpeedDuration, Command::SceneEditDetection],
         &[
             Command::AddFrameHold,
             Command::InsertFrameHoldSegment,
             Command::FitToFrame,
             Command::FillFrame,
         ],
+        &[Command::RevealInProject, Command::JoinThroughEdits],
     ];
     for (n, group) in groups.into_iter().enumerate() {
         if n > 0 {
+            ui.separator();
+        }
+        // 레이블은 중첩 묶음 다음(FilmCraft와 같다).
+        if n == 3 {
+            if let Some(label) = crate::menu::label_menu(ui, !picked.is_empty()) {
+                events.push(TimelineEvent::Command(Command::Label(label)));
+                ui.close();
+            }
             ui.separator();
         }
         for &command in group {
             let label = match command {
                 Command::Enable if all_enabled => format!("✓ {}", command.label()),
                 Command::Link if linked => "연결 해제".to_string(),
+                Command::ReplaceFromSource => "소스 모니터의 클립으로 바꾸기".to_string(),
                 _ => command.label(),
             };
             let enabled = match command {
                 Command::AddMarker => true,
+                Command::PasteAttributes => copied && !picked.is_empty(),
+                Command::ReplaceFromSource => source_open && !picked.is_empty(),
+                Command::JoinThroughEdits => sequence.through_edits().iter().any(|e| {
+                    let unlocked = sequence.track(e.track).is_some_and(|t| !t.locked);
+                    unlocked && (selection.contains(&e.left) || selection.contains(&e.right))
+                }),
                 Command::Link => linked || picked.len() >= 2,
+                Command::Ungroup => picked.iter().any(|c| c.group.is_some()),
                 Command::SpeedDuration => picked.iter().any(|c| c.pace.hold.is_none()),
                 Command::RevealNested => project.nested_clip().is_some(),
                 Command::Synchronize => sequence.sync_units(selection, false).is_ok(),
                 Command::AddFrameHold | Command::InsertFrameHoldSegment => at_playhead,
-                Command::FitToFrame | Command::FillFrame => video,
+                Command::FitToFrame | Command::FillFrame | Command::SceneEditDetection => video,
                 _ => !picked.is_empty(),
             };
             if ui.add_enabled(enabled, Button::new(label)).clicked() {
@@ -822,12 +851,12 @@ fn ruler_menu(ui: &mut Ui, project: &Project, events: &mut Vec<TimelineEvent>) {
     }
 }
 
-/// 클립과(연결 선택이 켜져 있고 ⌥가 아니면) 그 연결 클립.
+/// 클립과(⌥가 아니면) 같은 그룹의 클립, 연결 선택이 켜져 있으면 그 연결 클립.
 fn group_of(view: &TimelineView, sequence: &Sequence, clip: ClipId, alone: bool) -> Vec<ClipId> {
-    if view.linked_selection && !alone {
-        sequence.linked(clip)
-    } else {
+    if alone {
         vec![clip]
+    } else {
+        sequence.grouped(&[clip], view.linked_selection)
     }
 }
 
@@ -908,6 +937,21 @@ fn click(
             {
                 events.push(TimelineEvent::Select(Vec::new()));
                 events.push(TimelineEvent::SelectGap(track, layout.frame_at(p.x)));
+            }
+            // 끝을 누르면 그 편집점을 고른다(트림 편집, FilmCraft와 같다): 도구와 끌 때의 키로 유형이 정해지고, ⇧는
+            // 더하거나 뺀다.
+            if let Hit::Edge { clip, edge } = target
+                && matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling)
+            {
+                let kind = match tool {
+                    Tool::Ripple => TrimKind::Ripple,
+                    Tool::Rolling => TrimKind::Roll,
+                    _ if modifiers.command && modifiers.shift => TrimKind::Roll,
+                    _ if modifiers.command => TrimKind::Ripple,
+                    _ => TrimKind::Trim,
+                };
+                let add = modifiers.shift && !modifiers.command;
+                events.push(TimelineEvent::SelectEditPoint(EditPoint { clip, edge, kind }, add));
             }
         }
     }

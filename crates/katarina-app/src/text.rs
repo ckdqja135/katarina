@@ -2,7 +2,7 @@
 //!
 //! 코어·미디어·내보내기 계층은 구조화된 오류만 돌려주고, 사람이 읽을 문장은 여기서 만든다.
 
-use katarina_core::{EditError, FrameRate, Hdr, MediaNotice, ProjectFileError, RelinkError};
+use katarina_core::{EditError, FrameRate, Hdr, MediaNotice, ProjectFileError};
 use katarina_export::ExportError;
 use katarina_media::{ProbeError, ToolError, Unsupported};
 
@@ -140,10 +140,16 @@ pub fn notice(notice: &MediaNotice) -> String {
             format!("오디오가 {millis}ms 늦게 시작합니다. 앞부분은 무음입니다.")
         }
         MediaNotice::Rotated { degrees } => format!("회전 정보({degrees}°)대로 돌려서 씁니다."),
-        MediaNotice::ToneMapped { hdr: Hdr::Hlg } => "HDR(HLG) 영상입니다. SDR로 바꿔서 씁니다.".to_string(),
+        MediaNotice::ToneMapped {
+            hdr: Hdr::Hlg | Hdr::HlgBt2446,
+        } => "HDR(HLG) 영상입니다. SDR로 바꿔서 씁니다.".to_string(),
         MediaNotice::ToneMapped {
             hdr: Hdr::Pq { peak_nits },
         } => format!("HDR(PQ, 최대 {peak_nits}nit) 영상입니다. SDR로 바꿔서 씁니다."),
+        // 파일을 읽을 때는 생기지 않는다(푸티지 해석으로만 고른다).
+        MediaNotice::ToneMapped {
+            hdr: Hdr::Space(space) | Hdr::Unmapped(space),
+        } => format!("{} 영상입니다. SDR로 바꿔서 씁니다.", space.label()),
         MediaNotice::VariableFrameRate { average } => format!(
             "프레임 간격이 일정하지 않은 영상입니다(평균 {}). 표시된 프레임레이트에 맞춰 씁니다.",
             frame_rate(*average)
@@ -166,6 +172,7 @@ fn unsupported(reason: &Unsupported) -> String {
         Unsupported::Duration => "영상 길이를 알 수 없거나 0입니다.".to_string(),
         Unsupported::AudioCodec(name) => format!("지원하지 않는 오디오 코덱입니다({name})."),
         Unsupported::AudioFormat => "오디오 형식을 알 수 없습니다.".to_string(),
+        Unsupported::NotNumbered => "번호가 붙은 사진 파일이 아니라 이미지 시퀀스로 가져올 수 없습니다.".to_string(),
     }
 }
 
@@ -214,6 +221,12 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::TrackLocked(_) => "잠긴 트랙은 편집할 수 없습니다.".into(),
         EditError::IntroOutroTooLong => "인트로와 아웃트로가 그래픽보다 깁니다.".into(),
         EditError::EmptyFontName => "글꼴 이름이 비어 있습니다.".into(),
+        EditError::PlayheadBeforeClip => "재생 헤드가 고른 클립의 시작이나 그 앞에 있습니다.".into(),
+        EditError::NoReplacementMedia => "고른 클립에 맞는 영상이나 소리가 바꿀 클립에 없습니다.".into(),
+        EditError::NotEnoughMedia => "소스 모니터의 재생 헤드 앞에 프레임을 맞출 만큼의 원본이 없습니다.".into(),
+        EditError::MediaTooShort => "원본이 클립보다 짧아 프레임 고정을 풀 수 없습니다.".into(),
+        EditError::BadSubclip => "하위 클립은 동영상이나 소리 파일 항목으로만 만들고 고칠 수 있습니다.".into(),
+        EditError::NoClipAtPlayhead => "대상 트랙의 재생 헤드 아래에 클립이 없습니다.".into(),
         EditError::TrackOccupied => "그 트랙의 그 자리는 비어 있지 않습니다.".into(),
         EditError::AlreadySourceGraphic => "이미 소스 그래픽입니다.".into(),
         EditError::NoAudio => "고른 클립 가운데 소리가 있는 오디오 클립이 없습니다.".into(),
@@ -224,10 +237,14 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         }
         EditError::NoKeyframe => "그 자리에 키프레임이 없습니다.".into(),
         EditError::BadMarker => "마커 시간이나 길이가 소스 또는 지원 범위를 벗어났습니다.".into(),
+        EditError::NoUnnumberedMarkers => "시퀀스에 번호 없는 마커가 없습니다.".into(),
+        EditError::BadTimecode => "타임코드는 시:분:초:프레임으로 입력하세요.".into(),
         EditError::NoAudioType => "오디오 유형이 없는 클립입니다. 먼저 오디오 유형을 지정하세요.".into(),
         EditError::UnknownPreset => "그런 사전 설정이 없습니다.".into(),
         EditError::NothingToMatch => "선택 항목에 오디오 유형이 있고 소리가 들리는 클립이 없습니다.".into(),
         EditError::NotDucked => "음악이나 앰비언스 클립을 선택하세요(더킹은 이 유형에만 적용됩니다).".into(),
+        EditError::NoRoomToRemix => "리믹스한 클립이 트랙의 다음 클립과 겹칩니다. 뒤를 비우고 다시 하세요.".into(),
+        EditError::NotRemixed => "리믹스한 클립이 아닙니다.".into(),
         EditError::KeyframeOutsideClip => "키프레임을 클립 밖으로 옮길 수 없습니다.".into(),
         EditError::NoKeyframeTarget => "복사한 키프레임을 붙일 속성이 고른 클립에 없습니다.".into(),
         EditError::NotRemappable => {
@@ -239,7 +256,10 @@ pub fn edit_error(error: &EditError) -> Option<String> {
         EditError::NoCameraClips => {
             "멀티 카메라 소스 시퀀스는 영상이 있는 클립으로 만듭니다. 프로젝트 패널에서 영상 클립을 고르세요.".into()
         }
-        EditError::TooManyCameras => format!("카메라는 {}대까지입니다.", katarina_core::MAX_CAMERAS),
+        EditError::NotMergeable => format!(
+            "클립 병합은 영상 클립 하나와 소리만 있는 클립 1–{}개로 합니다.",
+            katarina_core::MAX_MERGED_AUDIO
+        ),
         EditError::NotFlattenable => {
             "속도를 바꾸었거나 프레임 레이트가 다른 멀티 카메라 클립은 펼칠 수 없습니다.".into()
         }
@@ -271,14 +291,6 @@ pub fn project_read_error(error: &crate::project_file::ReadError) -> String {
             "더 새 버전의 Katarina로 만든 프로젝트입니다. Katarina를 업데이트하세요.".into()
         }
         ReadError::Format(ProjectFileError::Damaged(_)) => "프로젝트 파일이 손상돼 열 수 없습니다.".into(),
-    }
-}
-
-pub fn relink_error(error: &RelinkError) -> &'static str {
-    match error {
-        RelinkError::UnknownAsset => "프로젝트에 없는 원본입니다.",
-        RelinkError::DifferentMedia => "다른 영상입니다. 프레임 속도와 해상도가 같은 원래 영상을 골라 주세요.",
-        RelinkError::TooShort => "고른 영상이 시퀀스에서 쓰는 구간보다 짧습니다. 원래 영상을 골라 주세요.",
     }
 }
 

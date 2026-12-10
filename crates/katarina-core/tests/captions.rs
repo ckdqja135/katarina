@@ -38,6 +38,8 @@ fn loaded() -> Project {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     };
     let mut p = Project::new();
     p.load_media(info);
@@ -297,4 +299,29 @@ fn burn_in_spans_and_range_srt_follow_the_export_range() {
         katarina_core::write_vtt_range(track, fps30(), SeqFrame(20), SeqFrame(30)),
         ""
     );
+}
+
+#[test]
+fn every_caption_track_is_hidden_and_shown_at_once() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddCaptionTrack).unwrap();
+    p.apply(EditCommand::AddCaptionTrack).unwrap();
+    let shown = |p: &Project| -> Vec<bool> {
+        p.sequence()
+            .unwrap()
+            .caption_tracks()
+            .iter()
+            .map(|t| t.visible)
+            .collect()
+    };
+    assert_eq!(shown(&p), [true, true]);
+    p.apply(EditCommand::ShowCaptionTracks { on: false }).unwrap();
+    assert_eq!(shown(&p), [false, false]);
+    assert_eq!(p.history().last().unwrap().label, "모든 자막 트랙 숨기기");
+    assert_eq!(
+        p.apply(EditCommand::ShowCaptionTracks { on: false }),
+        Err(EditError::Unchanged)
+    );
+    p.apply(EditCommand::ShowCaptionTracks { on: true }).unwrap();
+    assert_eq!(shown(&p), [true, true]);
 }

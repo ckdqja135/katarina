@@ -101,6 +101,8 @@ pub(crate) fn animated_layer(
     let (w, h) = (f64::from(size.0), f64::from(size.1));
     let (iw, ih) = (f64::from(video.width.max(1)), f64::from(video.height.max(1)));
     let fit = (w / iw).min(h / ih);
+    // 그림은 화면에 맞춘 크기로 준비하고, 프레임 크기로 비율 조정이 꺼져 있으면 원본 크기가 되게 비율에 곱한다.
+    let grow = effects.base_fit((video.width, video.height), size, output) / fit;
     let (pw, ph) = ((iw * fit).round().max(1.0) as u32, (ih * fit).round().max(1.0) as u32);
     let (cw, ch) = (size.0 + 2 * MARGIN, size.1 + 2 * MARGIN);
     let (ox, oy) = ((cw - pw) / 2, (ch - ph) / 2);
@@ -117,7 +119,9 @@ pub(crate) fn animated_layer(
     let cx = piecewise(&component(&position, |(x, _)| x / 10.0 * sx), &at);
     let cy = piecewise(&component(&position, |(_, y)| y / 10.0 * sy), &at);
     let scale = piecewise(
-        &component(&track(animation, Property::Scale, effects, center), |(v, _)| v / 1000.0),
+        &component(&track(animation, Property::Scale, effects, center), |(v, _)| {
+            v / 1000.0 * grow
+        }),
         &at,
     );
     // 균일 비율이 꺼져 있으면 가로는 비율 너비다.
@@ -126,7 +130,7 @@ pub(crate) fn animated_layer(
     } else {
         piecewise(
             &component(&track(animation, Property::ScaleWidth, effects, center), |(v, _)| {
-                v / 1000.0
+                v / 1000.0 * grow
             }),
             &at,
         )

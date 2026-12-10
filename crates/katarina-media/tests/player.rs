@@ -130,6 +130,18 @@ fn scrubbing_shows_the_frame_under_the_playhead() {
 }
 
 #[test]
+fn the_paused_resolution_redraws_the_still_at_its_size() {
+    let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Disabled);
+    rig.player.seek(SeqFrame(30));
+    let full = rig.wait_for_frame(30).frame.unwrap().width;
+    // 일시 정지 해상도 1/2: 지금 멈춘 장을 절반 크기로 다시 그린다(같은 장도).
+    rig.player.set_paused_resolution(2);
+    let half = rig.wait("half-size still", |s| s.frame.as_ref().is_some_and(|f| f.width < full));
+    let frame = half.frame.unwrap();
+    assert_eq!((frame.seq_frame, frame.width), (SeqFrame(30), (full / 2) & !1));
+}
+
+#[test]
 fn rapid_scrubbing_never_shows_an_older_request_after_a_newer_one() {
     let rig = rig(&ClipSpec::standard(), &MIDDLE_REMOVED, Audio::Simulated);
     rig.wait_for_frame(0);
@@ -693,4 +705,59 @@ fn shuttle_plays_faster_slower_and_backwards_without_sound() {
     rig.player.play();
     rig.wait("sound at 1x", |_| !rig.captured.lock().unwrap().is_empty());
     rig.player.pause();
+}
+
+#[test]
+fn proxies_replace_the_picture_at_full_size_but_not_the_sound() {
+    // 프록시는 원본의 ½ 크기 빨간 화면(소리 없음)이다.
+    let proxies = tempfile::tempdir().unwrap();
+    let proxy = proxies.path().join("미리보기 테스트_Proxy.mov");
+    kit::run(
+        std::process::Command::new(&kit::tools().ffmpeg)
+            .args(["-v", "error", "-f", "lavfi", "-i", "color=c=red:s=160x90:r=30:d=12"])
+            .args(["-c:v", "prores_ks", "-profile:v", "0"])
+            .arg(&proxy),
+    );
+    let rig = rig_with(&ClipSpec::standard(), Audio::Simulated, |info| {
+        let mut project = kit::project_keeping(info, &[(0, 360)]);
+        let asset = project.assets()[0].id;
+        project
+            .apply(EditCommand::AttachProxies {
+                pairs: vec![(asset, proxy.clone())],
+            })
+            .unwrap();
+        project
+    });
+    let red = |s: &Snapshot| {
+        s.frame.as_ref().is_some_and(|f| {
+            let middle = ((f.height / 2 * f.width + f.width / 2) * 4) as usize;
+            let px = &f.rgba[middle..middle + 3];
+            px[0] > 200 && px[1] < 60 && px[2] < 60
+        })
+    };
+    rig.player.seek(SeqFrame(30));
+    rig.assert_shows_source_of(&rig.wait_for_frame(30));
+    let size = |s: &Snapshot| s.frame.as_ref().map(|f| (f.width, f.height));
+    let full = size(&rig.player.poll());
+
+    // 켜면 멈춘 장을 프록시에서 다시 그린다: 원본 크기다.
+    rig.player.set_proxies(true);
+    let proxied = rig.wait("the proxy picture", red);
+    assert_eq!(size(&proxied), full);
+    // 재생해도 그림은 프록시, 소리는 원본(신호음)이다.
+    rig.player.play();
+    rig.wait("playback past frame 60", |s| shown(s).is_some_and(|f| f >= 60));
+    assert!(red(&rig.player.poll()));
+    rig.player.pause();
+    sleep(Duration::from_millis(60));
+    let sessions = rig.captured_mono();
+    assert!(
+        !kit::find_bursts(&sessions[0], 48_000).is_empty(),
+        "the sound comes from the original"
+    );
+
+    // 끄면 원본으로 돌아간다.
+    rig.player.set_proxies(false);
+    let back = rig.wait("the original picture", |s| s.frame.is_some() && !red(s));
+    rig.assert_shows_source_of(&back);
 }

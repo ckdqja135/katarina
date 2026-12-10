@@ -80,6 +80,15 @@ pub struct Clip {
     /// 멀티 카메라 클립(원본이 멀티 카메라 소스 시퀀스)이 보이는 카메라와 사용. 없으면 카메라 1, 사용.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub multicam: Option<crate::multicam::MulticamAngle>,
+    /// 클립 ▸ 그룹(⌘G)으로 묶은 번호. 같은 번호의 클립은 함께 골라지고 함께 움직인다(복사본은 새 그룹이 된다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<LinkId>,
+    /// 편집 ▸ 레이블로 붙인 색. 없으면 원본 항목의 레이블이다([`crate::Project::clip_label`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<crate::label::Label>,
+    /// 클립 ▸ 리믹스로 다시 짠 음악([`crate::Remix`]). 재생은 [`Clip::active_remix`]일 때만 따른다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remix: Option<crate::remix::Remix>,
 }
 
 impl Clip {
@@ -166,6 +175,10 @@ pub struct Track {
     /// 녹음 활성화(R).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub record_arm: bool,
+    /// 출력 지정(오디오 트랙과 서브믹스): 서브믹스, 없으면 믹스(FilmCraft와 같다). 서브믹스는 그 뒤의 서브믹스로만
+    /// 보낸다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<TrackId>,
 }
 
 fn is_zero(v: &i32) -> bool {
@@ -502,6 +515,7 @@ impl Track {
             lanes: TrackLanes::default(),
             automation: AutomationMode::Read,
             record_arm: false,
+            output: None,
         }
     }
 
@@ -585,6 +599,8 @@ impl Track {
         let index = self.clips.iter().position(|c| c.start < at && at < c.end())?;
         let left = &mut self.clips[index];
         let (left_source, right_source) = left.split_sources(at, rate);
+        // 오른쪽 조각의 머리가 정지 구간이나 거꾸로 재생 안이면 남은 만큼만 지닌다.
+        let right_remap = left.remap_after_start_move(at.0 - left.start.0, rate);
         let right = Clip {
             id: ClipId(ids.fresh()),
             asset: left.asset,
@@ -596,7 +612,7 @@ impl Track {
             effects: left.effects,
             keyframes: left.keyframes.clone(),
             pace: left.pace,
-            remap: left.remap.clone(),
+            remap: right_remap,
             fx: left.fx.clone(),
             graphic: left.graphic.clone(),
             masks: left.masks.clone(),
@@ -604,6 +620,9 @@ impl Track {
             channels: left.channels.clone(),
             essential: left.essential.clone(),
             multicam: left.multicam,
+            label: left.label,
+            group: left.group,
+            remix: left.remix.clone(),
         };
         left.frames = at.0 - left.start.0;
         left.source_in = left_source;
@@ -690,6 +709,32 @@ impl<T> Marks<T> {
     }
 }
 
+/// 마커 ▸ 분할 표시(FilmCraft `SplitMarks`): 영상만·소리만의 시작·끝 표시(J·L 컷). 없는 쪽은 보통 표시를
+/// 따른다. 보통 시작 표시를 바꾸면 두 시작 분할 표시가, 끝 표시를 바꾸면 두 끝 분할 표시가 지워진다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitMarks<T> {
+    pub video_in: Option<T>,
+    pub video_out: Option<T>,
+    pub audio_in: Option<T>,
+    pub audio_out: Option<T>,
+}
+
+impl<T: Copy + PartialEq> SplitMarks<T> {
+    pub fn is_empty(&self) -> bool {
+        self.video_in.is_none() && self.video_out.is_none() && self.audio_in.is_none() && self.audio_out.is_none()
+    }
+
+    /// 보통 표시가 `old`에서 `new`로 바뀌었으면 그 쪽(시작·끝)의 분할 표시를 지운다.
+    pub(crate) fn follow(&mut self, old: Marks<T>, new: Marks<T>) {
+        if old.mark_in != new.mark_in {
+            (self.video_in, self.audio_in) = (None, None);
+        }
+        if old.mark_out != new.mark_out {
+            (self.video_out, self.audio_out) = (None, None);
+        }
+    }
+}
+
 /// 시퀀스. 트랙은 비디오 V1(맨 아래)부터, 오디오 A1(맨 위)부터 차례로 있다.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sequence {
@@ -706,6 +751,9 @@ pub struct Sequence {
     /// 시퀀스의 시작·끝 표시(구간 삭제와 3점 편집에 쓴다).
     #[serde(default)]
     pub(crate) marks: Marks<SeqFrame>,
+    /// 시퀀스의 분할 표시.
+    #[serde(default, skip_serializing_if = "SplitMarks::is_empty")]
+    pub(crate) split: SplitMarks<SeqFrame>,
     /// 시퀀스 마커(시간순). 마커 ▸ 시퀀스 마커 리플이 켜져 있을 때만 리플 편집을 따라간다(FilmCraft와 같다).
     #[serde(default)]
     pub(crate) markers: Vec<Marker>,
@@ -715,9 +763,19 @@ pub struct Sequence {
     /// 믹스(마스터) 트랙.
     #[serde(default, skip_serializing_if = "is_default")]
     pub(crate) mix: MixStrip,
+    /// 오디오 서브믹스 트랙(클립이 없다, 믹서에만 보인다): 트랙과 앞의 서브믹스가 보낸 소리를 모아 그 출력(뒤의
+    /// 서브믹스나 믹스)으로 보낸다(FilmCraft와 같다).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) submixes: Vec<Track>,
     /// 멀티 카메라 소스 시퀀스이면 그 카메라들.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) multicam: Option<crate::multicam::MulticamSource>,
+    /// 병합된 클립(클립 ▸ 클립 병합…이 만든 시퀀스). 프로젝트 패널에 그렇게 보이는 것 말고는 보통 시퀀스다.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(crate) merged: bool,
+    /// 색상 관리(HDR·로그 원본을 SDR로 바꾸는 방법).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub(crate) sdr: crate::SdrConversion,
 }
 
 /// 아직 번호를 받지 않은 시퀀스의 식별자.
@@ -793,11 +851,106 @@ impl Sequence {
             video,
             audio,
             marks: Marks::default(),
+            split: SplitMarks::default(),
             markers: Vec::new(),
             captions: Vec::new(),
             mix: MixStrip::default(),
+            submixes: Vec::new(),
             multicam: None,
+            merged: false,
+            sdr: crate::SdrConversion::default(),
         }
+    }
+
+    /// 믹스 페이더의 고정 값과 키프레임을 `gain`(0.1 dB)만큼 옮긴다(페이더 범위 안에서).
+    pub(crate) fn shift_mix(&mut self, gain: i32) -> Result<(), crate::edit::EditError> {
+        let (lo, hi) = Lane::Volume.range();
+        let mix = &mut self.mix;
+        let before = (mix.volume, mix.lanes.clone());
+        mix.volume = (mix.volume + gain).clamp(lo, hi);
+        for key in &mut mix.lanes {
+            key.value = (key.value + gain).clamp(lo, hi);
+        }
+        if (mix.volume, &mix.lanes) == (before.0, &before.1) {
+            return Err(crate::edit::EditError::Unchanged);
+        }
+        Ok(())
+    }
+
+    /// 오디오 서브믹스 트랙(믹서 순서).
+    pub fn submix_tracks(&self) -> &[Track] {
+        &self.submixes
+    }
+
+    /// `track`의 소리가 믹스에 가기 전에 지나는 서브믹스들(차례대로). 없는 서브믹스나 앞의 서브믹스를 가리키면 거기서
+    /// 믹스로 간다.
+    pub fn route(&self, track: &Track) -> Vec<&Track> {
+        let mut route = Vec::new();
+        let mut after = self.submixes.iter().position(|t| t.id == track.id);
+        let mut output = track.output;
+        while let Some(at) = output.and_then(|o| self.submixes.iter().position(|t| t.id == o)) {
+            if after.is_some_and(|a| at <= a) {
+                break;
+            }
+            route.push(&self.submixes[at]);
+            after = Some(at);
+            output = self.submixes[at].output;
+        }
+        route
+    }
+
+    /// 새 서브믹스 트랙(`서브믹스 N`)을 맨 뒤에 더한다.
+    pub(crate) fn add_submix(&mut self, channels: TrackChannels, ids: &mut Ids) -> TrackId {
+        let id = TrackId(ids.fresh());
+        let mut track = Track::new(id, TrackKind::Audio, format!("서브믹스 {}", self.submixes.len() + 1));
+        track.channels = channels;
+        self.submixes.push(track);
+        id
+    }
+
+    /// 서브믹스 트랙을 지운다. 그리로 보내던 줄은 믹스로 보낸다(FilmCraft와 같다).
+    pub(crate) fn delete_submix(&mut self, id: TrackId) -> Result<(), crate::edit::EditError> {
+        let at = self
+            .submixes
+            .iter()
+            .position(|t| t.id == id)
+            .ok_or(crate::edit::EditError::NoSuchTrack)?;
+        self.submixes.remove(at);
+        for track in self.audio.iter_mut().chain(&mut self.submixes) {
+            if track.output == Some(id) {
+                track.output = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// 오디오 트랙이나 서브믹스의 출력을 `output`(서브믹스, 없으면 믹스)으로 한다. 서브믹스는 그 뒤의 서브믹스로만
+    /// 보낼 수 있다(되먹임이 없게).
+    pub(crate) fn set_output(&mut self, track: TrackId, output: Option<TrackId>) -> Result<(), crate::edit::EditError> {
+        use crate::edit::EditError;
+        let me = self.submixes.iter().position(|t| t.id == track);
+        if let Some(o) = output {
+            let to = self
+                .submixes
+                .iter()
+                .position(|t| t.id == o)
+                .ok_or(EditError::NoSuchTrack)?;
+            if me.is_some_and(|m| to <= m) {
+                return Err(EditError::NoSuchTrack);
+            }
+        }
+        let t = match me {
+            Some(m) => &mut self.submixes[m],
+            None => self
+                .audio
+                .iter_mut()
+                .find(|t| t.id == track)
+                .ok_or(EditError::NoSuchTrack)?,
+        };
+        if std::mem::replace(&mut t.output, output) == output {
+            return Err(EditError::Unchanged);
+        }
+        Ok(())
     }
 
     pub fn id(&self) -> AssetId {
@@ -957,6 +1110,10 @@ impl Sequence {
         self.marks
     }
 
+    pub fn split_marks(&self) -> SplitMarks<SeqFrame> {
+        self.split
+    }
+
     /// 시퀀스 마커(시간순).
     pub fn markers(&self) -> &[Marker] {
         &self.markers
@@ -1000,6 +1157,11 @@ impl Sequence {
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+
+    /// 색상 관리: HDR·로그 원본을 SDR로 바꾸는 방법.
+    pub fn sdr(&self) -> crate::SdrConversion {
+        self.sdr
     }
 
     /// 비디오 트랙(V1부터).
@@ -1054,12 +1216,17 @@ impl Sequence {
         self.video.iter_mut().chain(&mut self.audio)
     }
 
+    /// 트랙(서브믹스 포함).
     pub fn track(&self, id: TrackId) -> Option<&Track> {
-        self.tracks().find(|t| t.id == id)
+        self.tracks().chain(&self.submixes).find(|t| t.id == id)
     }
 
     pub(crate) fn track_mut(&mut self, id: TrackId) -> Option<&mut Track> {
-        self.tracks_mut().find(|t| t.id == id)
+        self.video
+            .iter_mut()
+            .chain(&mut self.audio)
+            .chain(&mut self.submixes)
+            .find(|t| t.id == id)
     }
 
     /// 모든 클립.
@@ -1111,6 +1278,68 @@ impl Sequence {
     }
 
     /// 클립과 같은 묶음에 있는 클립들(자기 자신 포함, 트랙 순서).
+    /// 클립과 같은 그룹(클립 ▸ 그룹)의 클립들과, `links`면 그 연결 클립들(더 붙는 것이 없을 때까지: 그룹에 든
+    /// 클립의 연결 클립은 그 그룹을 데려온다, FilmCraft `with_groups_and_links`).
+    pub fn grouped(&self, clips: &[ClipId], links: bool) -> Vec<ClipId> {
+        let mut out: Vec<ClipId> = Vec::new();
+        for c in clips {
+            if !out.contains(c) && self.clip(*c).is_some() {
+                out.push(*c);
+            }
+        }
+        loop {
+            let before = out.len();
+            let groups: Vec<LinkId> = out
+                .iter()
+                .filter_map(|c| self.clip(*c).and_then(|(_, c)| c.group))
+                .collect();
+            for c in self.clips() {
+                let joins = c.group.is_some_and(|g| groups.contains(&g))
+                    || links
+                        && c.link.is_some()
+                        && out.iter().any(|o| self.clip(*o).is_some_and(|(_, o)| o.link == c.link));
+                if joins && !out.contains(&c.id) {
+                    out.push(c.id);
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// 클립 ▸ 그룹(⌘G): 클립들을 새 그룹 하나로 묶는다.
+    pub fn group_clips(&mut self, clips: &[ClipId], ids: &mut Ids) -> Result<(), crate::edit::EditError> {
+        if clips.is_empty() {
+            return Err(crate::edit::EditError::NothingSelected);
+        }
+        let group = LinkId(ids.fresh());
+        for id in clips {
+            let track = self.track_of(*id)?;
+            self.track_mut(track)
+                .expect("found")
+                .clip_mut(*id)
+                .expect("found")
+                .group = Some(group);
+        }
+        Ok(())
+    }
+
+    /// 클립 ▸ 그룹 해제(⇧⌘G): 클립들을 그룹에서 뺀다.
+    pub fn ungroup_clips(&mut self, clips: &[ClipId]) -> Result<(), crate::edit::EditError> {
+        let mut changed = false;
+        for id in clips {
+            let track = self.track_of(*id)?;
+            let clip = self.track_mut(track).expect("found").clip_mut(*id).expect("found");
+            changed |= clip.group.take().is_some();
+        }
+        if changed {
+            Ok(())
+        } else {
+            Err(crate::edit::EditError::Unchanged)
+        }
+    }
+
     pub fn linked(&self, id: ClipId) -> Vec<ClipId> {
         match self.clip(id).and_then(|(_, c)| c.link) {
             Some(link) => self.clips().filter(|c| c.link == Some(link)).map(|c| c.id).collect(),
@@ -1206,12 +1435,17 @@ impl Sequence {
         ids.len() == count
             && self.video.iter().all(|t| t.kind == TrackKind::Video)
             && self.audio.iter().all(|t| t.kind == TrackKind::Audio)
+            && self
+                .submixes
+                .iter()
+                .all(|t| t.kind == TrackKind::Audio && t.clips.is_empty())
             && self.tracks().all(Track::is_well_formed)
     }
 
     /// 문서 안에서 쓰인 가장 큰 ID.
     pub(crate) fn largest_id(&self) -> u64 {
         self.tracks()
+            .chain(&self.submixes)
             .flat_map(|t| {
                 std::iter::once(t.id.0)
                     .chain(

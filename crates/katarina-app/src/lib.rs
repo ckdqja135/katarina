@@ -12,6 +12,7 @@ pub mod captions;
 pub mod dock;
 mod export_presets;
 mod fader;
+pub mod guides;
 mod header;
 mod icons;
 mod interchange;

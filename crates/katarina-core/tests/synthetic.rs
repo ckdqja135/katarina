@@ -38,6 +38,8 @@ fn loaded() -> Project {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     };
     let mut p = Project::new();
     p.apply(EditCommand::Import(info)).unwrap();

@@ -58,6 +58,10 @@ pub enum EditError {
     EmptyClipboard,
     /// 그 자리에 마커가 없다(고칠 마커가 목록에 없다).
     NoMarker,
+    /// 시퀀스로 자동화: 시퀀스에 번호 없는 마커(이름 없는 주석 마커)가 없다.
+    NoUnnumberedMarkers,
+    /// 클립 수정 ▸ 타임코드: `시:분:초:프레임`으로 읽을 수 없거나 파일이 아닌 항목이다.
+    BadTimecode,
     /// 마커 값이 한도를 벗어났다(글 길이, 주소, 시간, 길이, 원본 밖).
     BadMarker,
     /// 닫을 빈 구간이 없다.
@@ -98,8 +102,8 @@ pub enum EditError {
     NoSuchCamera,
     /// 멀티 카메라 소스 시퀀스는 영상이 있는 파일 원본으로 만든다.
     NoCameraClips,
-    /// 카메라는 [`crate::multicam::MAX_CAMERAS`]대까지다.
-    TooManyCameras,
+    /// 클립 병합은 영상 클립 하나까지와 소리 클립 1–[`crate::multicam::MAX_MERGED_AUDIO`]개(모두 둘 이상)로 한다.
+    NotMergeable,
     /// 속도를 바꾸었거나 프레임 레이트가 다른 멀티 카메라 클립은 펼칠 수 없다.
     NotFlattenable,
     /// 동기화할 기준점(타임코드, 클립 마커, 소리)을 찾지 못한 클립이 있다.
@@ -128,6 +132,18 @@ pub enum EditError {
     IntroOutroTooLong,
     /// 글꼴 이름이 비어 있다.
     EmptyFontName,
+    /// 재생 헤드가 고른 클립의 시작이나 그 앞에 있다(앞 프레임 리플 삭제).
+    PlayheadBeforeClip,
+    /// 바꿀 클립에 맞는 영상이나 소리가 새 원본에 없다(클립으로 바꾸기).
+    NoReplacementMedia,
+    /// 소스 모니터의 재생 헤드 앞에 프레임을 맞출 만큼의 원본이 없다(클립으로 바꾸기, 프레임 일치).
+    NotEnoughMedia,
+    /// 원본이 클립보다 짧아 프레임 고정을 풀 수 없다.
+    MediaTooShort,
+    /// 하위 클립: 동영상·소리 파일 항목이 아니거나(만들기), 하위 클립이 아니다(편집).
+    BadSubclip,
+    /// 재생 헤드까지 트림: 고른 클립이나 대상 트랙의 재생 헤드 아래에 클립이 없다.
+    NoClipAtPlayhead,
     /// 고른 트랙의 그 자리에 클립이 있다.
     TrackOccupied,
     /// 이미 소스 그래픽이다.
@@ -154,6 +170,10 @@ pub enum EditError {
     NothingToMatch,
     /// 더킹할 클립(음악·앰비언스)이 없다.
     NotDucked,
+    /// 리믹스한 클립이 트랙의 다음 클립과 겹친다.
+    NoRoomToRemix,
+    /// 리믹스하지 않은 클립이다.
+    NotRemixed,
 }
 
 /// 복사한 클립: (트랙 종류, 그 종류 안의 트랙 순번, 클립). 시작은 복사한 클립 중 가장 이른
@@ -185,8 +205,9 @@ pub enum Edge {
     Out,
 }
 
-/// 소스 길이를 알려 준다. 다듬기와 밀어넣기가 소스 밖을 읽지 않게 한다.
-pub type SourceLength<'a> = &'a dyn Fn(AssetId) -> Option<Tick>;
+/// 소스에서 읽을 수 있는 구간(시작, 끝)을 알려 준다. 다듬기와 밀어넣기가 소스 밖을 읽지 않게 한다(경계로 제한한
+/// 하위 클립은 그 구간, 아니면 파일 전체).
+pub type SourceLength<'a> = &'a dyn Fn(AssetId) -> Option<(Tick, Tick)>;
 
 /// 놓을 소스 구간.
 #[derive(Clone, Copy, Debug)]
@@ -356,6 +377,110 @@ impl Sequence {
                 seq.track_mut(track).expect("found").remove(id);
             }
             Ok(())
+        })
+    }
+
+    /// 클립 ▸ 클립으로 바꾸기(FilmCraft `crates/engine/src/clip_ops/replace.rs`): 고른 클립과 연결 클립의 원본을
+    /// `item`으로 바꾼다. 길이, 자리, 효과, 속도는 그대로다. 영상 클립은 `item`에 영상이 있을 때만, 소리 클립은
+    /// 소리가 있을 때만 바꾼다(그래픽 클립은 두다). 새 원본에서 `source_in`부터 읽고, `matched`(원본 시각,
+    /// 시퀀스 프레임)가 있으면 그 시퀀스 프레임에 그 원본 시각이 보이게 맞춘다(프레임 일치). 프레임 고정과 멀티
+    /// 카메라 설정은 지우고, 이름과 레이블은 새 원본의 것을 따른다. 바꾼 클립들을 돌려준다.
+    pub fn replace_with_clip(
+        &mut self,
+        clips: &[ClipId],
+        item: &crate::model::MediaAsset,
+        source_in: Tick,
+        matched: Option<(Tick, SeqFrame)>,
+    ) -> Result<Vec<ClipId>, EditError> {
+        let targets = self.with_links(clips)?;
+        let rate = self.frame_rate();
+        let channels = item.channel_map.as_ref().and_then(|m| m.clips.first().cloned());
+        self.transaction(|seq| {
+            let mut replaced = Vec::new();
+            for id in targets {
+                let track = seq.track_of(id)?;
+                let kind = seq.track(track).expect("found").kind;
+                let has = match kind {
+                    TrackKind::Video => item.info.video.is_some(),
+                    TrackKind::Audio => item.info.audio.is_some(),
+                };
+                let clip = seq.track(track).expect("found").clip(id).expect("found");
+                if !has || clip.graphic.is_some() {
+                    continue;
+                }
+                seq.unlocked(track)?;
+                let start = match matched {
+                    Some((source, at)) => Tick(source.0 - (clip.source_at(at, rate).0 - clip.source_in.0)),
+                    None => source_in,
+                };
+                if start.0 < 0 {
+                    return Err(EditError::NotEnoughMedia);
+                }
+                let clip = seq.track_mut(track).expect("found").clip_mut(id).expect("found");
+                clip.asset = item.id;
+                clip.source_in = start;
+                clip.name = None;
+                clip.label = None;
+                clip.pace.hold = None;
+                clip.multicam = None;
+                if kind == TrackKind::Audio {
+                    clip.channels = channels.clone().unwrap_or_default();
+                }
+                replaced.push(id);
+            }
+            if replaced.is_empty() {
+                return Err(EditError::NoReplacementMedia);
+            }
+            seq.settle_transitions();
+            Ok(replaced)
+        })
+    }
+
+    /// 앞 프레임 리플 삭제(FilmCraft `edit.rippleDeleteHead`): 고른 클립과 연결 클립의 시작부터 재생 헤드 `at`까지를
+    /// 지우고 뒤를 당긴다. 연결 묶음마다 한 번에 다듬고(묶음에서 가장 이른 시작부터), 재생 헤드가 묶음의 모든 클립의
+    /// 끝을 지나면 묶음을 통째로 리플 삭제한다. 닫은 구간들을 돌려준다.
+    pub fn ripple_delete_head(
+        &mut self,
+        clips: &[ClipId],
+        at: SeqFrame,
+        sources: SourceLength<'_>,
+    ) -> Result<Vec<Removed>, EditError> {
+        let all = self.with_links(clips)?;
+        if all.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        let mut groups: Vec<Vec<ClipId>> = Vec::new();
+        for id in &all {
+            let (_, clip) = self.clip(*id).expect("listed");
+            if at <= clip.start {
+                return Err(EditError::PlayheadBeforeClip);
+            }
+            if !groups.iter().any(|g| g.contains(id)) {
+                groups.push(self.linked(*id));
+            }
+        }
+        // (시작, 지울 길이, 통째로인지, 묶음): 뒤쪽 묶음부터 지워야 앞쪽 위치가 그대로다.
+        let mut spans: Vec<(SeqFrame, i64, bool, Vec<ClipId>)> = groups
+            .into_iter()
+            .map(|group| {
+                let clips: Vec<&Clip> = group.iter().filter_map(|id| self.clip(*id).map(|(_, c)| c)).collect();
+                let start = clips.iter().map(|c| c.start).min().expect("group is not empty");
+                let whole = clips.iter().all(|c| c.end() <= at);
+                (start, at.0 - start.0, whole, group)
+            })
+            .collect();
+        spans.sort_by_key(|(start, ..)| std::cmp::Reverse(*start));
+        self.transaction(|seq| {
+            let mut removed = Vec::new();
+            for (start, head, whole, group) in spans {
+                if whole {
+                    removed.extend(seq.ripple_delete(&group)?);
+                } else {
+                    seq.trim(group[0], Edge::In, head, true, true, sources)?;
+                    removed.push(Removed { start, len: head });
+                }
+            }
+            Ok(removed)
         })
     }
 
@@ -575,6 +700,9 @@ impl Sequence {
                     name: None,
                     channels,
                     essential: None,
+                    label: None,
+                    group: None,
+                    remix: None,
                 },
             )
         };
@@ -614,12 +742,51 @@ impl Sequence {
     ) -> Result<Vec<ClipId>, EditError> {
         self.ensure_audio_tracks(source, tracks.1, ids);
         let placed = self.new_clips(source, at, tracks, ids)?;
-        let end = SeqFrame(at.0 + source.frames);
+        self.put_placed(placed, insert, crossfade, ids)
+    }
+
+    /// 분할 표시로 삽입·덮어쓰기(J·L 컷, FilmCraft `edit_at_source`): 영상은 `source`를 `at`에, 소리는
+    /// 같은 원본의 `audio`(시작, 길이, 놓을 자리)로 패치된 트랙에 놓는다. 삽입은 놓은 구간 전체만큼 민다.
+    /// 놓은 클립들과 그 구간을 돌려준다.
+    pub fn place_split(
+        &mut self,
+        source: &SourceRange<'_>,
+        at: SeqFrame,
+        audio: (Tick, i64, SeqFrame),
+        insert: bool,
+        ids: &mut Ids,
+    ) -> Result<(Vec<ClipId>, (SeqFrame, SeqFrame)), EditError> {
+        let tracks = self.patched_tracks();
+        self.ensure_audio_tracks(source, tracks.1, ids);
+        let mut placed = self.new_clips(source, at, tracks, ids)?;
+        let (audio_in, audio_frames, audio_at) = audio;
+        for (track, clip) in &mut placed {
+            if self.track(*track).is_some_and(|t| t.kind == TrackKind::Audio) {
+                (clip.source_in, clip.frames, clip.start) = (audio_in, audio_frames.max(1), audio_at);
+            }
+        }
+        if placed.iter().any(|(_, c)| c.start.0 < 0) {
+            return Err(EditError::BeforeStart);
+        }
+        let start = placed.iter().map(|(_, c)| c.start).min().unwrap_or(at);
+        let end = placed.iter().map(|(_, c)| c.end()).max().unwrap_or(at);
+        Ok((self.put_placed(placed, insert, false, ids)?, (start, end)))
+    }
+
+    /// 만든 클립들을 놓는다: `insert`면 놓는 구간 전체(가장 이른 시작부터 가장 늦은 끝까지)만큼 그 트랙과
+    /// 동기화 잠금된 트랙을 밀고, 아니면 클립마다 그 자리를 덮어쓴다.
+    fn put_placed(
+        &mut self,
+        placed: Vec<(TrackId, Clip)>,
+        insert: bool,
+        crossfade: bool,
+        ids: &mut Ids,
+    ) -> Result<Vec<ClipId>, EditError> {
         let overlaps: Vec<_> = placed
             .iter()
-            .map(|(track, _)| {
+            .map(|(track, clip)| {
                 if crossfade && !insert {
-                    self.overlap(*track, at, end)
+                    self.overlap(*track, clip.start, clip.end())
                 } else {
                     Default::default()
                 }
@@ -628,19 +795,20 @@ impl Sequence {
         let rate = self.frame_rate();
         let mut links = LinkMap::default();
         if insert {
+            let at = placed.iter().map(|(_, c)| c.start).min().unwrap_or_default();
+            let frames = placed.iter().map(|(_, c)| c.end().0).max().unwrap_or(at.0) - at.0;
             let own: Vec<TrackId> = placed.iter().map(|(t, _)| *t).collect();
             for track in self.ripple_tracks(&own) {
                 let t = self.track_mut(track).expect("listed");
                 t.split(at, rate, ids, &mut links);
-                t.shift(at, source.frames);
+                t.shift(at, frames);
             }
-            self.captions_insert(at, source.frames);
+            self.captions_insert(at, frames);
         } else {
-            let end = SeqFrame(at.0 + source.frames);
-            for (track, _) in &placed {
+            for (track, clip) in &placed {
                 self.track_mut(*track)
                     .expect("target")
-                    .clear(at, end, rate, ids, &mut links);
+                    .clear(clip.start, clip.end(), rate, ids, &mut links);
             }
         }
         let made = placed.iter().map(|(_, c)| c.id).collect();
@@ -652,22 +820,36 @@ impl Sequence {
         Ok(made)
     }
 
+    /// 대상 트랙(잠기지 않은 것).
+    pub(crate) fn targeted_tracks(&self) -> Vec<TrackId> {
+        self.tracks()
+            .filter(|t| t.targeted && !t.locked)
+            .map(|t| t.id)
+            .collect()
+    }
+
     /// 구간 삭제(간격 유지): 대상 트랙의 `[start, end)`를 지운다.
     pub fn lift(&mut self, start: SeqFrame, end: SeqFrame, ids: &mut Ids) -> Result<(), EditError> {
+        self.lift_on(&self.targeted_tracks(), start, end, ids)
+    }
+
+    /// 구간 삭제(간격 유지): `targets` 트랙의 `[start, end)`를 지운다.
+    pub(crate) fn lift_on(
+        &mut self,
+        targets: &[TrackId],
+        start: SeqFrame,
+        end: SeqFrame,
+        ids: &mut Ids,
+    ) -> Result<(), EditError> {
         if start >= end {
             return Err(EditError::EmptyRange);
         }
         let rate = self.frame_rate();
-        let targets: Vec<TrackId> = self
-            .tracks()
-            .filter(|t| t.targeted && !t.locked)
-            .map(|t| t.id)
-            .collect();
         if targets.is_empty() {
             return Err(EditError::NoTargetTrack);
         }
         let mut links = LinkMap::default();
-        for track in targets {
+        for &track in targets {
             self.track_mut(track)
                 .expect("listed")
                 .clear(start, end, rate, ids, &mut links);
@@ -677,21 +859,27 @@ impl Sequence {
 
     /// 구간 삭제(간격 닫기): 대상 트랙과 동기화 잠금된 트랙에서 `[start, end)`를 지우고 뒤를 당긴다.
     pub fn extract(&mut self, start: SeqFrame, end: SeqFrame, ids: &mut Ids) -> Result<Removed, EditError> {
+        self.extract_on(&self.targeted_tracks(), start, end, ids)
+    }
+
+    /// 구간 삭제(간격 닫기): `targets` 트랙과 동기화 잠금된 트랙에서 `[start, end)`를 지우고 뒤를 당긴다.
+    pub(crate) fn extract_on(
+        &mut self,
+        targets: &[TrackId],
+        start: SeqFrame,
+        end: SeqFrame,
+        ids: &mut Ids,
+    ) -> Result<Removed, EditError> {
         if start >= end {
             return Err(EditError::EmptyRange);
         }
         let rate = self.frame_rate();
-        let targets: Vec<TrackId> = self
-            .tracks()
-            .filter(|t| t.targeted && !t.locked)
-            .map(|t| t.id)
-            .collect();
         if targets.is_empty() {
             return Err(EditError::NoTargetTrack);
         }
         let mut links = LinkMap::default();
         let len = end.0 - start.0;
-        for track in self.ripple_tracks(&targets) {
+        for track in self.ripple_tracks(targets) {
             let t = self.track_mut(track).expect("listed");
             t.clear(start, end, rate, ids, &mut links);
             t.shift(end, -len);
@@ -734,6 +922,7 @@ impl Sequence {
         self.transaction(|seq| {
             let mut moving = Vec::new();
             let mut new_links: HashMap<LinkId, LinkId> = HashMap::new();
+            let mut new_groups: HashMap<LinkId, LinkId> = HashMap::new();
             for id in &group {
                 let track = seq.track_of(*id)?;
                 if !copy {
@@ -754,6 +943,10 @@ impl Sequence {
                     clip.link = clip
                         .link
                         .map(|l| *new_links.entry(l).or_insert_with(|| LinkId(ids.fresh())));
+                    // 복사본은 원래 그룹이 아니라 새 그룹이 된다(FilmCraft와 같다).
+                    clip.group = clip
+                        .group
+                        .map(|g| *new_groups.entry(g).or_insert_with(|| LinkId(ids.fresh())));
                     clip
                 } else {
                     seq.track_mut(track).expect("found").remove(*id).expect("found")
@@ -892,6 +1085,7 @@ impl Sequence {
         let rate = self.frame_rate();
         self.transaction(|seq| {
             let mut new_links: HashMap<LinkId, LinkId> = HashMap::new();
+            let mut new_groups: HashMap<LinkId, LinkId> = HashMap::new();
             let mut placing = Vec::new();
             for (kind, index, clip) in &clipboard.clips {
                 let count = seq.tracks().filter(|t| t.kind == *kind).count();
@@ -905,6 +1099,9 @@ impl Sequence {
                 clip.link = clip
                     .link
                     .map(|l| *new_links.entry(l).or_insert_with(|| LinkId(ids.fresh())));
+                clip.group = clip
+                    .group
+                    .map(|g| *new_groups.entry(g).or_insert_with(|| LinkId(ids.fresh())));
                 placing.push((dest, clip));
             }
             let mut links = LinkMap::default();
@@ -985,12 +1182,13 @@ impl Sequence {
                 seq.unlocked(track)?;
                 own.push(track);
                 let old = seq.clip_copy(*id)?;
-                let length = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
+                let (lo, hi) = old.source_limits(sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?, rate);
                 let mut new = old.clone();
                 match edge {
                     Edge::In => {
                         new.frames -= delta;
                         new.source_in = old.source_in_after_start_move(delta, rate);
+                        new.remap = old.remap_after_start_move(delta, rate);
                         if !ripple {
                             new.start.0 += delta;
                         }
@@ -1003,7 +1201,7 @@ impl Sequence {
                 if new.frames < 1 {
                     return Err(EditError::TooShort(*id));
                 }
-                if new.source_in.0 < 0 || new.source_out(rate) > length {
+                if new.source_in < lo || new.source_out(rate) > hi {
                     return Err(EditError::OutOfSource(*id));
                 }
                 if new.start.0 < 0 {
@@ -1074,12 +1272,13 @@ impl Sequence {
                 nr.start.0 += delta;
                 nr.frames -= delta;
                 nr.source_in = r.source_in_after_start_move(delta, rate);
+                nr.remap = r.remap_after_start_move(delta, rate);
                 for (c, before) in [(&nl, &l), (&nr, &r)] {
-                    let length = sources(c.asset).ok_or(EditError::UnknownAsset(c.asset))?;
+                    let (lo, hi) = c.source_limits(sources(c.asset).ok_or(EditError::UnknownAsset(c.asset))?, rate);
                     if c.frames < 1 {
                         return Err(EditError::TooShort(before.id));
                     }
-                    if c.source_in.0 < 0 || c.source_out(rate) > length {
+                    if c.source_in < lo || c.source_out(rate) > hi {
                         return Err(EditError::OutOfSource(before.id));
                     }
                 }
@@ -1108,9 +1307,9 @@ impl Sequence {
                 let track = seq.track_of(*id)?;
                 seq.unlocked(track)?;
                 let old = seq.clip_copy(*id)?;
-                let length = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
+                let (lo, hi) = old.source_limits(sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?, rate);
                 let new = old.slipped(delta, rate);
-                if new.source_in.0 < 0 || new.source_out(rate) > length {
+                if new.source_in < lo || new.source_out(rate) > hi {
                     return Err(EditError::OutOfSource(*id));
                 }
                 *seq.track_mut(track).expect("found").clip_mut(*id).expect("found") = new;
@@ -1152,14 +1351,15 @@ impl Sequence {
                     nn.start.0 += delta;
                     nn.frames -= delta;
                     nn.source_in = n.source_in_after_start_move(delta, rate);
+                    nn.remap = n.remap_after_start_move(delta, rate);
                     changed.push(nn);
                 }
                 for x in &changed {
-                    let length = sources(x.asset).ok_or(EditError::UnknownAsset(x.asset))?;
+                    let (lo, hi) = x.source_limits(sources(x.asset).ok_or(EditError::UnknownAsset(x.asset))?, rate);
                     if x.frames < 1 {
                         return Err(EditError::TooShort(x.id));
                     }
-                    if x.source_in.0 < 0 || x.source_out(rate) > length {
+                    if x.source_in < lo || x.source_out(rate) > hi {
                         return Err(EditError::OutOfSource(x.id));
                     }
                 }

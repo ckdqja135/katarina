@@ -46,7 +46,7 @@ impl KatarinaApp {
         let before = self.project.synthetic_items().len();
         self.edit(command);
         if self.project.synthetic_items().len() > before {
-            self.chosen_asset = self.project.synthetic_items().last().map(|s| s.id);
+            self.choose(self.project.synthetic_items().last().map(|s| s.id));
         }
     }
 

@@ -10,7 +10,7 @@ use katarina_core::{
 };
 use katarina_media::decode::audio_command;
 use katarina_media::peak::{PeakRange, source_peak};
-use katarina_media::{FfmpegTools, probe};
+use katarina_media::{FfmpegTools, PcmRequest, probe};
 use katarina_testkit as kit;
 
 struct Fixture {
@@ -250,6 +250,54 @@ fn extracted_audio_keeps_every_channel_as_16_bit_wav() {
         .extract_audio(&surround.path, stream, &cancelled, &AtomicBool::new(true));
     assert_eq!(result, Err("cancelled".to_string()));
     assert!(!cancelled.exists());
+}
+
+#[test]
+fn pcm_for_aaf_and_omf_is_the_asked_range_channel_and_depth() {
+    let fx = Fixture::new();
+    let tone = fx.sound("tone.wav", "0.25|-0.5", "stereo", 1);
+    let stream = tone.audio.as_ref().unwrap().index;
+    let idle = AtomicBool::new(false);
+    let request = PcmRequest {
+        sample_rate: 48_000,
+        bits: 16,
+        channels: 2,
+        channel: None,
+        start: 4_800,
+        frames: 4_800,
+    };
+    let s16 = |b: &[u8]| -> Vec<i16> { b.chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect() };
+    let both = s16(&fx.tools.read_pcm(&tone.path, stream, &request, &idle).unwrap());
+    assert_eq!(both.len(), 9_600);
+    assert!(both.chunks(2).all(|f| f == [8_192, -16_384]), "{:?}", &both[..8]);
+    // 한 채널만, 24비트.
+    let right = PcmRequest {
+        bits: 24,
+        channel: Some(1),
+        ..request
+    };
+    let pcm = fx.tools.read_pcm(&tone.path, stream, &right, &idle).unwrap();
+    assert_eq!(pcm.len(), 4_800 * 3);
+    assert!(pcm.chunks(3).all(|c| c == [0x00, 0x00, 0xC0]), "{:?}", &pcm[..6]);
+    // 다른 샘플 레이트로 바꾸고, 원본 끝 뒤는 조용함으로 채운다.
+    let past = PcmRequest {
+        sample_rate: 44_100,
+        start: 43_100,
+        frames: 2_000,
+        ..request
+    };
+    let tail = s16(&fx.tools.read_pcm(&tone.path, stream, &past, &idle).unwrap());
+    assert_eq!(tail.len(), 4_000);
+    assert!(
+        tail[..1_800].chunks(2).all(|f| (f[0] - 8_192).abs() < 40),
+        "{:?}",
+        &tail[..8]
+    );
+    assert!(tail[2_200..].iter().all(|&v| v == 0));
+    assert_eq!(
+        fx.tools.read_pcm(&tone.path, stream, &request, &AtomicBool::new(true)),
+        Err("cancelled".to_string())
+    );
 }
 
 #[test]

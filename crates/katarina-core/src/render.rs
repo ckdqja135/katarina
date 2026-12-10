@@ -38,7 +38,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::effects::{Effects, Property};
+use crate::effects::{Effects, Property, TimeInterpolation};
 use crate::fx::{Fx, FxKind};
 use crate::mask::{Mask, MaskMode};
 use crate::model::{AssetId, ClipId, MediaAsset};
@@ -75,24 +75,32 @@ pub struct Segment {
     /// 같은 클립에서 이 구간 앞에 있는 길이(`src_in`과 같은 단위). 소리 효과가 클립의 앞부분을 먼저 듣는 데
     /// 쓴다(그보다 앞은 클립 밖이다).
     pub lead: i64,
+    /// 리믹스한 소리 클립이면 [`RenderPlan::remixes`]의 번호. `src_in`·`src_out`은 1:1로 읽는 클립처럼 원본
+    /// 프레임으로 세고, 그 원본 시각에서 리믹스의 `anchor`를 뺀 자리를 리믹스의 출력에서 읽는다.
+    pub remix: Option<usize>,
 }
 
-/// 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정)의 시간: 클립 시간 `t`(클립 시작부터의 프레임)에
-/// 보이는 원본 시각을 클립과 같은 식으로 구한다.
+/// 원본을 1:1이 아니게 읽는 클립(속도·역방향·프레임 고정, 시간 보간)의 시간: 클립 시간 `t`(클립 시작부터의
+/// 프레임)에 보이는 원본 시각을 클립과 같은 식으로 구한다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Timing {
     pub source_in: Tick,
     pub frames: i64,
     pub pace: Pace,
+    /// 원본 장 사이의 시각을 그리는 방법(프레임 고정이면 쓰지 않는다).
+    pub interpolation: TimeInterpolation,
 }
 
 impl Timing {
-    /// 클립의 시간. 원본을 1:1로 읽으면 `None`.
+    /// 클립의 시간. 원본을 1:1로 읽으면 `None`. 시간 보간을 켠 클립은 속도가 100%여도 이 시간으로 읽는다(원본의
+    /// 프레임 레이트가 시퀀스와 다르면 사이 장을 그린다).
     pub fn of(clip: &Clip) -> Option<Self> {
-        (!clip.pace.is_normal()).then_some(Self {
+        let interpolation = clip.effects.interpolation;
+        (!clip.pace.is_normal() || !interpolation.is_sampling()).then_some(Self {
             source_in: clip.source_in,
             frames: clip.frames,
             pace: clip.pace,
+            interpolation,
         })
     }
 
@@ -104,12 +112,22 @@ impl Timing {
         };
         let pace = Pace {
             speed: run.speed,
+            reverse: run.reverse,
+            hold: run.hold.then_some(run.source),
             ..Pace::default()
         };
+        // [`Timing::source_at`]이 조각의 첫 프레임에서 `run.source`를 내게 한다.
+        let before = |frames: i64| pace.scale(rate.frame_to_tick(frames)).0;
+        let source_in = if run.reverse {
+            run.source.0 - before(clip.frames) + before(run.from + 1)
+        } else {
+            run.source.0 - before(run.from)
+        };
         Some(Self {
-            source_in: Tick(run.source.0 - pace.scale(rate.frame_to_tick(run.from)).0),
+            source_in: Tick(source_in),
             frames: clip.frames,
             pace,
+            interpolation: clip.effects.interpolation,
         })
     }
 
@@ -201,6 +219,8 @@ struct Animations<'a> {
     picks: Vec<(AssetId, Vec<u16>)>,
     /// 시퀀스의 비디오 트랙 수(효과가 고른 트랙이 있는지 본다).
     video_tracks: usize,
+    /// 리믹스한 소리 클립들의 리믹스(같은 것은 한 번만 담는다, [`RenderPlan::remixes`]).
+    remixes: Vec<crate::remix::Remix>,
 }
 
 /// 클립 시간(클립 시작부터의 초, FilmCraft의 `cx.seconds`)으로 움직이거나 클립의 앞뒤 장을 읽는(에코) 효과인지.
@@ -246,6 +266,15 @@ pub struct Stamp {
 pub const PICKED_SOURCE: u64 = 1 << 62;
 
 impl Animations<'_> {
+    /// 소리 클립의 리믹스 번호(재생에 쓰는 리믹스가 없으면 `None`).
+    fn remix(&mut self, clip: &Clip) -> Option<usize> {
+        let remix = clip.active_remix()?;
+        Some(self.remixes.iter().position(|r| r == remix).unwrap_or_else(|| {
+            self.remixes.push(remix.clone());
+            self.remixes.len() - 1
+        }))
+    }
+
     /// 소리 클립이 읽는 원본: 원본 채널을 고른 클립이면 그 고름을 담은 원본의 번호.
     fn audio_source(&mut self, clip: &Clip) -> AssetId {
         let asset = clip.source(self.rate);
@@ -278,6 +307,12 @@ impl Animations<'_> {
                         format: crate::model::AudioChannels::Adaptive,
                         clips: vec![channels.clone()],
                     }),
+                    timecode: None,
+                    tape_name: None,
+                    color_space: None,
+                    subclip: None,
+                    offline: original.offline,
+                    proxy: None,
                 })
             })
             .collect()
@@ -313,6 +348,7 @@ impl Animations<'_> {
                 source_in: clip.source_in,
                 frames: clip.frames,
                 pace: clip.pace,
+                interpolation: TimeInterpolation::FrameSampling,
             });
         let found = (self.looks.iter().zip(&self.clocks).zip(&self.stamps))
             .position(|((l, c), s)| *l == active && *c == clock && *s == stamp);
@@ -523,6 +559,7 @@ impl Segment {
             timing: None,
             fx: None,
             lead: 0,
+            remix: None,
         }
     }
 
@@ -571,6 +608,9 @@ impl Segment {
 pub struct AudioLane {
     pub segments: Vec<Segment>,
     pub strip: TrackStrip,
+    /// 트랙의 소리가 믹스 전에 지나는 서브믹스 줄(차례대로). 서브믹스의 페이더·팬·음소거는 선형이라 트랙마다 이어
+    /// 거는 것이 더한 뒤 거는 것과 같다.
+    pub route: Vec<TrackStrip>,
 }
 
 /// 계획에 담는 믹서 줄(FilmCraft `crates/render/src/mixer.rs`의 트랙 스트립): 모노 트랙인지, 페이더, 팬과 자동화를
@@ -679,6 +719,8 @@ pub struct RenderPlan {
     pub nests: Vec<(AssetId, Arc<RenderPlan>)>,
     /// 그래픽 클립의 내용(그 그림을 가리키는 원본 번호와 함께, [`crate::Graphic::source_id`]).
     pub graphics: Vec<(AssetId, Arc<crate::graphic::Graphic>)>,
+    /// 리믹스한 소리 클립들의 리믹스([`Segment::remix`]가 가리킨다).
+    pub remixes: Vec<crate::remix::Remix>,
     /// 간격과 화면을 다 가리지 않는 곳을 검정 대신 투명하게 그린다(다른 시퀀스 안에 놓인 시퀀스 가운데
     /// 그런 곳이 있는 것). 이 계획을 읽는 쪽은 투명한 부분이 있는 영상으로 다룬다.
     pub transparent: bool,
@@ -744,29 +786,37 @@ fn clip_piece(
     animations: &mut Animations<'_>,
     can_mix: impl Fn(AssetId) -> bool,
 ) -> Segment {
+    let remixed = |c: &Clip| !picture && c.active_remix().is_some();
     match mix_at(track, clip, from, rate) {
-        // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다.
-        Some((a, b, mix, start)) if can_mix(a.source(rate)) && can_mix(b.source(rate)) => Segment {
-            asset: Some(a.source(rate)),
-            src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
-            src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
-            seq_start: from,
-            fade: None,
-            mix: Some(Mix {
-                incoming_animation: animations.index(b, picture),
-                incoming_timing: Timing::at(b, from, rate),
-                incoming_fx: animations.fx(b),
-                ..mix
-            }),
-            effects: still_effects(a, rate),
-            stack: None,
-            animation: animations.index(a, picture),
-            timing: Timing::at(a, from, rate),
-            fx: animations.fx(a),
-            lead: mix.from.0 + (from.0 - start.0) - clip_time(a, a.start, rate),
-        },
+        // 교차 디졸브·크로스페이드: 나가는 클립을 이어 읽고 들어오는 클립을 겹친다. 리믹스한 소리 클립은 섞지 않고
+        // 페이드한다.
+        Some((a, b, mix, start))
+            if can_mix(a.source(rate)) && can_mix(b.source(rate)) && !remixed(a) && !remixed(b) =>
+        {
+            Segment {
+                asset: Some(a.source(rate)),
+                src_in: SrcFrame(mix.from.0 + (from.0 - start.0)),
+                src_out: SrcFrame(mix.from.0 + (to.0 - start.0)),
+                seq_start: from,
+                fade: None,
+                mix: Some(Mix {
+                    incoming_animation: animations.index(b, picture),
+                    incoming_timing: Timing::at(b, from, rate),
+                    incoming_fx: animations.fx(b),
+                    ..mix
+                }),
+                effects: still_effects(a, rate),
+                stack: None,
+                animation: animations.index(a, picture),
+                timing: Timing::at(a, from, rate),
+                fx: animations.fx(a),
+                lead: mix.from.0 + (from.0 - start.0) - clip_time(a, a.start, rate),
+                remix: None,
+            }
+        }
         _ => {
             let src_in = SrcFrame(clip_time(clip, from, rate));
+            let remix = if picture { None } else { animations.remix(clip) };
             Segment {
                 asset: Some(clip.source(rate)),
                 src_in,
@@ -777,9 +827,10 @@ fn clip_piece(
                 effects: still_effects(clip, rate),
                 stack: None,
                 animation: animations.index(clip, picture),
-                timing: Timing::at(clip, from, rate),
+                timing: Timing::at(clip, from, rate).filter(|_| remix.is_none()),
                 fx: animations.fx(clip),
                 lead: src_in.0 - clip_time(clip, clip.start, rate),
+                remix,
             }
         }
     }
@@ -813,6 +864,7 @@ pub fn clip_frames(clip: &Clip, rate: FrameRate) -> Vec<Segment> {
                 timing: Timing::at(clip, from, rate),
                 fx: None,
                 lead: src_in.0 - first,
+                remix: None,
             }
         })
         .collect()
@@ -841,7 +893,8 @@ fn push_piece(segments: &mut Vec<Segment>, piece: Segment) {
                 && last.stack == piece.stack
                 && last.animation == piece.animation
                 && last.timing == piece.timing
-                && last.fx == piece.fx =>
+                && last.fx == piece.fx
+                && last.remix == piece.remix =>
         {
             last.src_out = piece.src_out
         }
@@ -997,6 +1050,7 @@ fn flatten_video(
                     timing: None,
                     fx: None,
                     lead: 0,
+                    remix: None,
                 }
             }
         };
@@ -1252,6 +1306,7 @@ impl RenderPlan {
             sequence: &sequence.name,
             picks: Vec::new(),
             video_tracks: sequence.video_tracks().len(),
+            remixes: Vec::new(),
         };
         let segments = flatten_video(
             sequence.video_tracks(),
@@ -1269,13 +1324,17 @@ impl RenderPlan {
                 .any(|s| s.is_gap() || s.stack.is_some_and(|i| !stacks[i].covered));
 
         // 솔로인 트랙이 있으면 솔로 트랙만 들리고, 음소거한 트랙은 솔로여도 들리지 않는다(FilmCraft와 같다). 음소거
-        // 키프레임을 읽는 트랙은 키프레임이 정한다.
+        // 키프레임을 읽는 트랙은 키프레임이 정한다. 서브믹스를 솔로로 하면 그리로 가는 트랙이 들리고, 음소거한
+        // 서브믹스를 지나는 트랙은 들리지 않는다.
         let tracks = sequence.audio_tracks();
-        let any_solo = tracks.iter().any(|t| t.solo && t.enabled);
+        let submixes = sequence.submix_tracks();
+        let any_solo = tracks.iter().any(|t| t.solo && t.enabled) || submixes.iter().any(|t| t.solo);
+        let muted = |t: &Track| t.muted && !t.reads_lane(Lane::Mute);
         let mut audio = Vec::new();
         for track in tracks {
-            let muted = track.muted && !track.reads_lane(Lane::Mute);
-            let audible = track.enabled && (!any_solo || track.solo) && !muted;
+            let route = sequence.route(track);
+            let solo = track.solo || route.iter().any(|t| t.solo);
+            let audible = track.enabled && (!any_solo || solo) && !muted(track) && !route.iter().any(|t| muted(t));
             if !audible || track.clips().is_empty() {
                 continue;
             }
@@ -1284,15 +1343,17 @@ impl RenderPlan {
                 audio.push(AudioLane {
                     segments: lane,
                     strip: TrackStrip::of(track),
+                    route: route.into_iter().map(TrackStrip::of).collect(),
                 });
             }
         }
-        // 계획 안의 원본은 채널 맵이 고른 채널(위)만 뜻한다. 프로젝트 항목의 맵은 놓을 때만 쓴다.
+        // 계획 안의 원본은 채널 맵이 고른 채널(위)만 뜻한다. 프로젝트 항목의 맵은 놓을 때만 쓴다. 푸티지 해석의 색
+        // 공간은 영상 정보에 옮겨 둔다.
         let mut sources: Vec<MediaAsset> = assets
             .iter()
             .map(|a| MediaAsset {
                 channel_map: None,
-                ..a.clone()
+                ..a.interpreted_in(sequence.sdr())
             })
             .collect();
         sources.extend(animations.picked_sources(assets));
@@ -1311,6 +1372,7 @@ impl RenderPlan {
             assets: sources,
             nests: Vec::new(),
             graphics: Vec::new(),
+            remixes: animations.remixes,
             transparent,
         })
     }
@@ -1332,6 +1394,7 @@ impl RenderPlan {
             assets: Vec::new(),
             nests: Vec::new(),
             graphics: Vec::new(),
+            remixes: Vec::new(),
             transparent: true,
         }
     }
@@ -1342,12 +1405,14 @@ impl RenderPlan {
     pub fn source(asset: &MediaAsset, fallback_rate: FrameRate) -> RenderPlan {
         let info = &asset.info;
         let rate = info.monitor_rate(fallback_rate);
-        let total = info.placement_frames(rate).max(1);
+        let total = asset.placement_frames(rate).max(1);
+        // 하위 클립은 그 구간만 보인다.
+        let first = rate.tick_to_frame(asset.source_offset());
         let (width, height) = info.video.as_ref().map_or((1920, 1080), |v| (v.width, v.height));
         let whole = Segment {
             asset: Some(asset.id),
-            src_in: SrcFrame(0),
-            src_out: SrcFrame(total),
+            src_in: SrcFrame(first),
+            src_out: SrcFrame(first + total),
             seq_start: SeqFrame(0),
             fade: None,
             mix: None,
@@ -1357,6 +1422,7 @@ impl RenderPlan {
             timing: None,
             fx: None,
             lead: 0,
+            remix: None,
         };
         RenderPlan {
             output: OutputSettings {
@@ -1375,6 +1441,7 @@ impl RenderPlan {
                 vec![AudioLane {
                     segments: vec![whole],
                     strip: TrackStrip::default(),
+                    route: Vec::new(),
                 }]
             } else {
                 Vec::new()
@@ -1385,9 +1452,10 @@ impl RenderPlan {
             looks: Vec::new(),
             clocks: Vec::new(),
             stamps: Vec::new(),
-            assets: vec![asset.clone()],
+            assets: vec![asset.interpreted()],
             nests: Vec::new(),
             graphics: Vec::new(),
+            remixes: Vec::new(),
             transparent: false,
         }
     }
@@ -1402,6 +1470,33 @@ impl RenderPlan {
     }
 
     /// 원본 `id`가 중첩된 시퀀스면 그 계획.
+    /// 그림을 프록시에서 읽는 계획(보기 ▸ 프록시 전환, FilmCraft와 같다): 프록시가 붙어 있고 그 파일이 있는
+    /// (`exists`) 원본을 [`MediaAsset::proxied`]로 바꾼다. 중첩된 계획도 바꾼다. 바꿀 것이 없으면 `None`이다. 소리는
+    /// 원본에서 읽어야 하므로 이 계획은 그림을 읽는 데만 쓴다.
+    pub fn with_proxies(&self, exists: &dyn Fn(&std::path::Path) -> bool) -> Option<RenderPlan> {
+        let assets: Vec<Option<MediaAsset>> = self
+            .assets
+            .iter()
+            .map(|a| a.proxied().filter(|p| exists(&p.info.path)))
+            .collect();
+        let nests: Vec<Option<RenderPlan>> = self.nests.iter().map(|(_, plan)| plan.with_proxies(exists)).collect();
+        if assets.iter().all(Option::is_none) && nests.iter().all(Option::is_none) {
+            return None;
+        }
+        let mut plan = self.clone();
+        for (slot, proxied) in plan.assets.iter_mut().zip(assets) {
+            if let Some(proxied) = proxied {
+                *slot = proxied;
+            }
+        }
+        for (slot, nested) in plan.nests.iter_mut().zip(nests) {
+            if let Some(nested) = nested {
+                slot.1 = Arc::new(nested);
+            }
+        }
+        Some(plan)
+    }
+
     pub fn nest(&self, id: AssetId) -> Option<&RenderPlan> {
         self.nests.iter().find(|(n, _)| *n == id).map(|(_, p)| &**p)
     }
@@ -1492,6 +1587,7 @@ impl RenderPlan {
                 .map(|lane| AudioLane {
                     segments: cut(&lane.segments),
                     strip: lane.strip.shifted(shift),
+                    route: lane.route.iter().map(|r| r.shifted(shift)).collect(),
                 })
                 .filter(|lane| lane.segments.iter().any(|s| !s.is_gap()))
                 .collect(),
@@ -1504,6 +1600,7 @@ impl RenderPlan {
             assets: self.assets.clone(),
             nests: self.nests.clone(),
             graphics: self.graphics.clone(),
+            remixes: self.remixes.clone(),
             transparent: self.transparent,
         }
     }
@@ -1516,6 +1613,7 @@ impl RenderPlan {
             .map(|lane| AudioLane {
                 segments: tail_of(&lane.segments, at),
                 strip: lane.strip.shifted(shift),
+                route: lane.route.iter().map(|r| r.shifted(shift)).collect(),
             })
             .collect()
     }
@@ -1553,6 +1651,7 @@ mod tests {
                     timing: None,
                     fx: None,
                     lead: 0,
+                    remix: None,
                 };
                 seq_start += b - a;
                 s
@@ -1587,6 +1686,7 @@ mod tests {
             timing: None,
             fx: None,
             lead: 0,
+            remix: None,
         };
         let span = s.audio_span(fps30, 44_100, 48_000);
         assert_eq!(
@@ -1617,6 +1717,7 @@ mod tests {
                 timing: None,
                 fx: None,
                 lead: 0,
+                remix: None,
             },
         ];
         assert_eq!(
@@ -1635,6 +1736,7 @@ mod tests {
                     timing: None,
                     fx: None,
                     lead: 4,
+                    remix: None,
                 },
                 segments[1],
             ]

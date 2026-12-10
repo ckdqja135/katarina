@@ -95,3 +95,107 @@ fn saved_projects_come_back_from_the_recent_list() {
     assert!(!std::fs::read_to_string(&prefs).unwrap().contains("여행.katarina"));
     common::check_names(&harness);
 }
+
+#[test]
+fn a_copy_is_saved_beside_the_project_and_revert_goes_back_to_the_saved_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("원본.mp4");
+    kit::make_clip(&kit::tools(), &source, &ClipSpec::standard());
+    let folder = dir.path().to_path_buf();
+    let imports = RefCell::new(VecDeque::from([source]));
+    let services = Services {
+        pick_import: Box::new(move || imports.borrow_mut().pop_front()),
+        pick_save_project: Box::new(move |name: &str| Some(folder.join(name))),
+        ..common::services()
+    };
+    let mut harness = common::harness(services);
+    harness.step();
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::I);
+    let started = Instant::now();
+    while harness.state().project().duration() != 360 {
+        harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the clip did not load");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    steps(&mut harness, 2);
+    let saved = dir.path().join("제목 없음.katarina");
+    assert_eq!(harness.state().project_path(), Some(saved.as_path()));
+
+    // 파일 ▸ 새로 만들기 ▸ 클립으로 시퀀스 만들기: 원본 이름의 시퀀스가 생겨 열린다.
+    menu(&mut harness, &["파일", "새로 만들기", "클립으로 시퀀스 만들기"]);
+    assert_eq!(harness.state().project().sequences().count(), 2);
+    assert_eq!(harness.state().project().sequence().unwrap().name, "원본.mp4");
+
+    // 사본 저장…: 옆에 사본을 쓰고, 열린 파일과 저장 안 된 상태는 그대로다.
+    menu(&mut harness, &["파일", "사본 저장…"]);
+    assert!(dir.path().join("제목 없음 사본.katarina").exists());
+    assert_eq!(harness.state().project_path(), Some(saved.as_path()));
+    assert!(harness.state().project().is_dirty());
+
+    // 되돌리기: 묻고 나서 저장한 파일로 돌아간다.
+    menu(&mut harness, &["파일", "되돌리기"]);
+    steps(&mut harness, 2);
+    common::check_names(&harness);
+    harness.get_by_role_and_label(Role::Button, "예").click();
+    steps(&mut harness, 3);
+    assert_eq!(harness.state().project().sequences().count(), 1);
+    assert!(!harness.state().project().is_dirty());
+
+    // 파일 ▸ 닫기(⌘W): 보는 시퀀스의 탭을 닫는다.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::W);
+    steps(&mut harness, 2);
+    assert!(harness.state().project().sequence().is_none());
+    // 프로젝트는 하나만 열리므로 다른 프로젝트 모두 닫기는 늘 꺼져 있다.
+    menu(&mut harness, &["파일"]);
+    assert!(harness.get_by_label("다른 프로젝트 모두 닫기").accesskit_node().is_disabled());
+    harness.key_press(Key::Escape);
+    steps(&mut harness, 2);
+
+    // 프로젝트 닫기(⇧⌘W): 바뀐 것이 있으면 묻는다. 취소하면 그대로, 저장 안 함이면 빈 프로젝트.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::B);
+    steps(&mut harness, 2);
+    assert!(harness.state().project().is_dirty());
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::W);
+    steps(&mut harness, 2);
+    harness.get_by_role_and_label(Role::Button, "취소").click();
+    steps(&mut harness, 2);
+    assert_eq!(harness.state().project_path(), Some(saved.as_path()));
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::W);
+    steps(&mut harness, 2);
+    harness.get_by_role_and_label(Role::Button, "저장 안 함").click();
+    steps(&mut harness, 2);
+    assert_eq!(harness.state().project_path(), None);
+    assert!(harness.state().project().assets().is_empty());
+    assert!(!harness.state().project().is_dirty());
+}
+
+#[test]
+fn help_shows_the_system_report_and_writes_the_session_log_beside_the_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefs = dir.path().join("설정").join("preferences.json");
+    let opened: Rc<RefCell<Vec<PathBuf>>> = Rc::default();
+    let seen = opened.clone();
+    let services = Services {
+        preferences: Some(prefs),
+        open_path: Box::new(move |p: &std::path::Path| seen.borrow_mut().push(p.to_path_buf())),
+        ..common::services()
+    };
+    let mut h = common::harness(services);
+    steps(&mut h, 2);
+
+    menu(&mut h, &["도움말", "시스템 호환성 보고서…"]);
+    steps(&mut h, 2);
+    let version = format!("Katarina {}", env!("CARGO_PKG_VERSION"));
+    h.get_by_label(&version);
+    assert!(h.query_by_label_contains("✔ FFmpeg").is_some());
+    h.get_by_label("닫기").click();
+    steps(&mut h, 2);
+    assert!(h.query_by_label(&version).is_none());
+
+    menu(&mut h, &["도움말", "로그 파일 표시…"]);
+    let logs = dir.path().join("설정").join("Logs");
+    assert_eq!(*opened.borrow(), vec![logs.clone()]);
+    let log = std::fs::read_to_string(logs.join(format!("session-{}.log", std::process::id()))).unwrap();
+    assert!(log.starts_with(&version) && log.contains("작업 내역:"), "{log}");
+}

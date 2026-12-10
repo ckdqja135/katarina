@@ -144,6 +144,96 @@ impl FfmpegTools {
         }
         result
     }
+
+    /// 파일 ▸ 내보내기 ▸ AAF…·OMF…의 에센스(FilmCraft `crates/engine/src/aaf_export.rs`): 원본 `source`의 오디오
+    /// 스트림 `stream`을 요청의 샘플 레이트로 바꾼 뒤 그 구간을 리틀 엔디언 PCM(채널이 번갈아)으로 읽는다. 원본이
+    /// 구간보다 짧으면 남은 곳은 조용함이다. `cancel`이 켜지면 FFmpeg를 끝내고 "cancelled"를 돌려준다.
+    pub fn read_pcm(
+        &self,
+        source: &Path,
+        stream: u32,
+        request: &PcmRequest,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<u8>, String> {
+        let bytes = request.byte_len().ok_or("the audio is too long")?;
+        let (codec, format) = match request.bits {
+            16 => ("pcm_s16le", "s16le"),
+            24 => ("pcm_s24le", "s24le"),
+            other => return Err(format!("{other}-bit audio is not supported")),
+        };
+        let mut filters = format!(
+            "aresample=async=1:first_pts=0,aresample={},atrim=start_sample={}:end_sample={}",
+            request.sample_rate,
+            request.start,
+            request.start.saturating_add(request.frames)
+        );
+        let channels = match request.channel {
+            Some(c) => {
+                filters.push_str(&format!(",pan=mono|c0=c{c}"));
+                1
+            }
+            None => request.channels.max(1),
+        };
+        let mut cmd = command(&self.ffmpeg);
+        cmd.args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-i",
+        ])
+        .arg(source)
+        .args(["-map", &format!("0:{stream}"), "-vn", "-af", &filters])
+        .args(["-ac", &channels.to_string(), "-c:a", codec, "-f", format, "-"]);
+        // 긴 원본은 오래 걸리므로 시간 제한은 두지 않고 취소로 멈춘다.
+        let limits = Limits {
+            timeout: Duration::MAX,
+            max_stdout: bytes.saturating_add(64 * 1024),
+            cancel,
+        };
+        let mut pcm = match run_limited(&mut cmd, limits) {
+            Ok(done) if done.status.success() => done.stdout,
+            Ok(done) => return Err(done.stderr.trim().to_string()),
+            Err(RunError::Cancelled) => return Err("cancelled".into()),
+            Err(RunError::Spawn(e)) => return Err(e.to_string()),
+            Err(RunError::TimedOut) => return Err("timed out".into()),
+            Err(RunError::OutputTooLarge) => return Err("ffmpeg wrote too much output".into()),
+        };
+        pcm.resize(bytes, 0);
+        Ok(pcm)
+    }
+}
+
+/// [`FfmpegTools::read_pcm`]이 읽을 소리.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcmRequest {
+    pub sample_rate: u32,
+    /// 16이나 24.
+    pub bits: u16,
+    /// 모든 채널을 읽을 때의 채널 수.
+    pub channels: u16,
+    /// `Some(c)`: 원본 채널 `c`만 모노로.
+    pub channel: Option<u16>,
+    /// 첫 표본(`sample_rate`의 표본 번호).
+    pub start: u64,
+    pub frames: u64,
+}
+
+impl PcmRequest {
+    /// 읽을 바이트 수.
+    pub fn byte_len(&self) -> Option<usize> {
+        let channels = if self.channel.is_some() {
+            1
+        } else {
+            self.channels.max(1)
+        };
+        let bytes = self
+            .frames
+            .checked_mul(u64::from(channels))?
+            .checked_mul(u64::from(self.bits.div_ceil(8)))?;
+        usize::try_from(bytes).ok()
+    }
 }
 
 /// FFmpeg 빌드에 있는 인코더 이름들(`ffmpeg -encoders`). 내보내기 형식을 고를 수 있는지 본다.

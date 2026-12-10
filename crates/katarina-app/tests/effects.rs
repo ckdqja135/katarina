@@ -72,6 +72,25 @@ impl Editor {
         self.steps(2);
     }
 
+    /// ⌘를 누른 채 `p`를 누른다.
+    fn command_click(&mut self, p: Pos2) {
+        use eframe::egui::{Event, PointerButton};
+        self.harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
+        self.harness.hover_at(p);
+        self.steps(1);
+        for pressed in [true, false] {
+            self.harness.event(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::COMMAND,
+            });
+            self.steps(1);
+        }
+        self.harness.event(Event::ModifiersChanged(Modifiers::NONE));
+        self.steps(2);
+    }
+
     fn drag(&mut self, from: Pos2, to: Pos2) {
         self.harness.hover_at(from);
         self.steps(1);
@@ -82,6 +101,30 @@ impl Editor {
             self.steps(1);
         }
         self.harness.drop_at(to);
+        self.steps(2);
+    }
+
+    /// 보조 키를 누른 채 끈다.
+    fn drag_with(&mut self, modifiers: Modifiers, from: Pos2, to: Pos2) {
+        use eframe::egui::{Event, PointerButton};
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        self.harness.event(Event::ModifiersChanged(modifiers));
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.event(button(from, true));
+        self.steps(1);
+        for k in 1..=4 {
+            self.harness.hover_at(from + (to - from) * (k as f32 / 4.0));
+            self.steps(1);
+        }
+        self.harness.event(button(to, false));
+        self.steps(1);
+        self.harness.event(Event::ModifiersChanged(Modifiers::NONE));
         self.steps(2);
     }
 
@@ -548,6 +591,15 @@ fn sequence_settings_change_the_frame_size_name_and_sample_rate() {
     e.steps(2);
     common::check_names(&e.harness);
     e.harness.get_by_label("필드 없음 (프로그레시브 스캔)");
+    // 색상 관리: 미디어 자동 톤 매핑을 끄고 HLG는 BT.2446-1 A로 바꾼다.
+    e.harness
+        .get_by_label("미디어 자동 톤 매핑 (HDR 및 로그를 SDR로)")
+        .click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::ComboBox, "HLG를 SDR로").click();
+    e.steps(2);
+    e.harness.get_by_label("BT.2446-1 A(방송)").click();
+    e.steps(2);
     // 세로(180×320)로 바꾸고 이름을 고친다. 홀수는 확인할 수 없다.
     e.type_number("프레임 크기 가로", "181");
     e.type_number("프레임 크기 세로", "320");
@@ -568,6 +620,13 @@ fn sequence_settings_change_the_frame_size_name_and_sample_rate() {
     assert_eq!(
         (output.width, output.height, seq.name.as_str()),
         (180, 320, "세로 편집")
+    );
+    assert_eq!(
+        seq.sdr(),
+        katarina_core::SdrConversion {
+            tone_map: false,
+            hlg: katarina_core::HlgSdr::Bt2446
+        }
     );
     // 프로그램 모니터가 세로가 된다.
     let picture = e.app().program_picture().unwrap();
@@ -801,27 +860,10 @@ fn the_volume_line_on_audio_clips_sets_levels_and_keyframes() {
     assert_eq!(e.labels().last(), Some(&"볼륨 변경"));
 
     // ⌘를 누르고 선을 누르면 키프레임(처음이면 시계를 켠다).
-    let command_click = |e: &mut Editor, p: Pos2| {
-        use eframe::egui::{Event, PointerButton};
-        e.harness.event(Event::ModifiersChanged(Modifiers::COMMAND));
-        e.harness.hover_at(p);
-        e.steps(1);
-        for pressed in [true, false] {
-            e.harness.event(Event::PointerButton {
-                pos: p,
-                button: PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::COMMAND,
-            });
-            e.steps(1);
-        }
-        e.harness.event(Event::ModifiersChanged(Modifiers::NONE));
-        e.steps(2);
-    };
     let p = point(&e, 60);
-    command_click(&mut e, p);
+    e.command_click(p);
     let p = point(&e, 180);
-    command_click(&mut e, p);
+    e.command_click(p);
     assert_eq!(clip(&e).keyframes.volume.len(), 2);
 
     // 두 키프레임 사이의 선을 아래로 끌면 둘 다 내려간다(한 단계).
@@ -834,6 +876,183 @@ fn the_volume_line_on_audio_clips_sets_levels_and_keyframes() {
     assert_eq!(e.labels().len(), before + 1);
     assert_eq!(e.labels().last(), Some(&"키프레임 편집"));
     common::check_names(&e.harness);
+}
+
+#[test]
+fn the_speed_line_on_a_remapped_clip_sets_speeds_and_moves_keyframes() {
+    let mut e = editor();
+    let v1 = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let clip = |e: &Editor| e.app().project().sequence().unwrap().clip(v1).unwrap().1.clone();
+    let line = |e: &Editor, frame: i64| {
+        let seq = e.app().project().sequence().unwrap();
+        e.app().timeline().speed_point(seq, "V1", frame)
+    };
+    let key = |e: &Editor, key: usize, right: bool| {
+        let seq = e.app().project().sequence().unwrap();
+        e.app()
+            .timeline()
+            .speed_key_point(seq, "V1", 0, key, right)
+            .expect("the keyframe")
+    };
+    // 키프레임들이 보이는 프레임과 속도 전환.
+    let keys = |e: &Editor| -> Vec<(i64, i64)> {
+        let c = clip(e);
+        let rate = e.app().project().sequence().unwrap().frame_rate();
+        let keys = c.remap.as_ref().unwrap().keys.iter();
+        keys.map(|k| (c.key_frame(k.at, rate).0, k.ramp)).collect()
+    };
+    // 시간 다시 매기기를 쓰지 않는 클립에는 선이 없다. 120에서 시계를 켜면 생긴다.
+    assert!(line(&e, 200).is_none());
+    e.seek(120);
+    e.harness
+        .get_by_role_and_label(Role::Button, "시간 다시 매기기 속도 애니메이션 전환")
+        .click();
+    e.steps(2);
+    assert_eq!(keys(&e), [(120, 0)]);
+
+    // 키프레임 뒤 구간의 선을 위로 12점 끌면 그 구간만 113%가 되고(한 단계) 클립이 짧아진다.
+    let before = e.labels().len();
+    let p = line(&e, 200).expect("the speed line");
+    e.drag(p, p - vec2(0.0, 12.0));
+    let remap = clip(&e).remap.unwrap();
+    assert_eq!((remap.speed, remap.keys[0].speed), (10_000, 11_300));
+    assert!((330..=334).contains(&clip(&e).frames), "{}", clip(&e).frames);
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"시간 다시 매기기 속도"));
+
+    // 키프레임의 왼쪽을 끌면 키프레임이 옮겨진다(한 단계).
+    let before = e.labels().len();
+    let frame_w = line(&e, 101).unwrap().x - line(&e, 100).unwrap().x;
+    let p = key(&e, 0, false);
+    e.drag(p, p + vec2(30.0 * frame_w, 0.0));
+    assert!((149..=151).contains(&keys(&e)[0].0), "{:?}", keys(&e));
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"키프레임 이동"));
+
+    // 오른쪽을 끌면 그만큼의 속도 전환이 생긴다.
+    let p = key(&e, 0, true);
+    e.drag(p, p + vec2(10.0 * frame_w, 0.0));
+    assert!((9..=11).contains(&keys(&e)[0].1), "{:?}", keys(&e));
+    assert_eq!(e.labels().last(), Some(&"속도 전환"));
+    // 전환이 생기면 오른쪽이 그만큼 떨어져 있다.
+    assert!(key(&e, 0, true).x - key(&e, 0, false).x > 8.0 * frame_w);
+
+    // ⌘를 누르고 선을 누르면 키프레임이 생기고, 그 키프레임을 ⌘로 누르면 빠진다.
+    let p = line(&e, 60).unwrap();
+    e.command_click(p);
+    assert_eq!(keys(&e).len(), 2);
+    assert_eq!(keys(&e)[0], (60, 0));
+    let p = key(&e, 0, false);
+    e.command_click(p);
+    assert_eq!(keys(&e).len(), 1);
+    assert_eq!(e.labels().last(), Some(&"키프레임 추가/제거"));
+
+    // 효과 컨트롤의 키프레임 영역에서도 끌어 옮긴다. 누르기만 하면 재생 헤드가 그리로 간다.
+    let was = keys(&e)[0].0;
+    let mark = |e: &Editor| {
+        let node = e.harness.get_by_label("시간 다시 매기기 속도 키프레임 1");
+        node.rect().center()
+    };
+    let p = mark(&e);
+    e.click(p);
+    assert_eq!(e.app().project().playhead().0, was);
+    e.drag(p, p - vec2(10.0, 0.0));
+    assert!(keys(&e)[0].0 < was - 10, "{:?} from {was}", keys(&e));
+    assert_eq!(e.labels().last(), Some(&"키프레임 이동"));
+    assert!(mark(&e).x < p.x - 5.0);
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn a_remap_keyframe_is_dragged_into_a_reverse_a_hold_and_a_curved_ramp() {
+    let mut e = editor();
+    let v1 = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    let clip = |e: &Editor| e.app().project().sequence().unwrap().clip(v1).unwrap().1.clone();
+    let key0 = |e: &Editor| clip(e).remap.unwrap().keys[0];
+    let line = |e: &Editor, frame: i64| {
+        let seq = e.app().project().sequence().unwrap();
+        e.app().timeline().speed_point(seq, "V1", frame).unwrap()
+    };
+    let handle = |e: &Editor, right: bool| {
+        let seq = e.app().project().sequence().unwrap();
+        e.app().timeline().speed_key_point(seq, "V1", 0, 0, right).unwrap()
+    };
+    e.seek(120);
+    e.harness
+        .get_by_role_and_label(Role::Button, "시간 다시 매기기 속도 애니메이션 전환")
+        .click();
+    e.steps(2);
+    let frame_w = line(&e, 101).x - line(&e, 100).x;
+
+    // ⌘로 키프레임을 오른쪽으로 20프레임 끌면 그만큼 거꾸로 갔다가 다시 온다(한 단계, 클립이 40프레임 길어진다).
+    let before = e.labels().len();
+    let p = handle(&e, false);
+    e.drag_with(Modifiers::COMMAND, p, p + vec2(20.0 * frame_w, 0.0));
+    assert!((19..=21).contains(&key0(&e).reverse), "{:?}", key0(&e));
+    assert_eq!(clip(&e).frames, 360 + 2 * key0(&e).reverse);
+    assert_eq!(e.labels().len(), before + 1);
+    assert_eq!(e.labels().last(), Some(&"거꾸로 재생"));
+    // 오른쪽 손잡이는 거꾸로 재생이 끝나는 곳에 있다.
+    assert!(handle(&e, true).x - handle(&e, false).x > 38.0 * frame_w);
+
+    // ⌥⌘로 끌면 그만큼 그 장에 멈춘다(거꾸로 재생은 없어진다).
+    let p = handle(&e, false);
+    e.drag_with(Modifiers::COMMAND | Modifiers::ALT, p, p + vec2(15.0 * frame_w, 0.0));
+    assert!((14..=16).contains(&key0(&e).hold), "{:?}", key0(&e));
+    assert_eq!(key0(&e).reverse, 0);
+    assert_eq!(clip(&e).frames, 360 + key0(&e).hold);
+    assert_eq!(e.labels().last(), Some(&"정지 구간"));
+
+    // 효과 컨트롤에서도 적는다: 키프레임 자리에서 정지 구간 0(없앤다), 거꾸로 재생 10.
+    e.seek(120);
+    for (name, text) in [("정지 구간", "0"), ("거꾸로 재생", "10")] {
+        e.type_number(name, text);
+        e.harness.key_press(Key::Enter);
+        e.steps(2);
+    }
+    assert_eq!((key0(&e).hold, key0(&e).reverse), (0, 10));
+    assert_eq!(clip(&e).frames, 380);
+    e.type_number("거꾸로 재생", "0");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    assert_eq!(clip(&e).frames, 360);
+
+    // 속도 전환(뒤 구간 200%, 40프레임)의 가운데 점을 오른쪽으로 끌면 곡선이 된다(1점에 1%).
+    e.type_number("시간 다시 매기기 속도", "200");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    e.type_number("속도 전환", "40");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    let length = clip(&e).frames;
+    let seq = e.app().project().sequence().unwrap();
+    let p = e
+        .app()
+        .timeline()
+        .speed_ease_point(seq, "V1", 0, 0)
+        .expect("the curve handle");
+    e.drag(p, p + vec2(30.0, 0.0));
+    assert!((28..=32).contains(&key0(&e).ease), "{:?}", key0(&e));
+    assert_eq!(e.labels().last(), Some(&"속도 전환 곡선"));
+    assert_eq!(clip(&e).frames, length);
+    e.type_number("전환 곡선", "100");
+    e.harness.key_press(Key::Enter);
+    e.steps(2);
+    assert_eq!(key0(&e).ease, 100);
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn a_stopped_analysis_is_resumed_from_the_status_bar() {
+    let mut e = editor();
+    // 분석을 멈추면 상태 표시줄에 그렇게 보이고, 다시 분석을 누르면 풀린다.
+    katarina_media::analysis::cancel();
+    e.steps(2);
+    e.harness.get_by_label("클립 분석을 멈췄습니다.");
+    e.harness.get_by_role_and_label(Role::Button, "다시 분석").click();
+    e.steps(2);
+    assert!(!katarina_media::analysis::cancelled());
+    assert!(e.harness.query_by_label("클립 분석을 멈췄습니다.").is_none());
 }
 
 #[test]
@@ -978,4 +1197,57 @@ fn effect_parameters_take_keyframes_in_effect_controls() {
     assert_eq!(keys(&e), 0);
     assert_eq!(e.fx().0[0].value(0), 200);
     assert!(e.harness.query_by_label("가우시안 흐림 흐림 정도 값 그래프").is_none());
+}
+
+#[test]
+fn attributes_are_pasted_from_a_copied_clip_and_removed_through_their_dialogs() {
+    let mut e = editor();
+    e.seek(120);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    e.steps(3);
+    // 왼쪽 조각의 불투명도와 소리 레벨을 바꾸고 복사한다.
+    let lane = |e: &Editor, track: &str, frame: i64| {
+        let seq = e.app().project().sequence().unwrap();
+        e.app().timeline().lane_point(seq, track, frame).unwrap()
+    };
+    let left = lane(&e, "V1", 60);
+    e.click(left);
+    e.drag_number("불투명도", -100.0);
+    e.drag_number("레벨", -80.0);
+    let piece = |e: &Editor, n: usize| {
+        let seq = e.app().project().sequence().unwrap();
+        (
+            seq.video_tracks()[0].clips()[n].effects,
+            seq.audio_tracks()[0].clips()[n].effects,
+        )
+    };
+    let (copied_video, copied_audio) = piece(&e, 0);
+    assert!(copied_video.opacity < 1000 && copied_audio.volume < 0);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::C);
+    e.steps(2);
+
+    // 오른쪽 조각에 ⌥⌘V: 볼륨을 끄고 붙이면 불투명도만 따라온다.
+    let right = lane(&e, "V1", 200);
+    e.click(right);
+    e.harness
+        .key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::V);
+    e.steps(3);
+    e.harness.get_by_label("속성 붙여넣기");
+    e.harness.get_by_role_and_label(Role::CheckBox, "볼륨").click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"특성 붙여넣기"));
+    let (video, audio) = piece(&e, 1);
+    assert_eq!(video.opacity, copied_video.opacity);
+    assert_eq!(audio.volume, 0);
+
+    // 편집 ▸ 특성 제거…: 불투명도가 기본값으로 돌아간다.
+    e.menu(&["편집", "특성 제거…"]);
+    e.harness.get_by_label("속성 제거");
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"특성 제거"));
+    assert_eq!(piece(&e, 1).0, Effects::default());
+    assert_eq!(piece(&e, 0).0.opacity, copied_video.opacity);
 }

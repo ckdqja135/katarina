@@ -1,5 +1,5 @@
 //! 멀티 카메라(FilmCraft `crates/ui-egui/src/panels/multicam.rs`와 같다): 클립 ▸ 멀티 카메라 소스 시퀀스 만들기… 창,
-//! 클립 ▸ 동기화… 창, 클립 ▸ 멀티 카메라 ▸ 펼치기·카메라 편집…, 보기 ▸ 멀티 카메라 보기(프로그램 모니터 왼쪽의 카메라
+//! 클립 ▸ 클립 병합… 창, 클립 ▸ 동기화… 창, 클립 ▸ 멀티 카메라 ▸ 펼치기·카메라 편집…, 보기 ▸ 멀티 카메라 보기(프로그램 모니터 왼쪽의 카메라
 //! 격자), 카메라 고르기(1–9)·전환(⌘1–9), 녹화(0).
 //!
 //! - 격자는 두 번째 플레이어(소리 없음)가 보는 시퀀스와 같은 시간으로 그린다([`katarina_core::Project::camera_grid`]).
@@ -18,7 +18,9 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, RichText, TextureHandle};
-use katarina_core::{AssetId, ClipId, EditCommand, MediaKind, MulticamAudio, SeqFrame, SyncPoint, Tick};
+use katarina_core::{
+    AssetId, CameraPage, ClipId, EditCommand, MediaKind, MulticamAudio, SeqFrame, SyncPoint, Tick, TrackId,
+};
 use katarina_media::{AudioBackend, Player, VideoFrame};
 
 use super::{Action, KatarinaApp, MessageKind, source};
@@ -35,8 +37,8 @@ pub(super) struct CameraView {
     player: Option<Player>,
     texture: Option<TextureHandle>,
     shown: Option<Arc<VideoFrame>>,
-    /// 격자 한 줄의 칸 수와 격자 계획의 길이(프레임).
-    columns: usize,
+    /// 보이는 격자의 쪽(카메라가 16대를 넘으면 16대씩 넘겨 본다)과 격자 계획의 길이(프레임).
+    layout: CameraPage,
     total: i64,
     /// 녹화 켜짐(0).
     record: bool,
@@ -44,6 +46,13 @@ pub(super) struct CameraView {
     take: Option<Take>,
     /// 재생 중 마지막으로 위치를 맞춘 때.
     synced: Option<Instant>,
+}
+
+impl CameraView {
+    /// 격자를 그리는 재생기(보기 ▸ 프록시 전환).
+    pub(super) fn player(&self) -> Option<&Player> {
+        self.player.as_ref()
+    }
 }
 
 struct Take {
@@ -58,7 +67,22 @@ pub(super) struct CreateDialog {
     /// 원본마다(프로젝트 순서) 이름과 카메라로 쓸지.
     items: Vec<(AssetId, String, bool)>,
     sync: SyncPoint,
+    /// 첫 카메라가 아닌 것들을 더 뒤에 놓을 프레임 수.
+    offset: i64,
     audio: MulticamAudio,
+}
+
+/// 클립 ▸ 클립 병합… 창의 내용.
+#[derive(Clone)]
+pub(super) struct MergeDialog {
+    name: String,
+    /// 원본마다(프로젝트 순서) 이름과 병합할지.
+    items: Vec<(AssetId, String, bool)>,
+    sync: SyncPoint,
+    /// 영상 클립이 아닌 것들을 더 뒤에 놓을 프레임 수.
+    offset: i64,
+    /// AV 클립에서 오디오 제거: 영상 클립의 소리는 넣지 않는다.
+    remove_video_audio: bool,
 }
 
 /// 클립 ▸ 동기화… 창의 내용.
@@ -66,6 +90,10 @@ pub(super) struct CreateDialog {
 pub(super) struct SyncDialog {
     clips: Vec<ClipId>,
     point: SyncPoint,
+    /// 기준이 아닌 묶음들을 더 뒤에 놓을 프레임 수.
+    offset: i64,
+    /// 기준 트랙. 없으면 가장 아래 비디오 트랙의 묶음이 기준이다.
+    reference: Option<TrackId>,
 }
 
 /// 클립 ▸ 멀티 카메라 ▸ 카메라 편집… 창의 내용.
@@ -86,8 +114,12 @@ pub(super) struct AudioSync {
     keys: Vec<u64>,
 }
 
-/// 동기화 지점 고르기(FilmCraft와 같은 다섯 가지). 타임코드는 시를 무시할 수 있다.
-fn sync_choice(ui: &mut egui::Ui, point: &mut SyncPoint) {
+/// 오프셋으로 줄 수 있는 가장 큰 프레임 수(FilmCraft와 같다).
+const MAX_OFFSET: i64 = 100_000;
+
+/// 동기화 지점 고르기(FilmCraft와 같은 다섯 가지)와 오프셋. 타임코드는 시를 무시할 수 있고, 클립 마커는 이름으로 고를
+/// 수 있다.
+fn sync_choice(ui: &mut egui::Ui, point: &mut SyncPoint, offset: &mut i64) {
     ui.label(RichText::new("동기화 지점:").color(theme::TEXT_DIM));
     ui.horizontal_wrapped(|ui| {
         ui.radio_value(point, SyncPoint::InPoints, "시작 표시");
@@ -96,15 +128,43 @@ fn sync_choice(ui: &mut egui::Ui, point: &mut SyncPoint) {
         if ui.radio(timecode, "타임코드").clicked() && !timecode {
             *point = SyncPoint::Timecode { ignore_hours: false };
         }
-        ui.radio_value(point, SyncPoint::ClipMarkers, "클립 마커");
+        let markers = matches!(point, SyncPoint::ClipMarkers { .. });
+        if ui.radio(markers, "클립 마커").clicked() && !markers {
+            *point = SyncPoint::ClipMarkers { name: String::new() };
+        }
         let audio = matches!(point, SyncPoint::Audio(_));
         if ui.radio(audio, "오디오").clicked() && !audio {
             *point = SyncPoint::Audio(Vec::new());
         }
     });
-    if let SyncPoint::Timecode { ignore_hours } = point {
-        ui.checkbox(ignore_hours, "시 무시");
+    match point {
+        SyncPoint::Timecode { ignore_hours } => {
+            ui.checkbox(ignore_hours, "시 무시");
+        }
+        SyncPoint::ClipMarkers { name } => {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("마커 이름:").color(theme::TEXT_DIM));
+                let r = ui.add(
+                    egui::TextEdit::singleline(name)
+                        .hint_text("첫 마커")
+                        .desired_width(160.0),
+                );
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "마커 이름"));
+            });
+        }
+        _ => {}
     }
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("오프셋:").color(theme::TEXT_DIM));
+        let r = ui.add(
+            egui::DragValue::new(offset)
+                .range(-MAX_OFFSET..=MAX_OFFSET)
+                .speed(0.2)
+                .suffix(" 프레임"),
+        );
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "오프셋"));
+        r.on_hover_text("기준이 아닌 클립을 그만큼 뒤에 놓습니다(음수면 앞에).");
+    });
 }
 
 /// 대화상자 제목.
@@ -116,18 +176,19 @@ fn title(ui: &mut egui::Ui, text: &str) {
 impl KatarinaApp {
     /// 클립 ▸ 멀티 카메라 소스 시퀀스 만들기…: 프로젝트 패널에서 고른 원본을 골라 둔 채로 연다.
     pub(super) fn open_create_multicam(&mut self) {
-        let chosen = self.chosen_item();
+        let chosen = self.chosen_items();
         let items = self
             .project
             .assets()
             .iter()
             .filter(|a| !matches!(a.info.kind, MediaKind::Sequence | MediaKind::Graphic))
-            .map(|a| (a.id, a.name(), Some(a.id) == chosen))
+            .map(|a| (a.id, a.name(), chosen.contains(&a.id)))
             .collect();
         self.create_multicam = Some(CreateDialog {
             name: String::new(),
             items,
             sync: SyncPoint::InPoints,
+            offset: 0,
             audio: MulticamAudio::Camera1,
         });
     }
@@ -166,7 +227,7 @@ impl KatarinaApp {
                     }
                 });
                 ui.add_space(8.0);
-                sync_choice(ui, &mut dialog.sync);
+                sync_choice(ui, &mut dialog.sync, &mut dialog.offset);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("오디오:").color(theme::TEXT_DIM));
@@ -204,6 +265,7 @@ impl KatarinaApp {
                     items,
                     name: dialog.name.trim().to_string(),
                     sync: dialog.sync,
+                    offset: dialog.offset,
                     audio: dialog.audio,
                 };
                 if audio_sync {
@@ -218,9 +280,128 @@ impl KatarinaApp {
         }
     }
 
-    /// 열린 멀티 카메라 대화상자들(만들기, 동기화, 카메라 편집).
+    /// 클립 ▸ 클립 병합…: 프로젝트 패널에서 고른 원본과 타임라인에서 고른 클립들의 원본을 골라 둔 채로 연다.
+    pub(super) fn open_merge_clips(&mut self) {
+        let mut chosen: Vec<AssetId> = self.chosen_items();
+        if let Some(sequence) = self.project.sequence() {
+            let picked = self.project.selection().iter().filter_map(|id| sequence.clip(*id));
+            chosen.extend(picked.map(|(_, c)| c.asset));
+        }
+        let items = self
+            .project
+            .assets()
+            .iter()
+            .filter(|a| !matches!(a.info.kind, MediaKind::Sequence | MediaKind::Graphic))
+            .map(|a| (a.id, a.name(), chosen.contains(&a.id)))
+            .collect();
+        self.merge_clips = Some(MergeDialog {
+            name: String::new(),
+            items,
+            sync: SyncPoint::InPoints,
+            offset: 0,
+            remove_video_audio: false,
+        });
+    }
+
+    fn merge_clips_dialog(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let Some(mut dialog) = self.merge_clips.clone() else {
+            return;
+        };
+        let has_video = |id: AssetId| self.project.asset(id).is_some_and(|a| a.info.video.is_some());
+        let picked: Vec<&(AssetId, String, bool)> = dialog.items.iter().filter(|(_, _, on)| *on).collect();
+        let count = picked.len();
+        let videos = picked.iter().filter(|(id, _, _)| has_video(*id)).count();
+        let sounds = count - videos;
+        // 영상 클립(없으면 첫 소리 클립)이 기준이다.
+        let first = picked.iter().find(|(id, _, _)| has_video(*id)).or(picked.first());
+        let fallback = first.map_or(String::new(), |(_, name, _)| format!("{name} - 병합됨"));
+        let ready = videos <= 1 && (1..=katarina_core::MAX_MERGED_AUDIO).contains(&sounds) && count >= 2;
+        let mut done = None;
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
+        let modal = egui::Modal::new(egui::Id::unique("merge-clips"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                title(ui, "클립 병합");
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("이름:").color(theme::TEXT_DIM));
+                    let edit = egui::TextEdit::singleline(&mut dialog.name)
+                        .hint_text(&fallback)
+                        .desired_width(f32::INFINITY);
+                    let r = ui.add(edit);
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "병합된 클립 이름"));
+                });
+                ui.add_space(8.0);
+                let hint = format!(
+                    "병합할 클립(영상 클립 하나와 소리만 있는 클립 1–{}개)",
+                    katarina_core::MAX_MERGED_AUDIO
+                );
+                ui.label(RichText::new(hint).color(if ready || count < 2 {
+                    theme::TEXT_DIM
+                } else {
+                    theme::WARNING
+                }));
+                egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+                    if dialog.items.is_empty() {
+                        ui.label(RichText::new("(가져온 클립 없음)").color(theme::TEXT_FAINT));
+                    }
+                    for (_, name, on) in &mut dialog.items {
+                        ui.checkbox(on, name.as_str());
+                    }
+                });
+                ui.add_space(8.0);
+                sync_choice(ui, &mut dialog.sync, &mut dialog.offset);
+                ui.add_space(4.0);
+                ui.checkbox(&mut dialog.remove_video_audio, "AV 클립에서 오디오 제거");
+                if let Some(pressed) = super::tracks_dialog::buttons(ui, ready) {
+                    done = Some(pressed);
+                }
+            });
+        if ready && ctx.input(|i| i.key_pressed(Key::Enter)) && !ctx.egui_wants_keyboard_input() {
+            done = Some(true);
+        }
+        if modal.should_close() {
+            done = Some(false);
+        }
+        match done {
+            Some(true) => {
+                let items: Vec<AssetId> = dialog
+                    .items
+                    .iter()
+                    .filter(|(_, _, on)| *on)
+                    .map(|(id, _, _)| *id)
+                    .collect();
+                let audio_sync = matches!(dialog.sync, SyncPoint::Audio(_));
+                // 소리는 원본 전체를, 병합할 때와 같은 순서(영상 클립 먼저)로 맞댄다.
+                let mut sources: Vec<(AssetId, Tick, Tick)> = items
+                    .iter()
+                    .filter_map(|id| self.project.asset(*id))
+                    .map(|a| (a.id, Tick(0), a.info.duration()))
+                    .collect();
+                sources.sort_by_key(|(id, _, _)| !has_video(*id));
+                let command = EditCommand::MergeClips {
+                    items,
+                    name: dialog.name.trim().to_string(),
+                    sync: dialog.sync,
+                    offset: dialog.offset,
+                    remove_video_audio: dialog.remove_video_audio,
+                };
+                if audio_sync {
+                    self.start_audio_sync(command, sources);
+                } else {
+                    actions.push(Action::Edit(Box::new(command)));
+                }
+                self.merge_clips = None;
+            }
+            Some(false) => self.merge_clips = None,
+            None => self.merge_clips = Some(dialog),
+        }
+    }
+
+    /// 열린 멀티 카메라 대화상자들(만들기, 클립 병합, 동기화, 카메라 편집).
     pub(super) fn multicam_dialogs(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         self.create_multicam_dialog(ctx, actions);
+        self.merge_clips_dialog(ctx, actions);
         self.sync_dialog(ctx, actions);
         self.cameras_dialog(ctx, actions);
     }
@@ -230,6 +411,8 @@ impl KatarinaApp {
         self.sync_dialog = Some(SyncDialog {
             clips: self.project.selection().to_vec(),
             point: SyncPoint::InPoints,
+            offset: 0,
+            reference: None,
         });
     }
 
@@ -237,11 +420,23 @@ impl KatarinaApp {
         let Some(mut dialog) = self.sync_dialog.clone() else {
             return;
         };
-        let units = self
-            .project
-            .sequence()
-            .and_then(|s| s.sync_units(&dialog.clips, false).ok())
-            .map_or(0, |(units, _)| units.len());
+        let sequence = self.project.sequence();
+        let found = sequence.and_then(|s| s.sync_units(&dialog.clips, false).ok());
+        let units = found.as_ref().map_or(0, |(units, _)| units.len());
+        // 기준으로 고를 수 있는 트랙: 맞출 클립이 놓인 것(비디오 먼저, 아래 트랙부터).
+        let tracks: Vec<(TrackId, String)> = sequence
+            .zip(found.as_ref())
+            .map(|(s, (units, _))| {
+                let members = || units.iter().flat_map(|u| &u.members);
+                s.tracks()
+                    .filter(|t| members().any(|m| t.clip(*m).is_some()))
+                    .map(|t| (t.id, t.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if dialog.reference.is_some_and(|r| !tracks.iter().any(|(id, _)| *id == r)) {
+            dialog.reference = None;
+        }
         let mut done = None;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
         let modal = egui::Modal::new(egui::Id::unique("synchronize"))
@@ -251,12 +446,30 @@ impl KatarinaApp {
                 title(ui, "클립 동기화");
                 ui.label(
                     RichText::new(format!(
-                        "클립 묶음 {units}개를 맞춥니다. 가장 아래 비디오 트랙의 묶음은 그대로 있습니다."
+                        "클립 묶음 {units}개를 맞춥니다. 기준 트랙의 묶음은 그대로 있습니다."
                     ))
                     .color(theme::TEXT_DIM),
                 );
                 ui.add_space(8.0);
-                sync_choice(ui, &mut dialog.point);
+                sync_choice(ui, &mut dialog.point, &mut dialog.offset);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("기준 트랙:").color(theme::TEXT_DIM));
+                    const LOWEST: &str = "가장 아래 비디오 트랙";
+                    let shown = tracks
+                        .iter()
+                        .find(|(id, _)| Some(*id) == dialog.reference)
+                        .map_or(LOWEST, |(_, name)| name.as_str());
+                    let r = egui::ComboBox::from_id_salt("sync-reference")
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut dialog.reference, None, LOWEST);
+                            for (id, name) in &tracks {
+                                ui.selectable_value(&mut dialog.reference, Some(*id), name);
+                            }
+                        });
+                    r.response
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "기준 트랙"));
+                });
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, units >= 2) {
                     done = Some(pressed);
                 }
@@ -273,6 +486,8 @@ impl KatarinaApp {
                 let command = EditCommand::Synchronize {
                     clips: dialog.clips.clone(),
                     point: dialog.point.clone(),
+                    offset: dialog.offset,
+                    reference: dialog.reference,
                 };
                 if !matches!(dialog.point, SyncPoint::Audio(_)) {
                     actions.push(Action::Edit(Box::new(command)));
@@ -456,15 +671,18 @@ impl KatarinaApp {
                 let found = SyncPoint::Audio(job.keys.into_iter().zip(anchors).collect());
                 let mut command = job.then;
                 match &mut command {
-                    EditCommand::CreateMulticam { sync, .. } => *sync = found,
+                    EditCommand::CreateMulticam { sync, .. } | EditCommand::MergeClips { sync, .. } => *sync = found,
                     EditCommand::Synchronize { point, .. } => *point = found,
                     _ => {}
                 }
-                let created = matches!(command, EditCommand::CreateMulticam { .. });
+                let created = matches!(
+                    command,
+                    EditCommand::CreateMulticam { .. } | EditCommand::MergeClips { .. }
+                );
                 let steps = self.project.history().len();
                 self.edit(command);
                 if created && self.project.history().len() != steps {
-                    self.chosen_asset = self.project.sequences().last().map(|s| s.id());
+                    self.choose(self.project.sequences().last().map(|s| s.id()));
                 }
             }
             Ok(None) => self.say(
@@ -494,14 +712,15 @@ impl KatarinaApp {
         let player = self.tools.as_ref().ok().map(|tools| {
             let ctx = self.ctx.clone();
             let player = Player::new(tools.clone(), AudioBackend::Disabled, move || ctx.request_repaint());
-            player.set_playback_resolution(self.program_view.resolution());
+            super::set_resolutions(&player, &self.program_view);
+            player.set_proxies(self.prefs.proxies);
             player
         });
         self.cameras = Some(CameraView {
             player,
             texture: None,
             shown: None,
-            columns: 1,
+            layout: CameraPage::of(1, 0),
             total: 0,
             record: false,
             take: None,
@@ -514,8 +733,11 @@ impl KatarinaApp {
     pub(super) fn sync_camera_grid(&mut self) {
         let Some(view) = self.cameras.as_mut() else { return };
         let at = self.project.playhead();
-        let built = self.project.camera_grid(at);
-        view.columns = built.as_ref().map_or(1, |(_, columns)| *columns);
+        let built = self.project.camera_grid(at, view.layout.page);
+        // 격자가 없는 동안에는 보던 쪽을 기억한다.
+        if let Some((_, layout)) = &built {
+            view.layout = *layout;
+        }
         view.total = built.as_ref().map_or(0, |(plan, _)| plan.total_frames);
         if let Some(player) = &view.player {
             player.set_plan(built.map(|(plan, _)| Arc::new(plan)), at);
@@ -565,6 +787,7 @@ impl KatarinaApp {
             &self.ctx,
             "cameras",
             grid.frame.as_ref(),
+            crate::monitor::DisplayMode::Composite,
             &mut view.texture,
             &mut view.shown,
         );
@@ -595,10 +818,22 @@ impl KatarinaApp {
         }
     }
 
-    /// 멀티 카메라 소스 시퀀스 `source`의 `n`번째 보이는 카메라(격자의 칸, 1–9).
+    /// 멀티 카메라 소스 시퀀스 `source`의 보이는 카메라 가운데 격자의 `n`번째 칸의 것(1–9, 칸 누르기). 멀티 카메라
+    /// 보기가 넘겨 본 쪽의 칸이다(FilmCraft와 같다). 보기가 꺼져 있으면 첫 쪽.
     fn shown_camera(&self, source: AssetId, n: usize) -> Option<u16> {
         let shown = self.project.sequence_by_id(source)?.multicam()?.shown();
-        shown.get(n).map(|angle| *angle as u16)
+        let first = self.cameras.as_ref().map_or(0, |v| v.layout.first);
+        shown.get(first + n).map(|angle| *angle as u16)
+    }
+
+    /// 멀티 카메라 보기의 격자를 `by`쪽 넘긴다.
+    pub(super) fn turn_camera_page(&mut self, by: i64) {
+        let Some(view) = self.cameras.as_mut() else { return };
+        let page = (view.layout.page as i64 + by).clamp(0, view.layout.pages as i64 - 1) as usize;
+        if page != view.layout.page {
+            view.layout.page = page;
+            self.sync_camera_grid();
+        }
     }
 
     /// 카메라 고르기(1–9, 격자 칸 누르기, `n`은 보이는 카메라 가운데 0부터): 녹화하며 재생 중이면 그 자리부터, 아니면
@@ -651,6 +886,7 @@ impl KatarinaApp {
     pub(super) fn run_multicam(&mut self, command: Command) -> bool {
         match command {
             Command::CreateMulticam => self.open_create_multicam(),
+            Command::MergeClips => self.open_merge_clips(),
             Command::EnableMulticam => {
                 let clips = self.chosen_multicam_clips();
                 self.edit(EditCommand::ToggleMulticam { clips });
@@ -688,6 +924,14 @@ impl KatarinaApp {
             Some((clip.camera(), self.project.camera_count(clip.asset)?))
         };
         Some(match command {
+            // 소리가 있는 것을 포함해 파일 원본이 둘 이상 있어야 한다.
+            Command::MergeClips => {
+                let files = || {
+                    let all = self.project.assets().iter();
+                    all.filter(|a| !matches!(a.info.kind, MediaKind::Sequence | MediaKind::Graphic))
+                };
+                files().count() >= 2 && files().any(|a| a.info.video.is_none() && a.info.audio.is_some())
+            }
             Command::CreateMulticam => self
                 .project
                 .assets()
@@ -741,13 +985,20 @@ impl KatarinaApp {
     pub(super) fn camera_grid_input(&self) -> Option<CameraGrid<'_>> {
         let view = self.cameras.as_ref()?;
         let found = self.project.multicam_at(self.project.playhead());
-        // 칸 k는 k번째 보이는 카메라다.
+        // 칸 k는 이 쪽의 k번째 보이는 카메라다.
         let shown: Vec<usize> = found.map(|(_, source)| source.shown()).unwrap_or_default();
-        let tile = |angle: u16| shown.iter().position(|a| *a == usize::from(angle));
-        let mut names: Vec<String> = found
-            .map(|(_, source)| shown.iter().map(|a| source.cameras[*a].name.clone()).collect())
+        let layout = view.layout;
+        let per = layout.columns * layout.columns;
+        let tile = |angle: u16| {
+            let at = shown.iter().position(|a| *a == usize::from(angle))?;
+            at.checked_sub(layout.first).filter(|k| *k < per)
+        };
+        let names: Vec<String> = found
+            .map(|(_, source)| {
+                let on_page = shown.iter().skip(layout.first).take(per);
+                on_page.map(|a| source.cameras[*a].name.clone()).collect()
+            })
             .unwrap_or_default();
-        names.truncate(view.columns * view.columns);
         let live = view
             .take
             .as_ref()
@@ -755,7 +1006,9 @@ impl KatarinaApp {
             .and_then(|(_, angle)| tile(*angle));
         Some(CameraGrid {
             texture: view.texture.as_ref(),
-            columns: view.columns,
+            columns: layout.columns,
+            first: layout.first,
+            page: (layout.page, layout.pages),
             names,
             shown: live.or(found.and_then(|(clip, _)| tile(clip.camera().angle))),
             armed: view.record,

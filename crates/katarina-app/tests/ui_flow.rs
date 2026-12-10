@@ -268,6 +268,7 @@ fn import_edit_preview_export() {
         Panel::EssentialGraphics,
         Panel::Text,
         Panel::Project,
+        Panel::MediaBrowser,
         Panel::Info,
         Panel::Effects,
         Panel::Markers,
@@ -278,7 +279,7 @@ fn import_edit_preview_export() {
     ] {
         assert!(panels.contains(&panel), "{panel:?} is missing from {panels:?}");
     }
-    assert_eq!(panels.len(), 14, "{panels:?}");
+    assert_eq!(panels.len(), 15, "{panels:?}");
     assert!(flow.app().project().sequence().is_none());
     assert!(!flow.app().project().can_export());
     flow.screenshot("empty");
@@ -628,14 +629,17 @@ fn import_edit_preview_export() {
     flow.wait_for_picture(60, 0);
 
     // ── 원본을 옮긴 뒤 열면 다시 찾게 한다 ──────────────────────────
-    let moved = dir.path().join("옮긴 카페.mp4");
+    // 같은 이름으로 다른 폴더에 옮긴다(이름이 다르면 미디어 연결이 기본으로 거절한다).
+    let moved = dir.path().join("옮긴 폴더").join(cafe.file_name().unwrap());
+    std::fs::create_dir(moved.parent().unwrap()).unwrap();
     std::fs::rename(&cafe, &moved).unwrap();
     flow.menu(&["파일", "프로젝트 열기…"]);
-    assert!(flow.app().is_asking(), "the missing file is reported");
+    assert!(flow.app().is_linking_media(), "the missing file is reported");
+    assert!(flow.app().project().is_missing(flow.app().project().assets()[1].id));
     flow.screenshot("missing-media");
     imports.borrow_mut().push_back(moved.clone());
     flow.click("찾기…");
-    flow.until("the relink", |app| !app.is_importing() && !app.is_asking());
+    flow.until("the relink", |app| !app.is_linking_media());
     assert_eq!(flow.app().project().assets()[1].info.path, moved);
     assert_eq!(flow.app().title(), "편집 - 편집됨");
     // 옮긴 파일에서 실제로 디코딩한다.
@@ -645,7 +649,13 @@ fn import_edit_preview_export() {
 
     // ── 클립을 모두 지우면 빈 시퀀스가 되고 내보낼 수 없다 ─────────────────
     while flow.clip_count() > 0 {
-        flow.click_at(flow.track(0));
+        // 첫 클립의 가운데를 누른다(끝을 누르면 클립이 아니라 편집점을 고른다).
+        let middle = {
+            let seq = flow.app().project().sequence().unwrap();
+            let first = &seq.video_tracks()[0].clips()[0];
+            first.start.0 + first.frames / 2
+        };
+        flow.click_at(flow.track(middle));
         assert!(flow.app().project().can_delete());
         flow.chord(Modifiers::SHIFT, Key::Delete);
     }
@@ -667,7 +677,7 @@ fn import_edit_preview_export() {
 
     // ── 창 ▸ 작업 영역 ▸ 저장된 레이아웃으로 재설정 ─────────────────
     flow.menu(&["창", "작업 영역", "저장된 레이아웃으로 재설정"]);
-    assert_eq!(flow.app().panels().len(), 14);
+    assert_eq!(flow.app().panels().len(), 15);
     assert_eq!(flow.app().mode(), Mode::Edit);
 
     // ── 창을 닫을 때도 저장하지 않은 변경을 묻는다 ─────────────────────

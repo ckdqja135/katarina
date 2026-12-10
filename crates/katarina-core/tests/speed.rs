@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AudioStreamInfo, ClipId, Edge, EditCommand, EditError, FrameRate, MediaInfo, MediaKind, Project, SeqFrame,
+    AudioStreamInfo, ClipId, Edge, EditCommand, EditError, Effects, FrameRate, MediaInfo, MediaKind, Project, SeqFrame,
     VideoStreamInfo,
 };
 
@@ -39,6 +39,8 @@ fn loaded() -> Project {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     };
     let mut p = Project::new();
     p.load_media(info);
@@ -255,6 +257,7 @@ fn fit_and_fill_frame_scale_video_clips() {
         height: 1280,
         sample_rate: 48_000,
         scale_motion: true,
+        sdr: Default::default(),
     })
     .unwrap();
     let fit = |p: &mut Project, fill| {
@@ -272,6 +275,100 @@ fn fit_and_fill_frame_scale_video_clips() {
     fit(&mut p, false).unwrap();
     assert_eq!(p.history().last().unwrap().label, "프레임에 맞춤");
     assert_eq!(p.sequence().unwrap().clip(clip).unwrap().1.effects.scale, 1000);
+
+    // 프레임 크기로 비율 조정을 끄면 원본 크기가 기준이고(비율은 그대로), 되돌릴 수 있고, 프레임에 맞춤·채우기는
+    // 다시 켠다. 소리 클립에는 쓰지 않는다.
+    let scale_to_frame = |p: &mut Project, on| p.apply(EditCommand::ScaleToFrame { clips: vec![clip], on });
+    let flag = |p: &Project| p.sequence().unwrap().clip(clip).unwrap().1.effects.scale_to_frame;
+    assert_eq!(scale_to_frame(&mut p, true), Err(EditError::Unchanged));
+    scale_to_frame(&mut p, false).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "프레임 크기로 비율 조정");
+    let effects = p.sequence().unwrap().clip(clip).unwrap().1.effects;
+    assert_eq!((effects.scale_to_frame, effects.scale), (false, 1000));
+    assert!(!effects.is_plain_picture());
+    // 1920×1080 원본이 720×1280 화면에: 맞추면 원본 픽셀 하나가 0.375, 원본 크기면 1.
+    assert_eq!(effects.base_fit((1920, 1080), (720, 1280), (720, 1280)), 1.0);
+    assert_eq!(
+        Effects::default().base_fit((1920, 1080), (720, 1280), (720, 1280)),
+        0.375
+    );
+    p.undo().unwrap();
+    assert!(flag(&p));
+    scale_to_frame(&mut p, false).unwrap();
+    fit(&mut p, true).unwrap();
+    assert!(flag(&p));
+    let a1 = p.sequence().unwrap().audio_tracks()[0].clips()[0].id;
+    assert_eq!(
+        p.apply(EditCommand::ScaleToFrame {
+            clips: vec![a1],
+            on: false
+        }),
+        Err(EditError::Unchanged)
+    );
+    // 이 값이 없는 예전 프로젝트의 효과는 켜진 것으로 읽는다.
+    let old: Effects = serde_json::from_str(r#"{"scale": 1500, "opacity": 1000, "volume": 0}"#).unwrap();
+    assert!(old.scale_to_frame);
+    assert!(
+        !serde_json::to_string(&Effects::default())
+            .unwrap()
+            .contains("scale_to_frame")
+    );
+
+    // 필드 옵션은 저장할 뿐 그림을 바꾸지 않는다(FilmCraft와 같다). 소리 클립에는 쓰지 않는다.
+    let options = katarina_core::FieldOptions {
+        reverse_dominance: true,
+        processing: katarina_core::FieldProcessing::AlwaysDeinterlace,
+    };
+    let field = |p: &mut Project, clips: Vec<ClipId>| p.apply(EditCommand::FieldOptions { clips, options });
+    field(&mut p, vec![clip]).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "필드 옵션");
+    let effects = p.sequence().unwrap().clip(clip).unwrap().1.effects;
+    assert_eq!(effects.field, options);
+    assert!(
+        Effects {
+            field: options,
+            ..Effects::default()
+        }
+        .is_plain_picture()
+    );
+    assert_eq!(field(&mut p, vec![clip]), Err(EditError::Unchanged));
+    assert_eq!(field(&mut p, vec![a1]), Err(EditError::Unchanged));
+    assert!(!serde_json::to_string(&Effects::default()).unwrap().contains("field"));
+
+    // 시간 보간: 동영상 클립에만 쓴다. 켜면 속도가 100%여도 클립 시간으로 읽는다(사이 장을 그리려고).
+    use katarina_core::{TimeInterpolation, Timing};
+    let interpolate =
+        |p: &mut Project, clips: Vec<ClipId>, mode| p.apply(EditCommand::TimeInterpolation { clips, mode });
+    let timing = |p: &Project| Timing::of(p.sequence().unwrap().clip(clip).unwrap().1);
+    assert_eq!(timing(&p), None);
+    interpolate(&mut p, vec![clip, a1], TimeInterpolation::FrameBlending).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "시간 보간: 프레임 혼합");
+    let read = timing(&p).unwrap();
+    assert!(read.pace.is_normal());
+    assert_eq!(read.interpolation, TimeInterpolation::FrameBlending);
+    let a1_effects = p.sequence().unwrap().clip(a1).unwrap().1.effects;
+    assert_eq!(a1_effects.interpolation, TimeInterpolation::FrameSampling);
+    assert_eq!(
+        interpolate(&mut p, vec![clip], TimeInterpolation::FrameBlending),
+        Err(EditError::Unchanged)
+    );
+    let saved = Project::from_json(&p.to_json()).unwrap();
+    let effects = saved.sequence().unwrap().clip(clip).unwrap().1.effects;
+    assert_eq!(effects.interpolation, TimeInterpolation::FrameBlending);
+    assert!(
+        Effects {
+            interpolation: TimeInterpolation::OpticalFlow,
+            ..Effects::default()
+        }
+        .is_plain_picture()
+    );
+    assert!(
+        !serde_json::to_string(&Effects::default())
+            .unwrap()
+            .contains("interpolation")
+    );
+    p.undo().unwrap();
+    assert_eq!(timing(&p), None);
 }
 
 #[test]
@@ -301,4 +398,53 @@ fn keyframe_places_follow_speed_and_reverse() {
             );
         }
     }
+}
+
+#[test]
+fn frame_hold_options_hold_the_chosen_frame_and_let_it_go_again() {
+    use katarina_core::HoldOn;
+    let mut p = loaded();
+    let clip = v1(&p);
+    let hold = |p: &mut Project, on: Option<HoldOn>| {
+        p.apply(EditCommand::FrameHoldOptions {
+            clips: vec![clip],
+            hold: on,
+        })
+    };
+    // 끝 표시: 마지막 프레임(359). 재생 헤드: 그 자리의 원본 프레임. 소스 타임코드: 그 원본 프레임.
+    hold(&mut p, Some(HoldOn::Out)).unwrap();
+    assert_eq!(p.history().last().unwrap().label, "프레임 고정 옵션");
+    assert_eq!((shows(&p, clip, 0), shows(&p, clip, 200)), (359, 359));
+    hold(&mut p, Some(HoldOn::Playhead(SeqFrame(42)))).unwrap();
+    assert_eq!(shows(&p, clip, 300), 42);
+    hold(&mut p, Some(HoldOn::Source(fps30().frame_to_tick(500)))).unwrap();
+    assert_eq!(shows(&p, clip, 300), 359, "원본 안으로 맞춘다");
+    hold(&mut p, Some(HoldOn::In)).unwrap();
+    assert_eq!(shows(&p, clip, 300), 0);
+    assert_eq!(hold(&mut p, Some(HoldOn::In)), Err(EditError::Unchanged));
+    // 고정을 풀면 다시 움직인다. 소리 클립은 고를 수 없다.
+    hold(&mut p, None).unwrap();
+    assert_eq!(shows(&p, clip, 300), 300);
+    assert_eq!(
+        p.apply(EditCommand::FrameHoldOptions {
+            clips: vec![clips_on(&p, "A1")[0].2],
+            hold: Some(HoldOn::In),
+        }),
+        Err(EditError::NothingSelected)
+    );
+    // 50 % 속도 클립에 프레임 고정을 추가한 조각(원본 50부터 620프레임)은 원본이 모자라 풀 수 없다.
+    speed(&mut p, clip, 50, false, true).unwrap();
+    p.apply(EditCommand::AddFrameHold {
+        clips: vec![clip],
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    let held = clips_on(&p, "V1")[1].2;
+    assert_eq!(
+        p.apply(EditCommand::FrameHoldOptions {
+            clips: vec![held],
+            hold: None,
+        }),
+        Err(EditError::MediaTooShort)
+    );
 }

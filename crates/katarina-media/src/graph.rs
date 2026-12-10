@@ -51,9 +51,9 @@ use std::path::Path;
 use crate::animate;
 use crate::fx::Clock;
 use katarina_core::{
-    AssetId, AudioCurve, AudioLane, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Layer, MediaAsset,
-    MediaKind, Mix, RenderPlan, Segment, SeqFrame, SrcFrame, Stack, Synthetic, TICKS_PER_SECOND, Tick, Timing,
-    TrackStrip, VideoStreamInfo,
+    AssetId, AudioCurve, AudioLane, AudioSpan, AudioStreamInfo, Effects, Fade, FrameRate, Fx, Hdr, Layer, MediaAsset,
+    MediaKind, Mix, Remix, RenderPlan, Segment, SeqFrame, SrcFrame, Stack, Synthetic, TICKS_PER_SECOND, Tick,
+    TimeInterpolation, Timing, TrackStrip, VideoStreamInfo, sample_tick, tick_samples,
 };
 
 /// 필터 그래프가 이보다 길면 파일로 넘긴다. Windows는 명령줄 전체가 32,767자까지라 입력 경로들이 들어갈 자리를
@@ -137,6 +137,22 @@ impl InputSeek {
         args.extend(["-protocol_whitelist", "file", "-i"].map(OsString::from));
         args.push(path.into());
         args
+    }
+
+    /// 원본 파일을 여는 인자. 이미지 시퀀스면 장들의 concat 목록을 연다([`crate::image_sequence`]).
+    pub fn source_args(&self, info: &katarina_core::MediaInfo) -> Vec<OsString> {
+        if info.image_sequence.is_some() {
+            match crate::image_sequence::list(info) {
+                Ok(list) => {
+                    let mut args = self.input_args(&list);
+                    let at = args.len() - 2;
+                    args.splice(at..at, ["-f", "concat", "-safe", "0"].map(OsString::from));
+                    return args;
+                }
+                Err(e) => log::warn!("could not write the image sequence list: {e}"),
+            }
+        }
+        self.input_args(&info.path)
     }
 }
 
@@ -286,6 +302,32 @@ fn known_color_space(space: &str) -> &str {
     if KNOWN.contains(&space) { space } else { "bt709" }
 }
 
+/// LUT로 SDR로 바꾸는 원본([`VideoStreamInfo::hdr`])의 Y'CbCr 행렬(`scale`의 `in_color_matrix`): HLG·PQ는
+/// BT.2020, 푸티지 해석으로 고른 색 공간은 파일의 것(기록이 없으면 크기로 고른다).
+fn lut_matrix(video: &VideoStreamInfo) -> &'static str {
+    match (video.hdr, video.color_space.as_deref()) {
+        (
+            Some(
+                Hdr::Hlg
+                | Hdr::Pq { .. }
+                | Hdr::HlgBt2446
+                | Hdr::Unmapped(katarina_core::ColorSpace::Rec2100Hlg | katarina_core::ColorSpace::Rec2100Pq),
+            ),
+            _,
+        ) => "bt2020",
+        (_, Some(space)) => match known_color_space(space) {
+            "smpte170m" => "smpte170m",
+            "bt470bg" => "bt470",
+            "smpte240m" => "smpte240m",
+            "fcc" => "fcc",
+            "bt2020nc" | "bt2020c" => "bt2020",
+            _ => "bt709",
+        },
+        (_, None) if video.height.min(video.width) >= 720 => "bt709",
+        (_, None) => "bt601",
+    }
+}
+
 /// 원본을 보이는 크기로 바꾸고(`flatten`이면 투명한 부분을 검정 위에 얹고, 디인터레이스, 정사각형이
 /// 아닌 픽셀 늘리기), `crop`(끝에 쉼표)을 거쳐 `scale` 필터로 크기를 바꾸며 색을 BT.709 SDR로 맞춘 뒤
 /// `end`를 붙인다.
@@ -327,8 +369,9 @@ fn convert(
         let (rgb, back) = match (video.hdr, video.color_space.as_deref()) {
             (Some(hdr), _) => (
                 format!(
-                    "scale=iw:ih:in_color_matrix=bt2020:out_range=pc:flags={flags},format=gbrp16le,\
+                    "scale=iw:ih:in_color_matrix={}:out_range=pc:flags={flags},format=gbrp16le,\
                      lut3d=file={}:interp=tetrahedral,{working}",
+                    lut_matrix(video),
                     crate::hdr::lut_name(hdr)
                 ),
                 "out_color_matrix=bt709:out_range=tv,\
@@ -359,10 +402,11 @@ fn convert(
     }
     if let Some(hdr) = video.hdr {
         return format!(
-            "{before}{crop}{scale}:in_color_matrix=bt2020:out_range=pc,format=gbrp16le,\
+            "{before}{crop}{scale}:in_color_matrix={}:out_range=pc,format=gbrp16le,\
              lut3d=file={}:interp=tetrahedral,\
              scale=out_color_matrix=bt709:out_range=tv:flags={flags},format=yuv420p10le,\
              setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709,{end}",
+            lut_matrix(video),
             crate::hdr::lut_name(hdr)
         );
     }
@@ -402,7 +446,7 @@ pub(crate) fn placement(
         return None;
     }
     // 원본 픽셀 하나가 화면에서 차지하는 가로·세로 크기.
-    let fit = (w / iw).min(h / ih);
+    let fit = effects.base_fit((video.width, video.height), size, output);
     let (kx, ky) = (fit * sx, fit * sy);
     let (px, py) = effects.center(output.0, output.1);
     let c = (px * w / f64::from(output.0), py * h / f64::from(output.1));
@@ -480,6 +524,10 @@ pub fn video_source<'a>(plan: &'a RenderPlan, segment: &Segment) -> Option<(&'a 
 /// 원본의 `first` 프레임부터 읽기 위한 탐색. 사진은 한 장뿐이라 언제나 처음부터 읽고
 /// 프레임 격자가 그 한 장을 되풀이한다.
 pub fn video_seek(asset: &MediaAsset, first: i64, rate: FrameRate) -> InputSeek {
+    // 오프라인 원본은 오프라인 화면 한 장을 되풀이한다.
+    if crate::offline::status(asset).is_some() {
+        return InputSeek::before(0, rate);
+    }
     match asset.info.kind {
         // 리더는 프레임마다 그림이 달라 그 프레임부터 그려 읽는다.
         MediaKind::Synthetic if asset.info.synthetic == Some(Synthetic::CountingLeader) => {
@@ -566,6 +614,35 @@ fn synthetic_audio(kind: Synthetic, rate: FrameRate, first: i64, until: i64) -> 
     )
 }
 
+/// 오프라인 원본의 소리: 원본 프레임 `first`부터 `until`까지의 무음(그 원본의 샘플 레이트와 채널 수라서 파일을
+/// 읽을 때와 같이 다룬다). 원본 시각을 매긴다.
+fn offline_audio(rate: FrameRate, sample_rate: u32, channels: u16, first: i64, until: i64) -> String {
+    let start = rate.sample_at_frame(first.max(0), sample_rate);
+    let end = rate.sample_at_frame(until.max(first.max(0)) + 1, sample_rate);
+    let exprs = vec!["0"; usize::from(channels.max(1))].join("|");
+    format!(
+        "aevalsrc=exprs='{exprs}':s={sample_rate},atrim=end_sample={},asetpts=(N+{start})/SR/TB",
+        (end - start).max(1)
+    )
+}
+
+/// 오프라인 원본의 그림을 읽는 입력 인자(그 항목의 영상 크기로 그린 오프라인 화면 한 장)와 그 뒤의 필터.
+pub(crate) fn offline_video(
+    asset: &MediaAsset,
+    video: &VideoStreamInfo,
+    reason: crate::offline::Reason,
+) -> (Vec<OsString>, &'static str) {
+    let path = crate::offline::write_slate(asset, (video.width, video.height), reason);
+    (
+        ["-protocol_whitelist", "file", "-i"]
+            .map(OsString::from)
+            .into_iter()
+            .chain([path.into_os_string()])
+            .collect(),
+        "format=rgb24",
+    )
+}
+
 /// 효과가 읽는 트랙을 그리는 데 쓰는, 겹쳐 그리는 구간 하나의 것들.
 struct Read<'a> {
     plan: &'a RenderPlan,
@@ -587,7 +664,7 @@ fn layer_scale(plan: &RenderPlan, asset: AssetId, effects: Effects, size: (u32, 
         Some(v) if !is_adjustment(plan, asset) => (v.width, v.height),
         _ => (plan.output.width, plan.output.height),
     };
-    let fit = (f64::from(size.0) / f64::from(source.0.max(1))).min(f64::from(size.1) / f64::from(source.1.max(1)));
+    let fit = effects.base_fit(source, size, (plan.output.width, plan.output.height));
     let (sx, sy) = effects.scale_xy();
     let (kx, ky) = (fit * sx, fit * sy);
     if effects.rotation % 3600 == 0 {
@@ -701,6 +778,11 @@ fn paced_clock(plan: &RenderPlan, fx: Option<usize>, timing: &Timing, t0: i64, n
 /// 건너뛰고 느리면 되풀이한다), 역방향은 같은 장들을 거꾸로 세운다. 프레임 고정은 한 장을 되풀이한다(`frozen`이면
 /// `prepare`가 이미 그 장을 되풀이하며 효과를 움직인다). 시각은 클립 시간으로 매겨 `fade`(클립 시간)를 붙인 뒤 0부터
 /// 다시 매긴다. `(early, late)`는 효과(에코)를 위해 앞뒤로 더 읽는 장 수다: 효과를 지난 뒤 `[t0, t0 + n)`만 남긴다.
+///
+/// 시간 보간이 프레임 혼합이나 광학 흐름이면(프레임 고정이 아닐 때) 격자의 장을 고르지 않고 `minterpolate`로 정확한
+/// 원본 시각의 장을 만든다(FilmCraft `crates/render/src/lib.rs`의 `interpolation_blend`): 첫 장의 원본 시각을 0으로
+/// 옮기면 만든 장들이 그 시각부터 격자에 놓인다. 클립의 원본 끝부터는 잘려 나간 원본이므로 섞지 않는다(마지막 장을
+/// 되풀이한다). 장면 바뀜을 찾지 않고 늘 섞는다.
 #[allow(clippy::too_many_arguments)]
 fn paced_filter(
     timing: &Timing,
@@ -728,8 +810,25 @@ fn paced_filter(
     let pick = if timing.pace.hold.is_some() && !frozen {
         format!("{grid},trim=end_frame=1,tpad=stop={}:stop_mode=clone", (n - 1).max(0))
     } else {
+        let mode = match timing.interpolation {
+            _ if timing.pace.hold.is_some() => None,
+            TimeInterpolation::FrameSampling => None,
+            TimeInterpolation::FrameBlending => Some("mi_mode=blend"),
+            TimeInterpolation::OpticalFlow => Some("mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1"),
+        };
+        let read = match mode {
+            Some(mode) => {
+                let end = Tick(timing.source_in.0 + timing.pace.scale(rate.frame_to_tick(timing.frames)).0);
+                format!(
+                    "setpts=PTS-({})/TB,trim=end={},minterpolate=fps={num}/{den}:{mode}:scd=none,trim=start=0",
+                    seconds(low),
+                    seconds(Tick((end.0 - low.0).max(1)))
+                )
+            }
+            None => grid,
+        };
         format!(
-            "{grid},tpad=stop=-1:stop_mode=clone,trim=end_frame={n}{}",
+            "{read},tpad=stop=-1:stop_mode=clone,trim=end_frame={n}{}",
             if timing.pace.reverse && timing.pace.hold.is_none() {
                 ",reverse"
             } else {
@@ -906,6 +1005,25 @@ impl Graph {
                 .push(format!("[{input}:0]setpts=(N+{first})/FRAME_RATE/TB[{out}]"));
             return out;
         }
+        if let Some(reason) = crate::offline::status(asset) {
+            let out = format!("off{}_", self.nests);
+            self.nests += 1;
+            if audio {
+                let (rate, stream) = (plan.output.frame_rate, asset.info.audio.as_ref());
+                let (sample_rate, channels) = stream.map_or((plan.sample_rate, 2), |a| (a.sample_rate, a.channels));
+                self.statements.push(format!(
+                    "{}[{out}]",
+                    offline_audio(rate, sample_rate, channels, seek.first_frame, until)
+                ));
+                return out;
+            }
+            if let Some(video) = asset.info.video.as_ref() {
+                let (args, filter) = offline_video(asset, video, reason);
+                let input = self.add_input(args);
+                self.statements.push(format!("[{input}:0]{filter}[{out}]"));
+                return out;
+            }
+        }
         if let Some(kind) = asset.info.synthetic {
             let out = format!("syn{}_", self.nests);
             self.nests += 1;
@@ -930,7 +1048,7 @@ impl Graph {
             }
         }
         let Some(inner) = plan.nest(asset.id) else {
-            let input = self.add_input(seek.input_args(&asset.info.path));
+            let input = self.add_input(seek.source_args(&asset.info));
             return format!("{input}:{index}");
         };
         let out = format!("nest{}_", self.nests);
@@ -1086,6 +1204,10 @@ impl Graph {
                     labels.push(self.audio_mix(plan, &group[0], mix, &prefix));
                     continue;
                 }
+                if let Some(remix) = group[0].remix.and_then(|i| plan.remixes.get(i)) {
+                    labels.push(self.remix_audio(plan, &group[0], remix, &prefix));
+                    continue;
+                }
                 let paced = group[0].timing.and_then(|t| {
                     let asset = plan.asset(group[0].asset?)?;
                     Some((t, asset, asset.info.audio.as_ref()?))
@@ -1166,7 +1288,16 @@ impl Graph {
                 labels.extend(part.outputs);
             }
             let track = format!("{out}{t}");
-            let strip = animate::strip(&lane.strip).unwrap_or_else(|| "anull".to_string());
+            // 트랙의 줄, 그다음 지나는 서브믹스 줄들.
+            let strips: Vec<String> = std::iter::once(&lane.strip)
+                .chain(&lane.route)
+                .filter_map(animate::strip)
+                .collect();
+            let strip = if strips.is_empty() {
+                "anull".to_string()
+            } else {
+                strips.join(",")
+            };
             self.statements.push(join(&labels, true, &strip, &track));
             tracks.push(track);
         }
@@ -1250,6 +1381,14 @@ impl Graph {
         // 프레임 고정 클립에 클립 시간으로 움직이는 효과가 있으면 효과 앞의 격자가 그 장을 되풀이한다(효과가 모두
         // 아무것도 하지 않으면 격자도 없다).
         let frozen = clock.is_some_and(|c| c.hold && prepare.contains(&c.grid()));
+        // 스틸 이미지는 한 장뿐이라 사이 장이 없다.
+        let timing = &Timing {
+            interpolation: match asset.info.kind {
+                MediaKind::Still => TimeInterpolation::FrameSampling,
+                _ => timing.interpolation,
+            },
+            ..*timing
+        };
         self.statements.push(format!(
             "[{input}]{}[{out}]",
             paced_filter(
@@ -1262,6 +1401,120 @@ impl Graph {
                 layer,
                 tail
             )
+        ));
+        out
+    }
+
+    /// 리믹스한 소리 클립의 구간(FilmCraft `crates/render/src/remix.rs`의 `read`·`render`)을 출력 샘플 레이트
+    /// 스테레오로 읽는다. 구간이 보는 리믹스 출력 `[o0, o1)`에 걸친 조각마다 원본을 따로 읽어 제자리에 놓고
+    /// 더한다. 이음매 `J`는 `[J − x/2, J + x/2)` 동안 나가는 조각이 cos, 들어오는 조각이 sin으로 바뀐다(등전력,
+    /// `afade`의 `qsin`). 구간이 페이드 가운데서 시작하면 그 조각을 페이드 처음부터 읽고 끝에 잘라 낸다. 시각은
+    /// 1:1로 읽는 클립처럼 원본 시각으로 매겨 효과·페이드·볼륨을 붙인다. 출력 라벨을 돌려준다.
+    ///
+    /// ```text
+    ///  조각₀ ████████████▓▒░            ░▒▓ = 이음매의 크로스페이드(x)
+    ///  조각₁            ░▒▓██████████▓▒░
+    ///  조각₂                       ░▒▓██████
+    ///  구간          [o0 ─────────── o1)
+    /// ```
+    fn remix_audio(&mut self, plan: &RenderPlan, segment: &Segment, remix: &Remix, prefix: &str) -> String {
+        let rate = plan.output.frame_rate;
+        let r = plan.sample_rate;
+        let out = format!("{prefix}r");
+        let out_len = segment.audio_span(rate, r, r).out_len;
+        let source = segment
+            .asset
+            .and_then(|id| plan.asset(id))
+            .and_then(|a| Some((a, a.info.audio.as_ref()?)));
+        let Some((asset, stream)) = source else {
+            self.statements.push(silence(&out, out_len, r));
+            return out;
+        };
+        let start = rate.sample_at_frame(segment.src_in.0, r);
+        let (o0, o1) = (
+            start - tick_samples(remix.anchor, r),
+            start - tick_samples(remix.anchor, r) + out_len,
+        );
+        let (pieces, x) = remix.samples(r);
+        let (h0, h1) = (x / 2, x - x / 2);
+        let last = pieces.len().saturating_sub(1);
+        // 조각마다 (출력 자리 [a, z), 원본 표본, 페이드 인 시작, 페이드 아웃 시작) — 자리는 리믹스 출력의 표본.
+        let mut reads = Vec::new();
+        let mut d = 0i64;
+        for (i, &(src, len)) in pieces.iter().enumerate() {
+            let (ds, de) = (d, d + len);
+            d = de;
+            let fade_in = i > 0 && x > 0;
+            let fade_out = i < last && x > 0;
+            let s = if fade_in { ds - h0 } else { ds };
+            let e = if fade_out { de + h1 } else { de };
+            let (mut a, z) = (s.max(o0), e.min(o1));
+            if z <= a {
+                continue;
+            }
+            if fade_in && a < ds + h1 {
+                a = s;
+            } else if fade_out && a > de - h0 {
+                a = de - h0;
+            }
+            // 원본 앞(첫 조각의 페이드 인 앞)은 읽지 않는다.
+            let a = a.max(ds - src);
+            reads.push((
+                a,
+                z,
+                src + (a - ds),
+                (fade_in && a <= s).then_some(s - a),
+                fade_out.then_some(de - h0 - a),
+            ));
+        }
+        // 리믹스의 원본 시작이 프레임 경계에 있지 않으면 첫 구간은 리믹스 출력보다 조금 앞에서 시작한다: 그만큼
+        // 무음을 앞에 둔다.
+        let Some(base) = reads.iter().map(|read| read.0).min().map(|b| b.min(o0)) else {
+            self.statements.push(silence(&out, out_len, r));
+            return out;
+        };
+        let sr = i128::from(stream.sample_rate);
+        let mut labels = Vec::new();
+        for (k, (a, z, src, fade_in, fade_out)) in reads.into_iter().enumerate() {
+            let n = z - a;
+            let first = (i128::from(src) * sr / i128::from(r)) as i64;
+            let count = (i128::from(n) * sr / i128::from(r)) as i64 + 3;
+            let (from, to) = (sample_tick(src, r), sample_tick(src + n, r));
+            let seek = InputSeek::with_audio_preroll(rate.tick_to_frame(from), rate);
+            let input = self.open(plan, asset, stream.index, seek, rate.tick_to_frame(to) + 2, true);
+            let fades: String = fade_in
+                .map(|at| format!(",afade=t=in:ss={at}:ns={x}:curve=qsin"))
+                .into_iter()
+                .chain(fade_out.map(|at| format!(",afade=t=out:ss={at}:ns={x}:curve=qsin")))
+                .collect();
+            let label = format!("{prefix}p{k}");
+            self.statements.push(format!(
+                "[{input}]aresample=async=1:first_pts={first}{},apad,atrim=end_sample={count},asetpts=PTS-STARTPTS,\
+                 aresample={r},apad,atrim=end_sample={n},asetpts=PTS-STARTPTS{fades},adelay=delays={}S:all=1,{STEREO}[{label}]",
+                channel_map(stream.channels, picked(asset)),
+                a - base,
+            ));
+            labels.push(label);
+        }
+        let mixed = format!("{prefix}m");
+        let inputs: String = labels.iter().map(|l| format!("[{l}]")).collect();
+        self.statements.push(if labels.len() == 1 {
+            format!("{inputs}anull[{mixed}]")
+        } else {
+            format!(
+                "{inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[{mixed}]",
+                labels.len()
+            )
+        });
+        let animation = segment.animation.and_then(|i| plan.animations.get(i));
+        self.statements.push(format!(
+            "[{mixed}]apad,atrim=start_sample={}:end_sample={},asetpts=(N+({start}))/SR/TB{}{}{},\
+             asetpts=PTS-STARTPTS,{STEREO}[{out}]",
+            o0 - base,
+            o1 - base,
+            Self::sound(plan, segment.fx, r, start, (start, start + out_len)),
+            audio_fade(segment.fade, rate, r),
+            animate::sound(&segment.effects, animation, rate, 0),
         ));
         out
     }
@@ -1364,6 +1617,7 @@ impl Graph {
             timing: layer.timing,
             fx: layer.fx,
             lead: 0,
+            remix: None,
         };
         let masks_of = |i: Option<usize>| i.and_then(|i| stack.masks.get(i)).map(Vec::as_slice);
         let blends = stack
@@ -2151,6 +2405,7 @@ impl Graph {
             timing: None,
             fx: None,
             lead: 0,
+            remix: None,
         };
         let animated_with = |clock: Option<&Clock>| {
             animation.map(|a| {
@@ -2334,6 +2589,7 @@ impl Graph {
             timing: None,
             fx: None,
             lead: 0,
+            remix: None,
         };
         let Some((source, video)) = video_source(plan, &piece) else {
             let label = format!("{prefix}k");
@@ -2492,6 +2748,7 @@ impl Graph {
             timing: None,
             fx: None,
             lead: 0,
+            remix: None,
         };
         let seek = InputSeek::with_audio_preroll(piece.src_in.0, rate);
         let input = self.open(plan, source, stream.index, seek, piece.src_out.0, true);
@@ -2662,6 +2919,8 @@ pub fn group_segments(segments: &[Segment], max_gap: i64, max_groups: usize) -> 
             && next.stack.is_none()
             && prev.timing.is_none()
             && next.timing.is_none()
+            && prev.remix.is_none()
+            && next.remix.is_none()
             // 효과가 있는 구간은 디코딩한 그림 전체에 그 효과를 걸므로 혼자 읽는다.
             && prev.fx.is_none()
             && next.fx.is_none())
@@ -2748,6 +3007,7 @@ mod tests {
                     timing: None,
                     fx: None,
                     lead: 0,
+                    remix: None,
                 };
                 at += b - a;
                 s

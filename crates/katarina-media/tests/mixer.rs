@@ -441,3 +441,41 @@ fn a_range_export_keeps_track_keyframes_in_place() {
         );
     }
 }
+
+#[test]
+fn tracks_sent_to_a_submix_take_its_fader_pan_and_mute() {
+    let fx = Fixture::new();
+    let mut p = dc_project(&fx, 1);
+    let a1 = a(&p, 0);
+    let level = |p: &Project| fx.at(&p.render_plan().unwrap(), 0.5);
+    for channels in [TrackChannels::Stereo, TrackChannels::Mono] {
+        p.apply(EditCommand::AddSubmix { channels }).unwrap();
+    }
+    let seq = p.sequence().unwrap();
+    let (s1, s2) = (seq.submix_tracks()[0].id, seq.submix_tracks()[1].id);
+    // A1(−6 dB) → 서브믹스 1(−6 dB) → 믹스(−6 dB).
+    p.apply(EditCommand::SetOutput {
+        track: a1,
+        output: Some(s1),
+    })
+    .unwrap();
+    for strip in [Strip::Track(a1), Strip::Track(s1), Strip::Mix] {
+        set(&mut p, strip, Lane::Volume, -60);
+    }
+    let g = 0.5 * 10f32.powf(-18.0 / 20.0);
+    assert!(close(level(&p), (g, g)), "{:?}", level(&p));
+    // 서브믹스 1 → 모노 서브믹스 2(가운데는 −3 dB, 오른쪽 끝이면 오른쪽만).
+    p.apply(EditCommand::SetOutput {
+        track: s1,
+        output: Some(s2),
+    })
+    .unwrap();
+    let k = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(close(level(&p), (g * k, g * k)), "{:?}", level(&p));
+    set(&mut p, Strip::Track(s2), Lane::Pan, 1000);
+    let got = level(&p);
+    assert!(got.0.abs() < 1e-6 && (got.1 - g).abs() < 1e-4, "{got:?}");
+    // 서브믹스 음소거 키프레임도 그리로 가는 소리를 끈다.
+    key(&mut p, Strip::Track(s1), Lane::Mute, 0, 1);
+    assert_eq!(level(&p), (0.0, 0.0));
+}

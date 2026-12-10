@@ -4,7 +4,7 @@
 //! 패널(소스 모니터, 작업 내역, 오디오 미터)은 내용이 없을 때의 모습으로 그린다.
 
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
-use katarina_core::{Marks, MediaAsset, MediaKind};
+use katarina_core::{EditCommand, Marks, MediaAsset, MediaKind};
 
 use super::{Action, KatarinaApp};
 use crate::dock::{Panel, PanelBody};
@@ -62,6 +62,7 @@ impl PanelBody for Body<'_> {
             Panel::AudioTrackMixer => super::mixer::show(self.app, ui, self.actions),
             Panel::EssentialSound => super::essential_sound::show(self.app, ui, self.actions),
             Panel::Markers => super::markers_panel::show(self.app, ui, self.actions),
+            Panel::MediaBrowser => super::media_browser::show(self.app, ui),
         }
     }
 }
@@ -207,6 +208,11 @@ impl Body<'_> {
 
     /// 프로그램 모니터: 시퀀스를 보여 준다.
     fn program(&mut self, ui: &mut Ui) {
+        // 편집점을 고르면 트림 모니터가 된다.
+        if !self.app.edit_points.is_empty() {
+            self.app.trim_monitor(ui);
+            return;
+        }
         let mut view = std::mem::replace(&mut self.app.program_view, MonitorView::new(MonitorKind::Program));
         let app = &*self.app;
         let sequence = app.project.sequence();
@@ -337,6 +343,11 @@ impl Body<'_> {
 
         let playing = self.app.playing();
         let dropping = self.app.asset_drag.and_then(|drag| self.app.dropping(drag));
+        // 고른 것 가운데 하나를 끌어 놓으면 고른 것 모두를 이어서 놓는다.
+        let dragged = self
+            .app
+            .asset_drag
+            .map_or_else(Vec::new, |drag| self.app.dragged_items(drag));
         let owner = active.map(katarina_core::MarkerOwner::Sequence);
         let events = self.app.timeline.show(
             ui,
@@ -349,6 +360,10 @@ impl Body<'_> {
                 transition: self.app.transition_drag,
                 effect: self.app.fx_drag,
                 template: self.app.templates.drag.is_some(),
+                copied: !self.app.clipboard.is_empty(),
+                source_open: self.app.source.is_some(),
+                edit_points: &self.app.edit_points,
+                render_bar: &self.app.render_files.bar,
             },
         );
         self.actions.extend(events.into_iter().filter_map(|event| {
@@ -356,12 +371,16 @@ impl Body<'_> {
                 TimelineEvent::EditMarker(id) => Action::EditMarker(owner?, id),
                 TimelineEvent::Seek(to) => Action::Seek(to),
                 TimelineEvent::Select(clips) => Action::Select(clips),
+                TimelineEvent::SelectEditPoint(point, add) => Action::SelectEditPoint(point, add),
                 TimelineEvent::SelectGap(track, at) => Action::SelectGap(track, at),
                 TimelineEvent::SelectTransition(id, add) => Action::SelectTransition(id, add),
                 TimelineEvent::Command(command) => Action::Command(command),
                 TimelineEvent::TransitionDuration(id) => Action::TransitionDuration(id),
                 TimelineEvent::SelectCaption(id, add) => Action::SelectCaption(id, add),
                 TimelineEvent::EditCaption(id) => Action::EditCaption(id),
+                TimelineEvent::Edit(command) if dragged.len() > 1 && matches!(*command, EditCommand::Place { .. }) => {
+                    Action::PlaceItems(command, dragged.clone())
+                }
                 TimelineEvent::Edit(command) => Action::Edit(command),
                 TimelineEvent::EditDrag(command, first) => Action::EditDrag(command, first),
                 TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
@@ -494,6 +513,7 @@ impl Body<'_> {
             return;
         };
         let info = asset.info.clone();
+        let (start, tape) = (asset.start_timecode().map(str::to_string), asset.tape_name.clone());
         // 합성 항목은 파일이 없어 그 이름만 보인다.
         let title = match info.synthetic {
             Some(_) => asset.name(),
@@ -519,6 +539,9 @@ impl Body<'_> {
                     row(ui, "해상도", format!("{} × {}", video.width, video.height));
                     if info.kind == MediaKind::Still {
                         row(ui, "종류", "사진".to_string());
+                    } else if info.image_sequence.is_some() {
+                        row(ui, "종류", "이미지 시퀀스".to_string());
+                        row(ui, "프레임 속도", text::frame_rate(info.frame_rate));
                     } else {
                         row(ui, "프레임 속도", text::frame_rate(info.frame_rate));
                     }
@@ -536,6 +559,13 @@ impl Body<'_> {
                 }
             }
             row(ui, "미디어 지속 시간", smpte(frames, rate));
+            // 클립 수정 ▸ 타임코드로 정한 값(없으면 파일의 것)과 테이프 이름.
+            if let Some(start) = start {
+                row(ui, "시작 타임코드", start);
+            }
+            if let Some(tape) = tape {
+                row(ui, "테이프 이름", tape);
+            }
             section(ui, "오디오");
             match &info.audio {
                 Some(audio) => {

@@ -593,9 +593,17 @@ impl Graphic {
                 notices: Vec::new(),
                 timecode: None,
                 synthetic: None,
+                identity: None,
+                image_sequence: None,
             },
             name: None,
             channel_map: None,
+            timecode: None,
+            tape_name: None,
+            color_space: None,
+            subclip: None,
+            offline: false,
+            proxy: None,
         }
     }
 
@@ -629,9 +637,17 @@ pub fn canvas(width: u32, height: u32, rate: FrameRate) -> MediaAsset {
             notices: Vec::new(),
             timecode: None,
             synthetic: None,
+            identity: None,
+            image_sequence: None,
         },
         name: None,
         channel_map: None,
+        timecode: None,
+        tape_name: None,
+        color_space: None,
+        subclip: None,
+        offline: false,
+        proxy: None,
     }
 }
 
@@ -804,6 +820,9 @@ impl crate::timeline::Sequence {
             name: None,
             channels: Vec::new(),
             essential: None,
+            label: None,
+            group: None,
+            remix: None,
         };
         self.track_mut(track).expect("found or made").place(clip);
         Ok(id)

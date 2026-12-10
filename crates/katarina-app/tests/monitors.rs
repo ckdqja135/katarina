@@ -136,6 +136,21 @@ impl Editor {
     }
 
     /// 타임라인 트랙 줄에서 프레임 경계 `frame`.
+    /// 메뉴 단추를 차례로 누른다(이름 뒤에 단축키가 붙을 수 있다).
+    fn menu(&mut self, path: &[&str]) {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        for name in path {
+            let with_shortcut = format!("{name} ");
+            let label = |node: &egui_kittest::Node<'_>| node.accesskit_node().label().unwrap_or_default();
+            self.harness
+                .get_all_by_role(eframe::egui::Role::Button)
+                .find(|n| label(n) == *name || label(n).starts_with(&with_shortcut))
+                .unwrap_or_else(|| panic!("no menu item {name:?}"))
+                .click();
+            self.steps(2);
+        }
+    }
+
     fn lane_edge(&self, track: &str, frame: i64) -> eframe::egui::Pos2 {
         let seq = self.app().project().sequence().unwrap();
         self.app().timeline().edge_point(seq, track, frame).unwrap()
@@ -239,6 +254,177 @@ fn source_marks_go_into_the_sequence() {
     assert_eq!(e.app().project().duration(), before);
     assert!(e.app().message().unwrap().text.contains("표시"));
     common::check_names(&e.harness);
+}
+
+#[test]
+fn split_marks_make_j_and_l_cuts_from_the_source_and_are_found_again() {
+    let mut e = editor();
+    let cafe = e.app().project().assets()[1].id;
+    common::double_click_item(&mut e.harness, "카페.mp4");
+    e.wait_source(0);
+    // 소스: 시작 10, 끝 30, 오디오 입력 5(소리가 영상보다 5프레임 먼저 시작하는 J 컷).
+    for (frame, key) in [(10, Key::I), (30, Key::O)] {
+        while e.source_position() < frame {
+            e.press(Key::ArrowRight);
+        }
+        e.wait_source(frame);
+        e.press(key);
+    }
+    e.chord(Modifiers::SHIFT, Key::I);
+    e.wait_source(10);
+    for _ in 0..5 {
+        e.press(Key::ArrowLeft);
+    }
+    e.wait_source(5);
+    e.menu(&["마커", "분할 표시", "오디오 입력"]);
+    assert_eq!(
+        e.app().project().source_split(cafe).audio_in,
+        Some(fps30().frame_to_tick(5))
+    );
+    // ,(삽입): 영상 [10, 31)은 5에, 소리 [5, 31)은 0에 놓이고 재생 헤드는 그 끝(26)으로 간다.
+    e.press(Key::Comma);
+    assert_eq!(e.lane("V1")[0], (5, 26, 10));
+    assert_eq!(e.lane("A1")[0], (0, 26, 5));
+    assert_eq!(e.app().project().playhead(), SeqFrame(26));
+
+    // 시퀀스: 비디오 출력 분할 표시를 찍고, 다른 곳에서 분할 지점으로 이동하면 그리로 간다.
+    e.seek_sequence(100);
+    e.menu(&["마커", "분할 표시", "비디오 출력"]);
+    assert_eq!(
+        e.app().project().sequence().unwrap().split_marks().video_out,
+        Some(SeqFrame(100))
+    );
+    e.seek_sequence(40);
+    e.menu(&["마커", "분할 지점으로 이동", "비디오 출력"]);
+    assert_eq!(e.app().project().playhead(), SeqFrame(100));
+    // 보통 끝 표시를 찍으면 끝 분할 표시는 지워진다.
+    e.press(Key::O);
+    assert!(e.app().project().sequence().unwrap().split_marks().is_empty());
+    common::check_names(&e.harness);
+}
+
+#[test]
+fn guides_come_off_the_rulers_move_and_go_back_onto_them() {
+    use egui_kittest::kittest::Queryable;
+    let mut e = editor();
+    let guides = |e: &Editor| e.app().program_monitor().guides().list.clone();
+    e.menu(&["보기", "눈금자 표시"]);
+    let pic = e.app().program_monitor().picture_rect().unwrap();
+    // 320×180 시퀀스: 화면 픽셀 하나의 크기.
+    let k = pic.width() / 320.0;
+    let top = e.harness.get_by_label("위 눈금자").rect();
+    // 위 눈금자에서 화면으로 끌면 가로 안내선이 그 높이(픽셀)에 생긴다.
+    let to = pic.center();
+    e.drag(eframe::egui::pos2(to.x, top.center().y), to);
+    let made = guides(&e);
+    assert_eq!(made.len(), 1);
+    assert!(!made[0].vertical);
+    assert!((made[0].position - 90).abs() <= 1, "{made:?}");
+    // 안내선 추가…: 처음 값은 화면 가운데 세로선(160).
+    e.menu(&["보기", "안내선 추가…"]);
+    e.steps(2);
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    let added = guides(&e)[1];
+    assert_eq!((added.vertical, added.position), (true, 160));
+    // 세로 안내선을 오른쪽으로 끌면 옮겨진다.
+    let at = eframe::egui::pos2(pic.left() + 160.0 * k, pic.top() + 10.0);
+    e.drag(at, at + eframe::egui::vec2(40.0 * k, 0.0));
+    assert!((guides(&e)[1].position - 200).abs() <= 1, "{:?}", guides(&e));
+    // 왼쪽 눈금자로 끌어 놓으면 지워진다.
+    let left = e.harness.get_by_label("왼쪽 눈금자").rect();
+    let at = eframe::egui::pos2(pic.left() + 200.0 * k, pic.top() + 10.0);
+    e.drag(at, eframe::egui::pos2(left.center().x, at.y));
+    assert_eq!(guides(&e).len(), 1);
+    // 잠그면 끌 수 없고, 지우기는 모두 지운다.
+    e.menu(&["보기", "안내선 잠금"]);
+    assert!(e.harness.query_by_label("가로 안내선").is_none());
+    let kept = guides(&e);
+    e.menu(&["보기", "안내선 템플릿", "안내선을 템플릿으로 저장…"]);
+    e.steps(2);
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    e.menu(&["보기", "안내선 지우기"]);
+    assert!(guides(&e).is_empty());
+    // 안내선 관리…: 저장한 템플릿("안내선")을 적용하면 그 안내선들로 돌아오고, 삭제하면 목록이 빈다.
+    e.menu(&["보기", "안내선 템플릿", "안내선 관리…"]);
+    e.steps(2);
+    e.harness.get_by_label("안내선").click();
+    e.steps(1);
+    e.harness.get_by_label("적용").click();
+    e.steps(2);
+    assert_eq!(guides(&e), kept);
+    e.menu(&["보기", "안내선 템플릿", "안내선 관리…"]);
+    e.steps(2);
+    e.harness.get_by_label("안내선").click();
+    e.steps(1);
+    e.harness.get_by_label("삭제").click();
+    e.steps(2);
+    e.harness.get_by_label("저장된 안내선 템플릿 없음.");
+    e.harness.get_by_label("닫기").click();
+    e.steps(2);
+    assert!(e.harness.query_by_label("안내선 관리").is_none());
+}
+
+#[test]
+fn modify_timecode_sets_the_start_timecode_and_tape_name_of_the_chosen_item() {
+    use eframe::egui::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut e = editor();
+    let cafe = e.app().project().assets()[1].id;
+    // 프로젝트 패널에서 카페.mp4를 고르고 클립 ▸ 수정 ▸ 타임코드….
+    let rect = e.harness.get_by_role_and_label(Role::ListItem, "카페.mp4").rect();
+    e.click(eframe::egui::pos2(rect.left() + 40.0, rect.center().y));
+    e.menu(&["클립", "수정", "타임코드…"]);
+    e.steps(2);
+    // 처음에는 파일 타임코드를 쓴다: 끄고 타임코드와 테이프 이름을 넣는다.
+    e.harness.get_by_label("파일 타임코드 사용").click();
+    e.steps(2);
+    for (label, text) in [("타임코드 설정:", "01:00:10:00"), ("테이프 이름:", "A001")] {
+        let field = e.harness.get_by_role_and_label(Role::TextInput, label);
+        field.click();
+        e.steps(1);
+        e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        e.harness.get_by_role_and_label(Role::TextInput, label).type_text(text);
+        e.steps(1);
+    }
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    let asset = e.app().project().asset(cafe).unwrap();
+    assert_eq!(
+        (asset.start_timecode(), asset.tape_name.as_deref()),
+        (Some("01:00:10:00"), Some("A001"))
+    );
+    // 속성 패널에 보인다.
+    e.harness.get_by_label("01:00:10:00");
+    e.harness.get_by_label("A001");
+
+    // 클립 ▸ 수정 ▸ 푸티지 해석…: 파일 메타데이터의 색 공간을 보여 주고, 고른 색 공간으로 읽게 한다. 다시 열면 고른
+    // 것이 골라져 있고, 파일 메타데이터 사용으로 되돌린다.
+    e.menu(&["클립", "수정", "푸티지 해석…"]);
+    e.steps(2);
+    e.harness.get_by_label("색상 관리 · 1개 항목");
+    e.harness.get_by_label("미디어 색 공간(파일 메타데이터): Rec. 709");
+    e.harness.get_by_label("Sony S-Log3 / S-Gamut3.Cine").click();
+    e.steps(2);
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    assert_eq!(e.app().project().history().last().unwrap().label, "푸티지 해석");
+    let space = |e: &Editor| e.app().project().asset(cafe).unwrap().color_space;
+    assert_eq!(space(&e), Some(katarina_core::ColorSpace::SLog3SGamut3Cine));
+    e.menu(&["클립", "수정", "푸티지 해석…"]);
+    e.steps(2);
+    use egui_kittest::kittest::NodeT;
+    let chosen = e.harness.get_by_label("Sony S-Log3 / S-Gamut3.Cine");
+    assert_eq!(
+        chosen.accesskit_node().toggled(),
+        Some(eframe::egui::accesskit::Toggled::True)
+    );
+    e.harness.get_by_label("파일 메타데이터 사용").click();
+    e.steps(2);
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    assert_eq!(space(&e), None);
 }
 
 #[test]
@@ -353,4 +539,74 @@ fn the_source_monitor_drags_its_marked_range_onto_the_timeline() {
     e.drag(audio_only, to);
     assert_eq!(e.lane("A1"), [(0, 200, 0), (200, 221, 10), (221, 360, 221)]);
     assert_eq!(e.lane("V1"), [(0, 360, 0)]);
+}
+
+#[test]
+fn make_subclip_turns_the_source_marks_into_an_item_that_shows_and_places_only_its_range() {
+    use eframe::egui::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut e = editor();
+    let cafe = e.app().project().assets()[1].id;
+    // 카페.mp4의 10~30에 표시를 두고 ⌘U(클립 ▸ 하위 클립 만들기…).
+    common::double_click_item(&mut e.harness, "카페.mp4");
+    e.wait_source(0);
+    for _ in 0..10 {
+        e.press(Key::ArrowRight);
+    }
+    e.wait_source(10);
+    e.press(Key::I);
+    for _ in 0..4 {
+        e.chord(Modifiers::SHIFT, Key::ArrowRight);
+    }
+    e.wait_source(30);
+    e.press(Key::O);
+    e.chord(Modifiers::COMMAND, Key::U);
+    e.harness.get_by_label("하위 클립 만들기");
+    let name = e.harness.get_by_role_and_label(Role::TextInput, "이름");
+    assert_eq!(name.value().as_deref(), Some("카페.mp4.Subclip"));
+    for (label, frame) in [("시작", 10.0), ("끝", 31.0)] {
+        let field = e.harness.get_by_role_and_label(Role::SpinButton, label);
+        assert_eq!(field.accesskit_node().numeric_value(), Some(frame), "{label}");
+    }
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    let made = e.app().project().assets().last().unwrap().clone();
+    assert_eq!(e.app().project().history().last().unwrap().label, "하위 클립 만들기");
+    assert_eq!(made.name(), "카페.mp4.Subclip");
+    let sub = made.subclip.unwrap();
+    assert_eq!(
+        (sub.start, sub.end, sub.restrict_trims),
+        (fps30().frame_to_tick(10), fps30().frame_to_tick(31), true)
+    );
+    assert_ne!(made.id, cafe);
+
+    // 소스 모니터에는 그 구간(21프레임)만 보이고, 삽입하면 파일의 그 구간이 놓인다.
+    common::double_click_item(&mut e.harness, "카페.mp4.Subclip");
+    e.wait_source(0);
+    assert_eq!(e.app().source_monitor().unwrap().0, made.id);
+    e.press(Key::End);
+    e.wait_source(20);
+    e.press(Key::Home);
+    e.wait_source(0);
+    e.press(Key::Comma);
+    assert_eq!(e.lane("V1")[0], (0, 21, 10));
+
+    // 클립 ▸ 하위 클립 편집…에서 마스터 클립으로 바꾸면 파일 전체가 보이고 구간은 표시가 된다.
+    e.menu(&["클립", "하위 클립 편집…"]);
+    e.steps(2);
+    e.harness.get_by_label("하위 클립: 카페.mp4.Subclip");
+    e.harness.get_by_label("마스터 클립으로 변환").click();
+    e.steps(2);
+    e.harness.get_by_label("확인").click();
+    e.steps(2);
+    assert_eq!(e.app().project().asset(made.id).unwrap().subclip, None);
+    assert_eq!(
+        e.app().project().source_marks(made.id),
+        Marks {
+            mark_in: Some(fps30().frame_to_tick(10)),
+            mark_out: Some(fps30().frame_to_tick(30)),
+        }
+    );
+    e.press(Key::End);
+    e.wait_source(89);
 }

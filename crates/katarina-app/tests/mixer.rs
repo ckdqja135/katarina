@@ -373,3 +373,77 @@ fn track_keyframe_lanes_are_shown_added_moved_and_deleted_on_the_timeline() {
     assert_eq!(e.app().project().sequence().unwrap().mix().volume, -45);
     assert_eq!(e.labels().last(), Some(&"트랙 믹서 조정"));
 }
+
+#[test]
+fn submix_strips_take_tracks_and_normalize_mix_track_meets_its_target() {
+    let mut e = editor();
+    // 시퀀스 ▸ 오디오 서브믹스 트랙 추가(두 번): 믹스 앞에 스트립이 생기고, 서브믹스에는 녹음 단추가 없다.
+    for _ in 0..2 {
+        e.menu(&["시퀀스", "오디오 서브믹스 트랙 추가"]);
+    }
+    assert_eq!(e.labels().last(), Some(&"오디오 서브믹스 트랙 추가"));
+    e.harness.key_press_modifiers(Modifiers::SHIFT, Key::Num6);
+    e.steps(3);
+    for strip in ["서브믹스 1", "서브믹스 2"] {
+        assert!(e.has(Role::Slider, &format!("{strip} 볼륨 페이더")), "{strip}");
+        assert!(e.has(Role::Button, &format!("{strip} 트랙 음소거")));
+        assert!(!e.has(Role::Button, &format!("{strip} 녹음 활성화")));
+    }
+    assert!(!e.has(Role::ComboBox, "믹스 출력 지정"));
+    common::check_names(&e.harness);
+    let submix = |e: &Editor, n: usize| e.app().project().sequence().unwrap().submix_tracks()[n].id;
+
+    // 출력 지정: A1 → 서브믹스 1. 서브믹스 2는 그 앞의 서브믹스로 보낼 수 없다.
+    e.press(Role::ComboBox, "A1 출력 지정");
+    e.harness.get_by_label("서브믹스 1").click();
+    e.steps(3);
+    assert_eq!(e.track(0).output, Some(submix(&e, 0)));
+    assert_eq!(e.labels().last(), Some(&"트랙 믹서 설정"));
+    e.press(Role::ComboBox, "서브믹스 2 출력 지정");
+    assert!(e.harness.query_by_label("서브믹스 1").is_none());
+    e.harness.key_press(Key::Escape);
+    e.steps(2);
+
+    // 서브믹스 이름을 오른쪽 단추로 눌러 지우면 A1은 믹스로 간다.
+    let name = e.center(Role::Button, "서브믹스 1 서브믹스");
+    let button = |pressed| eframe::egui::Event::PointerButton {
+        pos: name,
+        button: eframe::egui::PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    e.harness.hover_at(name);
+    e.steps(1);
+    e.harness.event(button(true));
+    e.steps(1);
+    e.harness.event(button(false));
+    e.steps(3);
+    e.press(Role::Button, "서브믹스 트랙 삭제");
+    assert_eq!(e.labels().last(), Some(&"서브믹스 트랙 삭제"));
+    assert_eq!(e.track(0).output, None);
+    assert_eq!(e.app().project().sequence().unwrap().submix_tracks().len(), 1);
+
+    // 시퀀스 ▸ 믹스 트랙 정규화…: 믹스 피크를 재고 믹스 페이더를 옮긴다. 다시 하면 이미 맞아서 그대로다.
+    let normalize = |e: &mut Editor| {
+        let steps = e.labels().len();
+        e.menu(&["시퀀스", "믹스 트랙 정규화…"]);
+        e.steps(2);
+        e.type_number("믹스 트랙 노멀라이즈 기준:", "-6");
+        e.harness.get_by_role_and_label(Role::Button, "확인").click();
+        e.steps(2);
+        let started = Instant::now();
+        while e.app().is_normalizing_mix() {
+            e.steps(1);
+            assert!(started.elapsed() < Duration::from_secs(30), "the mix was not measured");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.steps(2);
+        e.labels().len() - steps
+    };
+    assert_eq!(normalize(&mut e), 1);
+    assert_eq!(e.labels().last(), Some(&"믹스 트랙 노멀라이즈"));
+    let volume = e.app().project().sequence().unwrap().mix().volume;
+    assert_ne!(volume, 0);
+    assert_eq!(normalize(&mut e), 0, "already at the target");
+    assert_eq!(e.app().project().sequence().unwrap().mix().volume, volume);
+}

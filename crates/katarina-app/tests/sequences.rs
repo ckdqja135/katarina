@@ -427,6 +427,152 @@ fn project_items_are_renamed_duplicated_and_cleared_and_a_subsequence_opens_in_t
     assert_eq!(e.clips("V1").len(), 1);
 }
 
+impl Editor {
+    /// 프로젝트 패널 항목(이름)을 `modifiers`를 누른 채 누른다.
+    fn click_item(&mut self, name: &str, modifiers: Modifiers) {
+        use eframe::egui::{Event, PointerButton};
+        let rect = self.harness.get_by_role_and_label(Role::ListItem, name).rect();
+        let p = Pos2::new(rect.left() + 40.0, rect.center().y);
+        self.harness.event(Event::ModifiersChanged(modifiers));
+        self.harness.hover_at(p);
+        self.steps(1);
+        for pressed in [true, false] {
+            self.harness.event(Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers,
+            });
+            self.steps(1);
+        }
+        self.harness.event(Event::ModifiersChanged(Modifiers::NONE));
+        self.steps(2);
+    }
+
+    /// 프로젝트 패널에 보이는 항목들의 이름(보이는 순서)과 그 가운데 고른 것들.
+    fn items(&self) -> (Vec<String>, Vec<String>) {
+        let rows: Vec<(String, bool)> = self
+            .harness
+            .get_all_by_role(Role::ListItem)
+            .map(|n| {
+                let node = n.accesskit_node();
+                (
+                    node.label().unwrap_or_default(),
+                    node.toggled() == Some(eframe::egui::accesskit::Toggled::True),
+                )
+            })
+            .collect();
+        let chosen = rows
+            .iter()
+            .filter(|(_, on)| *on)
+            .map(|(name, _)| name.clone())
+            .collect();
+        (rows.into_iter().map(|(name, _)| name).collect(), chosen)
+    }
+}
+
+#[test]
+fn several_project_items_are_chosen_and_duplicated_placed_moved_and_cleared_together() {
+    let mut e = editor();
+    let file = e.app().project().assets()[0].id;
+    // 하위 시퀀스 둘을 만들어 항목을 넷으로 한다.
+    e.press(Modifiers::SHIFT, Key::U);
+    e.press(Modifiers::SHIFT, Key::U);
+    assert_eq!(
+        e.sequence_names(),
+        ["시퀀스 01", "시퀀스 01_Sub_01", "시퀀스 01_Sub_02"]
+    );
+    let (shown, _) = e.items();
+    assert_eq!(shown.len(), 4);
+    let sorted = |mut names: Vec<String>| {
+        names.sort();
+        names
+    };
+
+    // 그냥 누르면 그것만, ⌘로 누르면 더 고르거나 뺀다.
+    e.click_item("원본.mp4", Modifiers::NONE);
+    assert_eq!(e.items().1, ["원본.mp4"]);
+    e.click_item("시퀀스 01_Sub_02", Modifiers::COMMAND);
+    assert_eq!(sorted(e.items().1), ["시퀀스 01_Sub_02", "원본.mp4"]);
+    e.click_item("원본.mp4", Modifiers::COMMAND);
+    assert_eq!(e.items().1, ["시퀀스 01_Sub_02"]);
+    // Shift로 누르면 마지막으로 누른 항목부터 거기까지 고른다.
+    e.click_item(&shown[0], Modifiers::NONE);
+    e.click_item(&shown[2], Modifiers::SHIFT);
+    assert_eq!(e.items().1, shown[..3]);
+    e.click_item(&shown[1], Modifiers::SHIFT);
+    assert_eq!(e.items().1, shown[..2]);
+    // ⌘A는 보이는 항목을 모두 고르고 타임라인의 선택은 그대로 둔다. ⇧⌘A는 모두 놓는다(하나뿐인 원본 파일은 고르지
+    // 않아도 고른 것으로 보인다).
+    let on_timeline = e.app().project().selection().to_vec();
+    e.press(Modifiers::COMMAND, Key::A);
+    assert_eq!(e.items().1, shown);
+    assert_eq!(e.app().project().selection(), on_timeline);
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    assert_eq!(e.items().1, ["원본.mp4"]);
+    assert_eq!(e.app().project().selection(), on_timeline);
+
+    // 고른 것 가운데 하나의 메뉴는 고른 것 모두를 다룬다: 둘을 복제하면 사본 둘이 골라진다(한 단계).
+    e.click_item("시퀀스 01_Sub_01", Modifiers::NONE);
+    e.click_item("시퀀스 01_Sub_02", Modifiers::COMMAND);
+    let steps = e.labels().len();
+    e.item_menu("시퀀스 01_Sub_02", "복제");
+    assert_eq!(e.labels().len(), steps + 1);
+    assert_eq!(e.sequence_names().len(), 5);
+    assert_eq!(
+        sorted(e.items().1),
+        ["시퀀스 01_Sub_01 복사본", "시퀀스 01_Sub_02 복사본"]
+    );
+    // Delete는 고른 것을 모두 지운다(한 단계).
+    e.press(Modifiers::NONE, Key::Delete);
+    assert_eq!(e.labels().len(), steps + 2);
+    assert_eq!(
+        e.sequence_names(),
+        ["시퀀스 01", "시퀀스 01_Sub_01", "시퀀스 01_Sub_02"]
+    );
+    // 고르지 않은 항목의 메뉴는 그것만 다룬다.
+    e.click_item("시퀀스 01_Sub_01", Modifiers::NONE);
+    e.click_item("시퀀스 01_Sub_02", Modifiers::COMMAND);
+    e.item_menu("원본.mp4", "복제");
+    assert_eq!(e.app().project().assets().len(), 2);
+    assert_eq!(e.sequence_names().len(), 3);
+    e.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(e.app().project().assets().len(), 1);
+
+    // 고른 것 가운데 하나를 타임라인에 끌어 놓으면 고른 순서대로 이어 놓인다(한 단계).
+    e.click_item("원본.mp4", Modifiers::NONE);
+    e.click_item("시퀀스 01_Sub_01", Modifiers::COMMAND);
+    let sub = e.app().project().sequences().nth(1).unwrap().id();
+    let to = e.lane("V2", 30);
+    e.drag_item("시퀀스 01_Sub_01", to);
+    assert_eq!(e.labels()[e.labels().len() - 2..], ["지우기", "클립 놓기"]);
+    let v2 = e.clips("V2");
+    assert_eq!(v2.iter().map(|c| c.2).collect::<Vec<_>>(), [file, sub]);
+    assert_eq!((v2[0].1 - v2[0].0, v2[1].0, v2[1].1 - v2[1].0), (360, v2[0].1, 360));
+    // 놓은 클립들(연결된 소리까지)이 골라진다.
+    assert_eq!(e.app().project().selection().len(), 4);
+    e.press(Modifiers::COMMAND, Key::Z);
+    assert!(e.clips("V2").is_empty());
+
+    // 고른 것 가운데 하나를 빈에 끌어 놓으면 모두 옮겨진다.
+    e.press(Modifiers::COMMAND, Key::B);
+    e.rename_to("모음");
+    let bin = e.app().project().bins()[0].id;
+    e.click_item("시퀀스 01_Sub_01", Modifiers::NONE);
+    e.click_item("시퀀스 01_Sub_02", Modifiers::COMMAND);
+    let to = e.item_center("모음");
+    e.drag_item("시퀀스 01_Sub_02", to);
+    assert_eq!(e.labels().last(), Some(&"빈으로 이동"));
+    let moved: Vec<bool> = e
+        .app()
+        .project()
+        .sequences()
+        .map(|s| e.app().project().bin_of(s.id()) == Some(bin))
+        .collect();
+    assert_eq!(moved, [false, true, true]);
+    common::check_names(&e.harness);
+}
+
 #[test]
 fn bins_hold_project_items_open_in_place_and_clear_with_their_contents() {
     let mut e = editor();
@@ -503,6 +649,28 @@ fn bins_hold_project_items_open_in_place_and_clear_with_their_contents() {
     }
     assert_eq!(e.app().project().shown_bin(), None);
     assert!(e.shows_item("촬영본") && !e.shows_item("새 빈"));
+
+    // 새 탭에서 열기: 프로젝트 탭과 빈 탭이 생기고, 탭마다 보던 빈을 기억한다. 빈 탭을 닫으면 프로젝트 탭으로.
+    e.item_menu("촬영본", "새 탭에서 열기");
+    assert_eq!(e.app().project().shown_bin(), Some(shoot));
+    assert!(e.shows_item("새 빈"));
+    e.harness.get_by_label("프로젝트: 제목 없음").click();
+    e.steps(3);
+    assert_eq!(e.app().project().shown_bin(), None);
+    e.harness.get_by_label("빈: 촬영본").click();
+    e.steps(3);
+    assert_eq!(e.app().project().shown_bin(), Some(shoot));
+    common::double_click_item(&mut e.harness, "새 빈");
+    assert!(e.harness.query_by_label("빈: 새 빈").is_some());
+    e.harness.get_by_label("프로젝트: 제목 없음").click();
+    e.steps(3);
+    e.harness.get_by_label("빈: 새 빈").click();
+    e.steps(3);
+    assert_eq!(e.app().project().shown_bin(), Some(inner));
+    e.harness.get_by_label("빈: 새 빈 닫기").click();
+    e.steps(3);
+    assert_eq!(e.app().project().shown_bin(), None);
+    assert!(e.harness.query_by_label("프로젝트: 제목 없음").is_none());
 
     // 빈을 지우면 안의 것도 지워진다. 시퀀스가 안의 원본을 쓰므로 먼저 묻는다.
     e.item_menu("촬영본", "지우기");
@@ -608,4 +776,294 @@ fn new_synthetic_items_are_placed_like_footage_and_a_matte_asks_for_its_colour()
     assert_eq!(e.labels().last(), Some(&"새 범용 카운트다운 리더"));
     assert!(e.shows_item("범용 카운트다운 리더"));
     e.screenshot("synthetic-items");
+}
+
+#[test]
+fn edit_menu_labels_finds_and_ripple_deletes_the_head_of_clips() {
+    let mut e = editor();
+    for at in [120, 240] {
+        e.seek(at);
+        e.press(Modifiers::COMMAND, Key::K);
+    }
+    let pieces = |e: &Editor| -> Vec<katarina_core::ClipId> {
+        let seq = e.app().project().sequence().unwrap();
+        seq.clips().map(|c| c.id).collect()
+    };
+    assert_eq!(pieces(&e).len(), 6);
+    let label_of = |e: &Editor, track: &str, n: usize| {
+        let project = e.app().project();
+        let seq = project.sequence().unwrap();
+        let clip = &seq.tracks().find(|t| t.name == track).unwrap().clips()[n];
+        project.clip_label(clip)
+    };
+    use katarina_core::Label;
+    assert_eq!(label_of(&e, "V1", 0), Label::Iris);
+
+    // 편집 ▸ 레이블 ▸ 망고: 고른 첫 조각(연결된 소리도)만 망고가 된다.
+    let first = e.lane("V1", 60);
+    e.click(first);
+    e.menu(&["편집", "레이블", "망고"]);
+    assert_eq!(e.labels().last(), Some(&"레이블"));
+    assert_eq!(
+        (label_of(&e, "V1", 0), label_of(&e, "A1", 0)),
+        (Label::Mango, Label::Mango)
+    );
+    assert_eq!(label_of(&e, "V1", 1), Label::Iris);
+
+    // 레이블 그룹 선택: 아이리스인 나머지 네 조각. 일치 항목 모두 선택: 같은 원본인 여섯 조각 모두.
+    let middle = e.lane("V1", 180);
+    e.click(middle);
+    e.menu(&["편집", "레이블", "레이블 그룹 선택"]);
+    assert_eq!(e.app().project().selection().len(), 4);
+    e.menu(&["편집", "일치 항목 모두 선택"]);
+    assert_eq!(e.app().project().selection().len(), 6);
+
+    // 타임라인에서 찾기(⌘F): 클립 이름으로 찾아 고르고 재생 헤드를 옮긴다. 다음 찾기는 다음 결과로.
+    e.click(middle);
+    e.seek(300);
+    e.press(Modifiers::COMMAND, Key::F);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "찾을 글자")
+        .type_text("원본");
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "찾기").click();
+    e.steps(3);
+    e.harness.get_by_label("6개 중 1번째 일치");
+    assert_eq!(e.app().project().playhead(), SeqFrame(0));
+    e.harness.get_by_role_and_label(Role::Button, "완료").click();
+    e.steps(3);
+    e.menu(&["편집", "다음 찾기"]);
+    e.menu(&["편집", "다음 찾기"]);
+    assert_eq!(e.app().project().playhead(), SeqFrame(120));
+
+    // 그룹(⌘G): 여섯 조각을 묶으면 하나를 눌러도 모두 골라진다. 그룹 해제(⇧⌘G)하면 따로.
+    e.menu(&["편집", "일치 항목 모두 선택"]);
+    e.press(Modifiers::COMMAND, Key::G);
+    assert_eq!(e.labels().last(), Some(&"그룹"));
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    e.click(first);
+    assert_eq!(e.app().project().selection().len(), 6);
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::G);
+    assert_eq!(e.labels().last(), Some(&"그룹 해제"));
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    e.click(first);
+    assert_eq!(e.app().project().selection().len(), 2);
+
+    // 앞 프레임 리플 삭제: 재생 헤드(150)까지 가운데 조각의 머리를 지우고 뒤를 당긴다.
+    e.click(middle);
+    e.seek(150);
+    e.menu(&["편집", "앞 프레임 리플 삭제"]);
+    assert_eq!(e.labels().last(), Some(&"앞 프레임 리플 삭제"));
+    let spans: Vec<(i64, i64)> = e.clips("V1").iter().map(|c| (c.0, c.1)).collect();
+    assert_eq!(spans, [(0, 120), (120, 210), (210, 330)]);
+    let spans: Vec<(i64, i64)> = e.clips("A1").iter().map(|c| (c.0, c.1)).collect();
+    assert_eq!(spans, [(0, 120), (120, 210), (210, 330)]);
+
+    // 프로젝트 패널: 복제(⇧⌘/)한 사본을 프로젝트에서 찾고(⌘F), 레이블을 붙이고, 중복 항목 통합으로 원본에 합친다.
+    let file = e.app().project().assets()[0].id;
+    e.click_item("원본.mp4", Modifiers::NONE);
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Slash);
+    assert_eq!(e.labels().last(), Some(&"복제"));
+    e.click_item("원본.mp4", Modifiers::NONE);
+    e.press(Modifiers::COMMAND, Key::F);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "찾을 글자")
+        .type_text("복사본");
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "찾기").click();
+    e.steps(3);
+    e.harness.get_by_label("1개 중 1번째 일치");
+    e.harness.get_by_role_and_label(Role::Button, "완료").click();
+    e.steps(3);
+    assert_eq!(e.items().1, ["원본.mp4 복사본"]);
+    e.menu(&["편집", "레이블", "로즈"]);
+    let copy = e.app().project().assets()[1].id;
+    assert_eq!(e.app().project().item_label(copy), Label::Rose);
+    assert_eq!(e.app().project().item_label(file), Label::Iris);
+    e.menu(&["편집", "중복 항목 통합"]);
+    assert_eq!(e.labels().last(), Some(&"중복 항목 통합"));
+    assert_eq!(e.items().0, ["시퀀스 01", "원본.mp4"]);
+    // 다시 복제하면 쓰지 않는 사본이 생기고, 사용하지 않는 항목 제거가 지운다.
+    e.click_item("원본.mp4", Modifiers::NONE);
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::Slash);
+    assert_eq!(e.items().0.len(), 3);
+    e.menu(&["편집", "사용하지 않는 항목 제거"]);
+    assert_eq!(e.labels().last(), Some(&"사용하지 않는 항목 제거"));
+    assert_eq!(e.items().0, ["시퀀스 01", "원본.mp4"]);
+
+    // 클립 ▸ 클립으로 바꾸기 ▸ 소스 모니터에서: 소스 모니터에 연 원본의 처음부터 읽는다.
+    common::double_click_item(&mut e.harness, "원본.mp4");
+    e.steps(3);
+    let last = e.lane("V1", 300);
+    e.click(last);
+    e.menu(&["클립", "클립으로 바꾸기", "소스 모니터에서"]);
+    assert_eq!(e.labels().last(), Some(&"클립으로 바꾸기"));
+    let seq = e.app().project().sequence().unwrap();
+    let clip = seq.tracks().find(|t| t.name == "V1").unwrap().clips()[2].clone();
+    assert_eq!((clip.start.0, clip.source_in), (210, katarina_core::Tick(0)));
+}
+
+#[test]
+fn sequence_menu_joins_through_edits_applies_default_transitions_and_matches_frames_back() {
+    let mut e = editor();
+    for at in [120, 240] {
+        e.seek(at);
+        e.press(Modifiers::COMMAND, Key::K);
+    }
+    // 시퀀스 ▸ 연속 편집점 표시: 나눈 편집점에 나비 모양이 보인다.
+    e.menu(&["시퀀스", "연속 편집점 표시"]);
+    assert!(e.app().timeline().show_through_edits());
+
+    // 가운데 조각을 오른쪽 클릭 ▸ 통과 편집 결합: 양쪽 편집점과 연결된 소리가 하나로 이어진다.
+    let middle = e.lane("V1", 180);
+    e.click(middle);
+    right_click(&mut e, middle);
+    e.harness.get_by_label("통과 편집 결합").click();
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"통과 편집 결합"));
+    assert_eq!(e.clips("V1").iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), [(0, 360)]);
+    assert_eq!(e.clips("A1").iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), [(0, 360)]);
+
+    // 선택 항목에 기본 전환 적용(⇧D): 처음과 끝에 영상·소리 전환이 하나씩.
+    let whole = e.lane("V1", 180);
+    e.click(whole);
+    e.press(Modifiers::SHIFT, Key::D);
+    assert_eq!(e.labels().last(), Some(&"선택 항목에 기본 전환 적용"));
+    let seq = e.app().project().sequence().unwrap();
+    assert!(
+        seq.tracks()
+            .filter(|t| t.name == "V1" || t.name == "A1")
+            .all(|t| t.transitions().len() == 2)
+    );
+
+    // 프레임 일치(F)로 소스 모니터에 연 프레임을, 역방향 프레임 일치(⇧R)가 시퀀스에서 다시 찾는다.
+    e.seek(200);
+    e.menu(&["시퀀스", "프레임 일치"]);
+    e.steps(3);
+    e.seek(30);
+    e.menu(&["시퀀스", "역방향 프레임 일치"]);
+    assert_eq!(e.app().project().playhead(), SeqFrame(200));
+
+    // 재생 헤드 따라 선택: 재생 헤드를 옮기면 대상 트랙의 그 자리 클립(과 연결된 소리)이 골라진다.
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    assert!(e.app().project().selection().is_empty());
+    e.menu(&["시퀀스", "재생 헤드 따라 선택"]);
+    assert_eq!(e.app().project().selection().len(), 2);
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    e.seek(60);
+    assert_eq!(e.app().project().selection().len(), 2);
+    e.menu(&["시퀀스", "✓ 재생 헤드 따라 선택"]);
+    e.press(Modifiers::COMMAND | Modifiers::SHIFT, Key::A);
+    e.seek(90);
+    assert!(e.app().project().selection().is_empty());
+
+    // 시퀀스 ▸ 시퀀스 단순화…: 간격을 닫은 사본이 새 탭으로 열린다. 원래 시퀀스는 그대로다.
+    e.menu(&["시퀀스", "시퀀스 단순화…"]);
+    e.steps(2);
+    common::check_names(&e.harness);
+    e.harness.get_by_label("간격").click();
+    e.steps(2);
+    e.confirm();
+    assert_eq!(e.labels().last(), Some(&"시퀀스 단순화"));
+    assert_eq!(
+        e.tabs(),
+        (
+            vec!["시퀀스 01".to_string(), "시퀀스 01(단순화)".to_string()],
+            Some("시퀀스 01(단순화)".to_string())
+        )
+    );
+    assert_eq!(e.clips("V1").iter().map(|c| (c.0, c.1)).collect::<Vec<_>>(), [(0, 360)]);
+
+    // 클립 ▸ 비디오 옵션 ▸ 프레임 고정 옵션…: 고정 위치를 켜고 재생 헤드를 고르면 그 프레임에 멈춘다.
+    e.seek(150);
+    let clip = e.lane("V1", 60);
+    e.click(clip);
+    e.menu(&["클립", "비디오 옵션", "프레임 고정 옵션…"]);
+    e.steps(2);
+    common::check_names(&e.harness);
+    e.harness.get_by_label("고정 위치").click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::RadioButton, "재생 헤드").click();
+    e.steps(2);
+    e.confirm();
+    assert_eq!(e.labels().last(), Some(&"프레임 고정 옵션"));
+    let seq = e.app().project().sequence().unwrap();
+    let held = seq.tracks().find(|t| t.name == "V1").unwrap().clips()[0].pace.hold;
+    assert_eq!(held, Some(seq.frame_rate().frame_to_tick(150)));
+
+    // 보기 메뉴: 프로그램 모니터의 재생 해상도·확대/축소 비율·세이프 마진.
+    e.click(clip);
+    e.menu(&["보기", "재생 해상도", "1/4"]);
+    e.menu(&["보기", "확대/축소 비율", "100%"]);
+    e.menu(&["보기", "안내선 템플릿", "세이프 마진"]);
+    let monitor = e.app().program_monitor();
+    assert_eq!(
+        (monitor.resolution(), monitor.zoom(), monitor.safe_margins()),
+        (4, katarina_app::monitor::Zoom::Percent(100), true)
+    );
+    // 일시 정지 해상도 1/2와 고품질 재생: 재생은 둘 가운데 높은 해상도(1/2)로 한다.
+    e.menu(&["보기", "일시 정지 해상도", "1/2"]);
+    e.menu(&["보기", "고품질 재생"]);
+    assert_eq!(e.app().program_monitor().divisors(), (2, 2));
+    e.menu(&["보기", "✓ 고품질 재생"]);
+    assert_eq!(e.app().program_monitor().divisors(), (4, 2));
+    // 표시 모드: 빨강 채널을 회색으로 보인다.
+    e.menu(&["보기", "표시 모드", "빨강"]);
+    assert_eq!(
+        e.app().program_monitor().display(),
+        katarina_app::monitor::DisplayMode::Red
+    );
+    let green = katarina_app::monitor::DisplayMode::Green.apply(&[10, 20, 30, 255, 1, 2, 3, 255]);
+    assert_eq!(green, [20, 20, 20, 255, 2, 2, 2, 255]);
+}
+
+#[test]
+fn automate_to_sequence_overwrites_the_chosen_items_from_the_playhead() {
+    let mut e = editor();
+    // 새 시퀀스(빈 시퀀스)에 원본과 시퀀스 01을 덮어쓴다: 겹침 0이면 이어 붙고, 그 컷에 기본 전환.
+    let first = e.app().project().active_sequence().unwrap();
+    e.press(Modifiers::COMMAND, Key::N);
+    e.harness.get_by_role_and_label(Role::ComboBox, "시간 기준").click();
+    e.steps(2);
+    e.harness.get_by_label("30프레임/초").click();
+    e.steps(2);
+    e.confirm();
+    let original = e.app().project().assets()[0].id;
+    e.click_item("시퀀스 01", Modifiers::NONE);
+    e.click_item("원본.mp4", Modifiers::COMMAND);
+    e.menu(&["클립", "시퀀스로 자동화…"]);
+    e.steps(2);
+    e.harness
+        .get_by_role_and_label(Role::RadioButton, "덮어쓰기 편집")
+        .click();
+    e.steps(2);
+    let overlap = e.harness.get_by_role_and_label(Role::SpinButton, "클립 겹침:");
+    overlap.focus();
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness.event(eframe::egui::Event::Text("0".into()));
+    e.steps(2);
+    e.confirm();
+    // 프로젝트 패널의 정렬(이름순)대로: 시퀀스 01, 원본.mp4.
+    assert_eq!(e.clips("V1"), [(0, 360, first), (360, 720, original)]);
+    let seq = e.app().project().sequence().unwrap();
+    assert_eq!(seq.tracks().find(|t| t.name == "V1").unwrap().transitions().len(), 1);
+    assert_eq!(e.app().project().history().last().unwrap().label, "시퀀스로 자동화");
+    common::check_names(&e.harness);
+}
+
+fn right_click(e: &mut Editor, p: Pos2) {
+    use eframe::egui::{Event, PointerButton};
+    let button = |pressed| Event::PointerButton {
+        pos: p,
+        button: PointerButton::Secondary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    e.harness.hover_at(p);
+    e.steps(1);
+    e.harness.event(button(true));
+    e.steps(1);
+    e.harness.event(button(false));
+    e.steps(3);
 }

@@ -8,9 +8,12 @@
 //! 모션 효과 비율 맞춤"(기본 켬). 확인하면 한 번의 편집(시퀀스 설정)이다. Katarina가 아직 바꾸지 못하는
 //! 편집 모드·시간 기준·픽셀 종횡비·필드는 FilmCraft처럼 지금 값을 흐리게 보이고 "아직 지원되지 않음"을
 //! 알린다.
+//!
+//! 색상 관리(FilmCraft 시퀀스 설정의 색상 관리 탭): 미디어 자동 톤 매핑(HDR·로그를 SDR로)과 HLG를 SDR로 바꾸는
+//! 방법. 작업 색 공간은 Rec. 709뿐이라 흐리게 보인다.
 
 use eframe::egui::{self, ComboBox, DragValue, Key, RichText, Ui};
-use katarina_core::{EditCommand, FRAME_SIZE_RANGE, FrameRate, Sequence};
+use katarina_core::{EditCommand, FRAME_SIZE_RANGE, FrameRate, HlgSdr, SdrConversion, Sequence};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -51,6 +54,7 @@ pub(super) struct SequenceDraft {
     height: u32,
     sample_rate: u32,
     scale_motion: bool,
+    sdr: SdrConversion,
 }
 
 impl SequenceDraft {
@@ -64,6 +68,7 @@ impl SequenceDraft {
             height: output.height,
             sample_rate: seq.sample_rate(),
             scale_motion: true,
+            sdr: seq.sdr(),
         }
     }
 
@@ -77,6 +82,7 @@ impl SequenceDraft {
             height: 1080,
             sample_rate: 48_000,
             scale_motion: true,
+            sdr: SdrConversion::default(),
         }
     }
 
@@ -144,6 +150,7 @@ impl KatarinaApp {
                         height: draft.height,
                         sample_rate: draft.sample_rate,
                         scale_motion: draft.scale_motion,
+                        sdr: draft.sdr,
                     }
                 })));
                 self.sequence_dialog = None;
@@ -269,6 +276,24 @@ fn form(ui: &mut Ui, d: &mut SequenceDraft) {
     if !d.new {
         ui.add_space(8.0);
         ui.checkbox(&mut d.scale_motion, "프레임 크기 변경 시 모션 효과 비율 맞춤");
+
+        section(ui, "색상 관리");
+        row(ui, "작업 색 공간:", false, |ui| {
+            ui.label("Rec. 709");
+        });
+        ui.checkbox(&mut d.sdr.tone_map, "미디어 자동 톤 매핑 (HDR 및 로그를 SDR로)");
+        row(ui, "HLG를 SDR로:", true, |ui| {
+            let r = ComboBox::from_id_salt("sequence-hlg-sdr")
+                .width(200.0)
+                .selected_text(d.sdr.hlg.label())
+                .show_ui(ui, |ui| {
+                    for hlg in HlgSdr::ALL {
+                        ui.selectable_value(&mut d.sdr.hlg, hlg, hlg.label());
+                    }
+                })
+                .response;
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "HLG를 SDR로"));
+        });
     }
 }
 

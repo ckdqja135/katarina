@@ -236,7 +236,7 @@ impl KatarinaApp {
             Ok(path) => {
                 let done = format!("프레임을 내보냈습니다: {}", path.display());
                 self.say(MessageKind::Success, done.clone());
-                if d.import && !self.probe_import(path, None, Some(done)) {
+                if d.import && !self.probe_import(path, Some(done)) {
                     self.say(
                         MessageKind::Error,
                         "프레임을 내보냈지만 다른 파일을 가져오는 중이라 프로젝트로 가져오지 못했습니다.",

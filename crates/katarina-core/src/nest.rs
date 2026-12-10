@@ -51,9 +51,17 @@ impl Sequence {
                 notices: Vec::new(),
                 timecode: None,
                 synthetic: None,
+                identity: None,
+                image_sequence: None,
             },
             name: None,
             channel_map: None,
+            timecode: None,
+            tape_name: None,
+            color_space: None,
+            subclip: None,
+            offline: false,
+            proxy: None,
         }
     }
 }

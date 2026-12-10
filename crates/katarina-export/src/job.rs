@@ -207,7 +207,8 @@ impl ExportJob {
         let worker = thread::spawn(move || {
             let _hold = hold;
             // 클립의 장들을 분석하는 효과의 결과(미리 보기에서 이미 했으면 바로 끝난다).
-            katarina_media::analysis::prepare(&tools, &plan);
+            let stop = worker_shared.clone();
+            katarina_media::analysis::prepare_until(&tools, &plan, &move || stop.cancelled.load(Ordering::Acquire));
             // HDR 원본의 SDR 변환 LUT과 색 보정 LUT. FFmpeg를 그 폴더에서 실행해 파일 이름으로 가리킨다.
             let lut_dir = hdr::prepare_plan(&plan);
             let mut result = match &lut_dir {

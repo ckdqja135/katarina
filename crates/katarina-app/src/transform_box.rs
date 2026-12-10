@@ -98,11 +98,9 @@ pub fn from_sequence(target: &MotionTarget, q: (f64, f64)) -> Option<(f64, f64)>
     Some((a.0 + (dx * cos + dy * sin) / kx, a.1 + (-dx * sin + dy * cos) / ky))
 }
 
-/// 원본 픽셀 하나가 시퀀스에서 차지하는 크기(비율 100%일 때, 화면에 맞춘 크기).
+/// 원본 픽셀 하나가 시퀀스에서 차지하는 크기(비율 100%일 때, 화면에 맞춘 크기나 원본 크기).
 fn fit(target: &MotionTarget) -> f64 {
-    let (w, h) = (f64::from(target.sequence.0.max(1)), f64::from(target.sequence.1.max(1)));
-    let (iw, ih) = (f64::from(target.source.0.max(1)), f64::from(target.source.1.max(1)));
-    (w / iw).min(h / ih)
+    target.effects.base_fit(target.source, target.sequence, target.sequence)
 }
 
 /// 원본 픽셀 `p`의 화면 좌표. `picture`는 시퀀스 화면이 그려진 사각형이다.

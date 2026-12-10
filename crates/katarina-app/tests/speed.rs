@@ -218,4 +218,40 @@ fn video_options_hold_a_frame_and_fill_the_picture() {
     e.menu(&["클립", "비디오 옵션", "프레임에 맞춤"]);
     let effects = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2].effects;
     assert_eq!(effects.scale, 1000);
+    // 프레임 크기로 비율 조정(켜져 있다)을 끄면 원본 크기가 기준이 된다.
+    e.menu(&["클립", "비디오 옵션", "✓ 프레임 크기로 비율 조정"]);
+    assert_eq!(e.labels().last(), Some(&"프레임 크기로 비율 조정"));
+    let effects = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2].effects;
+    assert!(!effects.scale_to_frame);
+    e.menu(&["클립", "비디오 옵션", "프레임 크기로 비율 조정"]);
+    let effects = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2].effects;
+    assert!(effects.scale_to_frame);
+    // 필드 옵션…: 필드 우선순위 반전과 깜박임 제거를 저장하고, 다시 열면 그 값이 보인다.
+    e.menu(&["클립", "비디오 옵션", "필드 옵션…"]);
+    e.steps(2);
+    e.harness.get_by_label("필드 우선순위 반전").click();
+    e.harness.get_by_label("깜박임 제거").click();
+    e.steps(2);
+    e.confirm();
+    assert_eq!(e.labels().last(), Some(&"필드 옵션"));
+    let field = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2]
+        .effects
+        .field;
+    assert_eq!(
+        field,
+        katarina_core::FieldOptions {
+            reverse_dominance: true,
+            processing: katarina_core::FieldProcessing::FlickerRemoval,
+        }
+    );
+    // 시간 보간: 처음에는 프레임 샘플링에 표시가 있고, 프레임 혼합을 고르면 표시가 옮겨 간다.
+    e.menu(&["클립", "비디오 옵션", "시간 보간", "프레임 혼합"]);
+    assert_eq!(e.labels().last(), Some(&"시간 보간: 프레임 혼합"));
+    let effects = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2].effects;
+    assert_eq!(effects.interpolation, katarina_core::TimeInterpolation::FrameBlending);
+    e.menu(&["클립", "비디오 옵션", "시간 보간", "✓ 프레임 혼합"]);
+    assert_eq!(e.labels().last(), Some(&"시간 보간: 프레임 혼합"));
+    e.menu(&["클립", "비디오 옵션", "시간 보간", "광학 흐름"]);
+    let effects = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2].effects;
+    assert_eq!(effects.interpolation, katarina_core::TimeInterpolation::OpticalFlow);
 }

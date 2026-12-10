@@ -42,14 +42,20 @@ pub enum Panel {
     AudioTrackMixer,
     EssentialSound,
     Markers,
+    MediaBrowser,
 }
 
 /// 작업 영역.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Workspace {
     Editing,
+    Assembly,
     Color,
+    Effects,
+    Audio,
     CaptionsAndGraphics,
+    Vertical,
+    AllPanels,
 }
 
 impl Panel {
@@ -73,6 +79,7 @@ impl Panel {
             Panel::AudioTrackMixer => "오디오 트랙 믹서",
             Panel::EssentialSound => "기본 사운드",
             Panel::Markers => "마커",
+            Panel::MediaBrowser => "미디어 브라우저",
         }
     }
 
@@ -86,6 +93,7 @@ impl Panel {
             Panel::EffectControls => Some(egui::Key::Num5),
             Panel::AudioTrackMixer => Some(egui::Key::Num6),
             Panel::Effects => Some(egui::Key::Num7),
+            Panel::MediaBrowser => Some(egui::Key::Num8),
             _ => None,
         }
     }
@@ -101,8 +109,9 @@ impl Panel {
             Panel::Source | Panel::EffectControls => &[Panel::Source, Panel::EffectControls],
             // 프리미어·FilmCraft처럼 소스 패널 묶음에 탭으로 열린다.
             Panel::AudioTrackMixer => &[Panel::Source, Panel::EffectControls],
-            Panel::Project | Panel::Info | Panel::Effects | Panel::Markers | Panel::History => &[
+            Panel::Project | Panel::MediaBrowser | Panel::Info | Panel::Effects | Panel::Markers | Panel::History => &[
                 Panel::Project,
+                Panel::MediaBrowser,
                 Panel::Info,
                 Panel::Effects,
                 Panel::Markers,
@@ -172,6 +181,7 @@ fn editing() -> DockState<Panel> {
         0.57,
         vec![
             Panel::Project,
+            Panel::MediaBrowser,
             Panel::Info,
             Panel::Effects,
             Panel::Markers,
@@ -217,7 +227,7 @@ fn captions_and_graphics() -> DockState<Panel> {
         0.78,
         vec![Panel::EssentialGraphics, Panel::Properties],
     );
-    let [top, bottom] = tree.split_below(left, 0.5, vec![Panel::Project]);
+    let [top, bottom] = tree.split_below(left, 0.5, vec![Panel::Project, Panel::MediaBrowser]);
     let [_text, _program] = tree.split_right(top, 0.4, vec![Panel::Program]);
     let [_project, tools] = tree.split_right(bottom, 0.3, vec![Panel::Tools]);
     let [_tools, timeline] = tree.split_right(tools, 0.08, vec![Panel::Timeline]);
@@ -225,12 +235,149 @@ fn captions_and_graphics() -> DockState<Panel> {
     state
 }
 
+/// 아래 줄: 도구 | 타임라인 | 오디오 미터(`tools`는 도구 패널 묶음).
+fn tools_timeline_meters(tree: &mut egui_dock::Tree<Panel>, tools: NodeIndex) {
+    let [_tools, timeline] = tree.split_right(tools, 0.08, vec![Panel::Timeline]);
+    let [_timeline, _meters] = tree.split_right(timeline, 0.85, vec![Panel::AudioMeters]);
+}
+
+/// "어셈블리" 작업 영역의 기본 배치(FilmCraft와 같다).
+fn assembly() -> DockState<Panel> {
+    let mut state = DockState::new(vec![
+        Panel::Project,
+        Panel::MediaBrowser,
+        Panel::Info,
+        Panel::Effects,
+        Panel::Markers,
+        Panel::History,
+    ]);
+    let tree = state.main_surface_mut();
+    let [top, tools] = tree.split_below(NodeIndex::root(), 0.52, vec![Panel::Tools]);
+    let [_project, source] = tree.split_right(top, 0.46, vec![Panel::Source, Panel::EffectControls]);
+    let [_source, _program] = tree.split_right(source, 0.5, vec![Panel::Program]);
+    tools_timeline_meters(tree, tools);
+    state
+}
+
+/// "효과" 작업 영역의 기본 배치(FilmCraft와 같다, 효과 컨트롤이 앞에 나온다).
+fn effects() -> DockState<Panel> {
+    let mut state = DockState::new(vec![Panel::Source, Panel::EffectControls]);
+    let tree = state.main_surface_mut();
+    let [left, right] = tree.split_right(NodeIndex::root(), 0.8, vec![Panel::Effects]);
+    let [_effects, _graphics] = tree.split_below(right, 0.5, vec![Panel::EssentialGraphics]);
+    let [top, bottom] = tree.split_below(
+        left,
+        0.5,
+        vec![
+            Panel::Project,
+            Panel::MediaBrowser,
+            Panel::Info,
+            Panel::Markers,
+            Panel::History,
+        ],
+    );
+    let [_source, _program] = tree.split_right(top, 0.5, vec![Panel::Program]);
+    let [_project, tools] = tree.split_right(bottom, 0.3, vec![Panel::Tools]);
+    tools_timeline_meters(tree, tools);
+    if let Some(path) = state.find_tab(&Panel::EffectControls) {
+        let _ = state.set_active_tab(path);
+    }
+    state
+}
+
+/// "오디오" 작업 영역의 기본 배치(FilmCraft와 같다).
+fn audio() -> DockState<Panel> {
+    let mut state = DockState::new(vec![Panel::AudioTrackMixer, Panel::Source, Panel::EffectControls]);
+    let tree = state.main_surface_mut();
+    let [left, _sound] = tree.split_right(NodeIndex::root(), 0.8, vec![Panel::EssentialSound]);
+    let [top, bottom] = tree.split_below(
+        left,
+        0.5,
+        vec![
+            Panel::Project,
+            Panel::MediaBrowser,
+            Panel::Effects,
+            Panel::Markers,
+            Panel::History,
+        ],
+    );
+    let [_mixer, _program] = tree.split_right(top, 0.5, vec![Panel::Program]);
+    let [_project, tools] = tree.split_right(bottom, 0.3, vec![Panel::Tools]);
+    tools_timeline_meters(tree, tools);
+    state
+}
+
+/// "세로" 작업 영역의 기본 배치(FilmCraft와 같다): 9:16 편집용으로 프로그램 모니터가 오른쪽 전체 높이.
+fn vertical() -> DockState<Panel> {
+    let mut state = DockState::new(vec![Panel::Source, Panel::EffectControls]);
+    let tree = state.main_surface_mut();
+    let [left, _program] = tree.split_right(NodeIndex::root(), 0.78, vec![Panel::Program]);
+    let [top, tools] = tree.split_below(left, 0.5, vec![Panel::Tools]);
+    let [_source, _project] = tree.split_right(
+        top,
+        0.5,
+        vec![
+            Panel::Project,
+            Panel::MediaBrowser,
+            Panel::Effects,
+            Panel::Info,
+            Panel::Markers,
+            Panel::History,
+        ],
+    );
+    tools_timeline_meters(tree, tools);
+    state
+}
+
+/// "모든 패널" 작업 영역의 기본 배치(FilmCraft와 같다).
+fn all_panels() -> DockState<Panel> {
+    let mut state = DockState::new(vec![
+        Panel::Source,
+        Panel::EffectControls,
+        Panel::VideoScopes,
+        Panel::Text,
+    ]);
+    let tree = state.main_surface_mut();
+    let [top, bottom] = tree.split_below(
+        NodeIndex::root(),
+        0.5,
+        vec![
+            Panel::Project,
+            Panel::MediaBrowser,
+            Panel::Info,
+            Panel::Effects,
+            Panel::Markers,
+            Panel::History,
+        ],
+    );
+    let [_source, program] = tree.split_right(top, 0.5, vec![Panel::Program]);
+    let [_program, _right] = tree.split_right(
+        program,
+        0.6,
+        vec![
+            Panel::ColorGrading,
+            Panel::EssentialGraphics,
+            Panel::EssentialSound,
+            Panel::Properties,
+            Panel::AudioTrackMixer,
+        ],
+    );
+    let [_project, tools] = tree.split_right(bottom, 0.26, vec![Panel::Tools]);
+    tools_timeline_meters(tree, tools);
+    state
+}
+
 /// 작업 영역의 기본 배치.
 fn default_of(workspace: Workspace) -> DockState<Panel> {
     match workspace {
         Workspace::Editing => editing(),
+        Workspace::Assembly => assembly(),
         Workspace::Color => color(),
+        Workspace::Effects => effects(),
+        Workspace::Audio => audio(),
         Workspace::CaptionsAndGraphics => captions_and_graphics(),
+        Workspace::Vertical => vertical(),
+        Workspace::AllPanels => all_panels(),
     }
 }
 

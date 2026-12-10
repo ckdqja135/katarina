@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use katarina_core::{
-    AssetId, AudioStreamInfo, ClipId, EditCommand, EditError, FrameRate, Marks, MediaInfo, MediaKind, MulticamAudio,
-    PlaceTrack, Project, ProjectFileError, SeqFrame, SyncPoint, Tick, VideoStreamInfo,
+    AssetId, AudioStreamInfo, ClipId, EditCommand, EditError, FrameRate, MarkerChange, MarkerOwner, Marks, MediaInfo,
+    MediaKind, MulticamAudio, PlaceTrack, Project, ProjectFileError, SeqFrame, SyncPoint, Tick, VideoStreamInfo,
 };
 
 fn fps30() -> FrameRate {
@@ -39,6 +39,8 @@ fn media(name: &str, video: bool) -> MediaInfo {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     }
 }
 
@@ -68,6 +70,7 @@ fn create(p: &mut Project, items: &[AssetId], audio: MulticamAudio) -> AssetId {
         items: items.to_vec(),
         name: String::new(),
         sync: SyncPoint::InPoints,
+        offset: 0,
         audio,
     })
     .unwrap();
@@ -169,6 +172,7 @@ fn cameras_line_up_by_their_in_points_and_each_gets_its_own_tracks() {
         items: vec![ga, na],
         name: "끝으로".into(),
         sync: SyncPoint::OutPoints,
+        offset: 0,
         audio: MulticamAudio::Camera1,
     })
     .unwrap();
@@ -181,6 +185,7 @@ fn cameras_line_up_by_their_in_points_and_each_gets_its_own_tracks() {
         items: vec![mic],
         name: String::new(),
         sync: SyncPoint::InPoints,
+        offset: 0,
         audio: MulticamAudio::Camera1,
     };
     assert_eq!(p.apply(only_sound), Err(EditError::NoCameraClips));
@@ -188,6 +193,7 @@ fn cameras_line_up_by_their_in_points_and_each_gets_its_own_tracks() {
         items: vec![ga, id],
         name: String::new(),
         sync: SyncPoint::InPoints,
+        offset: 0,
         audio: MulticamAudio::Camera1,
     };
     assert_eq!(p.apply(nested), Err(EditError::NoCameraClips));
@@ -337,9 +343,9 @@ fn the_camera_grid_shows_each_camera_in_its_own_tile_at_the_sequence_time() {
     let (mut p, [ga, na, mic]) = imported();
     let id = create(&mut p, &[ga, na, mic], MulticamAudio::Camera1);
     edited(&mut p, id);
-    assert!(p.camera_grid(SeqFrame(10)).is_some());
-    let (plan, columns) = p.camera_grid(SeqFrame(10)).unwrap();
-    assert_eq!(columns, 2);
+    assert!(p.camera_grid(SeqFrame(10), 0).is_some());
+    let (plan, layout) = p.camera_grid(SeqFrame(10), 0).unwrap();
+    assert_eq!((layout.columns, layout.page, layout.pages, layout.first), (2, 0, 1, 0));
     assert_eq!(plan.total_frames, p.render_plan().unwrap().total_frames);
     // 카메라마다 그 카메라만 보이는 중첩 계획, 소리는 없다.
     let mut cameras: Vec<Vec<AssetId>> = plan
@@ -362,8 +368,50 @@ fn the_camera_grid_shows_each_camera_in_its_own_tile_at_the_sequence_time() {
     assert_eq!(tiles, [(500, Some((3200, 1800))), (500, Some((9600, 1800)))]);
     // 멀티 카메라 클립이 없으면 격자도 없다.
     let (mut empty, _) = imported();
-    assert!(empty.camera_grid(SeqFrame(0)).is_none());
+    assert!(empty.camera_grid(SeqFrame(0), 0).is_none());
     let _ = &mut empty;
+}
+
+#[test]
+fn more_than_sixteen_cameras_are_shown_sixteen_to_a_page() {
+    // 카메라 18대: 4×4 한 쪽에 16대, 다음 쪽에 2대.
+    let mut p = Project::new();
+    for k in 0..18 {
+        p.apply(EditCommand::Import(media(&format!("카메라{k:02}.mp4"), true)))
+            .unwrap();
+    }
+    let ids: Vec<AssetId> = p.assets().iter().map(|a| a.id).collect();
+    let id = create(&mut p, &ids, MulticamAudio::Camera1);
+    assert_eq!(p.camera_count(id), Some(18));
+    edited(&mut p, id);
+    // 쪽마다 그 쪽의 카메라만 그린다(칸 하나에 카메라 하나).
+    let tiles = |p: &Project, page: usize| {
+        let (plan, layout) = p.camera_grid(SeqFrame(10), page).unwrap();
+        let mut cameras: Vec<AssetId> = plan
+            .nests
+            .iter()
+            .flat_map(|(_, inner)| inner.segments.iter().filter_map(|s| s.asset))
+            .collect();
+        cameras.sort();
+        cameras.dedup();
+        (layout, cameras)
+    };
+    let (first, on_first) = tiles(&p, 0);
+    assert_eq!((first.columns, first.page, first.pages, first.first), (4, 0, 2, 0));
+    assert_eq!(on_first, ids[..16]);
+    let (second, on_second) = tiles(&p, 1);
+    assert_eq!((second.columns, second.page, second.pages, second.first), (4, 1, 2, 16));
+    assert_eq!(on_second, ids[16..]);
+    // 없는 쪽은 마지막 쪽이다.
+    assert_eq!(tiles(&p, 9).0, second);
+    // 17번째 카메라로 바꿀 수 있다.
+    let clip = p.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    p.apply(EditCommand::SwitchCamera {
+        clips: vec![clip],
+        angle: 16,
+    })
+    .unwrap();
+    assert_eq!(p.multicam_at(SeqFrame(10)).unwrap().0.camera().angle, 16);
 }
 
 fn make(p: &mut Project, items: &[AssetId], sync: SyncPoint) -> Result<AssetId, EditError> {
@@ -371,6 +419,7 @@ fn make(p: &mut Project, items: &[AssetId], sync: SyncPoint) -> Result<AssetId, 
         items: items.to_vec(),
         name: String::new(),
         sync,
+        offset: 0,
         audio: MulticamAudio::Camera1,
     })?;
     Ok(p.sequences().last().unwrap().id())
@@ -396,6 +445,17 @@ fn cameras_line_up_by_timecode_clip_markers_or_the_offsets_the_audio_found() {
         make(&mut p, &[ga, mic], SyncPoint::Timecode { ignore_hours: true }),
         Err(EditError::NoSyncPoint)
     );
+    // 클립 수정 ▸ 타임코드로 정한 시작 타임코드를 따른다(나를 1초 늦춘 01:00:03:00으로).
+    p.apply(EditCommand::ModifyTimecode {
+        asset: na,
+        timecode: Some("01:00:03:00".into()),
+        tape_name: String::new(),
+    })
+    .unwrap();
+    let by_set = make(&mut p, &[ga, na], SyncPoint::Timecode { ignore_hours: false }).unwrap();
+    assert_eq!(lane(&p, by_set, "V2"), [(90, 450, na)]);
+    p.undo().unwrap();
+    p.undo().unwrap();
 
     // 클립 마커: 가의 첫 마커 30, 나는 90.
     for (asset, frame) in [(ga, 30), (na, 90), (na, 200)] {
@@ -405,9 +465,60 @@ fn cameras_line_up_by_timecode_clip_markers_or_the_offsets_the_audio_found() {
         })
         .unwrap();
     }
-    let by_marker = make(&mut p, &[ga, na], SyncPoint::ClipMarkers).unwrap();
+    let by_marker = make(&mut p, &[ga, na], SyncPoint::ClipMarkers { name: String::new() }).unwrap();
     assert_eq!(lane(&p, by_marker, "V1"), [(60, 420, ga)]);
     assert_eq!(lane(&p, by_marker, "V2"), [(0, 360, na)]);
+    // 이름을 주면 그 이름의 첫 마커로 맞춘다(대소문자는 가리지 않는다): 가의 30과 나의 200.
+    for (asset, frame, name) in [(ga, 30, "Clap"), (na, 200, "clap")] {
+        let owner = MarkerOwner::Source(asset);
+        let marker = p
+            .markers_of(owner)
+            .unwrap()
+            .iter()
+            .find(|m| m.at == fps30().frame_to_tick(frame))
+            .unwrap()
+            .id;
+        p.apply(EditCommand::EditMarkers {
+            owner,
+            ids: vec![marker],
+            change: Box::new(MarkerChange {
+                name: Some(name.into()),
+                ..Default::default()
+            }),
+        })
+        .unwrap();
+    }
+    let by_name = make(&mut p, &[ga, na], SyncPoint::ClipMarkers { name: "CLAP".into() }).unwrap();
+    assert_eq!(lane(&p, by_name, "V1"), [(170, 530, ga)]);
+    assert_eq!(lane(&p, by_name, "V2"), [(0, 360, na)]);
+    assert_eq!(
+        make(
+            &mut p,
+            &[ga, na],
+            SyncPoint::ClipMarkers {
+                name: "없는 이름".into()
+            }
+        ),
+        Err(EditError::NoSyncPoint)
+    );
+    // 오프셋: 첫 카메라가 아닌 것을 그만큼 뒤에(음수면 앞에) 놓는다.
+    let offset = |p: &mut Project, offset| {
+        p.apply(EditCommand::CreateMulticam {
+            items: vec![ga, na],
+            name: String::new(),
+            sync: SyncPoint::ClipMarkers { name: String::new() },
+            offset,
+            audio: MulticamAudio::Camera1,
+        })
+        .unwrap();
+        p.sequences().last().unwrap().id()
+    };
+    let later = offset(&mut p, 15);
+    assert_eq!(lane(&p, later, "V1"), [(45, 405, ga)]);
+    assert_eq!(lane(&p, later, "V2"), [(0, 360, na)]);
+    let earlier = offset(&mut p, -100);
+    assert_eq!(lane(&p, earlier, "V1"), [(160, 520, ga)]);
+    assert_eq!(lane(&p, earlier, "V2"), [(0, 360, na)]);
 
     // 소리로 찾은 기준점: 나는 가보다 2초 늦게, 마이크는 1초 일찍 시작했다.
     let second = fps30().frame_to_tick(30).0;
@@ -449,6 +560,8 @@ fn synchronize_moves_each_linked_group_to_the_reference() {
     p.apply(EditCommand::Synchronize {
         clips: all.clone(),
         point: SyncPoint::Timecode { ignore_hours: false },
+        offset: 0,
+        reference: None,
     })
     .unwrap();
     // 기준(V1의 가)은 그대로, 나와 그 소리는 2초 뒤(60)로.
@@ -460,13 +573,41 @@ fn synchronize_moves_each_linked_group_to_the_reference() {
     let again = EditCommand::Synchronize {
         clips: all.clone(),
         point: SyncPoint::Timecode { ignore_hours: false },
+        offset: 0,
+        reference: None,
     };
     assert_eq!(p.apply(again), Err(EditError::Unchanged));
     let one = EditCommand::Synchronize {
         clips: all[..1].to_vec(),
         point: SyncPoint::InPoints,
+        offset: 0,
+        reference: None,
     };
     assert_eq!(p.apply(one), Err(EditError::NothingToSync));
+    // 기준 트랙을 V2로 하면 나(60)가 그대로 있고 가가 맞춰진다. 오프셋 10은 가를 10프레임 더 뒤에 놓는다:
+    // 맞춘 자리는 60 − 60 = 0, 거기서 10.
+    let v2 = p.sequence().unwrap().tracks().find(|t| t.name == "V2").unwrap().id;
+    p.apply(EditCommand::Synchronize {
+        clips: all.clone(),
+        point: SyncPoint::Timecode { ignore_hours: false },
+        offset: 10,
+        reference: Some(v2),
+    })
+    .unwrap();
+    assert_eq!(lane(&p, seq_id, "V1"), [(10, 370, ids[0])]);
+    assert_eq!(lane(&p, seq_id, "A1"), [(10, 370, ids[0])]);
+    assert_eq!(lane(&p, seq_id, "V2"), [(60, 420, ids[1])]);
+    // 고른 클립이 없는 트랙은 기준이 될 수 없다.
+    let v3 = p.sequence().unwrap().tracks().find(|t| t.name == "V3").map(|t| t.id);
+    if let Some(v3) = v3 {
+        let none = EditCommand::Synchronize {
+            clips: all.clone(),
+            point: SyncPoint::InPoints,
+            offset: 0,
+            reference: Some(v3),
+        };
+        assert_eq!(p.apply(none), Err(EditError::NoSyncPoint));
+    }
 }
 
 #[test]
@@ -536,8 +677,8 @@ fn edited_cameras_keep_their_names_and_hidden_ones_leave_the_grid() {
     assert_eq!(source.audio, MulticamAudio::AllCameras);
     assert_eq!(source.shown(), [0]);
     // 격자에는 켠 카메라만 칸을 차지한다.
-    let (plan, columns) = p.camera_grid(SeqFrame(10)).unwrap();
-    assert_eq!(columns, 1);
+    let (plan, layout) = p.camera_grid(SeqFrame(10), 0).unwrap();
+    assert_eq!(layout.columns, 1);
     assert_eq!(plan.nests.len(), 1);
     // 모두 끌 수는 없다.
     let none = EditCommand::EditCameras {
@@ -590,4 +731,56 @@ fn a_timecode_out_of_range_is_not_a_sync_point() {
         make(&mut p, &ids, SyncPoint::Timecode { ignore_hours: false }),
         Err(EditError::NoSyncPoint)
     );
+}
+
+fn merge(p: &mut Project, items: &[AssetId], remove_video_audio: bool) -> Result<(), EditError> {
+    p.apply(EditCommand::MergeClips {
+        items: items.to_vec(),
+        name: String::new(),
+        sync: SyncPoint::InPoints,
+        offset: 0,
+        remove_video_audio,
+    })
+}
+
+#[test]
+fn merging_clips_puts_a_video_and_its_separate_sounds_in_one_linked_clip() {
+    let (mut p, [ga, na, mic]) = imported();
+    // 마이크는 영상보다 1초 먼저 녹음을 시작했다: 시작 표시로 맞추면 영상이 1초 뒤에 놓인다.
+    mark_in(&mut p, mic, 30);
+    // 고른 순서와 상관없이 영상 클립이 기준이다.
+    merge(&mut p, &[mic, ga], false).unwrap();
+    let seq = p.sequences().last().unwrap();
+    let id = seq.id();
+    assert!(seq.is_merged() && seq.multicam().is_none());
+    assert_eq!(seq.name, "가.mp4 - 병합됨");
+    assert_eq!((seq.video_tracks().len(), seq.audio_tracks().len()), (1, 2));
+    assert_eq!(lane(&p, id, "V1"), [(30, 390, ga)]);
+    assert_eq!(lane(&p, id, "A1"), [(30, 390, ga)]);
+    assert_eq!(lane(&p, id, "A2"), [(0, 360, mic)]);
+    // 모두 한 묶음이다.
+    let links: Vec<_> = seq.clips().map(|c| c.link).collect();
+    assert!(links[0].is_some() && links.iter().all(|l| *l == links[0]), "{links:?}");
+    // 되돌리면 사라진다.
+    p.undo().unwrap();
+    assert!(p.sequences().all(|s| !s.is_merged()));
+
+    // 영상 클립의 소리를 빼면 따로 녹음한 소리만 남는다.
+    merge(&mut p, &[ga, mic], true).unwrap();
+    let id = p.sequences().last().unwrap().id();
+    assert_eq!(p.sequence_by_id(id).unwrap().audio_tracks().len(), 1);
+    assert_eq!(lane(&p, id, "A1"), [(0, 360, mic)]);
+    // 다른 시퀀스에 놓으면 한 클립이고, 저장했다 열어도 병합된 클립이다.
+    let (video, audio) = edited(&mut p, id);
+    let placed = p.sequence().unwrap();
+    assert_eq!(placed.clip(video).unwrap().1.asset, id);
+    assert_eq!(placed.linked(video), [video, audio]);
+    let opened = Project::from_json(&p.to_json()).unwrap();
+    assert!(opened.sequence_by_id(id).unwrap().is_merged());
+
+    // 영상 클립은 하나까지, 소리 클립은 하나 이상, 시퀀스는 안 된다.
+    assert_eq!(merge(&mut p, &[ga, na, mic], false), Err(EditError::NotMergeable));
+    assert_eq!(merge(&mut p, &[ga], false), Err(EditError::NotMergeable));
+    assert_eq!(merge(&mut p, &[mic], false), Err(EditError::NotMergeable));
+    assert_eq!(merge(&mut p, &[id, mic], false), Err(EditError::NotMergeable));
 }

@@ -37,6 +37,8 @@ fn loaded() -> (Project, ClipId) {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     });
     let clip = audio_clips(&p)[0];
     (p, clip)

@@ -95,6 +95,10 @@ struct Shared {
     wake: Box<dyn Fn() + Send + Sync>,
     /// 재생 중에 디코딩하는 크기의 나눗수(1 = 전체, 2 = 1/2 …).
     playback_divisor: AtomicU32,
+    /// 멈춘 화면을 디코딩하는 크기의 나눗수(보기 ▸ 일시 정지 해상도).
+    paused_divisor: AtomicU32,
+    /// 그림을 프록시에서 읽는다(보기 ▸ 프록시 전환). 소리는 언제나 원본에서 읽는다.
+    proxies: AtomicBool,
     /// 장치로 나간 소리(오디오 미터용)와 그 샘플 레이트.
     meter: Mutex<Option<(rtrb::Consumer<f32>, u32)>>,
 }
@@ -254,6 +258,8 @@ impl Player {
             }),
             wake: Box::new(wake),
             playback_divisor: AtomicU32::new(1),
+            paused_divisor: AtomicU32::new(1),
+            proxies: AtomicBool::new(false),
             meter: Mutex::new(None),
         });
         let (events, inbox) = mpsc::channel();
@@ -345,10 +351,29 @@ impl Player {
         Some(*rate)
     }
 
-    /// 재생 중 화면의 해상도를 정한다(1 = 전체, 2 = 1/2, 4 = 1/4 …). 정지 화면은 늘 전체
-    /// 크기다. 다음 재생부터 적용된다.
+    /// 재생 중 화면의 해상도를 정한다(1 = 전체, 2 = 1/2, 4 = 1/4 …). 다음 재생부터 적용된다.
     pub fn set_playback_resolution(&self, divisor: u32) {
         self.shared.playback_divisor.store(divisor.max(1), Ordering::Release);
+    }
+
+    /// 멈춘 화면의 해상도를 정한다(나눗수, FilmCraft의 일시 정지 해상도). 멈춰 있으면 지금 장을 다시 그린다.
+    pub fn set_paused_resolution(&self, divisor: u32) {
+        if self.shared.paused_divisor.swap(divisor.max(1), Ordering::AcqRel) != divisor.max(1) {
+            self.shared.state.lock().unwrap().epoch += 1;
+            self.notify();
+        }
+    }
+
+    /// 그림을 붙어 있는 프록시에서 읽을지 정한다([`RenderPlan::with_proxies`]). 바뀌면 지금 장을 다시 그리고, 재생
+    /// 중이면 그 자리에서 다시 읽는다.
+    pub fn set_proxies(&self, on: bool) {
+        if self.shared.proxies.swap(on, Ordering::AcqRel) != on {
+            let mut s = self.shared.state.lock().unwrap();
+            s.plan_serial += 1;
+            s.epoch += 1;
+            drop(s);
+            self.notify();
+        }
     }
 
     /// 현재 위치에서 재생한다. 시퀀스 끝에 있으면 처음부터 재생한다.
@@ -681,8 +706,12 @@ impl Engine {
                 Transport::Starting { from } => Target::Play(from),
                 Transport::Playing { .. } => Target::Keep,
             };
-            let shown = match (&target, &s.frame) {
-                (Target::Still(at), Some(frame)) => s.frame_serial == s.plan_serial && frame.seq_frame == *at,
+            // 멈춘 장은 일시 정지 해상도의 크기여야 한다(재생하다 멈춘 장은 그 크기로 다시 그린다).
+            let divisor = self.shared.paused_divisor.load(Ordering::Acquire);
+            let shown = match (&target, &s.frame, &s.plan) {
+                (Target::Still(at), Some(frame), Some(plan)) => {
+                    s.frame_serial == s.plan_serial && frame.seq_frame == *at && frame.width == divided(plan, divisor).0
+                }
                 _ => false,
             };
             (s.epoch, s.plan_serial, s.plan.clone(), target, shown)
@@ -727,8 +756,11 @@ impl Engine {
         let ticket = self.tickets;
         let slot = ProcessSlot::default();
         let (tools, events, worker_slot) = (self.tools.clone(), self.events.clone(), slot.clone());
+        let divisor = self.shared.paused_divisor.load(Ordering::Acquire);
+        let proxies = self.shared.proxies.load(Ordering::Acquire);
         let thread = thread::spawn(move || {
-            let result = decode_still(&tools, &plan, at, &worker_slot);
+            let plan = picture_plan(&plan, proxies);
+            let result = decode_still(&tools, &plan, at, divisor, &worker_slot);
             let _ = events.send(Event::Still { epoch, result });
         });
         self.still = Some(Still {
@@ -777,7 +809,11 @@ impl Engine {
         let video = self.spawn_worker({
             let (tools, plan, events) = (self.tools.clone(), plan.clone(), self.events.clone());
             let divisor = self.shared.playback_divisor.load(Ordering::Acquire);
-            move |slot, cancel| video_worker(&tools, &plan, from, divisor, frames_tx, &slot, &cancel, &events, epoch)
+            let proxies = self.shared.proxies.load(Ordering::Acquire);
+            move |slot, cancel| {
+                let plan = picture_plan(&plan, proxies);
+                video_worker(&tools, &plan, from, divisor, frames_tx, &slot, &cancel, &events, epoch)
+            }
         });
 
         // 소리는 1배로 앞으로 재생할 때만 낸다.
@@ -963,17 +999,35 @@ impl Engine {
     }
 }
 
-/// 시퀀스 위치 `at`의 프레임 한 장을 디코딩한다.
+/// 그림을 읽을 계획: `proxies`면 붙어 있는 프록시에서 읽는 계획([`RenderPlan::with_proxies`]), 아니면 그대로.
+fn picture_plan(plan: &Arc<RenderPlan>, proxies: bool) -> Arc<RenderPlan> {
+    match proxies.then(|| plan.with_proxies(&|path| path.is_file())).flatten() {
+        Some(proxied) => Arc::new(proxied),
+        None => plan.clone(),
+    }
+}
+
+/// 미리보기 크기를 `divisor`로 나눈 크기(짝수, 2 이상).
+fn divided(plan: &RenderPlan, divisor: u32) -> (u32, u32) {
+    let full = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    (
+        (full.0 / divisor.max(1)).max(2) & !1,
+        (full.1 / divisor.max(1)).max(2) & !1,
+    )
+}
+
+/// 시퀀스 위치 `at`의 프레임 한 장을 `divisor`로 나눈 크기로 디코딩한다.
 fn decode_still(
     tools: &FfmpegTools,
     plan: &RenderPlan,
     at: SeqFrame,
+    divisor: u32,
     slot: &ProcessSlot,
 ) -> Result<Arc<VideoFrame>, String> {
     if at.0 < 0 || at.0 >= plan.total_frames {
         return Err("position is outside the sequence".to_string());
     }
-    let size = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
+    let size = divided(plan, divisor);
     // 간격은 검은 화면이다. 페이드가 걸친 프레임은 페이드를 반영한다.
     let Some(segment) = plan.frame_at(at) else {
         return Ok(Arc::new(black_frame(at, size)));
@@ -1032,8 +1086,7 @@ fn video_worker(
     epoch: u64,
 ) {
     let rate = plan.output.frame_rate;
-    let full = preview_size(plan.output.width, plan.output.height, MAX_PREVIEW_SIZE);
-    let size = ((full.0 / divisor).max(2) & !1, (full.1 / divisor).max(2) & !1);
+    let size = divided(plan, divisor);
     let frame_bytes = size.0 as usize * size.1 as usize * 4;
     let fail = |message: String| {
         if !cancel.load(Ordering::Acquire) {

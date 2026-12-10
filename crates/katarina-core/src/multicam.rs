@@ -5,6 +5,8 @@
 //! - **멀티 카메라 클립**: 그런 시퀀스를 다른 시퀀스에 놓은 클립. 보통 중첩 클립과 달리 고른 카메라의 비디오 트랙만
 //!   보이고, 소리는 시퀀스의 오디오 설정을 따른다([`Sequence::angle_view`]). 고른 카메라는 [`Clip::multicam`]에
 //!   있다(없으면 카메라 1). 클립 ▸ 멀티 카메라 ▸ 사용을 끄면 보통 중첩 클립이다.
+//! - **병합된 클립**: 영상 클립 하나와 따로 녹음한 소리 클립들을 시간을 맞춰 놓은 시퀀스다([`Sequence::is_merged`]).
+//!   클립 ▸ 클립 병합…([`merge`])이 만들고, 보통 시퀀스처럼 다른 시퀀스에 놓아 한 클립으로 쓴다(FilmCraft와 같다).
 //! - 카메라 바꾸기([`Sequence::switch_camera`]), 재생 헤드에서 자르고 바꾸기([`Sequence::cut_to_camera`]), 재생하며
 //!   바꾼 것을 멈출 때 한꺼번에 적용하기([`Sequence::record_cameras`]).
 
@@ -20,8 +22,37 @@ use crate::sync::{SyncPoint, SyncSource};
 use crate::time::{SeqFrame, Tick};
 use crate::timeline::{Clip, Ids, LinkMap, Marks, Sequence, Track, TrackKind};
 
-/// 카메라 수 상한(FilmCraft와 같다).
-pub const MAX_CAMERAS: usize = 16;
+/// 멀티 카메라 보기의 카메라 격자 한 쪽(프리미어·FilmCraft와 같다): 보이는 카메라가 16대까지면 모두 드는 가장 작은
+/// 정사각 격자 한 쪽이고, 넘으면 4×4씩 쪽을 넘겨 본다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CameraPage {
+    /// 한 줄의 칸 수(쪽마다 `columns`×`columns`칸).
+    pub columns: usize,
+    /// 보이는 쪽(0부터)과 쪽 수.
+    pub page: usize,
+    pub pages: usize,
+    /// 이 쪽 첫 칸의 카메라(보이는 카메라 가운데 0부터).
+    pub first: usize,
+}
+
+impl CameraPage {
+    /// 보이는 카메라 `cameras`대의 `page`쪽(없는 쪽이면 마지막 쪽).
+    pub fn of(cameras: usize, page: usize) -> Self {
+        let columns = (1..=4).find(|c| c * c >= cameras).unwrap_or(4);
+        let per = columns * columns;
+        let pages = cameras.div_ceil(per).max(1);
+        let page = page.min(pages - 1);
+        Self {
+            columns,
+            page,
+            pages,
+            first: page * per,
+        }
+    }
+}
+
+/// 병합된 클립에 넣는 소리 클립 수 상한(프리미어·FilmCraft와 같다).
+pub const MAX_MERGED_AUDIO: usize = 16;
 
 /// 멀티 카메라 소스 시퀀스가 내는 소리(만들기 창의 "오디오").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -123,6 +154,11 @@ impl Sequence {
     /// 멀티 카메라 소스 시퀀스이면 그 카메라들.
     pub fn multicam(&self) -> Option<&MulticamSource> {
         self.multicam.as_ref()
+    }
+
+    /// 병합된 클립인지(클립 ▸ 클립 병합…이 만든 시퀀스).
+    pub fn is_merged(&self) -> bool {
+        self.merged
     }
 
     /// 카메라 `angle`로 본 사본: 그 카메라의 비디오 트랙과 오디오 설정이 고른 오디오 트랙만 남긴다(나머지 트랙은
@@ -319,14 +355,16 @@ impl Sequence {
     }
 
     /// 멀티 카메라 보기의 카메라 격자: 멀티 카메라 클립이 있는 비디오 트랙 하나(`at`의 것, 없으면 대상 트랙부터 아래
-    /// 트랙부터)의 멀티 카메라 클립마다 보이는 카메라([`MulticamSource::shown`]) 수만큼 사본을 같은 자리에 두고, k번째
-    /// 보이는 카메라를 k번째 칸(한 줄에 `columns`칸, 왼쪽 위부터)에 줄여 놓은 그림만의 시퀀스와 `columns`. 시퀀스와 같은
-    /// 시간에 재생된다. `shown`은 원본이 멀티 카메라 소스 시퀀스이면 그 보이는 카메라들이다.
+    /// 트랙부터)의 멀티 카메라 클립마다 보이는 카메라([`MulticamSource::shown`]) 가운데 `page`쪽의 것 수만큼 사본을 같은
+    /// 자리에 두고, 그 쪽의 k번째 카메라를 k번째 칸(한 줄에 `columns`칸, 왼쪽 위부터)에 줄여 놓은 그림만의 시퀀스와 그
+    /// 쪽([`CameraPage`]). 시퀀스와 같은 시간에 재생된다. `shown`은 원본이 멀티 카메라 소스 시퀀스이면 그 보이는
+    /// 카메라들이다.
     pub(crate) fn camera_grid(
         &self,
         at: SeqFrame,
+        page: usize,
         shown: impl Fn(AssetId) -> Option<Vec<usize>>,
-    ) -> Option<(Sequence, usize)> {
+    ) -> Option<(Sequence, CameraPage)> {
         let cameras = |id: AssetId| shown(id).map(|list| list.len());
         let ours = |c: &Clip| c.camera().enabled && cameras(c.asset).is_some();
         let track = match self.multicam_clip_at(at, cameras) {
@@ -345,7 +383,8 @@ impl Sequence {
         let source = self.track(track)?;
         let clips: Vec<&Clip> = source.clips.iter().filter(|c| ours(c)).collect();
         let most = clips.iter().filter_map(|c| cameras(c.asset)).max().filter(|n| *n > 0)?;
-        let columns = (1..).find(|c| c * c >= most).expect("a square holds every camera");
+        let layout = CameraPage::of(most, page);
+        let columns = layout.columns;
         let (w, h) = (i64::from(self.output().width), i64::from(self.output().height));
         let n = columns as i64;
         let mut grid = self.clone();
@@ -353,7 +392,8 @@ impl Sequence {
             track.clips.clear();
             track.transitions.clear();
         }
-        grid.video = (0..most)
+        // 칸 k는 이 쪽의 k번째 카메라다.
+        grid.video = (0..(most - layout.first).min(columns * columns))
             .map(|k| {
                 let mut lane = source.clone();
                 lane.id = TrackId(u64::MAX - k as u64);
@@ -368,7 +408,7 @@ impl Sequence {
                 };
                 lane.clips = clips
                     .iter()
-                    .filter_map(|c| Some((c, *shown(c.asset)?.get(k)?)))
+                    .filter_map(|c| Some((c, *shown(c.asset)?.get(layout.first + k)?)))
                     .enumerate()
                     .map(|(i, (c, angle))| Clip {
                         id: ClipId(u64::MAX - (k * clips.len() + i) as u64),
@@ -388,7 +428,7 @@ impl Sequence {
                 lane
             })
             .collect();
-        Some((grid, columns))
+        Some((grid, layout))
     }
 
     /// 클립 ▸ 멀티 카메라 ▸ 멀티카메라 클립 펼치기: 고른 멀티 카메라 클립(사용 중인 것, 연결 클립 함께)을 그 클립이
@@ -536,7 +576,7 @@ pub(crate) fn create(
     markers: &BTreeMap<AssetId, Vec<Marker<Tick>>>,
     items: &[AssetId],
     name: &str,
-    sync: &SyncPoint,
+    (sync, offset): (&SyncPoint, i64),
     audio: MulticamAudio,
     output: impl Fn(&MediaAsset) -> (crate::timeline::OutputSettings, u32),
     ids: &mut Ids,
@@ -560,34 +600,9 @@ pub(crate) fn create(
     if cameras == 0 {
         return Err(EditError::NoCameraClips);
     }
-    if cameras > MAX_CAMERAS {
-        return Err(EditError::TooManyCameras);
-    }
     let (settings, sample_rate) = output(chosen[0]);
     let rate = settings.frame_rate;
-    // 원본마다의 기준점으로 놓을 자리(가장 이른 것이 0).
-    let sources: Vec<SyncSource<'_>> = chosen
-        .iter()
-        .map(|a| {
-            let marked = marks.get(&a.id).copied().unwrap_or_default();
-            // 끝 표시는 그 프레임까지 든다.
-            let frame = a.info.monitor_rate(rate).frame_to_tick(1);
-            SyncSource {
-                key: a.id.0,
-                info: &a.info,
-                marks: (
-                    marked.mark_in.unwrap_or(Tick(0)),
-                    marked
-                        .mark_out
-                        .map_or_else(|| a.info.duration(), |t| Tick(t.0 + frame.0)),
-                ),
-                markers: markers
-                    .get(&a.id)
-                    .map_or_else(Vec::new, |list| list.iter().map(|m| m.at).collect()),
-            }
-        })
-        .collect();
-    let starts = crate::sync::placements(sync, &sources, rate)?;
+    let starts = starts(&chosen, marks, markers, (sync, offset), rate)?;
     let name = match name.trim() {
         "" => format!("{} 멀티캠", chosen[0].name()),
         name => name.to_string(),
@@ -638,5 +653,121 @@ pub(crate) fn create(
     seq.video.truncate(cameras);
     seq.audio.truncate(next_audio.max(1));
     seq.multicam = Some(MulticamSource { cameras: list, audio });
+    Ok(seq)
+}
+
+/// 원본마다의 기준점으로 놓을 자리(가장 이른 것이 0). 첫 원본이 아닌 것은 `offset`프레임 더 뒤다.
+fn starts(
+    chosen: &[&MediaAsset],
+    marks: &BTreeMap<AssetId, Marks<Tick>>,
+    markers: &BTreeMap<AssetId, Vec<Marker<Tick>>>,
+    (sync, offset): (&SyncPoint, i64),
+    rate: crate::time::FrameRate,
+) -> Result<Vec<SeqFrame>, EditError> {
+    let sources: Vec<SyncSource<'_>> = chosen
+        .iter()
+        .map(|a| {
+            let marked = marks.get(&a.id).copied().unwrap_or_default();
+            // 끝 표시는 그 프레임까지 든다.
+            let frame = a.info.monitor_rate(rate).frame_to_tick(1);
+            SyncSource {
+                key: a.id.0,
+                info: &a.info,
+                timecode: a.start_timecode(),
+                marks: (
+                    marked.mark_in.unwrap_or(Tick(0)),
+                    marked
+                        .mark_out
+                        .map_or_else(|| a.info.duration(), |t| Tick(t.0 + frame.0)),
+                ),
+                markers: markers
+                    .get(&a.id)
+                    .map_or_else(Vec::new, |list| list.iter().map(|m| (m.at, m.name.as_str())).collect()),
+            }
+        })
+        .collect();
+    crate::sync::placements(sync, offset, &sources, rate)
+}
+
+/// 클립 ▸ 클립 병합…: 원본 `items`(영상이 있는 것 하나까지와 소리만 있는 것 1–[`MAX_MERGED_AUDIO`]개)를 `sync`로 시간을
+/// 맞춰 새 시퀀스에 놓고 모두 연결한다. 영상 클립(없으면 첫 소리 클립)이 기준이라 설정은 그것을 따르고, 이름을
+/// 비우면 "<기준 클립> - 병합됨"이다. `remove_video_audio`면 영상 클립의 소리는 넣지 않는다(FilmCraft와 같다).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn merge(
+    assets: &[MediaAsset],
+    marks: &BTreeMap<AssetId, Marks<Tick>>,
+    markers: &BTreeMap<AssetId, Vec<Marker<Tick>>>,
+    items: &[AssetId],
+    name: &str,
+    (sync, offset): (&SyncPoint, i64),
+    remove_video_audio: bool,
+    output: impl Fn(&MediaAsset) -> (crate::timeline::OutputSettings, u32),
+    ids: &mut Ids,
+) -> Result<Sequence, EditError> {
+    let mut chosen: Vec<&MediaAsset> = Vec::new();
+    for id in items {
+        let asset = assets.iter().find(|a| a.id == *id).ok_or(EditError::NotMergeable)?;
+        if matches!(asset.info.kind, MediaKind::Sequence | MediaKind::Graphic) {
+            return Err(EditError::NotMergeable);
+        }
+        if !chosen.iter().any(|a| a.id == asset.id) {
+            chosen.push(asset);
+        }
+    }
+    // 영상 클립이 맨 앞(기준), 소리 클립은 고른 순서대로.
+    chosen.sort_by_key(|a| a.info.video.is_none());
+    let videos = chosen.iter().filter(|a| a.info.video.is_some()).count();
+    let sounds = chosen.len() - videos;
+    if videos > 1 || !(1..=MAX_MERGED_AUDIO).contains(&sounds) || chosen.len() < 2 {
+        return Err(EditError::NotMergeable);
+    }
+    let (settings, sample_rate) = output(chosen[0]);
+    let rate = settings.frame_rate;
+    let starts = starts(&chosen, marks, markers, (sync, offset), rate)?;
+    let name = match name.trim() {
+        "" => format!("{} - 병합됨", chosen[0].name()),
+        name => name.to_string(),
+    };
+    let mut seq = Sequence::new(name, settings, sample_rate, ids);
+    seq.id = AssetId(ids.fresh());
+    let mut next_audio = 0;
+    for (asset, start) in chosen.iter().zip(starts) {
+        let source = SourceRange {
+            asset: asset.id,
+            info: &asset.info,
+            source_in: Tick(0),
+            frames: asset.info.placement_frames(rate),
+            channels: asset.channel_map.as_ref().map_or(&[], |m| m.clips.as_slice()),
+        };
+        let video = asset.info.video.is_some().then(|| seq.video[0].id);
+        let heard = asset.info.audio.is_some() && !(video.is_some() && remove_video_audio);
+        let sound = heard.then(|| {
+            while seq.audio.len() <= next_audio {
+                seq.add_track(TrackKind::Audio, ids);
+            }
+            seq.audio[next_audio].id
+        });
+        let made = seq.place(&source, start, (video, sound), false, false, ids)?;
+        if let Some(last) = seq
+            .audio
+            .iter()
+            .rposition(|t| t.clips.iter().any(|c| made.contains(&c.id)))
+        {
+            next_audio = last + 1;
+        }
+    }
+    seq.video.truncate(1);
+    seq.audio.truncate(next_audio.max(1));
+    // 한 클립처럼 함께 움직이게 모두 한 묶음으로 연결한다.
+    let link = Some(LinkId(ids.fresh()));
+    for clip in seq
+        .video
+        .iter_mut()
+        .chain(seq.audio.iter_mut())
+        .flat_map(|t| t.clips.iter_mut())
+    {
+        clip.link = link;
+    }
+    seq.merged = true;
     Ok(seq)
 }

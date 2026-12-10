@@ -170,8 +170,9 @@ impl Header<'_> {
                 rect.max.y + 4.0,
             )));
         }
-        let current = [Command::WorkspaceColor, Command::WorkspaceCaptions]
+        let current = crate::menu::WORKSPACES
             .into_iter()
+            .map(|(c, _)| c)
             .find(|c| (self.menu.checked)(*c))
             .unwrap_or(Command::WorkspaceEditing);
         let name = p.layout_no_wrap(current.label(), theme::ui(11.0), theme::TEXT_DIM);
@@ -228,11 +229,7 @@ impl Header<'_> {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
                         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                             ui.set_min_width(220.0);
-                            for workspace in [
-                                Command::WorkspaceEditing,
-                                Command::WorkspaceColor,
-                                Command::WorkspaceCaptions,
-                            ] {
+                            for (workspace, _) in crate::menu::WORKSPACES {
                                 if ui.selectable_label(workspace == current, workspace.label()).clicked() {
                                     events.push(Event::Command(workspace));
                                     ui.ctx().data_mut(|d| d.insert_temp(popup, false));

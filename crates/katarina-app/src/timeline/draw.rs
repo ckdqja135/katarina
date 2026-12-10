@@ -3,8 +3,12 @@
 //! 색과 치수는 FilmCraft(`crates/ui-egui/src/panels/timeline.rs`, `timeline/clips.rs`,
 //! `timeline/ruler.rs`)와 같다.
 
-use eframe::egui::{Align2, Color32, CursorIcon, Painter, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2};
-use katarina_core::{Clip, EditCommand, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TrackKind};
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, Painter, Rect, Sense, Shape, Stroke, StrokeKind, Ui, pos2, vec2,
+};
+use katarina_core::{
+    Clip, ClipId, Edge, EditCommand, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TrackKind,
+};
 use katarina_media::overview::{PEAK_RATE, SAMPLES_PER_PEAK};
 
 use super::interact::Outcome;
@@ -53,17 +57,9 @@ pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
     }
 }
 
-/// 클립의 라벨 색: 영상과 소리가 다 있는 원본은 Iris, 영상만 Violet, 소리만 Caribbean, 사진과 합성 항목 Lavender,
-/// 그래픽 Rose.
-fn label_color(project: &Project, asset: katarina_core::AssetId) -> Color32 {
-    match project.asset(asset).map(|a| &a.info) {
-        Some(info) if matches!(info.kind, MediaKind::Still | MediaKind::Synthetic) => theme::LABEL_STILL,
-        Some(info) if info.kind == MediaKind::Graphic => theme::LABEL_GRAPHIC,
-        Some(info) if info.kind == MediaKind::Sequence => theme::LABEL_SEQUENCE,
-        Some(info) if info.video.is_some() && info.audio.is_some() => theme::LABEL_MOVIE,
-        Some(info) if info.video.is_some() => theme::LABEL_VIDEO,
-        _ => theme::LABEL_AUDIO,
-    }
+/// 클립의 레이블 색: 편집 ▸ 레이블로 붙인 색, 없으면 원본 항목의 레이블([`Project::clip_label`]).
+fn label_color(project: &Project, clip: &katarina_core::Clip) -> Color32 {
+    crate::markers::color32(project.clip_label(clip).rgb())
 }
 
 pub(super) fn clips(
@@ -72,8 +68,14 @@ pub(super) fn clips(
     sequence: &Sequence,
     project: &Project,
     overview: &mut OverviewCache,
+    through_edits: bool,
 ) {
     let selection = project.selection();
+    let through = if through_edits {
+        sequence.through_edits()
+    } else {
+        Vec::new()
+    };
     let rate = sequence.frame_rate();
     for row in &layout.rows {
         let lane = layout.visible(row).intersect(layout.content);
@@ -97,7 +99,7 @@ pub(super) fn clips(
             }
             let body = Rect::from_min_max(pos2(left, row.rect.top() + 1.0), pos2(right, row.rect.bottom() - 1.0));
             let selected = selection.contains(&clip.id);
-            let base = label_color(project, clip.asset);
+            let base = label_color(project, clip);
             // 시작·끝 표시 구간에 걸친 클립은 12% 밝게, 고른 클립은 6% 더 밝게.
             let marked = !sequence.marks().is_empty() && {
                 let (a, b) = sequence.marked_range();
@@ -186,7 +188,8 @@ pub(super) fn clips(
             {
                 let mark = Color32::from_rgba_unmultiplied(255, 255, 255, 220);
                 // 역방향이면 클립의 앞이 원본의 끝이다.
-                let (at_first, at_last) = (clip.source_in.0 <= 0, clip.source_out(rate) >= asset.info.duration());
+                let (lo, hi) = asset.trim_bounds();
+                let (at_first, at_last) = (clip.source_in <= lo, clip.source_out(rate) >= hi);
                 let (left_end, right_end) = if clip.pace.reverse {
                     (at_last, at_first)
                 } else {
@@ -225,8 +228,38 @@ pub(super) fn clips(
                 );
             }
         }
+        // 시퀀스 ▸ 연속 편집점 표시: 한 원본의 이어지는 조각 사이에 작은 나비 모양(FilmCraft와 같다).
+        for edit in through.iter().filter(|e| e.track == track.id) {
+            through_edit(&p, layout.x_of(edit.at.0 as f64), row.rect);
+        }
         transitions(&p, layout, row, track, project);
     }
+}
+
+/// 통과 편집점 표시: 점선과 가운데의 나비 모양.
+fn through_edit(p: &Painter, x: f32, row: Rect) {
+    let cy = row.center().y.max(row.top() + 10.0);
+    let (w, h) = (4.0, 4.0);
+    let mut y = row.top() + 2.0;
+    while y < row.bottom() - 2.0 {
+        p.line_segment(
+            [pos2(x, y), pos2(x, (y + 3.0).min(row.bottom() - 2.0))],
+            Stroke::new(1.0, Color32::from_white_alpha(140)),
+        );
+        y += 6.0;
+    }
+    let fill = Color32::from_white_alpha(230);
+    let edge = Stroke::new(0.5, Color32::BLACK);
+    p.add(Shape::convex_polygon(
+        vec![pos2(x - w, cy - h), pos2(x, cy), pos2(x - w, cy + h)],
+        fill,
+        edge,
+    ));
+    p.add(Shape::convex_polygon(
+        vec![pos2(x + w, cy - h), pos2(x + w, cy + h), pos2(x, cy)],
+        fill,
+        edge,
+    ));
 }
 
 /// 트랙의 전환: 클립 이름 띠 아래에 반투명한 빗금 칸을 그리고, 영상은 이름을, 소리는 엇갈린
@@ -517,7 +550,36 @@ pub(super) fn top(
     }
     ruler(&painter, layout, rate);
     if let Some(sequence) = project.sequence() {
+        split_marks(&painter, layout, sequence);
         markers(ui, &painter, layout, sequence);
+    }
+}
+
+/// 시퀀스의 분할 표시: 눈금자의 짧은 꺾쇠와 V(위)·A(아래) 글자(FilmCraft `ruler.rs`와 같다).
+fn split_marks(painter: &Painter, layout: &Layout, sequence: &Sequence) {
+    let ruler = layout.ruler;
+    let p = painter.with_clip_rect(ruler);
+    let split = sequence.split_marks();
+    let color = Color32::from_rgb(0xd0, 0xd0, 0xd0);
+    for (at, is_in, tag, low) in [
+        (split.video_in, true, "V", false),
+        (split.video_out, false, "V", false),
+        (split.audio_in, true, "A", true),
+        (split.audio_out, false, "A", true),
+    ] {
+        let Some(at) = at else { continue };
+        let x = layout.x_of((if is_in { at.0 } else { at.0 + 1 }) as f64);
+        let y = if low { ruler.bottom() - 10.0 } else { ruler.top() + 31.0 };
+        let dx = if is_in { 4.0 } else { -4.0 };
+        p.line_segment([pos2(x, y), pos2(x, y + 7.0)], Stroke::new(1.5, color));
+        p.line_segment([pos2(x, y), pos2(x + dx, y)], Stroke::new(1.5, color));
+        p.text(
+            pos2(x + 2.0 * dx, y + 3.5),
+            Align2::CENTER_CENTER,
+            tag,
+            theme::ui(8.5),
+            color,
+        );
     }
 }
 
@@ -632,6 +694,39 @@ fn ruler(painter: &Painter, layout: &Layout, rate: FrameRate) {
     }
 }
 
+/// 렌더 막대: 눈금자 맨 아래 3픽셀(FilmCraft `ruler.rs`와 같다). 가리키면 그 뜻을 보인다.
+pub(super) fn render_bar(ui: &Ui, layout: &Layout, bar: &[super::BarSpan]) {
+    let ruler = layout.ruler;
+    let strip = Rect::from_min_max(pos2(ruler.left(), ruler.bottom() - 3.0), ruler.max);
+    let painter = ui.painter().with_clip_rect(ruler);
+    for (i, span) in bar.iter().enumerate() {
+        let (color, what) = match span.state {
+            super::BarState::Yellow => (theme::RENDER_YELLOW, "렌더 안 됨: 실시간 재생 가능"),
+            super::BarState::Red => (theme::RENDER_RED, "렌더 안 됨: 실시간 재생하려면 렌더 필요"),
+            super::BarState::Green => (theme::RENDER_GREEN, "렌더된 미리 보기"),
+        };
+        let r = Rect::from_min_max(
+            pos2(layout.x_of(span.start.0 as f64), strip.top()),
+            pos2(layout.x_of(span.end.0 as f64), strip.bottom()),
+        )
+        .intersect(ruler);
+        if r.width() <= 0.0 {
+            continue;
+        }
+        painter.rect_filled(r, 0.0, color);
+        let hit = r.expand2(vec2(0.0, 2.0));
+        if ui.rect_contains_pointer(hit) {
+            egui::Tooltip::always_open(
+                ui.ctx().clone(),
+                ui.layer_id(),
+                egui::Id::unique(("render-bar", i)),
+                egui::PopupAnchor::Pointer,
+            )
+            .show(|ui| ui.label(what));
+        }
+    }
+}
+
 /// 재생 헤드: 눈금자 아래쪽의 짧은 머리와 트랙을 지나는 선.
 pub(super) fn playhead(painter: &Painter, layout: &Layout, at: SeqFrame) {
     let x = layout.x_of(at.0 as f64);
@@ -657,6 +752,49 @@ pub(super) fn playhead(painter: &Painter, layout: &Layout, at: SeqFrame) {
 }
 
 /// 끌기 표시: 사각형 선택, 편집점 괄호, 자르기 자리, 끌어 온 원본이 놓일 자리, 스냅 선.
+/// 고른 편집점의 괄호(리플은 빨강, 롤·다듬기는 노랑): 롤은 컷의 양쪽에.
+pub(super) fn edit_points(
+    painter: &Painter,
+    layout: &Layout,
+    sequence: &Sequence,
+    points: &[katarina_core::EditPoint],
+) {
+    for point in points {
+        let color = if point.kind == katarina_core::TrimKind::Ripple {
+            theme::TRIM_RIPPLE
+        } else {
+            theme::TRIM_ROLL
+        };
+        let edges: Vec<(ClipId, Edge)> = match (point.kind, sequence.trim_sides(point)) {
+            (katarina_core::TrimKind::Roll, (Some(left), Some(right))) => vec![(left, Edge::Out), (right, Edge::In)],
+            _ => vec![(point.clip, point.edge)],
+        };
+        for (clip, edge) in edges {
+            let Some((track, c)) = sequence.clip(clip) else {
+                continue;
+            };
+            let Some(row) = layout.row(track.id) else { continue };
+            let x = layout.x_of(if edge == Edge::In { c.start.0 } else { c.end().0 } as f64);
+            bracket(painter, x, layout.visible(row), color, edge == Edge::In);
+        }
+    }
+}
+
+/// 편집점 괄호 하나.
+fn bracket(painter: &Painter, x: f32, lane: Rect, color: Color32, opens_right: bool) {
+    let serif = if opens_right { 6.0 } else { -6.0 };
+    let (top, bottom) = (lane.top() + 2.0, lane.bottom() - 2.0);
+    painter.add(Shape::line(
+        vec![
+            pos2(x + serif, top),
+            pos2(x, top),
+            pos2(x, bottom),
+            pos2(x + serif, bottom),
+        ],
+        Stroke::new(3.0, color),
+    ));
+}
+
 pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
     let p = painter.with_clip_rect(Rect::from_min_max(layout.ruler.min, layout.content.max));
     // 끌어 온 전환이 놓일 자리: 파란 칸과 빗금, 컷의 굵은 선, 정렬 이름(FilmCraft와 같다).
@@ -713,17 +851,7 @@ pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
         );
     }
     if let Some((x, lane, color, opens_right)) = outcome.bracket {
-        let serif = if opens_right { 6.0 } else { -6.0 };
-        let (top, bottom) = (lane.top() + 2.0, lane.bottom() - 2.0);
-        p.add(Shape::line(
-            vec![
-                pos2(x + serif, top),
-                pos2(x, top),
-                pos2(x, bottom),
-                pos2(x + serif, bottom),
-            ],
-            Stroke::new(3.0, color),
-        ));
+        bracket(&p, x, lane, color, opens_right);
     }
     if let Some((x, lane)) = outcome.razor {
         p.line_segment(

@@ -53,7 +53,8 @@ pub struct VideoStreamInfo {
     pub pix_fmt: String,
     /// 파일에 기록된 색 행렬(예: `bt709`). 기록이 없으면 `None`.
     pub color_space: Option<String>,
-    /// HDR 영상이면 그 전송 특성. SDR 시퀀스에서는 SDR로 바꿔 쓴다.
+    /// HDR 영상이면 그 전송 특성. SDR 시퀀스에서는 SDR로 바꿔 쓴다. 그릴 때는 푸티지 해석의 색 공간이 여기에
+    /// 들어온다([`MediaAsset::interpreted`]).
     #[serde(default)]
     pub hdr: Option<Hdr>,
     /// 인터레이스 영상이면 디코딩할 때 디인터레이스한다.
@@ -74,13 +75,189 @@ impl VideoStreamInfo {
     }
 }
 
-/// HDR 전송 특성(BT.2100).
+/// HDR 전송 특성(BT.2100). 푸티지 해석으로 고른, SDR BT.709가 아닌 그 밖의 색 공간도 여기에 담아 같은 방법(3D
+/// LUT)으로 SDR로 바꾼다([`MediaAsset::interpreted`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Hdr {
     /// HLG(ARIB STD-B67). 휴대폰 HDR 영상이 주로 쓴다.
     Hlg,
     /// PQ(SMPTE ST 2084). `peak_nits`는 SDR로 바꿀 때 기준으로 삼는 원본의 최대 밝기다.
     Pq { peak_nits: u32 },
+    /// 푸티지 해석으로 고른 카메라 로그, 광색역 SDR, 선형 색 공간. 파일에서 읽지는 않는다.
+    Space(ColorSpace),
+    /// 시퀀스의 미디어 자동 톤 매핑을 끈 HDR·로그 원본(HLG·PQ·로그 색 공간): SDR 흰색을 넘는 밝기는 잘린다.
+    /// 그릴 때만 생긴다([`MediaAsset::interpreted_in`]).
+    Unmapped(ColorSpace),
+    /// HLG를 BT.2446-1 방법 A로 SDR로 바꾼다(시퀀스의 HLG를 SDR로 변환). 그릴 때만 생긴다.
+    HlgBt2446,
+}
+
+impl Hdr {
+    /// 시퀀스의 색상 관리(`sdr`)에 맞춘 변환. 기본값이면 그대로다.
+    pub fn managed(self, sdr: SdrConversion) -> Hdr {
+        let space = match self {
+            Hdr::Hlg => ColorSpace::Rec2100Hlg,
+            Hdr::Pq { .. } => ColorSpace::Rec2100Pq,
+            Hdr::Space(space) if space.is_log() => space,
+            other => return other,
+        };
+        match (sdr.tone_map, sdr.hlg) {
+            (false, _) => Hdr::Unmapped(space),
+            (true, HlgSdr::Bt2446) if self == Hdr::Hlg => Hdr::HlgBt2446,
+            _ => self,
+        }
+    }
+}
+
+/// HLG를 SDR로 바꾸는 방법(FilmCraft `crates/color/src/spaces.rs`의 `HlgSdr`, MIT/Apache-2.0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HlgSdr {
+    /// SDR 디스플레이(100cd/m²)의 시스템 감마로 BT.2100 OOTF를 다시 적용한다: HLG 100%가 SDR 흰색이 된다(Apple,
+    /// 휴대폰).
+    #[default]
+    Ootf,
+    /// ITU-R BT.2446-1 방법 A(1000 → 100cd/m², 방송).
+    Bt2446,
+}
+
+impl HlgSdr {
+    pub const ALL: [HlgSdr; 2] = [HlgSdr::Ootf, HlgSdr::Bt2446];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HlgSdr::Ootf => "HLG OOTF(Apple, 휴대폰)",
+            HlgSdr::Bt2446 => "BT.2446-1 A(방송)",
+        }
+    }
+}
+
+/// 시퀀스 ▸ 색상 관리: HDR·로그 원본을 SDR(Rec. 709) 시퀀스에 넣는 방법(FilmCraft `ColorPipeline`의
+/// `auto_tone_map`·`hlg_sdr`). 작업 색 공간은 Rec. 709뿐이다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SdrConversion {
+    /// 미디어 자동 톤 매핑(HDR·로그를 SDR로). 끄면 SDR 흰색을 넘는 밝기가 잘린다.
+    pub tone_map: bool,
+    /// HLG를 SDR로 변환(톤 매핑이 켜져 있을 때).
+    #[serde(default)]
+    pub hlg: HlgSdr,
+}
+
+impl Default for SdrConversion {
+    fn default() -> Self {
+        SdrConversion {
+            tone_map: true,
+            hlg: HlgSdr::Ootf,
+        }
+    }
+}
+
+/// 메타데이터가 없는 PQ 영상의 최대 밝기(cd/m²).
+pub const DEFAULT_PQ_PEAK_NITS: u32 = 1000;
+
+/// 푸티지 해석 ▸ 색상 관리에서 고르는 원본 색 공간(FilmCraft `crates/color/src/spaces.rs`의 `ColorSpace`,
+/// MIT/Apache-2.0). 곡선과 원색은 `katarina-media`의 `color_space`가 안다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorSpace {
+    Rec709,
+    Srgb,
+    /// Rec. 2020 SDR(BT.2020 원색, BT.709식 곡선).
+    Rec2020,
+    /// Display P3(D65) SDR.
+    P3D65,
+    Rec2100Pq,
+    Rec2100Hlg,
+    SLog3SGamut3Cine,
+    SLog3SGamut3,
+    VLogVGamut,
+    CLog2CinemaGamut,
+    CLog3CinemaGamut,
+    LogC3Awg3,
+    LogC4Awg4,
+    /// Apple Log(BT.2020 원색).
+    AppleLog,
+    DLogDGamut,
+    /// Fujifilm F-Log / F-Gamut(BT.2020 원색).
+    FLogFGamut,
+    /// Fujifilm F-Log2 / F-Gamut(BT.2020 원색).
+    FLog2FGamut,
+    /// Fujifilm F-Log2 C / F-Gamut C.
+    FLog2CFGamutC,
+    /// BT.709 원색의 선형 빛(EXR 같은 실수 원본).
+    Linear709,
+}
+
+impl ColorSpace {
+    pub const ALL: [ColorSpace; 19] = [
+        ColorSpace::Rec709,
+        ColorSpace::Srgb,
+        ColorSpace::Rec2020,
+        ColorSpace::P3D65,
+        ColorSpace::Rec2100Pq,
+        ColorSpace::Rec2100Hlg,
+        ColorSpace::SLog3SGamut3Cine,
+        ColorSpace::SLog3SGamut3,
+        ColorSpace::VLogVGamut,
+        ColorSpace::CLog2CinemaGamut,
+        ColorSpace::CLog3CinemaGamut,
+        ColorSpace::LogC3Awg3,
+        ColorSpace::LogC4Awg4,
+        ColorSpace::AppleLog,
+        ColorSpace::DLogDGamut,
+        ColorSpace::FLogFGamut,
+        ColorSpace::FLog2FGamut,
+        ColorSpace::FLog2CFGamutC,
+        ColorSpace::Linear709,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ColorSpace::Rec709 => "Rec. 709",
+            ColorSpace::Srgb => "sRGB",
+            ColorSpace::Rec2020 => "Rec. 2020",
+            ColorSpace::P3D65 => "P3 D65",
+            ColorSpace::Rec2100Pq => "Rec. 2100 PQ",
+            ColorSpace::Rec2100Hlg => "Rec. 2100 HLG",
+            ColorSpace::SLog3SGamut3Cine => "Sony S-Log3 / S-Gamut3.Cine",
+            ColorSpace::SLog3SGamut3 => "Sony S-Log3 / S-Gamut3",
+            ColorSpace::VLogVGamut => "Panasonic V-Log / V-Gamut",
+            ColorSpace::CLog2CinemaGamut => "Canon Log 2 / Cinema Gamut",
+            ColorSpace::CLog3CinemaGamut => "Canon Log 3 / Cinema Gamut",
+            ColorSpace::LogC3Awg3 => "ARRI LogC3 / ARRI Wide Gamut 3",
+            ColorSpace::LogC4Awg4 => "ARRI LogC4 / ARRI Wide Gamut 4",
+            ColorSpace::AppleLog => "Apple Log / Rec. 2020",
+            ColorSpace::DLogDGamut => "DJI D-Log / D-Gamut",
+            ColorSpace::FLogFGamut => "Fujifilm F-Log / F-Gamut",
+            ColorSpace::FLog2FGamut => "Fujifilm F-Log2 / F-Gamut",
+            ColorSpace::FLog2CFGamutC => "Fujifilm F-Log2 C / F-Gamut C",
+            ColorSpace::Linear709 => "선형(Rec. 709 원색)",
+        }
+    }
+
+    /// 카메라 로그 색 공간(톤 매핑 대상).
+    pub fn is_log(self) -> bool {
+        !matches!(
+            self,
+            ColorSpace::Rec709
+                | ColorSpace::Srgb
+                | ColorSpace::Rec2020
+                | ColorSpace::P3D65
+                | ColorSpace::Rec2100Pq
+                | ColorSpace::Rec2100Hlg
+                | ColorSpace::Linear709
+        )
+    }
+
+    /// 파일 정보가 말하는 색 공간(HDR이 아니면 Rec. 709).
+    pub fn of_file(video: &VideoStreamInfo) -> ColorSpace {
+        match video.hdr {
+            Some(Hdr::Hlg | Hdr::HlgBt2446) => ColorSpace::Rec2100Hlg,
+            Some(Hdr::Pq { .. }) => ColorSpace::Rec2100Pq,
+            Some(Hdr::Space(space) | Hdr::Unmapped(space)) => space,
+            None => ColorSpace::Rec709,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -156,6 +333,12 @@ pub struct MediaInfo {
     /// 합성 항목이면 그 종류([`MediaKind::Synthetic`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthetic: Option<crate::synthetic::Synthetic>,
+    /// 가져올 때 읽은 파일의 크기와 내용 지문([`crate::relink`]). 다시 연결할 파일이 같은 파일인지 본다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::relink::MediaIdentity>,
+    /// 번호 붙은 사진들을 한 영상으로 읽는 원본이면 그 정보([`crate::image_sequence`]). `path`는 첫 장이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_sequence: Option<crate::image_sequence::ImageSequence>,
 }
 
 impl MediaInfo {
@@ -268,9 +451,153 @@ pub struct MediaAsset {
     /// 클립 수정 ▸ 오디오 채널의 맵. 없으면 첫 두 채널의 스테레오 클립 하나다.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_map: Option<ChannelMap>,
+    /// 클립 수정 ▸ 타임코드로 정한 시작 타임코드. 없으면 파일의 것([`MediaInfo::timecode`])이다. 파일 정보는 다시
+    /// 연결하면 바뀌므로 따로 둔다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timecode: Option<String>,
+    /// 클립 수정 ▸ 타임코드의 테이프 이름.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tape_name: Option<String>,
+    /// 푸티지 해석 ▸ 색상 관리로 정한 원본 색 공간. 없으면 파일 메타데이터대로다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_space: Option<ColorSpace>,
+    /// 하위 클립이면 그 구간(파일은 원래 항목과 같다).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subclip: Option<Subclip>,
+    /// 파일 ▸ 오프라인으로 만들기…로 오프라인이 된 항목. 다시 연결할 때까지 클립은 오프라인 화면과 무음이다.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub offline: bool,
+    /// 클립 ▸ 프록시로 붙인 가벼운 사본(FilmCraft `crates/project/src/item.rs`의 `proxy`). 보기 ▸ 프록시 전환을
+    /// 켜면 모니터가 그림을 이 파일에서 읽는다([`crate::RenderPlan::with_proxies`]). 소리와 내보내기는 언제나 원본이다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<PathBuf>,
+}
+
+/// 하위 클립(FilmCraft `crates/project/src/item.rs`의 `ItemKind::Subclip`, MIT/Apache-2.0): 원본 파일의 한 구간을
+/// 따로 둔 프로젝트 항목. 소스 모니터에는 이 구간만 보이고, 놓으면 이 구간이 놓인다. 클립은 파일의 시각을 그대로
+/// 쓴다.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subclip {
+    /// 시작(포함)과 끝(제외), 파일 시각.
+    pub start: Tick,
+    pub end: Tick,
+    /// 트림을 하위 클립 경계로 제한: 이 항목의 클립을 구간 밖까지 늘이지 못한다(끄면 파일 끝까지).
+    #[serde(default)]
+    pub restrict_trims: bool,
 }
 
 impl MediaAsset {
+    /// 소스 모니터의 처음이 파일의 어디인지: 하위 클립이면 그 시작, 아니면 0. 소스 모니터의 위치와 그 표시·마커는
+    /// 여기서부터 센다.
+    pub fn source_offset(&self) -> Tick {
+        self.subclip.map_or(Tick(0), |sub| sub.start)
+    }
+
+    /// 소스 모니터에 보이고 놓이는 길이(`rate` 격자의 프레임 수): 하위 클립이면 그 구간, 아니면
+    /// [`MediaInfo::placement_frames`].
+    pub fn placement_frames(&self, rate: FrameRate) -> i64 {
+        match self.subclip {
+            Some(sub) => rate.tick_to_frame(Tick(sub.end.0 - sub.start.0)).max(1),
+            None => self.info.placement_frames(rate),
+        }
+    }
+
+    /// 소스 마커를 둘 수 있는 길이(소스 모니터의 시각): 하위 클립이면 그 구간, 아니면 파일 길이.
+    pub fn marker_length(&self) -> Tick {
+        self.subclip
+            .map_or(self.info.duration(), |sub| Tick(sub.end.0 - sub.start.0))
+    }
+
+    /// 이 항목의 클립을 다듬을 수 있는 한계(파일 시각): 경계로 제한한 하위 클립은 그 구간, 아니면 파일 전체.
+    pub fn trim_bounds(&self) -> (Tick, Tick) {
+        match self.subclip {
+            Some(sub) if sub.restrict_trims => (sub.start, sub.end),
+            _ => (Tick(0), self.info.duration()),
+        }
+    }
+
+    /// 그릴 때 읽는 모습: 푸티지 해석의 색 공간을 영상 정보([`VideoStreamInfo::hdr`])에 옮긴 사본. Rec. 709와
+    /// sRGB는 SDR 그대로, HLG·PQ는 HDR 변환(PQ의 최대 밝기는 파일이 PQ면 파일의 것), 그 밖은 [`Hdr::Space`]다.
+    pub fn interpreted(&self) -> MediaAsset {
+        let mut asset = self.clone();
+        if let (Some(space), Some(video)) = (self.color_space, asset.info.video.as_mut()) {
+            video.hdr = match space {
+                ColorSpace::Rec709 | ColorSpace::Srgb => None,
+                ColorSpace::Rec2100Hlg => Some(Hdr::Hlg),
+                ColorSpace::Rec2100Pq => Some(match video.hdr {
+                    Some(pq @ Hdr::Pq { .. }) => pq,
+                    _ => Hdr::Pq {
+                        peak_nits: DEFAULT_PQ_PEAK_NITS,
+                    },
+                }),
+                other => Some(Hdr::Space(other)),
+            };
+        }
+        asset
+    }
+
+    /// [`Self::interpreted`]에 시퀀스의 색상 관리(`sdr`)를 더한 모습.
+    pub fn interpreted_in(&self, sdr: SdrConversion) -> MediaAsset {
+        let mut asset = self.interpreted();
+        if let Some(video) = asset.info.video.as_mut() {
+            video.hdr = video.hdr.map(|hdr| hdr.managed(sdr));
+        }
+        asset
+    }
+
+    /// 이 항목의 시작 타임코드: 정한 것, 아니면 파일의 것.
+    pub fn start_timecode(&self) -> Option<&str> {
+        self.timecode.as_deref().or(self.info.timecode.as_deref())
+    }
+
+    /// 오프라인 화면으로 그릴 때의 항목(렌더 계획에서): 오프라인으로 표시하고, 그림은 SDR 사진처럼(순차 주사, 정사각
+    /// 픽셀) 다룬다. 원래 영상의 HDR 변환이나 디인터레이스가 오프라인 화면에 걸리지 않게 한다.
+    pub fn as_offline(&self) -> MediaAsset {
+        let mut asset = self.clone();
+        asset.offline = true;
+        asset.color_space = None;
+        if let Some(video) = asset.info.video.as_mut() {
+            video.hdr = None;
+            video.interlaced = false;
+            video.pixel_aspect = None;
+            video.color_space = None;
+            video.pix_fmt = "rgb24".into();
+        }
+        asset
+    }
+
+    /// 그림을 프록시에서 읽을 때의 항목(프록시가 없거나, 동영상이 아니거나, 오프라인이면 `None`). 프록시는
+    /// 내보내기와 같은 길로 원본을 Rec. 709 SDR로 줄여 쓴 것이므로(프록시 만들기) SDR·순차 주사로 읽고, 원래 보이는
+    /// 크기로 다시 늘린다(`pixel_aspect`가 있으면 디코딩할 때 `width`×`height`로 맞춘다). 알파가 있는 원본의 프록시는
+    /// 알파를 담는다.
+    pub fn proxied(&self) -> Option<MediaAsset> {
+        let proxy = self.proxy.as_ref()?;
+        if self.offline || self.info.kind != MediaKind::Movie || self.info.image_sequence.is_some() {
+            return None;
+        }
+        let mut asset = self.clone();
+        asset.info.path = proxy.clone();
+        asset.color_space = None;
+        let video = asset.info.video.as_mut()?;
+        let alpha = video.has_alpha();
+        video.index = 0;
+        video.hdr = None;
+        video.interlaced = false;
+        video.pixel_aspect = Some((1, 1));
+        video.color_space = Some("bt709".into());
+        video.pix_fmt = if alpha { "yuva444p10le" } else { "yuv422p10le" }.into();
+        Some(asset)
+    }
+
+    /// 파일에서 온 항목인지(동영상·소리 파일·사진). 시퀀스·그래픽·합성 항목은 파일이 없다.
+    pub fn has_file(&self) -> bool {
+        self.info.synthetic.is_none()
+            && matches!(
+                self.info.kind,
+                MediaKind::Movie | MediaKind::AudioOnly | MediaKind::Still
+            )
+    }
+
     /// 붙인 이름(모노로 분리), 아니면 파일 이름(폴더 제외). 중첩 시퀀스는 그 시퀀스의 이름이다.
     pub fn name(&self) -> String {
         if let Some(name) = &self.name {

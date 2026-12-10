@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use katarina_core::grade::{linear_to_srgb, srgb_to_linear};
@@ -712,18 +712,25 @@ fn even(v: f64) -> u32 {
     ((v / 2.0).round() as u32 * 2).max(2)
 }
 
-/// 클립의 장들을 처음부터 `size` 크기의 RGBA로 읽어 차례로 돌려준다(읽지 못하면 거기서 끝난다).
-fn read_frames(tools: &FfmpegTools, src: &Source<'_>, size: (u32, u32)) -> Result<Frames, String> {
-    let rate = src.plan.output.frame_rate;
-    let segments = clip_frames(src.clip, rate);
+/// 계획 `plan`의 클립 `clip`의 장들을 처음부터 `size` 크기의 RGBA로 읽어 차례로 돌려준다(읽지 못하거나 `stop`이
+/// 참이 되면 거기서 끝난다). 장면 편집 감지도 쓴다.
+pub(crate) fn read_frames<'a>(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    clip: &Clip,
+    size: (u32, u32),
+    stop: Stop<'a>,
+) -> Result<Frames<'a>, String> {
+    let rate = plan.output.frame_rate;
+    let segments = clip_frames(clip, rate);
     // 클립만 그리는 계획: 효과 목록이 없어 이 분석을 다시 부르지 않는다.
     let plan = RenderPlan {
         output: OutputSettings {
             width: size.0,
             height: size.1,
-            ..src.plan.output
+            ..plan.output
         },
-        total_frames: src.clip.frames,
+        total_frames: clip.frames,
         segments: segments.clone(),
         audio: Vec::new(),
         stacks: Vec::new(),
@@ -732,13 +739,13 @@ fn read_frames(tools: &FfmpegTools, src: &Source<'_>, size: (u32, u32)) -> Resul
         clocks: Vec::new(),
         stamps: Vec::new(),
         transparent: false,
-        ..src.plan.clone()
+        ..plan.clone()
     };
     let mut command = video_command(tools, &plan, &segments, size)?;
     command.stderr(Stdio::null());
     let mut child = command.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
     let stdout = child.stdout.take().ok_or("no output")?;
-    let left = src.clip.frames.max(0) as usize;
+    let left = clip.frames.max(0) as usize;
     RUNNING.fetch_add(1, Ordering::AcqRel);
     TO_READ.fetch_add(left as u64, Ordering::AcqRel);
     changed();
@@ -747,7 +754,32 @@ fn read_frames(tools: &FfmpegTools, src: &Source<'_>, size: (u32, u32)) -> Resul
         stdout,
         size,
         left,
+        stop,
     })
+}
+
+/// 분석을 그만둘 때를 알리는 것.
+pub(crate) type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
+
+/// 미리 보기가 분석을 쉬는지([`cancel`]).
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+/// 미리 보기의 분석을 그만둔다: 하던 분석을 멈추고 [`resume`]할 때까지 새로 하지 않는다. 그동안 분석하지 못한 효과는
+/// 아무것도 하지 않는다. 내보내기의 분석([`prepare_until`])은 따로라 그대로 한다.
+pub fn cancel() {
+    PAUSED.store(true, Ordering::Release);
+    changed();
+}
+
+/// [`cancel`]한 미리 보기의 분석을 다시 한다(다음에 그리는 장부터).
+pub fn resume() {
+    PAUSED.store(false, Ordering::Release);
+    changed();
+}
+
+/// 미리 보기가 분석을 쉬고 있는지([`cancel`]한 뒤 [`resume`]하기 전).
+pub fn cancelled() -> bool {
+    PAUSED.load(Ordering::Acquire)
 }
 
 /// 지금 읽고 있는 분석의 수, 그 분석들이 읽은 장 수와 읽을 장 수.
@@ -774,18 +806,19 @@ fn changed() {
 }
 
 /// 읽고 있는 클립의 장들.
-struct Frames {
+pub(crate) struct Frames<'a> {
     child: std::process::Child,
     stdout: std::process::ChildStdout,
     size: (u32, u32),
     left: usize,
+    stop: Stop<'a>,
 }
 
-impl Iterator for Frames {
+impl Iterator for Frames<'_> {
     type Item = Vec<u8>;
 
     fn next(&mut self) -> Option<Vec<u8>> {
-        if self.left == 0 {
+        if self.left == 0 || (self.stop)() {
             return None;
         }
         let mut buf = vec![0u8; self.size.0 as usize * self.size.1 as usize * 4];
@@ -803,7 +836,7 @@ impl Iterator for Frames {
     }
 }
 
-impl Drop for Frames {
+impl Drop for Frames<'_> {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -816,29 +849,58 @@ impl Drop for Frames {
     }
 }
 
-/// 열쇠 하나의 결과: 처음 부른 쪽이 계산하고, 그동안 부른 쪽은 기다린다. 계산하지 못했으면 `None`.
-type Slot<T> = Arc<OnceLock<Option<Arc<T>>>>;
+/// 열쇠 하나의 결과: 처음 부른 쪽이 계산하고, 그동안 부른 쪽은 기다린다. 계산하지 못했으면 [`Unfinished`].
+type Slot<T> = Arc<OnceLock<Result<Arc<T>, Unfinished>>>;
+
+/// 결과가 없는 까닭.
+#[derive(Clone, Copy, PartialEq)]
+enum Unfinished {
+    /// 클립을 읽지 못했다(다시 해도 같다).
+    Failed,
+    /// 계산하던 쪽이 그만두었다(다시 하면 된다).
+    Stopped,
+}
 
 /// 분석 결과들: 열쇠마다 한 번만 계산한다.
 struct Cache<T>(Mutex<HashMap<u64, Slot<T>>>);
 
 impl<T> Cache<T> {
-    /// 열쇠의 결과. 없으면 `make`로 계산해 둔다.
-    fn get_or(&self, key: u64, make: impl FnOnce() -> Option<T>) -> Option<Arc<T>> {
-        let slot = {
-            let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            if map.len() > 64 && !map.contains_key(&key) {
-                map.retain(|_, s| s.get().is_none());
+    /// 열쇠의 결과. 없으면 `make`로 계산해 둔다. `stop`으로 그만둔 계산은 남기지 않아 다음에 다시 한다: 다른 쪽이
+    /// 그만둔 것을 기다리고 있었으면 이쪽이 이어서 계산한다.
+    fn get_or(&self, key: u64, stop: Stop<'_>, make: impl Fn() -> Option<T>) -> Option<Arc<T>> {
+        loop {
+            let slot = {
+                let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                if map.len() > 64 && !map.contains_key(&key) {
+                    map.retain(|_, s| s.get().is_none());
+                }
+                map.entry(key).or_default().clone()
+            };
+            let found = slot.get_or_init(|| match make() {
+                _ if stop() => Err(Unfinished::Stopped),
+                Some(made) => Ok(Arc::new(made)),
+                None => Err(Unfinished::Failed),
+            });
+            match found {
+                Ok(made) => return Some(made.clone()),
+                Err(Unfinished::Failed) => return None,
+                Err(Unfinished::Stopped) => {
+                    let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+                    if map.get(&key).is_some_and(|s| Arc::ptr_eq(s, &slot)) {
+                        map.remove(&key);
+                    }
+                    if stop() {
+                        return None;
+                    }
+                }
             }
-            map.entry(key).or_default().clone()
-        };
-        slot.get_or_init(|| make().map(Arc::new)).clone()
+        }
     }
 
     /// 이미 계산한 결과.
     fn get(&self, key: u64) -> Option<Arc<T>> {
         let map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(&key)?.get()?.clone()
+        map.get(&key)?.get()?.clone().ok()
     }
 }
 
@@ -868,15 +930,23 @@ pub(crate) fn boxes(key: u64) -> Option<Arc<Vec<Option<[u32; 4]>>>> {
 }
 
 /// 원본 가로를 `width` 이하로 줄인 분석 크기.
-fn analysis_size(size: (u32, u32), width: f64) -> (u32, u32) {
+pub(crate) fn analysis_size(size: (u32, u32), width: f64) -> (u32, u32) {
     let s = (width / f64::from(size.0.max(1))).min(1.0);
     (even(f64::from(size.0) * s), even(f64::from(size.1) * s))
 }
 
 /// 계획(안에 놓인 시퀀스의 계획도)의 분석하는 효과들이 쓸 결과를 미리 계산해 둔다. 이미 있으면 바로 돌아온다.
-/// 읽지 못한 클립은 결과 없이 넘어간다(그 효과는 아무것도 하지 않는다).
+/// 읽지 못한 클립은 결과 없이 넘어간다(그 효과는 아무것도 하지 않는다). 미리 보기가 쓴다: [`cancel`]하면 그만둔다.
 pub fn prepare(tools: &FfmpegTools, plan: &RenderPlan) {
+    prepare_until(tools, plan, &cancelled);
+}
+
+/// [`prepare`]와 같되 `stop`이 참이 되면 그만둔다([`cancel`]과는 상관없다). 그만둔 분석은 남기지 않는다.
+pub fn prepare_until(tools: &FfmpegTools, plan: &RenderPlan, stop: &(dyn Fn() -> bool + Sync)) {
     for (i, look) in plan.looks.iter().enumerate() {
+        if stop() {
+            return;
+        }
         if !look.iter().any(|f| analysed(f.kind)) {
             continue;
         }
@@ -885,9 +955,9 @@ pub fn prepare(tools: &FfmpegTools, plan: &RenderPlan) {
             match fx.kind {
                 FxKind::WarpStabilizer => {
                     let (similarity, detailed) = (fx.value(2) != 0, fx.value(8) == 1);
-                    PATHS.get_or(key_with(src.key, (similarity, detailed)), || {
+                    PATHS.get_or(key_with(src.key, (similarity, detailed)), stop, || {
                         let size = analysis_size(src.size, if detailed { 960.0 } else { 480.0 });
-                        let frames = read_frames(tools, &src, size)
+                        let frames = read_frames(tools, src.plan, src.clip, size, stop)
                             .map_err(|e| log::warn!("could not read a clip to stabilise: {e}"))
                             .ok()?;
                         let grays = frames.map(|f| Gray::from_rgba(size.0 as usize, size.1 as usize, &f));
@@ -899,9 +969,9 @@ pub fn prepare(tools: &FfmpegTools, plan: &RenderPlan) {
                     });
                 }
                 FxKind::AutoReframe => {
-                    CENTROIDS.get_or(src.key, || {
+                    CENTROIDS.get_or(src.key, stop, || {
                         let size = analysis_size(src.size, 160.0);
-                        let frames = read_frames(tools, &src, size)
+                        let frames = read_frames(tools, src.plan, src.clip, size, stop)
                             .map_err(|e| log::warn!("could not read a clip to reframe: {e}"))
                             .ok()?;
                         // 긴 클립도 몇 장씩만 들고 있는다.
@@ -917,8 +987,8 @@ pub fn prepare(tools: &FfmpegTools, plan: &RenderPlan) {
                     });
                 }
                 FxKind::AutoAlign if src.alpha => {
-                    BOXES.get_or(src.key, || {
-                        let frames = read_frames(tools, &src, src.size)
+                    BOXES.get_or(src.key, stop, || {
+                        let frames = read_frames(tools, src.plan, src.clip, src.size, stop)
                             .map_err(|e| log::warn!("could not read a clip to align: {e}"))
                             .ok()?;
                         Some(frames.map(|f| alpha_box(src.size.0 as usize, &f)).collect())
@@ -929,7 +999,7 @@ pub fn prepare(tools: &FfmpegTools, plan: &RenderPlan) {
         }
     }
     for (_, inner) in &plan.nests {
-        prepare(tools, inner);
+        prepare_until(tools, inner, stop);
     }
 }
 
@@ -941,6 +1011,55 @@ fn analysed(kind: FxKind) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopped_analysis_is_not_kept_and_whoever_waited_does_it_again() {
+        let cache: Cache<u32> = Cache(Mutex::default());
+        let (stopped, runs) = (AtomicBool::new(true), AtomicU64::new(0));
+        let stop = || stopped.load(Ordering::Acquire);
+        let make = || Some(runs.fetch_add(1, Ordering::AcqRel) as u32 + 7);
+        // 그만둔 계산은 남지 않고, 다음에 다시 한다.
+        assert_eq!(cache.get_or(1, &stop, make), None);
+        assert!(cache.get(1).is_none());
+        stopped.store(false, Ordering::Release);
+        assert_eq!(cache.get_or(1, &stop, make).as_deref(), Some(&8));
+        assert_eq!(cache.get_or(1, &stop, make).as_deref(), Some(&8));
+        assert_eq!(runs.load(Ordering::Acquire), 2);
+        // 읽지 못한 것은 남는다(다시 해도 같으니 한 번만 한다).
+        let fails = AtomicU64::new(0);
+        for _ in 0..2 {
+            let failed = cache.get_or(2, &|| false, || {
+                fails.fetch_add(1, Ordering::AcqRel);
+                None
+            });
+            assert_eq!(failed, None);
+        }
+        assert_eq!(fails.load(Ordering::Acquire), 1);
+
+        // 미리 보기가 하던 분석을 그만두면, 그것을 기다리던 내보내기가 이어서 한다.
+        let (started, release, preview_off) = (AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false));
+        std::thread::scope(|s| {
+            let preview = s.spawn(|| {
+                cache.get_or(3, &|| preview_off.load(Ordering::Acquire), || {
+                    started.store(true, Ordering::Release);
+                    while !release.load(Ordering::Acquire) {
+                        std::thread::yield_now();
+                    }
+                    Some(1)
+                })
+            });
+            while !started.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+            let export = s.spawn(|| cache.get_or(3, &|| false, || Some(2)));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            preview_off.store(true, Ordering::Release);
+            release.store(true, Ordering::Release);
+            assert_eq!(preview.join().unwrap(), None);
+            assert_eq!(export.join().unwrap().as_deref(), Some(&2));
+        });
+        assert_eq!(cache.get(3).as_deref(), Some(&2));
+    }
 
     /// 매끈한 얼룩과 잔무늬가 섞인 정해진 무늬(FilmCraft 시험의 `texture`).
     fn texture(u: f64, v: f64) -> f32 {

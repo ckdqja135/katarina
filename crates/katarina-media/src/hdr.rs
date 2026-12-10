@@ -9,7 +9,14 @@
 //! - **PQ**: 기준 흰색(203cd/m²)을 1로 두고, max(R,G,B)에 BT.2390 EETF를 적용해 원본 최대
 //!   밝기를 SDR 흰색으로 줄인다. 비율로 곱해 색조와 채도를 지킨다.
 //!
-//! 두 경우 모두 BT.2020 → BT.709 행렬을 거친 뒤 음수 성분이 있으면 휘도 쪽으로 채도를 줄여
+//! 시퀀스 ▸ 시퀀스 설정의 색상 관리(FilmCraft `InputTransform`과 같다):
+//!
+//! - **미디어 자동 톤 매핑을 끄면**([`Hdr::Unmapped`]) HLG는 기준 디스플레이(1000cd/m², 시스템 감마 1.2)의 빛,
+//!   PQ는 밝기 그대로(기준 흰색 = SDR 흰색), 로그는 곡선만 풀어 SDR 흰색을 넘는 밝기를 자른다.
+//! - **HLG를 BT.2446-1 A로**([`Hdr::HlgBt2446`]) 바꾸면 기준 디스플레이의 빛에 ITU-R BT.2446-1 방법 A를
+//!   적용한다(방송용, 색차 보정 포함).
+//!
+//! 모든 경우 BT.2020 → BT.709 행렬을 거친 뒤 음수 성분이 있으면 휘도 쪽으로 채도를 줄여
 //! 색역 안에 넣고, sRGB 곡선으로 부호화한다(FilmCraft의 SDR 곡선).
 //!
 //! 이 변환을 3D LUT(`.cube`)로 만들어 FFmpeg의 `lut3d` 필터로 적용한다. LUT 파일은 임시 폴더에
@@ -23,14 +30,15 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use katarina_core::{Hdr, MediaAsset, RenderPlan};
+use katarina_core::{ColorSpace, Hdr, MediaAsset, RenderPlan};
 
 /// BT.2408 HDR 기준 흰색(cd/m²).
-const REFERENCE_WHITE_NITS: f64 = 203.0;
+pub(crate) const REFERENCE_WHITE_NITS: f64 = 203.0;
 /// HLG를 바꿔 보여 줄 SDR 디스플레이의 최대 밝기(cd/m²).
 const SDR_PEAK_NITS: f64 = 100.0;
-/// 메타데이터가 없는 PQ 영상의 최대 밝기(cd/m²).
-pub const DEFAULT_PQ_PEAK_NITS: u32 = 1000;
+/// HLG 기준 디스플레이의 최대 밝기(cd/m², BT.2100).
+const HDR_PEAK_NITS: f64 = 1000.0;
+pub use katarina_core::DEFAULT_PQ_PEAK_NITS;
 /// LUT 한 변의 격자 수.
 pub const LUT_SIZE: usize = 33;
 /// LUT의 계산 방식이 바뀌면 올린다(파일 이름에 들어간다).
@@ -102,7 +110,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 }
 
 /// 음수 성분이 있으면 휘도 쪽으로 채도를 딱 그만큼 줄인다. 색역 안의 색은 그대로다.
-fn desaturate_into_gamut(c: [f64; 3]) -> [f64; 3] {
+pub(crate) fn desaturate_into_gamut(c: [f64; 3]) -> [f64; 3] {
     let min = c[0].min(c[1]).min(c[2]);
     if min >= 0.0 {
         return c;
@@ -126,6 +134,11 @@ fn srgb_encode(linear: f64) -> f64 {
 /// BT.2020 HDR 신호(R'G'B', 0~1) → 선형 SDR BT.709 RGB(1 = SDR 흰색, 1을 넘을 수 있다).
 pub fn to_sdr_linear(hdr: Hdr, signal: [f64; 3]) -> [f64; 3] {
     let mut c = match hdr {
+        Hdr::Space(space) => return crate::color_space::to_sdr_linear(space, signal, true),
+        Hdr::Unmapped(ColorSpace::Rec2100Hlg) => hlg_reference_display(signal),
+        Hdr::Unmapped(ColorSpace::Rec2100Pq) => signal.map(|e| pq_nits(e) / REFERENCE_WHITE_NITS),
+        Hdr::Unmapped(space) => return crate::color_space::to_sdr_linear(space, signal, false),
+        Hdr::HlgBt2446 => bt2446a(hlg_reference_display(signal)),
         Hdr::Hlg => {
             let scene = signal.map(hlg_scene);
             let ys = dot(BT2020_LUMA, scene).max(0.0);
@@ -141,19 +154,72 @@ pub fn to_sdr_linear(hdr: Hdr, signal: [f64; 3]) -> [f64; 3] {
     };
     c = BT2020_TO_BT709.map(|row| dot(row, c));
     if let Hdr::Pq { peak_nits } = hdr {
-        let peak = f64::from(peak_nits).clamp(REFERENCE_WHITE_NITS, 10_000.0);
-        let m = c[0].max(c[1]).max(c[2]);
-        if m > 0.0 {
-            let nits = m * REFERENCE_WHITE_NITS;
-            let k = if nits >= peak {
-                1.0 / m
-            } else {
-                bt2390_eetf(nits, peak, REFERENCE_WHITE_NITS) / nits
-            };
-            c = c.map(|v| v * k);
-        }
+        c = tone_map(c, f64::from(peak_nits).clamp(REFERENCE_WHITE_NITS, 10_000.0));
     }
     desaturate_into_gamut(c)
+}
+
+/// HLG 신호 → 기준 디스플레이(1000cd/m², 시스템 감마 1.2)의 빛(BT.2020, 1 = 기준 흰색 203cd/m²): HLG 75%가
+/// 1이다.
+fn hlg_reference_display(signal: [f64; 3]) -> [f64; 3] {
+    let scene = signal.map(hlg_scene);
+    let ys = dot(BT2020_LUMA, scene).max(0.0);
+    let gain = if ys > 0.0 {
+        HDR_PEAK_NITS / REFERENCE_WHITE_NITS * ys.powf(hlg_system_gamma(HDR_PEAK_NITS) - 1.0)
+    } else {
+        0.0
+    };
+    scene.map(|v| v * gain)
+}
+
+/// ITU-R BT.2446-1 §4.1 방법 A(1000 → 100cd/m²): 기준 디스플레이의 빛(BT.2020, 1 = 203cd/m²) → SDR 선형 빛
+/// (BT.2020, 1 = SDR 흰색). 색차 보정까지 한다(FilmCraft `crates/color/src/transform.rs`의 `bt2446a`).
+fn bt2446a(c: [f64; 3]) -> [f64; 3] {
+    let rgb = c.map(|v| {
+        (v * REFERENCE_WHITE_NITS / HDR_PEAK_NITS)
+            .clamp(0.0, 1.0)
+            .powf(1.0 / 2.4)
+    });
+    let y = dot(BT2020_LUMA, rgb);
+    if y <= 0.0 {
+        return [0.0; 3];
+    }
+    // ρ = 1 + 32·(최대 밝기 / 10000)^(1/2.4): HDR 1000cd/m², SDR 100cd/m².
+    let rho = |peak: f64| 1.0 + 32.0 * (peak / 10_000.0).powf(1.0 / 2.4);
+    let (rho_hdr, rho_sdr) = (rho(HDR_PEAK_NITS), rho(SDR_PEAK_NITS));
+    let yp = (1.0 + (rho_hdr - 1.0) * y).ln() / rho_hdr.ln();
+    let yc = if yp <= 0.7399 {
+        1.0770 * yp
+    } else if yp < 0.9909 {
+        -1.1510 * yp * yp + 2.7811 * yp - 0.6302
+    } else {
+        0.5 * yp + 0.5
+    };
+    let sdr = (rho_sdr.powf(yc) - 1.0) / (rho_sdr - 1.0);
+    let scale = sdr / (1.1 * y);
+    let cb = scale * (rgb[2] - y) / 1.8814;
+    let cr = scale * (rgb[0] - y) / 1.4746;
+    let luma = sdr - (0.1 * cr).max(0.0);
+    let r = luma + 1.4746 * cr;
+    let b = luma + 1.8814 * cb;
+    let g = (luma - BT2020_LUMA[0] * r - BT2020_LUMA[2] * b) / BT2020_LUMA[1];
+    [r, g, b].map(|v| v.max(0.0).powf(2.4))
+}
+
+/// 선형 빛(1 = 기준 흰색 203cd/m²)의 max(R,G,B)에 BT.2390 EETF를 적용해 최대 밝기 `peak`(cd/m²)를 SDR 흰색으로
+/// 줄인다. 비율로 곱해 색조와 채도를 지킨다.
+pub(crate) fn tone_map(c: [f64; 3], peak: f64) -> [f64; 3] {
+    let m = c[0].max(c[1]).max(c[2]);
+    if m <= 0.0 {
+        return c;
+    }
+    let nits = m * REFERENCE_WHITE_NITS;
+    let k = if nits >= peak {
+        1.0 / m
+    } else {
+        bt2390_eetf(nits, peak, REFERENCE_WHITE_NITS) / nits
+    };
+    c.map(|v| v * k)
 }
 
 /// BT.2020 HDR 신호(R'G'B', 0~1) → SDR BT.709 신호(R'G'B', 0~1).
@@ -166,6 +232,9 @@ pub fn lut_name(hdr: Hdr) -> String {
     match hdr {
         Hdr::Hlg => format!("hlg-to-sdr-v{LUT_VERSION}.cube"),
         Hdr::Pq { peak_nits } => format!("pq{peak_nits}-to-sdr-v{LUT_VERSION}.cube"),
+        Hdr::Space(space) => format!("{space:?}-to-sdr-v{LUT_VERSION}.cube"),
+        Hdr::Unmapped(space) => format!("{space:?}-unmapped-to-sdr-v{LUT_VERSION}.cube"),
+        Hdr::HlgBt2446 => format!("hlg-bt2446-to-sdr-v{LUT_VERSION}.cube"),
     }
 }
 
@@ -177,12 +246,21 @@ pub fn cube(hdr: Hdr) -> String {
     for b in 0..n {
         for g in 0..n {
             for r in 0..n {
-                let [r, g, b] = to_sdr(hdr, [step(r), step(g), step(b)]);
+                let [r, g, b] = lut_value(hdr, [step(r), step(g), step(b)]);
                 let _ = writeln!(text, "{r:.6} {g:.6} {b:.6}");
             }
         }
     }
     text
+}
+
+/// LUT 한 칸의 값. 톤 매핑을 끈 변환은 SDR 흰색 위를 자르지 않고 sRGB 곡선을 이어 적는다(FFmpeg가 보간한 뒤
+/// 자른다): 잘리는 곳이 격자 사이에 있으면 보간이 흰색을 낮추기 때문이다(PQ 203nit가 255가 아니라 245).
+fn lut_value(hdr: Hdr, signal: [f64; 3]) -> [f64; 3] {
+    match hdr {
+        Hdr::Unmapped(_) => to_sdr_linear(hdr, signal).map(|v| srgb_encode(v.max(0.0))),
+        _ => to_sdr(hdr, signal),
+    }
 }
 
 /// LUT 파일을 두는 폴더.
@@ -393,6 +471,36 @@ mod tests {
         let [r, g, b] = to_sdr_linear(hdr, [signal; 3]);
         assert!((r - g).abs() < 1e-9 && (g - b).abs() < 1e-9, "grey stays grey");
         r
+    }
+
+    #[test]
+    fn bt2446a_matches_filmcraft_and_the_unmapped_conversions_clip() {
+        // FilmCraft `transform.rs`의 BT.2446-1 A 표(BT.2020, 행렬 전).
+        for (input, want) in [
+            ([0.18; 3], [0.096_809_55; 3]),
+            ([1.0; 3], [0.405_953_44; 3]),
+            ([0.7, 0.2, 0.05], [0.312_827_63, 0.096_134_81, 0.027_484_13]),
+        ] {
+            let got = bt2446a(input);
+            for (g, w) in got.iter().zip(want) {
+                assert!((g - w).abs() < 1e-5, "{input:?}: {got:?}");
+            }
+        }
+        // HLG 75%(기준 흰색)는 기준 디스플레이에서 1이다. BT.2446은 그것을 SDR 흰색 아래로 둔다.
+        assert!((gray(Hdr::Unmapped(ColorSpace::Rec2100Hlg), 0.75) - 1.0).abs() < 0.002);
+        assert!((gray(Hdr::HlgBt2446, 0.75) - 0.406).abs() < 0.002);
+        // 톤 매핑을 끄면 SDR 흰색 위가 잘린다: 400nit는 흰색, 톤 매핑하면 흰색보다 어둡다.
+        let unmapped = to_sdr(Hdr::Unmapped(ColorSpace::Rec2100Pq), [pq_signal(400.0); 3])[0];
+        assert!((unmapped - 1.0).abs() < 1e-9);
+        assert!(to_sdr(PQ, [pq_signal(400.0); 3])[0] < 0.99);
+        assert!((gray(Hdr::Unmapped(ColorSpace::Rec2100Pq), pq_signal(203.0)) - 1.0).abs() < 0.001);
+        // 로그도 밝은 부분을 줄이지 않는다.
+        let slog = Hdr::Space(ColorSpace::SLog3SGamut3Cine);
+        let bright = 0.8;
+        assert!(gray(Hdr::Unmapped(ColorSpace::SLog3SGamut3Cine), bright) > 1.5);
+        assert!(gray(slog, bright) <= 1.0 + 1e-9);
+        assert_ne!(lut_name(Hdr::Hlg), lut_name(Hdr::HlgBt2446));
+        assert_ne!(lut_name(slog), lut_name(Hdr::Unmapped(ColorSpace::SLog3SGamut3Cine)));
     }
 
     #[test]

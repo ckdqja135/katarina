@@ -1,5 +1,7 @@
 //! 프로젝트 항목(원본, 시퀀스, 소스 그래픽, 합성 항목, 빈)을 다루는 명령: 이름 바꾸기, 복제, 지우기, 빈, 하위 시퀀스
-//! 만들기.
+//! 만들기, 레이블, 사용하지 않는 항목 제거, 중복 항목 통합.
+//! 레이블과 두 정리 명령은 FilmCraft `crates/engine/src/clip_ops/edit_menu.rs`(`apply_label`, `remove_unused`,
+//! `consolidate_duplicates`)를 따른다.
 //! FilmCraft `crates/engine/src/commands.rs`(`edit.duplicate`, `project.delete`, `file.newBin`,
 //! `project.moveToBin`)와 `crates/engine/src/sequence_tools.rs`(`make_subsequence`)를 따른다.
 //!
@@ -10,6 +12,11 @@
 //!   오프라인으로 남기지만 Katarina에는 오프라인 항목이 없다). 파일은 건드리지 않는다.
 //! - 하위 시퀀스는 고른 클립(연결 클립 포함)이나, 고른 것이 없으면 대상 트랙의 클립을 복사한다. 시작·끝
 //!   표시가 있으면 그 구간으로 자른다. 원래 시퀀스는 그대로다.
+//! - 사용하지 않는 항목 제거: 어느 시퀀스의 클립도 쓰지 않는 원본과 합성 항목을 지운다(시퀀스, 소스 그래픽, 빈은
+//!   남는다).
+//! - 중복 항목 통합: 같은 파일을 같은 모양(영상·소리의 유무, 길이, 오디오 채널 맵)으로 가리키는 원본들과, 종류·크기·
+//!   길이가 같은 합성 항목들 가운데 가장 먼저 들어온 것만 남긴다. 나머지를 쓰던 클립은 남긴 것을 쓰고, 나머지의 소스
+//!   마커는 남긴 것으로 옮겨진다(같은 자리·이름의 마커는 하나만).
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -18,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
 use crate::graphic::SourceGraphic;
+use crate::label::Label;
 use crate::marker::Marker;
 use crate::model::{AssetId, CaptionId, ClipId, MarkerId, MediaAsset, TrackId, TransitionId};
 use crate::synthetic::SyntheticItem;
@@ -77,6 +85,7 @@ pub(crate) struct Items<'a> {
     pub source_markers: &'a mut BTreeMap<AssetId, Vec<Marker<Tick>>>,
     pub bins: &'a mut Vec<Bin>,
     pub placed: &'a mut BTreeMap<AssetId, AssetId>,
+    pub labels: &'a mut BTreeMap<AssetId, Label>,
     pub ids: &'a mut Ids,
 }
 
@@ -219,6 +228,9 @@ impl Items<'_> {
             if let Some(marks) = self.source_marks.get(&item).copied() {
                 self.source_marks.insert(id, marks);
             }
+            if let Some(label) = self.labels.get(&item).copied() {
+                self.labels.insert(id, label);
+            }
             if let Some(markers) = self.source_markers.get(&item).cloned() {
                 let markers = markers
                     .into_iter()
@@ -254,6 +266,7 @@ impl Items<'_> {
             self.source_marks.remove(item);
             self.source_markers.remove(item);
             self.placed.remove(item);
+            self.labels.remove(item);
         }
         for seq in self.sequences.iter_mut() {
             if seq.clips().any(|c| items.contains(&c.asset)) {
@@ -265,6 +278,140 @@ impl Items<'_> {
             }
         }
         Ok(())
+    }
+}
+
+impl Items<'_> {
+    /// 편집 ▸ 레이블: 항목들(빈 포함)과 클립들(어느 시퀀스에 있든)에 레이블 `label`을 붙인다.
+    pub fn set_label(&mut self, items: &[AssetId], clips: &[ClipId], label: Label) -> Result<(), EditError> {
+        if items.is_empty() && clips.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        if let Some(&unknown) = items.iter().find(|&&i| self.name_of(i).is_none()) {
+            return Err(EditError::UnknownAsset(unknown));
+        }
+        if let Some(&missing) = clips
+            .iter()
+            .find(|&&c| !self.sequences.iter().any(|s| s.clip(c).is_some()))
+        {
+            return Err(EditError::ClipNotFound(missing));
+        }
+        let mut changed = false;
+        for &item in items {
+            changed |= self.labels.insert(item, label) != Some(label);
+        }
+        for seq in self.sequences.iter_mut() {
+            if !seq.clips().any(|c| clips.contains(&c.id) && c.label != Some(label)) {
+                continue;
+            }
+            let seq = Arc::make_mut(seq);
+            for track in seq.video.iter_mut().chain(seq.audio.iter_mut()) {
+                for clip in track.clips.iter_mut().filter(|c| clips.contains(&c.id)) {
+                    clip.label = Some(label);
+                }
+            }
+            changed = true;
+        }
+        if changed { Ok(()) } else { Err(EditError::Unchanged) }
+    }
+
+    /// 어느 시퀀스의 클립이든 쓰는 항목들.
+    fn used(&self) -> Vec<AssetId> {
+        let mut used: Vec<AssetId> = self.sequences.iter().flat_map(|s| s.clips().map(|c| c.asset)).collect();
+        used.sort();
+        used.dedup();
+        used
+    }
+
+    /// 편집 ▸ 사용하지 않는 항목 제거: 어느 시퀀스도 쓰지 않는 원본과 합성 항목을 지우고 그 번호들을 돌려준다.
+    pub fn remove_unused(&mut self) -> Result<Vec<AssetId>, EditError> {
+        let used = self.used();
+        let unused: Vec<AssetId> = self
+            .assets
+            .iter()
+            .map(|a| a.id)
+            .chain(self.synthetic.iter().map(|g| g.id))
+            .filter(|id| used.binary_search(id).is_err())
+            .collect();
+        if unused.is_empty() {
+            return Err(EditError::Unchanged);
+        }
+        self.clear(&unused)?;
+        Ok(unused)
+    }
+
+    /// 편집 ▸ 중복 항목 통합: 지운 항목 → 남긴 항목.
+    pub fn consolidate_duplicates(&mut self) -> Result<BTreeMap<AssetId, AssetId>, EditError> {
+        let mut keep: BTreeMap<AssetId, AssetId> = BTreeMap::new();
+        let mut first: HashMap<String, AssetId> = HashMap::new();
+        let keys = self
+            .assets
+            .iter()
+            .map(|a| {
+                let shape = (
+                    &a.info.path,
+                    a.info.kind,
+                    a.info.video.is_some(),
+                    a.info.audio.is_some(),
+                    a.info.duration(),
+                    &a.channel_map,
+                    a.color_space,
+                    a.subclip,
+                );
+                (
+                    a.id,
+                    format!("media {}", serde_json::to_string(&shape).unwrap_or_default()),
+                )
+            })
+            .chain(self.synthetic.iter().map(|g| {
+                let shape = (&g.kind, g.width, g.height, g.frame_rate, g.frames);
+                (
+                    g.id,
+                    format!("synthetic {}", serde_json::to_string(&shape).unwrap_or_default()),
+                )
+            }));
+        for (id, key) in keys.collect::<Vec<_>>() {
+            match first.get(&key) {
+                Some(&kept) => {
+                    keep.insert(id, kept);
+                }
+                None => {
+                    first.insert(key, id);
+                }
+            }
+        }
+        if keep.is_empty() {
+            return Err(EditError::Unchanged);
+        }
+        for seq in self.sequences.iter_mut() {
+            if !seq.clips().any(|c| keep.contains_key(&c.asset)) {
+                continue;
+            }
+            let seq = Arc::make_mut(seq);
+            for track in seq.video.iter_mut().chain(seq.audio.iter_mut()) {
+                for clip in track.clips.iter_mut() {
+                    if let Some(&kept) = keep.get(&clip.asset) {
+                        clip.asset = kept;
+                    }
+                }
+            }
+        }
+        for (gone, kept) in &keep {
+            let moved = self.source_markers.remove(gone).unwrap_or_default();
+            if moved.is_empty() {
+                continue;
+            }
+            let markers = self.source_markers.entry(*kept).or_default();
+            for marker in moved {
+                if !markers.iter().any(|m| m.at == marker.at && m.name == marker.name) {
+                    markers.push(marker);
+                }
+            }
+            markers.sort_by_key(|m| m.at);
+        }
+        let gone: Vec<AssetId> = keep.keys().copied().collect();
+        self.clear(&gone)?;
+        Ok(keep)
     }
 }
 
@@ -349,10 +496,19 @@ impl Sequence {
         let mut copy = self.clone();
         copy.id = AssetId(ids.fresh());
         let mut tracks = HashMap::new();
-        for track in copy.video.iter_mut().chain(copy.audio.iter_mut()) {
+        for track in copy
+            .video
+            .iter_mut()
+            .chain(copy.audio.iter_mut())
+            .chain(copy.submixes.iter_mut())
+        {
             let id = TrackId(ids.fresh());
             tracks.insert(track.id, id);
             track.id = id;
+        }
+        // 출력 지정은 사본의 서브믹스를 가리킨다.
+        for track in copy.audio.iter_mut().chain(copy.submixes.iter_mut()) {
+            track.output = track.output.and_then(|o| tracks.get(&o).copied());
         }
         // 멀티 카메라 소스 시퀀스의 카메라는 사본의 트랙을 가리킨다.
         for camera in copy.multicam.iter_mut().flat_map(|m| m.cameras.iter_mut()) {

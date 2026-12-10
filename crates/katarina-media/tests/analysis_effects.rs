@@ -48,6 +48,7 @@ impl Fixture {
                     height,
                     sample_rate: 48_000,
                     scale_motion: false,
+                    sdr: Default::default(),
                 })
                 .unwrap();
         }

@@ -40,13 +40,8 @@ pub const PLAYHEAD: Color32 = Color32::from_rgb(0x58, 0x95, 0xec);
 pub const TRACK_TARGET: Color32 = Color32::from_rgb(0x26, 0x5b, 0xc1);
 pub const CLIP_SELECTED_BORDER: Color32 = Color32::from_rgb(0xeb, 0xeb, 0xeb);
 pub const CLIP_NAME: Color32 = Color32::from_rgb(0xd9, 0xd9, 0xd9);
-/// 클립 라벨 색: 영상만(Violet), 소리만(Caribbean), 영상과 소리(Iris), 사진(Lavender).
-pub const LABEL_VIDEO: Color32 = Color32::from_rgb(0x38, 0x0e, 0xa7);
+/// 소리만 있는 원본의 기본 레이블(FilmCraft의 Caribbean).
 pub const LABEL_AUDIO: Color32 = Color32::from_rgb(0x35, 0x54, 0x18);
-pub const LABEL_MOVIE: Color32 = Color32::from_rgb(0x1d, 0x4a, 0x64);
-pub const LABEL_STILL: Color32 = Color32::from_rgb(0x6b, 0x1c, 0x82);
-/// 시퀀스(중첩 클립): FilmCraft의 Forest.
-pub const LABEL_SEQUENCE: Color32 = Color32::from_rgb(0x40, 0x4a, 0x11);
 /// 그래픽 클립(FilmCraft의 Rose).
 pub const LABEL_GRAPHIC: Color32 = Color32::from_rgb(0x80, 0x18, 0x36);
 /// 트랙 헤더의 M(음소거)과 S(솔로)가 켜졌을 때.
@@ -60,6 +55,10 @@ pub const TRIM_ROLL: Color32 = Color32::from_rgb(0xf2, 0xc4, 0x3d);
 /// 시퀀스 시작·끝 표시: 트랙 음영과 눈금자 띠.
 pub const IN_OUT_SHADE: Color32 = Color32::from_rgb(0x3f, 0x3f, 0x3f);
 pub const IN_OUT_RULER: Color32 = Color32::from_rgb(0x5c, 0x5c, 0x5c);
+/// 렌더 막대: 렌더해야 실시간(빨강), 실시간(노랑), 렌더 파일이 있다(초록). FilmCraft와 같다.
+pub const RENDER_RED: Color32 = Color32::from_rgb(0xe3, 0x48, 0x50);
+pub const RENDER_YELLOW: Color32 = Color32::from_rgb(0xf0, 0xf0, 0x4f);
+pub const RENDER_GREEN: Color32 = Color32::from_rgb(0x2d, 0x9d, 0x78);
 /// 타임라인에서 고른 빈 구간.
 pub const GAP_SELECTED: Color32 = Color32::from_gray(224);
 /// 가로 스크롤 막대의 손잡이.

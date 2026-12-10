@@ -93,6 +93,8 @@ pub enum Unsupported {
     AudioCodec(String),
     /// 오디오 스트림의 샘플레이트나 채널 수를 알 수 없다.
     AudioFormat,
+    /// 이미지 시퀀스로 가져오려는 파일이 번호가 붙은 사진이 아니다.
+    NotNumbered,
 }
 
 impl fmt::Display for Unsupported {
@@ -109,6 +111,7 @@ impl fmt::Display for Unsupported {
             Self::Duration => write!(f, "unknown or zero duration"),
             Self::AudioCodec(name) => write!(f, "audio codec {name:?} is not supported"),
             Self::AudioFormat => write!(f, "unknown audio sample rate or channel count"),
+            Self::NotNumbered => write!(f, "not a numbered still image"),
         }
     }
 }
@@ -216,7 +219,34 @@ fn probe_with_timeout(
             detail: detail.trim().to_string(),
         });
     }
-    interpret(&String::from_utf8_lossy(&output.stdout), path)
+    let mut info = interpret(&String::from_utf8_lossy(&output.stdout), path)?;
+    // 다시 연결할 때 같은 파일인지 보려고 크기와 내용 지문을 적어 둔다(읽지 못하면 그 검사만 건너뛴다).
+    info.identity = katarina_core::relink::identity_of(&info.path).ok();
+    Ok(info)
+}
+
+/// 번호 붙은 사진 `path`부터의 이미지 시퀀스를 검사한다(파일 ▸ 이미지 시퀀스 가져오기…, FilmCraft와 같다): 같은 폴더에서
+/// 가장 큰 번호까지가 장이고, 빠진 번호는 앞 장을 보여 준다. 크기와 형식은 첫 장의 것이고, 프레임 레이트는 사진과 같은
+/// 29.97이다(FilmCraft의 Indeterminate Media Timebase 기본값).
+pub fn probe_image_sequence(tools: &FfmpegTools, path: &Path, cancel: &AtomicBool) -> Result<MediaInfo, ProbeError> {
+    use katarina_core::image_sequence::{self, ImageSequence, Numbered};
+    let not_numbered = || ProbeError::Unsupported(vec![Unsupported::NotNumbered]);
+    let first = Numbered::parse(path).ok_or_else(not_numbered)?;
+    let mut info = probe_cancellable(tools, path, cancel)?;
+    if info.kind != MediaKind::Still {
+        return Err(not_numbered());
+    }
+    let folder = info.path.parent().unwrap_or(Path::new(""));
+    let names: Vec<String> = fs::read_dir(folder)
+        .map_err(|e| ProbeError::Unreadable { detail: e.to_string() })?
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let (count, missing) = image_sequence::frames(&first, &names);
+    info.kind = MediaKind::Movie;
+    info.frame_count = count;
+    info.image_sequence = Some(ImageSequence { missing });
+    Ok(info)
 }
 
 #[derive(Deserialize)]
@@ -392,6 +422,8 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
         notices,
         timecode,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     })
 }
 

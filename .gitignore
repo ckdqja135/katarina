@@ -3,6 +3,7 @@
 
 # 로컬 전용: 설계·검증 문서와 에이전트 지침
 /docs/
+ATTRIBUTION.md
 AGENT.md
 AGENTS.md
 agent.md

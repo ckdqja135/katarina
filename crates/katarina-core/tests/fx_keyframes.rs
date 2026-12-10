@@ -38,6 +38,8 @@ fn with(kind: FxKind) -> (Project, ClipId) {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     });
     let seq = p.sequence().unwrap();
     let track = match kind.track() {

@@ -7,7 +7,6 @@
 //! 있으면 프로젝트 열기처럼 먼저 저장할지 묻는다(FilmCraft는 묻지 않고 바꾼다).
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
-use katarina_core::AssetId;
 
 use super::{KatarinaApp, MessageKind, Prompt, Then};
 use crate::autosave::{self, WorkerEvent, names};
@@ -106,17 +105,10 @@ impl KatarinaApp {
                 return;
             }
         };
-        let missing: Vec<AssetId> = project
-            .media_paths()
-            .into_iter()
-            .filter(|(_, path)| !path.is_file())
-            .map(|(id, _)| id)
-            .collect();
         self.replace_project(project, candidate.meta.project_path.clone());
         self.project.mark_unsaved();
-        if !missing.is_empty() {
-            self.prompt = Some(Prompt::Missing(missing));
-        }
+        // 원본 파일이 없으면 미디어 연결 창으로 묻는다.
+        self.open_link_media(true);
         // 예전 사본을 지우기 전에 이 세션의 복구 사본이 복구한 상태를 담아야 한다(그 사이에 꺼져도 잃지 않게).
         self.sync_persistence();
         let Some(p) = &mut self.persistence else { return };

@@ -32,8 +32,16 @@ pub struct Prefs {
     pub auto_save: AutoSavePrefs,
     /// 오디오 미터의 표시(미터를 오른쪽 클릭해 고른다).
     pub meters: MeterPrefs,
+    /// 시퀀스 ▸ 재생 헤드 따라 선택(FilmCraft처럼 앱을 다시 켜도 남는다).
+    pub selection_follows_playhead: bool,
     /// 편집 ▸ 키보드 단축키에서 기본값과 다르게 바꾼 단축키: 명령 이름 → 단축키 글자([`crate::keymap`]).
     pub shortcuts: BTreeMap<String, Vec<String>>,
+    /// 보기 ▸ 안내선 템플릿(FilmCraft처럼 모든 프로젝트에서 쓴다).
+    pub guide_templates: Vec<crate::guides::GuideTemplate>,
+    /// 보기 ▸ 프록시 전환: 모니터가 그림을 프록시에서 읽는다(FilmCraft 환경 설정 ▸ 미디어 ▸ 프록시 사용).
+    pub proxies: bool,
+    /// 미디어 브라우저의 즐겨찾기·최근 디렉터리·마지막 폴더·표시할 파일 형식.
+    pub media_browser: MediaBrowserPrefs,
     /// 읽을 수 없거나 더 새 버전인 원래 파일의 사본을 남기지 못했다: 그 파일을 덮어쓰지 않는다.
     #[serde(skip)]
     keep_file: bool,
@@ -46,10 +54,27 @@ impl Default for Prefs {
             recent_projects: Vec::new(),
             auto_save: AutoSavePrefs::default(),
             meters: MeterPrefs::default(),
+            selection_follows_playhead: false,
             shortcuts: BTreeMap::new(),
+            guide_templates: Vec::new(),
+            proxies: false,
+            media_browser: MediaBrowserPrefs::default(),
             keep_file: false,
         }
     }
+}
+
+/// 미디어 브라우저(FilmCraft `MediaBrowserPrefs`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MediaBrowserPrefs {
+    pub favorites: Vec<PathBuf>,
+    /// 최근에 본 폴더(새것부터, 10개까지).
+    pub recent: Vec<PathBuf>,
+    /// 마지막에 본 폴더(다음에 켜면 여기서 시작한다).
+    pub last_dir: Option<PathBuf>,
+    /// 표시할 파일 형식: 비면 지원하는 모든 파일, 아니면 종류(video·audio·image·project·caption)나 확장자.
+    pub file_types: String,
 }
 
 /// 설정 ▸ 자동 저장. 기본값과 범위는 FilmCraft와 같다.

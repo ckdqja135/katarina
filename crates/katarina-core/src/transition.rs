@@ -289,7 +289,10 @@ impl Sequence {
             p.source_in = p.source_in_after_end_move(half, rate);
             p.frames += half;
             let c = t.clip_mut(clip).expect("found above");
-            c.source_in = c.source_in_after_start_move(half, rate);
+            (c.source_in, c.remap) = (
+                c.source_in_after_start_move(half, rate),
+                c.remap_after_start_move(half, rate),
+            );
             c.start.0 += half;
             c.frames -= half;
             self.put_transition(track, Some(prev), Some(clip), kind, half, head - half, ids);
@@ -302,7 +305,10 @@ impl Sequence {
             c.source_in = c.source_in_after_end_move(-back, rate);
             c.frames -= back;
             let n = t.clip_mut(next).expect("found above");
-            n.source_in = n.source_in_after_start_move(-back, rate);
+            (n.source_in, n.remap) = (
+                n.source_in_after_start_move(-back, rate),
+                n.remap_after_start_move(-back, rate),
+            );
             n.start.0 -= back;
             n.frames += back;
             self.put_transition(track, Some(clip), Some(next), kind, tail / 2, back, ids);

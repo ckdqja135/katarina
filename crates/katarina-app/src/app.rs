@@ -14,7 +14,9 @@
 //! 저장하지 않은 변경은 작업 스레드가 복구 사본과 자동 저장본으로 남기고([`crate::autosave`]), 앱이
 //! 비정상 종료되면 다음 실행에서 복구할지 묻는다(`recovery`).
 
+mod attributes_dialog;
 mod audio_channels_dialog;
+mod automate_dialog;
 mod color_panel;
 mod effect_controls;
 mod effect_controls_graph;
@@ -25,40 +27,60 @@ mod essential_sound;
 mod export_page;
 mod export_queue;
 mod extract_audio;
+mod field_dialog;
 mod file_export;
+mod find;
 mod fonts_dialog;
 mod frame_export;
+mod frame_hold_dialog;
 mod gain_dialog;
 mod graphics;
 mod graphics_overlay;
 mod graphics_panel;
+mod guide_dialog;
+mod help;
+mod interchange_export;
+mod interpret_dialog;
+mod link_media;
 mod marker_dialog;
 mod markers_panel;
 mod mask_overlay;
+mod media_browser;
 mod mixer;
 mod modes;
 mod motion_path;
 mod multicam;
 mod nest_dialog;
+mod normalize_mix;
 mod panels;
 mod preferences;
 mod preset_manager;
 mod project_items;
+mod project_manager;
 mod project_panel;
+mod proxies;
 mod quick_export;
 mod recovery;
+mod remix;
 mod rename_dialog;
+mod render_files;
+mod scene_dialog;
 mod scopes_panel;
 mod sequence_dialog;
+mod sequence_tools;
 mod shortcuts_dialog;
 mod source;
 mod speed_dialog;
+mod subclip_dialog;
 mod synthetic;
 mod templates;
 mod text_panel;
 mod text_properties_dialog;
+mod timecode_dialog;
+mod timeline_import;
 mod tracks_dialog;
 mod transition_dialog;
+mod trim_monitor;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -70,6 +92,7 @@ use std::thread::{self, JoinHandle};
 use eframe::egui::{
     self, Event, Key, KeyboardShortcut, Modifiers, Pos2, Rect, RichText, Sense, TextureHandle, Ui, pos2, vec2,
 };
+use katarina_core::exchange::Format;
 use katarina_core::{
     AssetId, CaptionId, ClipId, Clipboard, EditCommand, EffectEdit, Effects, MarkerId, MarkerOwner, MediaAsset,
     MediaInfo, Project, SeqFrame, TrackId, TrackKind, TransitionId, TransitionKind,
@@ -149,6 +172,29 @@ pub struct Services {
 /// 파일을 기본 앱으로 여는 것.
 pub type OpenPath = Box<dyn FnMut(&Path)>;
 
+/// 모니터 보기의 재생·일시 정지 해상도를 플레이어에 알린다.
+impl KatarinaApp {
+    /// 보기 ▸ 프록시 전환을 모든 모니터의 재생기에 알린다.
+    fn apply_proxies(&self) {
+        let on = self.prefs.proxies;
+        let players = [
+            self.player.as_ref(),
+            self.source.as_ref().and_then(|s| s.player.as_ref()),
+            self.cameras.as_ref().and_then(multicam::CameraView::player),
+        ];
+        for player in players.into_iter().flatten() {
+            player.set_proxies(on);
+        }
+        self.trim_view.set_proxies(on);
+    }
+}
+
+fn set_resolutions(player: &Player, view: &MonitorView) {
+    let (play, paused) = view.divisors();
+    player.set_playback_resolution(play);
+    player.set_paused_resolution(paused);
+}
+
 /// 파일을 운영체제가 정한 기본 앱으로 연다. 셸을 거치지 않는다(파일 이름의 `&`·`%` 같은 글자가 명령이 되지 않게).
 fn open_in_default_app(path: &Path) {
     #[cfg(target_os = "windows")]
@@ -179,6 +225,16 @@ const IMPORT_EXTENSIONS: &[&str] = &[
     "srt",
 ];
 
+/// 가져오기 대화상자의 형식: 미디어, 자막과 타임라인 문서(Final Cut Pro XML, FCPXML, OTIO, AAF, OMF).
+fn import_extensions() -> Vec<&'static str> {
+    IMPORT_EXTENSIONS
+        .iter()
+        .copied()
+        .chain(Format::ALL.map(Format::extension))
+        .chain(timeline_import::Binary::ALL.map(timeline_import::Binary::extension))
+        .collect()
+}
+
 /// 원본 편집으로 열어도 되는 파일: 디스크에 있고 가져올 수 있는 형식인 것. 프로젝트 파일이 가리키는 실행 파일이나
 /// 주소는 열지 않는다.
 fn openable(path: &Path) -> bool {
@@ -196,7 +252,7 @@ impl Services {
             pick_import: Box::new(|| {
                 rfd::FileDialog::new()
                     .set_title("가져오기")
-                    .add_filter("미디어 파일", IMPORT_EXTENSIONS)
+                    .add_filter("미디어 파일", &import_extensions())
                     .pick_file()
             }),
             pick_export_folder: Box::new(|folder| {
@@ -289,11 +345,27 @@ enum Action {
     CancelExtraction,
     /// 소리로 맞추기 취소.
     CancelAudioSync,
+    /// 믹스 트랙 정규화의 피크 재기 취소.
+    CancelNormalizeMix,
+    CancelProxies,
+    CancelRender,
+    CancelProjectManager,
+    /// 상태 표시줄: AAF·OMF 내보내기 취소.
+    CancelInterchangeExport,
+    /// 리믹스의 음악 분석을 멈춘다.
+    CancelRemix,
+    /// 진행 중인 장면 편집 감지를 멈춘다.
+    CancelSceneDetection,
+    /// 클립을 분석하는 효과의 분석을 멈춘다(다시 분석할 때까지 그 효과는 아무것도 하지 않는다).
+    CancelAnalysis,
+    ResumeAnalysis,
     CancelExport,
     Seek(SeqFrame),
     Step(i64),
     /// 고른 클립을 이것으로 바꾼다.
     Select(Vec<ClipId>),
+    /// 편집점을 고른다(`true`면 더하거나 뺀다).
+    SelectEditPoint(katarina_core::EditPoint, bool),
     /// 키프레임들을 복사한다(`cut`이면 지운다).
     CopyKeys {
         keys: Vec<katarina_core::keyframe_edit::KeyRef>,
@@ -374,20 +446,34 @@ enum Action {
     EditDrag(Box<EditCommand>, bool),
     /// 효과 컨트롤의 값 편집. 참이면 끄는 중이라 같은 끌기([`Action::EffectsDragStarted`] 뒤)의 앞 변경에 합친다.
     EditEffect(Box<EditCommand>, bool),
-    /// 프로젝트 패널에서 원본을 고른다(삽입·덮어쓰기에 쓴다).
-    ChooseAsset(AssetId),
+    /// 프로젝트 패널에서 항목을 눌렀다: 누른 방법대로 고른다(대표는 삽입·덮어쓰기에 쓴다).
+    ChooseAsset(AssetId, Pick),
     /// 프로젝트 패널에서 원본을 끌기 시작했다(타임라인에 놓을 수 있다).
     DragAsset(AssetId),
+    /// 고른 프로젝트 항목 여럿을 타임라인에 끌어 놓았다: 놓기 명령의 자리에 항목들을 이어 놓는다.
+    PlaceItems(Box<EditCommand>, Vec<AssetId>),
     /// 프로젝트 패널 항목의 이름 바꾸기 대화상자를 연다.
     RenameItem(AssetId),
     /// 색상 매트의 색을 고르는 창을 연다.
     MatteColor(AssetId),
-    /// 프로젝트 패널 항목을 복제한다(사본을 고른다).
+    /// 프로젝트 패널 항목을(고른 것 가운데 하나면 고른 것 모두를) 복제한다(사본을 고른다).
     DuplicateItem(AssetId),
-    /// 프로젝트 패널 항목을 지운다. 시퀀스에서 쓰이면 먼저 묻는다.
+    /// 프로젝트 항목 메뉴의 레이블: 그 항목(고른 항목 안이면 고른 항목 모두).
+    LabelItem(AssetId, katarina_core::Label),
+    /// 프로젝트 패널 항목을(고른 것 가운데 하나면 고른 것 모두를) 지운다. 시퀀스에서 쓰이면 먼저 묻는다.
     ClearItem(AssetId),
     /// 프로젝트 패널이 이 빈을(`None`이면 맨 위를) 보게 한다.
     ShowBin(Option<AssetId>),
+    /// 빈을 프로젝트 패널의 새 탭에서 연다.
+    OpenBinTab(AssetId),
+    /// 항목의 메뉴: 그 항목으로 하위 클립 만들기…·하위 클립 편집…·마스터 클립으로 변환.
+    MakeSubclip(AssetId),
+    EditSubclip(AssetId),
+    ConvertToMaster(AssetId),
+    /// 프로젝트 패널의 n번째 탭(0은 프로젝트 탭)을 고른다.
+    SwitchBinTab(usize),
+    /// 프로젝트 패널의 n번째 빈 탭을 닫는다.
+    CloseBinTab(usize),
     /// 프로젝트 항목들을 빈으로(`None`이면 맨 위로) 옮긴다.
     MoveToBin(Vec<AssetId>, Option<AssetId>),
     /// 작업 내역의 n번째 단계까지 반영한 상태로 간다.
@@ -397,6 +483,19 @@ enum Action {
     Answer(Answer),
     DismissMessage,
     RetryTools,
+}
+
+/// 프로젝트 패널의 항목을 누른 방법.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pick {
+    /// 그냥 눌렀다: 그것만 고른다.
+    Only,
+    /// ⌘(Ctrl)로 눌렀다: 그것을 더 고르거나 뺀다.
+    Toggle,
+    /// Shift로 눌렀다: 마지막으로 누른 항목부터 거기까지 고른다. `add`(⌘도 눌렀다)면 고른 것에 더한다.
+    Range { add: bool },
+    /// 오른쪽 단추로 누르거나 끌기 시작했다: 고른 것 가운데 하나면 그대로 두고, 아니면 그것만 고른다.
+    Keep,
 }
 
 /// 타임라인으로 끄는 원본. 소스 모니터에서는 비디오만이나 오디오만 끌 수 있고, 그때는 그 종류의
@@ -426,10 +525,10 @@ enum Then {
 enum Prompt {
     /// 저장하지 않은 변경이 있다.
     Unsaved(Then),
-    /// 열어 본 프로젝트의 원본 파일이 없다.
-    Missing(Vec<AssetId>),
     /// 지우려는 프로젝트 항목을 시퀀스가 쓴다(지우면 그 클립도 빠진다).
     ClearUsed(Vec<AssetId>),
+    /// 파일 ▸ 되돌리기: 마지막으로 저장한 뒤의 변경을 버릴지.
+    Revert,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -437,23 +536,33 @@ enum Answer {
     Save,
     DontSave,
     Cancel,
-    Locate(AssetId),
-    SkipMissing,
     ClearAnyway,
+    Revert,
 }
 
 /// 진행 중인 영상 확인(ffprobe) 작업.
 struct Import {
-    result: Receiver<Result<MediaInfo, ProbeError>>,
+    result: Receiver<Imported>,
     /// 켜면 작업 스레드가 ffprobe를 종료시키고 끝난다.
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
-    /// 옮겨진 원본을 다시 찾는 중이면 그 원본.
-    relink: Option<AssetId>,
     /// 그래픽 ▸ 새 레이어 ▸ 파일에서…: 가져오면 재생 헤드에 놓는다.
     place: bool,
     /// 가져온 뒤 알릴 말(내보낸 프레임을 가져올 때).
     announce: Option<String>,
+}
+
+/// 가져오기 작업이 검사한 것.
+enum Imported {
+    Media(Result<MediaInfo, ProbeError>),
+    /// 타임라인 문서(파일 ▸ 가져오기…로 고른 XML·FCPXML·OTIO).
+    Timeline(Result<timeline_import::TimelineFile, String>),
+    /// 클립 ▸ 프록시 ▸ 프록시 연결…로 고른 파일(붙일 항목과 함께).
+    Proxy(AssetId, Result<MediaInfo, ProbeError>),
+    /// 미디어 브라우저에서 가져온 파일과 폴더.
+    Batch(media_browser::Batch),
+    /// 미디어 브라우저에서 소스 모니터로 열려고 가져온 파일.
+    OpenInSource(Result<MediaInfo, ProbeError>),
 }
 
 /// 진행 중인 새 버전 확인.
@@ -500,7 +609,10 @@ pub struct KatarinaApp {
     /// 저장한(또는 연) 프로젝트 파일.
     project_path: Option<PathBuf>,
     /// 프로젝트 패널에서 고른 원본.
-    chosen_asset: Option<AssetId>,
+    /// 프로젝트 패널에서 고른 항목들(고른 순서). 마지막 것이 대표다: 속성 패널과 항목 하나를 다루는 명령이 쓴다.
+    chosen_assets: Vec<AssetId>,
+    /// Shift로 범위를 고를 때의 한쪽 끝: 마지막으로 그냥(또는 ⌘로) 누른 항목.
+    chosen_anchor: Option<AssetId>,
     /// 프로젝트 패널이나 소스 모니터에서 타임라인으로 끄는 원본.
     asset_drag: Option<AssetDrag>,
     /// 복사하거나 잘라 낸 타임라인 클립.
@@ -522,6 +634,7 @@ pub struct KatarinaApp {
     nest_dialog: Option<String>,
     /// 클립 ▸ 멀티 카메라 소스 시퀀스 만들기… 창.
     create_multicam: Option<multicam::CreateDialog>,
+    merge_clips: Option<multicam::MergeDialog>,
     /// 클립 ▸ 동기화… 창.
     sync_dialog: Option<multicam::SyncDialog>,
     /// 파일 ▸ 새로 만들기 ▸ 색상 매트… 창.
@@ -538,6 +651,53 @@ pub struct KatarinaApp {
     gain: gain_dialog::GainState,
     /// 클립 이름 바꾸기 대화상자의 입력.
     rename_dialog: Option<rename_dialog::RenameDraft>,
+    /// 편집 ▸ 특성 붙여넣기…·특성 제거… 대화상자의 입력.
+    attributes_dialog: Option<attributes_dialog::AttributesDraft>,
+    /// 편집 ▸ 찾기… 창의 입력과, 다음 찾기가 이어 가는 마지막 찾기.
+    find: Option<find::FindDraft>,
+    last_find: Option<find::LastFind>,
+    /// 재생 헤드 따라 선택이 마지막으로 고른 재생 헤드 자리.
+    followed_at: Option<SeqFrame>,
+    /// 열린 시퀀스 단순화 창.
+    simplify: Option<katarina_core::simplify::Simplify>,
+    /// 열린 프레임 고정 옵션 창.
+    frame_hold: Option<frame_hold_dialog::FrameHoldDraft>,
+    automate: Option<automate_dialog::AutomateDraft>,
+    /// 보기 ▸ 안내선 추가…·안내선 템플릿 창.
+    guide_dialog: Option<guide_dialog::GuideDialog>,
+    /// 클립 ▸ 수정 ▸ 타임코드… 창.
+    timecode_draft: Option<timecode_dialog::TimecodeDraft>,
+    /// 열린 푸티지 해석 창.
+    interpret_draft: Option<interpret_dialog::InterpretDraft>,
+    subclip_draft: Option<subclip_dialog::SubclipDraft>,
+    scene_draft: Option<scene_dialog::SceneDraft>,
+    scene_job: Option<scene_dialog::SceneJob>,
+    /// 파일 ▸ 미디어 연결… 창과 그 후보를 견주는 일.
+    link_draft: Option<link_media::LinkDraft>,
+    link_job: Option<link_media::LinkJob>,
+    normalize_mix: normalize_mix::NormalizeMix,
+    /// 클립 ▸ 프록시.
+    proxies: proxies::Proxies,
+    /// 렌더 파일과 렌더 막대.
+    render_files: render_files::RenderFiles,
+    media_browser: media_browser::MediaBrowser,
+    /// 파일 ▸ 프로젝트 관리자….
+    project_manager: project_manager::ProjectManager,
+    /// 파일 ▸ 내보내기 ▸ OMF…·AAF….
+    interchange_export: interchange_export::InterchangeExport,
+    /// 클립 ▸ 리믹스의 분석 작업, 속성 창, 기억한 분석.
+    remix: remix::RemixState,
+    /// 파일 ▸ 오프라인으로 만들기… 창.
+    offline_draft: Option<link_media::OfflineDraft>,
+    /// 고른 편집점(트림 편집). 있으면 프로그램 모니터가 트림 모니터다.
+    edit_points: Vec<katarina_core::EditPoint>,
+    /// 트림 모니터의 움직인 프레임 수(나가는 쪽 끝, 들어오는 쪽 시작): 편집점을 고른 뒤로.
+    trim_shift: (i64, i64),
+    trim_view: trim_monitor::TrimView,
+    /// 클립 ▸ 비디오 옵션 ▸ 필드 옵션… 창(고른 클립들에 쓸 값).
+    field_options: Option<katarina_core::FieldOptions>,
+    /// 열려 있는 도움말 ▸ 시스템 호환성 보고서의 줄들.
+    report: Option<Vec<String>>,
     /// 클립 수정: 오디오 채널 대화상자의 입력.
     channels_dialog: Option<audio_channels_dialog::ChannelsDraft>,
     /// 오디오 트랙 믹서 패널의 보기 상태.
@@ -713,7 +873,8 @@ impl KatarinaApp {
             tool: Tool::Selection,
             project_view: project_panel::ProjectView::default(),
             project_path: None,
-            chosen_asset: None,
+            chosen_assets: Vec::new(),
+            chosen_anchor: None,
             asset_drag: None,
             clipboard: Clipboard::default(),
             key_clipboard: Default::default(),
@@ -726,6 +887,7 @@ impl KatarinaApp {
             speed_dialog: None,
             nest_dialog: None,
             create_multicam: None,
+            merge_clips: None,
             sync_dialog: None,
             matte_dialog: None,
             matte_color: None,
@@ -734,6 +896,34 @@ impl KatarinaApp {
             cameras: None,
             gain: Default::default(),
             rename_dialog: None,
+            attributes_dialog: None,
+            find: None,
+            last_find: None,
+            followed_at: None,
+            simplify: None,
+            frame_hold: None,
+            report: None,
+            automate: None,
+            guide_dialog: None,
+            timecode_draft: None,
+            interpret_draft: None,
+            subclip_draft: None,
+            scene_draft: None,
+            scene_job: None,
+            link_draft: None,
+            link_job: None,
+            normalize_mix: Default::default(),
+            proxies: Default::default(),
+            render_files: Default::default(),
+            media_browser: Default::default(),
+            project_manager: Default::default(),
+            interchange_export: Default::default(),
+            remix: Default::default(),
+            offline_draft: None,
+            edit_points: Vec::new(),
+            trim_shift: (0, 0),
+            trim_view: trim_monitor::TrimView::default(),
+            field_options: None,
             channels_dialog: None,
             mixer: Default::default(),
             sound,
@@ -805,6 +995,16 @@ impl KatarinaApp {
 
     pub fn program_picture(&self) -> Option<Rect> {
         self.program_view.picture_rect()
+    }
+
+    /// 프로그램 모니터의 보기 상태(재생 해상도, 확대, 세이프 마진).
+    /// 고른 편집점(트림 편집).
+    pub fn edit_points(&self) -> &[katarina_core::EditPoint] {
+        &self.edit_points
+    }
+
+    pub fn program_monitor(&self) -> &MonitorView {
+        &self.program_view
     }
 
     /// 프로그램 모니터에 모션 상자가 그려지는 클립.
@@ -923,16 +1123,42 @@ impl KatarinaApp {
     /// 프로젝트 패널에서 고른 원본, 없으면 하나뿐인 원본(속성 패널에 보인다).
     /// 프로젝트 패널에서 고른 항목(원본이나 시퀀스).
     fn chosen_item(&self) -> Option<AssetId> {
-        self.chosen_asset
+        self.chosen_primary()
             .filter(|id| self.project.asset(*id).is_some())
             .or(self.chosen_asset().map(|a| a.id))
     }
 
     fn chosen_asset(&self) -> Option<&MediaAsset> {
         let assets = self.project.assets();
-        self.chosen_asset
+        self.chosen_primary()
             .and_then(|id| assets.iter().find(|a| a.id == id))
             .or(if assets.len() == 1 { assets.first() } else { None })
+    }
+
+    /// 프로젝트 패널에서 고른 항목들 가운데 대표(마지막에 고른 것).
+    fn chosen_primary(&self) -> Option<AssetId> {
+        self.chosen_assets.last().copied()
+    }
+
+    /// 프로젝트 패널에서 고른 항목들(원본이나 시퀀스, 고른 순서). 고른 것이 없으면 [`Self::chosen_item`].
+    fn chosen_items(&self) -> Vec<AssetId> {
+        let chosen: Vec<AssetId> = self
+            .chosen_assets
+            .iter()
+            .copied()
+            .filter(|id| self.project.asset(*id).is_some())
+            .collect();
+        if chosen.is_empty() {
+            self.chosen_item().into_iter().collect()
+        } else {
+            chosen
+        }
+    }
+
+    /// 프로젝트 패널에서 `item`만 고른다(`None`이면 아무것도 고르지 않는다).
+    fn choose(&mut self, item: Option<AssetId>) {
+        self.chosen_assets = item.into_iter().collect();
+        self.chosen_anchor = item;
     }
 
     pub fn mode(&self) -> Mode {
@@ -988,8 +1214,9 @@ impl KatarinaApp {
         let player = Player::new(tools.clone(), self.services.audio.clone(), move || {
             ctx.request_repaint()
         });
-        player.set_playback_resolution(self.program_view.resolution());
-        player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
+        set_resolutions(&player, &self.program_view);
+        player.set_proxies(self.prefs.proxies);
+        player.set_plan(self.program_plan(), self.project.playhead());
         self.player = Some(player);
 
         // ffmpeg를 한 번 실행하므로 UI 스레드 밖에서 한다.
@@ -1057,13 +1284,24 @@ impl KatarinaApp {
                 .project
                 .sequence()
                 .is_some_and(|s| s.clips().any(|c| c.graphic.is_some())),
-            Command::Import => self.can_import(),
+            Command::Import | Command::ImportImageSequence => self.can_import(),
+            Command::ImportFromMediaBrowser => self.can_import_from_browser(),
             Command::ClearRecent => !self.prefs.recent_projects.is_empty(),
             Command::RecoverUnsaved => self.has_recovery(),
+            Command::LinkMedia => self.project.assets().iter().any(|a| a.has_file()),
+            Command::MakeOffline => !self.make_offline_targets().is_empty(),
+            Command::Revert => self.project_path.is_some() && self.project.is_dirty(),
+            Command::SaveCopy | Command::SaveAll => true,
+            Command::Close => self.project.sequence().is_some(),
+            Command::CloseAllOtherProjects => false,
+            Command::NewBinFromSelection => !self.chosen_project_items().is_empty(),
+            Command::SequenceFromClip => self.chosen_items().iter().any(|id| self.is_clip_item(*id)),
             Command::OpenRecent(n) => n < self.prefs.recent_projects.len(),
             Command::Undo => self.project.can_undo(),
             Command::Redo => self.project.can_redo(),
-            Command::Clear if self.project_panel_clears() => self.project_item_to_clear().is_some(),
+            Command::Clear if self.project_panel_clears() => !self.project_items_to_clear().is_empty(),
+            Command::SelectAll if self.project_panel_clears() => !self.shown_item_ids().is_empty(),
+            Command::DeselectAll if self.project_panel_clears() => !self.chosen_assets.is_empty(),
             Command::Cut | Command::Copy | Command::Clear if !self.focused_keys().is_empty() => true,
             Command::Paste if self.can_paste_keys() => true,
             Command::Clear | Command::RippleDelete => {
@@ -1112,31 +1350,103 @@ impl KatarinaApp {
             Command::MarkSelection => !self.project.selection().is_empty(),
             Command::Link => self.link_change().is_some(),
             Command::SpeedDuration => self.selected_clips().iter().any(|c| c.pace.hold.is_none()),
+            Command::EnableRemix => self.can_enable_remix(),
+            Command::RemixProperties | Command::RevertRemix => self.can_edit_remix(),
+            Command::SceneEditDetection => !self.scene_clips().is_empty(),
             Command::AudioGain => !self.project.selection().is_empty(),
             Command::EditOriginal => !self.original_files().is_empty(),
+            Command::RippleDeleteHead | Command::SelectAllMatching | Command::RemoveAttributes => {
+                !self.project.selection().is_empty()
+            }
+            Command::PasteAttributes => self.can_paste_attributes(),
+            Command::Group | Command::ApplyDefaultTransitions | Command::RevealInProject => {
+                !self.project.selection().is_empty()
+            }
+            Command::ReverseMatchFrame => self.source.is_some() && self.project.sequence().is_some(),
+            Command::SimplifySequence => self.project.sequence().is_some(),
+            Command::FrameHoldOptions => self.can_frame_hold_options(),
+            Command::AutomateToSequence => self.can_automate(),
+            Command::ShowThroughEdits
+            | Command::SelectionFollowsPlayhead
+            | Command::ToggleProxies
+            | Command::PlaybackResolution(_)
+            | Command::PausedResolution(_)
+            | Command::HighQualityPlayback
+            | Command::DisplayMode(_)
+            | Command::Magnification(_)
+            | Command::SafeMargins
+            | Command::ShowRulers
+            | Command::ShowGuides
+            | Command::LockGuides
+            | Command::AddGuide
+            | Command::ManageGuides => true,
+            Command::ClearGuides | Command::SaveGuidesAsTemplate => !self.viewed_monitor().1.guides().list.is_empty(),
+            Command::JoinThroughEdits => self.project.sequence().is_some_and(|s| {
+                let selection = self.project.selection();
+                s.through_edits().iter().any(|e| {
+                    s.track(e.track).is_some_and(|t| !t.locked)
+                        && (selection.contains(&e.left) || selection.contains(&e.right))
+                })
+            }),
+            Command::ReplaceFromSource | Command::ReplaceFromSourceMatchFrame => {
+                self.source.is_some() && !self.project.selection().is_empty()
+            }
+            Command::ReplaceFromBin => self.replacement_from_bin().is_some() && !self.project.selection().is_empty(),
+            Command::Ungroup => self.selected_clips().iter().any(|c| c.group.is_some()),
+            Command::Find => true,
+            Command::FindNext => self.can_find_next(),
+            Command::Duplicate => !self.duplicate_targets().is_empty(),
+            Command::Label(_) | Command::SelectLabelGroup => {
+                let (items, clips) = self.label_targets();
+                !items.is_empty() || !clips.is_empty()
+            }
+            Command::RemoveUnused | Command::ConsolidateDuplicates => {
+                !self.project.assets().is_empty() || !self.project.synthetic_items().is_empty()
+            }
             Command::ExtractAudio => {
                 self.tools.is_ok() && self.extracting.is_none() && !self.extract_targets().is_empty()
             }
             Command::RenameClip => self.rename_target().is_some(),
             Command::AudioChannels => self.channels_target().is_some(),
+            Command::ModifyTimecode => self.timecode_target().is_some(),
+            Command::InterpretFootage => !self.interpret_targets().is_empty(),
+            Command::MakeSubclip => self.subclip_source(None).is_some(),
+            Command::EditSubclip => self.subclip_target().is_some(),
             Command::BreakoutToMono => self.breakout_target().is_some(),
             Command::Nest => has_sequence && !self.project.selection().is_empty(),
             Command::RevealNested => self.project.nested_clip().is_some(),
             Command::AddFrameHold | Command::InsertFrameHoldSegment => !self.video_clips_at_playhead().is_empty(),
-            Command::FitToFrame | Command::FillFrame => self.selected_clips().iter().any(|c| {
-                self.project
-                    .sequence()
-                    .and_then(|s| s.clip(c.id))
-                    .is_some_and(|(t, _)| t.kind == TrackKind::Video)
-            }),
+            Command::FieldOptions | Command::ScaleToFrameSize | Command::FitToFrame | Command::FillFrame => {
+                !self.selected_video_clips().is_empty()
+            }
+            Command::TimeInterpolation(_) => !self.selected_movie_clips().is_empty(),
             Command::MatchFrame => self.clip_at_playhead().is_some(),
             Command::Insert | Command::Overwrite => self.source.is_some() && self.project.sequence().is_some(),
             Command::Lift | Command::Extract | Command::MarkClip => has_sequence,
-            Command::AddTracks | Command::DeleteTracks | Command::SequenceSettings => self.project.sequence().is_some(),
+            Command::AddTracks | Command::DeleteTracks | Command::SequenceSettings | Command::AddSubmix => {
+                self.project.sequence().is_some()
+            }
+            Command::NormalizeMix => self.can_normalize_mix(),
+            Command::CreateProxies => self.can_create_proxies(),
+            Command::ProjectManager => self.can_manage_project(),
+            Command::AttachProxy => self.can_attach_proxy(),
+            Command::DetachProxies => self.can_detach_proxies(),
+            Command::RenderEffectsInToOut => self.can_render(render_files::RenderMode::EffectsInToOut),
+            Command::RenderInToOut => self.can_render(render_files::RenderMode::InToOut),
+            Command::RenderSelection => self.can_render(render_files::RenderMode::Selection),
+            Command::DeleteRenderFiles => self.can_delete_render_files(false),
+            Command::DeleteRenderFilesInToOut => self.can_delete_render_files(true),
             Command::MakeSubsequence => self
                 .project
                 .sequence()
                 .is_some_and(|s| !self.project.selection().is_empty() || !s.marks().is_empty()),
+            Command::TrimEdit | Command::TrimToPlayhead(..) | Command::ExtendEdit(_) => has_sequence,
+            Command::ToggleTrimType
+            | Command::TrimBackward
+            | Command::TrimForward
+            | Command::TrimBackwardMany
+            | Command::TrimForwardMany
+            | Command::ExtendSelectedEdit => !self.edit_points.is_empty(),
             Command::ApplyVideoTransition | Command::ApplyAudioTransition => has_sequence,
             // 자막은 C1에 넣는다. 재생 헤드에 이미 자막이 있으면 쓸 수 없다(FilmCraft와 같다).
             Command::AddCaption => self.project.sequence().is_some_and(|s| {
@@ -1145,6 +1455,12 @@ impl KatarinaApp {
                     .is_none_or(|t| t.caption_at(self.project.playhead()).is_none())
             }),
             Command::AddCaptionTrack => self.project.sequence().is_some(),
+            Command::ShowAllCaptionTracks | Command::HideAllCaptionTracks => {
+                let on = command == Command::ShowAllCaptionTracks;
+                self.project
+                    .sequence()
+                    .is_some_and(|s| s.caption_tracks().iter().any(|t| t.visible != on))
+            }
             Command::NextCaption => self.next_caption(true).is_some(),
             Command::PreviousCaption => self.next_caption(false).is_some(),
             // 고른 빈 구간이 있으면 그것을, 없으면 표시 사이의 빈 구간을 닫는다.
@@ -1165,10 +1481,20 @@ impl KatarinaApp {
             | Command::GoToOut
             | Command::ClearIn
             | Command::ClearOut
-            | Command::ClearInOut => has_sequence || self.source_focused(),
+            | Command::ClearInOut
+            | Command::MarkSplit(_) => has_sequence || self.source_focused(),
+            // FilmCraft `has_split`: 시퀀스나 소스에 분할 표시가 있을 때.
+            Command::GoToSplit(_) => {
+                self.project.sequence().is_some_and(|s| !s.split_marks().is_empty())
+                    || self
+                        .source
+                        .as_ref()
+                        .is_some_and(|s| !self.project.source_split(s.asset).is_empty())
+            }
             Command::AddEdit => self.project.can_add_edit(),
             Command::ExportFrame => has_sequence || self.source.as_ref().is_some_and(|s| s.picture.is_some()),
-            Command::ExportEdl => self.project.sequence().is_some(),
+            Command::ExportEdl | Command::ExportTimeline(_) => self.project.sequence().is_some(),
+            Command::ExportAaf | Command::ExportOmf => self.can_export_interchange(),
             Command::ExportAle => self.project.assets().iter().any(crate::interchange::loggable),
             Command::ExportCaptions => self.project.sequence().is_some_and(|s| !s.caption_tracks().is_empty()),
             Command::AddEditAllTracks => self.project.can_add_edit_all_tracks(),
@@ -1184,11 +1510,41 @@ impl KatarinaApp {
             return on;
         }
         match command {
-            Command::WorkspaceEditing => self.layout.workspace() == dock::Workspace::Editing,
-            Command::WorkspaceColor => self.layout.workspace() == dock::Workspace::Color,
-            Command::WorkspaceCaptions => self.layout.workspace() == dock::Workspace::CaptionsAndGraphics,
+            Command::WorkspaceEditing
+            | Command::WorkspaceAssembly
+            | Command::WorkspaceColor
+            | Command::WorkspaceEffects
+            | Command::WorkspaceAudio
+            | Command::WorkspaceCaptions
+            | Command::WorkspaceVertical
+            | Command::WorkspaceAllPanels => crate::menu::WORKSPACES
+                .iter()
+                .any(|(c, w)| *c == command && *w == self.layout.workspace()),
             Command::ToggleSnap => self.timeline.snapping(),
             Command::ToggleLinkedSelection => self.timeline.linked_selection(),
+            Command::ShowThroughEdits => self.timeline.show_through_edits(),
+            Command::PlaybackResolution(d) => self.viewed_monitor().1.resolution() == d,
+            Command::PausedResolution(d) => self.viewed_monitor().1.paused_resolution() == d,
+            Command::HighQualityPlayback => self.viewed_monitor().1.high_quality(),
+            Command::DisplayMode(mode) => self.viewed_monitor().1.display() == mode,
+            Command::Magnification(z) => {
+                let zoom = self.viewed_monitor().1.zoom();
+                zoom == z.map_or(crate::monitor::Zoom::Fit, crate::monitor::Zoom::Percent)
+            }
+            Command::ScaleToFrameSize => {
+                let clips = self.selected_video_clips();
+                !clips.is_empty() && clips.iter().all(|c| c.effects.scale_to_frame)
+            }
+            Command::TimeInterpolation(mode) => {
+                let clips = self.selected_movie_clips();
+                !clips.is_empty() && clips.iter().all(|c| c.effects.interpolation == mode)
+            }
+            Command::SafeMargins => self.viewed_monitor().1.safe_margins(),
+            Command::ShowRulers => self.viewed_monitor().1.guides().show_rulers,
+            Command::ShowGuides => self.viewed_monitor().1.guides().show_guides,
+            Command::LockGuides => self.viewed_monitor().1.guides().lock,
+            Command::SelectionFollowsPlayhead => self.prefs.selection_follows_playhead,
+            Command::ToggleProxies => self.prefs.proxies,
             Command::RippleSequenceMarkers => self.project.ripple_markers(),
             Command::CopyPasteMarkers => self.project.copy_markers(),
             // 고른 클립이 모두 쓰이고 있으면 표시한다.
@@ -1214,6 +1570,14 @@ impl KatarinaApp {
         self.overview.pump();
         self.pump_extraction();
         self.pump_audio_sync();
+        self.pump_scene_detection();
+        self.pump_link_media();
+        self.pump_normalize_mix();
+        self.pump_proxies();
+        self.pump_render_files();
+        self.pump_project_manager();
+        self.pump_interchange_export();
+        self.pump_remix();
         if let Some(result) = self.encoder_check.as_ref().and_then(|rx| rx.try_recv().ok()) {
             self.encoder_check = None;
             self.encoders = Some(result);
@@ -1228,19 +1592,27 @@ impl KatarinaApp {
             self.new_version = result;
         }
 
-        if let Some((result, relink, place)) = self
+        if let Some((result, place)) = self
             .importing
             .as_ref()
-            .and_then(|import| import.result.try_recv().ok().map(|r| (r, import.relink, import.place)))
+            .and_then(|import| import.result.try_recv().ok().map(|r| (r, import.place)))
         {
             let announce = self.importing.take().and_then(|import| import.announce);
-            match (result, relink) {
-                (Err(ProbeError::Cancelled), _) => {}
+            match result {
+                Imported::Timeline(Ok(file)) => self.finish_timeline_import(file),
+                Imported::Timeline(Err(error)) => self.say(MessageKind::Error, error),
+                Imported::Proxy(item, Ok(info)) => self.finish_attach_proxy(item, info),
+                Imported::Proxy(_, Err(ProbeError::Cancelled)) => {}
+                Imported::Proxy(_, Err(error)) => self.say(MessageKind::Error, text::probe_error(&error)),
+                Imported::Batch(batch) => self.finish_browser_import(batch),
+                Imported::OpenInSource(Ok(info)) => self.finish_open_in_source(info),
+                Imported::OpenInSource(Err(ProbeError::Cancelled)) => {}
+                Imported::OpenInSource(Err(error)) => self.say(MessageKind::Error, text::probe_error(&error)),
+                Imported::Media(Err(ProbeError::Cancelled)) => {}
                 // 실패하면 프로젝트는 그대로 둔다.
-                (Err(error), _) => self.say(MessageKind::Error, text::probe_error(&error)),
-                (Ok(info), Some(asset)) => self.relink(asset, info),
-                (Ok(info), None) if place => self.place_from_file(info),
-                (Ok(info), None) => {
+                Imported::Media(Err(error)) => self.say(MessageKind::Error, text::probe_error(&error)),
+                Imported::Media(Ok(info)) if place => self.place_from_file(info),
+                Imported::Media(Ok(info)) => {
                     self.add_media(info);
                     if let Some(text) = announce {
                         self.say(MessageKind::Success, format!("{text} · 프로젝트로 가져왔습니다."));
@@ -1294,6 +1666,7 @@ impl KatarinaApp {
                 &self.ctx,
                 "preview",
                 snapshot.frame.as_ref(),
+                self.program_view.display(),
                 &mut self.texture,
                 &mut self.shown,
             );
@@ -1323,7 +1696,7 @@ impl KatarinaApp {
         if self.project.apply(EditCommand::Import(info)).is_err() {
             return;
         }
-        self.chosen_asset = self.project.assets().last().map(|a| a.id);
+        self.choose(self.project.assets().last().map(|a| a.id));
         self.mode = Mode::Edit;
         if had_sequence {
             self.say(
@@ -1345,7 +1718,7 @@ impl KatarinaApp {
         if self.project.apply(EditCommand::Import(info)).is_err() {
             return;
         }
-        self.chosen_asset = self.project.assets().last().map(|a| a.id);
+        self.choose(self.project.assets().last().map(|a| a.id));
         if !has_picture {
             self.say(MessageKind::Error, "그림이 없는 파일입니다.");
             self.sync_player();
@@ -1381,32 +1754,16 @@ impl KatarinaApp {
         });
     }
 
-    /// 다시 찾은 원본 파일을 프로젝트에 알린다.
-    fn relink(&mut self, asset: AssetId, info: MediaInfo) {
-        match self.project.relink(asset, info) {
-            Ok(()) => {
-                if let Some(Prompt::Missing(list)) = &mut self.prompt {
-                    list.retain(|a| *a != asset);
-                    if list.is_empty() {
-                        self.prompt = None;
-                    }
-                }
-                self.say(MessageKind::Success, "원본 파일을 다시 찾았습니다.");
-                self.sync_player();
-            }
-            Err(error) => self.say(MessageKind::Error, text::relink_error(&error)),
-        }
-    }
-
     /// 프로젝트를 바꿔 넣는다(새 프로젝트, 프로젝트 열기).
     fn replace_project(&mut self, project: Project, path: Option<PathBuf>) {
         self.pause();
         self.project = project;
+        self.render_files_for(path.as_deref());
         self.project_path = path;
         if let Some(p) = &mut self.persistence {
             p.resync();
         }
-        self.chosen_asset = None;
+        self.choose(None);
         self.source = None;
         self.timeline_sequence = None;
         self.timeline_views.clear();
@@ -1414,6 +1771,7 @@ impl KatarinaApp {
         // 숨긴 마커 색, 마커 패널의 선택, 열린 마커 편집은 프로젝트마다다(FilmCraft와 같다).
         self.markers_panel.new_project();
         self.marker_dialog = None;
+        self.project_view.reset_tabs();
         self.mode = Mode::Edit;
         self.timeline.fit();
         self.sync_player();
@@ -1450,17 +1808,10 @@ impl KatarinaApp {
         self.pause();
         match project_file::read(&path) {
             Ok(project) => {
-                let missing: Vec<AssetId> = project
-                    .media_paths()
-                    .into_iter()
-                    .filter(|(_, p)| !p.is_file())
-                    .map(|(id, _)| id)
-                    .collect();
                 self.remember_project(&path);
                 self.replace_project(project, Some(path));
-                if !missing.is_empty() {
-                    self.prompt = Some(Prompt::Missing(missing));
-                }
+                // 원본 파일이 없으면 미디어 연결 창으로 묻는다.
+                self.open_link_media(true);
             }
             Err(error) => self.say(MessageKind::Error, text::project_read_error(&error)),
         }
@@ -1468,6 +1819,54 @@ impl KatarinaApp {
 
     /// 프로젝트를 저장한다. `choose`면(또는 아직 저장한 적이 없으면) 저장할 곳을 묻는다.
     /// 저장했으면 `true`.
+    /// `kind` 모니터의 재생·일시 정지 해상도를 그 플레이어에 알린다.
+    fn apply_resolution(&self, kind: MonitorKind) {
+        let (player, view) = match kind {
+            MonitorKind::Source => (self.source.as_ref().and_then(|s| s.player.as_ref()), &self.source_view),
+            MonitorKind::Program => (self.player.as_ref(), &self.program_view),
+        };
+        if let Some(player) = player {
+            set_resolutions(player, view);
+        }
+    }
+
+    /// 보기 메뉴가 바꾸는 모니터: 소스 모니터에 포커스가 있으면 소스, 아니면 프로그램(FilmCraft와 같다).
+    fn viewed_monitor(&self) -> (MonitorKind, &MonitorView) {
+        if self.focused_panel() == Some(Panel::Source) {
+            (MonitorKind::Source, &self.source_view)
+        } else {
+            (MonitorKind::Program, &self.program_view)
+        }
+    }
+
+    fn viewed_monitor_mut(&mut self) -> &mut MonitorView {
+        if self.focused_panel() == Some(Panel::Source) {
+            &mut self.source_view
+        } else {
+            &mut self.program_view
+        }
+    }
+
+    /// 파일 ▸ 사본 저장…: 고른 곳에 지금 프로젝트를 쓴다. 열린 프로젝트 파일과 저장 상태는 그대로다.
+    fn save_copy(&mut self) {
+        self.pause();
+        let stem = self
+            .project_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map_or_else(|| "제목 없음".to_string(), |n| n.to_string_lossy().into_owned());
+        let Some(path) = (self.services.pick_save_project)(&format!("{stem} 사본.{}", project_file::EXTENSION))
+        else {
+            return;
+        };
+        let path = project_file::with_extension(path);
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match project_file::write(&path, &self.project) {
+            Ok(()) => self.say(MessageKind::Success, format!("프로젝트 사본을 저장했습니다: {name}")),
+            Err(error) => self.say(MessageKind::Error, format!("저장하지 못했습니다: {error}")),
+        }
+    }
+
     fn save(&mut self, choose: bool) -> bool {
         self.pause();
         let path = match self.project_path.clone().filter(|_| !choose) {
@@ -1493,6 +1892,7 @@ impl KatarinaApp {
                 self.project.mark_saved();
                 self.remember_project(&path);
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                self.render_files_saved(&path);
                 self.project_path = Some(path);
                 self.say(MessageKind::Success, format!("저장했습니다: {name}"));
                 true
@@ -1534,8 +1934,9 @@ impl KatarinaApp {
 
     /// 편집 결과를 플레이어에 알린다. 소스 모니터에 연 시퀀스도 편집을 따라간다.
     fn sync_player(&mut self) {
+        let plan = self.program_plan();
         if let Some(player) = &self.player {
-            player.set_plan(self.project.render_plan().ok().map(Arc::new), self.project.playhead());
+            player.set_plan(plan, self.project.playhead());
         }
         self.sync_source_sequence();
         self.sync_camera_grid();
@@ -1590,6 +1991,11 @@ impl KatarinaApp {
     /// 편집을 적용한다. `continuing`이면 끌기처럼 앞 단계에 합친다. 소리만 바꾸는 믹서 편집(트랙 볼륨·팬·음소거·
     /// 솔로, 트랙 키프레임, 믹스 볼륨)은 재생을 멈추지 않고 지금 자리부터 새 소리로 이어 재생한다.
     fn edit_with(&mut self, command: EditCommand, continuing: bool) {
+        self.applied(command, continuing);
+    }
+
+    /// [`Self::edit_with`]와 같다. 적용했으면 참.
+    fn applied(&mut self, command: EditCommand, continuing: bool) -> bool {
         let live = mixer_edit(&command);
         // 마커는 화면과 소리를 바꾸지 않으므로 재생을 멈추지 않고 플레이어도 건드리지 않는다(FilmCraft와 같다).
         let marker = marker_edit(&command);
@@ -1606,7 +2012,7 @@ impl KatarinaApp {
             Ok(()) => {
                 // 중첩이나 멀티 카메라로 만든 시퀀스는 프로젝트 패널에서 고른 채로 둔다(FilmCraft와 같다).
                 if label == "중첩" || label == "멀티 카메라 소스 시퀀스 만들기" {
-                    self.chosen_asset = self.project.sequences().last().map(|s| s.id());
+                    self.choose(self.project.sequences().last().map(|s| s.id()));
                 }
                 if marker {
                     // 플레이어의 계획은 그대로 둔다.
@@ -1618,13 +2024,65 @@ impl KatarinaApp {
                 } else {
                     self.sync_player();
                 }
+                true
             }
             Err(error) => {
                 log::debug!("edit {label} failed: {error:?}");
                 if let Some(message) = text::edit_error(&error) {
                     self.say(MessageKind::Error, message);
                 }
+                false
             }
+        }
+    }
+
+    /// 여러 프로젝트 항목을 타임라인에 끌어 놓았다: `first`(타임라인이 낸 놓기)의 자리와 트랙에 `items`를 고른 순서대로
+    /// 이어 놓는다(한 단계, FilmCraft와 같다). 놓지 못하는 항목에서 멈춘다.
+    fn place_items(&mut self, first: EditCommand, items: Vec<AssetId>) {
+        let EditCommand::Place {
+            mut at,
+            mut video,
+            mut audio,
+            insert,
+            ..
+        } = first
+        else {
+            return;
+        };
+        let mut placed: Vec<ClipId> = Vec::new();
+        for item in items {
+            // 빈은 놓을 수 없다.
+            let (Some((source_in, frames)), Some(asset)) = (self.source_span(item), self.project.asset(item)) else {
+                continue;
+            };
+            let (has_video, has_audio) = (asset.info.video.is_some(), asset.info.audio.is_some());
+            let command = EditCommand::Place {
+                asset: item,
+                source_in,
+                frames,
+                at,
+                video,
+                audio,
+                insert,
+            };
+            if !self.applied(command, !placed.is_empty()) {
+                break;
+            }
+            placed.extend(self.project.selection());
+            at = SeqFrame(at.0 + frames);
+            // 처음 놓으며 만든 새 트랙에 다음 것도 놓는다.
+            let Some(sequence) = self.project.sequence() else { break };
+            use katarina_core::PlaceTrack;
+            let made = |tracks: &[katarina_core::Track]| tracks.last().map(|t| PlaceTrack::Track(t.id));
+            if has_video && video == Some(PlaceTrack::New) {
+                video = made(sequence.video_tracks());
+            }
+            if has_audio && audio == Some(PlaceTrack::New) {
+                audio = made(sequence.audio_tracks());
+            }
+        }
+        if !placed.is_empty() {
+            self.project.set_selection(placed);
         }
     }
 
@@ -1772,7 +2230,7 @@ impl KatarinaApp {
         }
     }
 
-    fn start_import(&mut self, relink: Option<AssetId>) {
+    fn start_import(&mut self) {
         if self.tools.is_err() || self.importing.is_some() {
             return;
         }
@@ -1780,16 +2238,70 @@ impl KatarinaApp {
         let Some(path) = (self.services.pick_import)() else {
             return;
         };
+        self.import_path(path);
+    }
+
+    /// 가져오기로 고른 파일을 가져온다: 자막은 자막 트랙으로, 타임라인 문서는 새 시퀀스로, 그 밖은 프로젝트 항목으로.
+    fn import_path(&mut self, path: PathBuf) {
         // 자막 파일(SRT)은 시퀀스에 새 자막 트랙으로 넣는다.
-        if relink.is_none() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) {
+        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("srt")) {
             return self.import_captions(&path);
         }
-        self.probe_import(path, relink, None);
+        // 타임라인 문서는 새 시퀀스로.
+        if let Some(kind) = timeline_import::Binary::of(&path) {
+            let known: Vec<PathBuf> = self.project.assets().iter().map(|a| a.info.path.clone()).collect();
+            self.spawn_import(move |tools, cancel| {
+                timeline_import::read_document(tools, &path, kind, &known, cancel).map(Imported::Timeline)
+            });
+            return;
+        }
+        if let Some(format) = Format::of(&path) {
+            let known: Vec<PathBuf> = self.project.assets().iter().map(|a| a.info.path.clone()).collect();
+            self.spawn_import(move |tools, cancel| {
+                timeline_import::read_timeline(tools, &path, format, &known, cancel).map(Imported::Timeline)
+            });
+            return;
+        }
+        self.probe_import(path, None);
+    }
+
+    /// 파일 ▸ 이미지 시퀀스 가져오기…: 번호 붙은 사진 하나를 고르면 그 번호부터 폴더의 가장 큰 번호까지를 한 영상으로
+    /// 가져온다.
+    fn start_import_image_sequence(&mut self) {
+        if !self.can_import() {
+            return;
+        }
+        self.pause();
+        if let Some(path) = (self.services.pick_import)() {
+            self.probe_with(path, None, katarina_media::probe::probe_image_sequence);
+        }
     }
 
     /// `path`를 작업 스레드에서 검사해 가져오기 시작한다. 다 가져오면 `announce`를 알린다. 이미 가져오는 중이면
     /// `false`.
-    fn probe_import(&mut self, path: PathBuf, relink: Option<AssetId>, announce: Option<String>) -> bool {
+    fn probe_import(&mut self, path: PathBuf, announce: Option<String>) -> bool {
+        self.probe_with(path, announce, probe_cancellable)
+    }
+
+    /// [`Self::probe_import`]를 `probe`로 검사한다.
+    fn probe_with(
+        &mut self,
+        path: PathBuf,
+        announce: Option<String>,
+        probe: fn(&FfmpegTools, &Path, &AtomicBool) -> Result<MediaInfo, ProbeError>,
+    ) -> bool {
+        let spawned = self.spawn_import(move |tools, cancel| Some(Imported::Media(probe(tools, &path, cancel))));
+        if spawned && let Some(import) = &mut self.importing {
+            import.announce = announce;
+        }
+        spawned
+    }
+
+    /// 가져오기 작업을 띄운다(`work`가 `None`을 주면 취소된 것이라 알리지 않는다). 이미 가져오는 중이면 `false`.
+    fn spawn_import(
+        &mut self,
+        work: impl FnOnce(&FfmpegTools, &AtomicBool) -> Option<Imported> + Send + 'static,
+    ) -> bool {
         let Ok(tools) = self.tools.clone() else { return false };
         if self.importing.is_some() {
             return false;
@@ -1798,16 +2310,17 @@ impl KatarinaApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let (ctx, worker_cancel) = (self.ctx.clone(), cancel.clone());
         let thread = thread::spawn(move || {
-            let _ = tx.send(probe_cancellable(&tools, &path, &worker_cancel));
+            if let Some(done) = work(&tools, &worker_cancel) {
+                let _ = tx.send(done);
+            }
             ctx.request_repaint();
         });
         self.importing = Some(Import {
             result,
             cancel,
             thread,
-            relink,
             place: false,
-            announce,
+            announce: None,
         });
         true
     }
@@ -1876,8 +2389,87 @@ impl KatarinaApp {
             return;
         }
         match command {
+            Command::RippleDeleteHead => {
+                let (clips, at) = (self.project.selection().to_vec(), self.project.playhead());
+                self.edit(EditCommand::RippleDeleteHead { clips, at });
+            }
+            Command::SelectAllMatching => self.select_all_matching(),
+            Command::PasteAttributes => self.open_paste_attributes(),
+            Command::Group => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::Group { clips });
+            }
+            Command::ApplyDefaultTransitions => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::ApplyDefaultTransitions { clips });
+            }
+            Command::JoinThroughEdits => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::JoinThroughEdits { clips });
+            }
+            Command::ShowThroughEdits => self.timeline.toggle_through_edits(),
+            Command::PlaybackResolution(_) | Command::PausedResolution(_) | Command::HighQualityPlayback => {
+                let view = self.viewed_monitor_mut();
+                match command {
+                    Command::PlaybackResolution(d) => view.set_resolution(d),
+                    Command::PausedResolution(d) => view.set_paused_resolution(d),
+                    _ => view.toggle_high_quality(),
+                }
+                self.apply_resolution(self.viewed_monitor().0);
+            }
+            Command::Magnification(z) => self
+                .viewed_monitor_mut()
+                .set_zoom(z.map_or(crate::monitor::Zoom::Fit, crate::monitor::Zoom::Percent)),
+            Command::SafeMargins => self.viewed_monitor_mut().toggle_safe_margins(),
+            Command::ShowRulers => {
+                let guides = self.viewed_monitor_mut().guides_mut();
+                guides.show_rulers = !guides.show_rulers;
+            }
+            Command::ShowGuides => {
+                let guides = self.viewed_monitor_mut().guides_mut();
+                guides.show_guides = !guides.show_guides;
+            }
+            Command::LockGuides => {
+                let guides = self.viewed_monitor_mut().guides_mut();
+                guides.lock = !guides.lock;
+            }
+            Command::AddGuide => self.open_add_guide(),
+            Command::SaveGuidesAsTemplate => self.open_save_guides(),
+            Command::ManageGuides => self.open_manage_guides(),
+            Command::ClearGuides => self.viewed_monitor_mut().guides_mut().clear(),
+            Command::DisplayMode(mode) => self.viewed_monitor_mut().set_display(mode),
+            Command::SelectionFollowsPlayhead => self.toggle_selection_follows_playhead(),
+            Command::ReverseMatchFrame => self.reverse_match_frame(),
+            Command::SimplifySequence => self.open_simplify(),
+            Command::FrameHoldOptions => self.open_frame_hold_options(),
+            Command::AutomateToSequence => self.open_automate(),
+            Command::RevealInProject => self.reveal_in_project(),
+            Command::ReplaceFromSource | Command::ReplaceFromSourceMatchFrame | Command::ReplaceFromBin => {
+                self.replace_with_clip(command);
+            }
+            Command::Ungroup => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::Ungroup { clips });
+            }
+            Command::RemoveAttributes => self.open_remove_attributes(),
+            Command::Find => self.open_find(),
+            Command::FindNext => self.find_next(),
+            Command::Duplicate => self.duplicate_items(self.duplicate_targets()),
+            Command::Label(label) => {
+                let (items, clips) = self.label_targets();
+                self.edit(EditCommand::SetLabel { items, clips, label });
+            }
+            Command::SelectLabelGroup => self.select_label_group(),
+            Command::RemoveUnused => {
+                self.edit(EditCommand::RemoveUnused);
+                self.forget_gone_items();
+            }
+            Command::ConsolidateDuplicates => {
+                self.edit(EditCommand::ConsolidateDuplicates);
+                self.forget_gone_items();
+            }
             Command::NewLayer(crate::menu::NewLayer::FromFile) => {
-                self.start_import(None);
+                self.start_import();
                 if let Some(import) = &mut self.importing {
                     import.place = true;
                 }
@@ -1925,7 +2517,7 @@ impl KatarinaApp {
                     self.edit(EditCommand::UpgradeToSourceGraphic { clip: clip.id });
                     // 프로젝트 패널에서 새 항목을 고른다.
                     if self.project.history().len() != steps {
-                        self.chosen_asset = self.project.source_graphics().last().map(|a| a.id);
+                        self.choose(self.project.source_graphics().last().map(|a| a.id));
                     }
                 }
             }
@@ -1947,6 +2539,16 @@ impl KatarinaApp {
             Command::NewTransparentVideo => self.new_synthetic(katarina_core::Synthetic::TransparentVideo),
             Command::NewColorMatte => self.open_matte_dialog(),
             Command::OpenProject => self.after_saving(Then::OpenProject),
+            // 프로젝트를 닫으면 빈 새 프로젝트가 된다(FilmCraft와 같다).
+            Command::CloseProject | Command::CloseAllProjects => self.after_saving(Then::NewProject),
+            Command::CloseAllOtherProjects => {}
+            Command::Close => {
+                if let Some(id) = self.project.active_sequence() {
+                    self.pause();
+                    self.project.close_sequence(id);
+                    self.shown_sequence_changed();
+                }
+            }
             Command::OpenRecent(n) => {
                 if let Some(path) = self.prefs.recent_projects.get(n).cloned() {
                     self.after_saving(Then::OpenPath(path));
@@ -1963,11 +2565,32 @@ impl KatarinaApp {
                 self.save(true);
             }
             Command::RecoverUnsaved => self.recovery = Some(0),
+            Command::LinkMedia => self.open_link_media(false),
+            Command::MakeOffline => self.open_make_offline(),
+            Command::SaveCopy => self.save_copy(),
+            Command::SaveAll => {
+                self.save(false);
+            }
+            Command::Revert => self.prompt = Some(Prompt::Revert),
+            Command::NewBinFromSelection => {
+                let items = self.chosen_project_items();
+                self.edit(EditCommand::NewBinFromSelection { items });
+            }
+            Command::SequenceFromClip => {
+                if let Some(item) = self.chosen_items().into_iter().find(|id| self.is_clip_item(*id)) {
+                    self.edit(EditCommand::SequenceFromClip { item });
+                }
+            }
             Command::Preferences(page) => self.open_preferences(page),
             Command::KeyboardShortcuts => self.open_shortcuts(),
-            Command::Import => self.start_import(None),
+            Command::Import => self.start_import(),
+            Command::ImportFromMediaBrowser => self.import_from_browser(),
+            Command::ImportImageSequence => self.start_import_image_sequence(),
             Command::ExportMedia => self.mode = Mode::Export,
             Command::ExportEdl => self.export_edl(),
+            Command::ExportAaf => self.open_interchange_export(false),
+            Command::ExportOmf => self.open_interchange_export(true),
+            Command::ExportTimeline(format) => self.export_timeline(format),
             Command::ExportAle => self.export_ale(),
             Command::ExportCaptions => self.open_caption_export(),
             Command::Undo | Command::Redo => {
@@ -1984,10 +2607,17 @@ impl KatarinaApp {
             }
             // 프로젝트 패널에서는 고른 항목을 지운다(타임라인의 선택보다 먼저).
             Command::Clear if self.project_panel_clears() => {
-                if let Some(item) = self.project_item_to_clear() {
-                    self.ask_clear_items(vec![item]);
+                let items = self.project_items_to_clear();
+                if !items.is_empty() {
+                    self.ask_clear_items(items);
                 }
             }
+            // 프로젝트 패널에서는 보이는 항목을 모두 고른다(타임라인의 선택은 그대로다, FilmCraft와 같다).
+            Command::SelectAll if self.project_panel_clears() => {
+                self.chosen_assets = self.shown_item_ids();
+                self.chosen_anchor = self.chosen_assets.first().copied();
+            }
+            Command::DeselectAll if self.project_panel_clears() => self.choose(None),
             // 효과 컨트롤에서는 고른 키프레임을 자르고 복사하고 지운다(프리미어와 같다).
             Command::Cut | Command::Copy | Command::Clear if !self.focused_keys().is_empty() => {
                 let keys = self.focused_keys();
@@ -2010,6 +2640,10 @@ impl KatarinaApp {
                 at: self.project.playhead(),
             }),
             Command::AddCaptionTrack => self.edit(EditCommand::AddCaptionTrack),
+            Command::ShowAllCaptionTracks | Command::HideAllCaptionTracks => {
+                let on = command == Command::ShowAllCaptionTracks;
+                self.edit(EditCommand::ShowCaptionTracks { on });
+            }
             Command::NextCaption | Command::PreviousCaption => {
                 if let Some(at) = self.next_caption(command == Command::NextCaption) {
                     self.seek(at);
@@ -2158,22 +2792,31 @@ impl KatarinaApp {
                 }
             }
             Command::SpeedDuration => self.open_speed_dialog(),
+            Command::EnableRemix => self.enable_remix(),
+            Command::RemixProperties => self.open_remix_properties(),
+            Command::RevertRemix => self.revert_remix(),
+            Command::SceneEditDetection => self.open_scene_detection(),
             Command::AudioGain => self.open_gain_dialog(),
             Command::ExtractAudio => self.extract_audio(),
             Command::RenameClip => self.open_rename_dialog(),
             Command::AudioChannels => self.open_channels_dialog(),
+            Command::ModifyTimecode => self.open_timecode_dialog(),
+            Command::InterpretFootage => self.open_interpret_dialog(),
+            Command::MakeSubclip => self.open_make_subclip(None),
+            Command::EditSubclip => self.open_edit_subclip(None),
             Command::BreakoutToMono => {
                 if let Some(asset) = self.breakout_target() {
                     let before = self.project.assets().len();
                     self.edit(EditCommand::BreakoutToMono { assets: vec![asset] });
                     // 만든 항목(마지막 것)을 고른다.
                     if self.project.assets().len() > before {
-                        self.chosen_asset = self.project.assets().last().map(|a| a.id);
+                        self.choose(self.project.assets().last().map(|a| a.id));
                     }
                 }
             }
             Command::Nest => self.nest_dialog = Some(self.project.next_nested_name()),
-            Command::CreateMulticam
+            Command::MergeClips
+            | Command::CreateMulticam
             | Command::EnableMulticam
             | Command::FlattenMulticam
             | Command::EditCameras
@@ -2200,6 +2843,16 @@ impl KatarinaApp {
                     self.edit(EditCommand::InsertFrameHoldSegment { clip, at });
                 }
             }
+            Command::FieldOptions => self.open_field_options(),
+            Command::TimeInterpolation(mode) => {
+                let clips = self.selected_movie_clips().iter().map(|c| c.id).collect();
+                self.edit(EditCommand::TimeInterpolation { clips, mode });
+            }
+            Command::ScaleToFrameSize => {
+                let on = !self.checked(command);
+                let clips = self.selected_video_clips().iter().map(|c| c.id).collect();
+                self.edit(EditCommand::ScaleToFrame { clips, on });
+            }
             Command::FitToFrame | Command::FillFrame => {
                 let clips = self.project.selection().to_vec();
                 let (at, fill) = (self.project.playhead(), command == Command::FillFrame);
@@ -2221,7 +2874,9 @@ impl KatarinaApp {
             | Command::GoToOut
             | Command::ClearIn
             | Command::ClearOut
-            | Command::ClearInOut => {
+            | Command::ClearInOut
+            | Command::MarkSplit(_)
+            | Command::GoToSplit(_) => {
                 let kind = if self.source_focused() {
                     MonitorKind::Source
                 } else {
@@ -2236,21 +2891,67 @@ impl KatarinaApp {
                 at: self.project.playhead(),
             }),
             Command::AddTracks => self.open_add_tracks(),
+            Command::AddSubmix => self.edit(EditCommand::AddSubmix {
+                channels: katarina_core::TrackChannels::Stereo,
+            }),
+            Command::NormalizeMix => self.open_normalize_mix(),
+            Command::CreateProxies => self.open_create_proxies(),
+            Command::ProjectManager => self.open_project_manager(),
+            Command::AttachProxy => self.start_attach_proxy(),
+            Command::DetachProxies => self.detach_proxies(),
+            Command::ToggleProxies => self.toggle_proxies(),
+            Command::RenderEffectsInToOut => self.render_previews(render_files::RenderMode::EffectsInToOut),
+            Command::RenderInToOut => self.render_previews(render_files::RenderMode::InToOut),
+            Command::RenderSelection => self.render_previews(render_files::RenderMode::Selection),
+            Command::DeleteRenderFiles => self.delete_render_files(false),
+            Command::DeleteRenderFilesInToOut => self.delete_render_files(true),
             Command::SequenceSettings => self.open_sequence_settings(),
             Command::MakeSubsequence => self.make_subsequence(),
+            Command::TrimEdit => self.trim_edit(),
+            Command::ToggleTrimType => self.toggle_trim_type(),
+            Command::TrimBackward => self.trim_edit_points(katarina_core::TrimBy::Frames(-1)),
+            Command::TrimForward => self.trim_edit_points(katarina_core::TrimBy::Frames(1)),
+            Command::TrimBackwardMany => {
+                self.trim_edit_points(katarina_core::TrimBy::Frames(-trim_monitor::LARGE_TRIM_OFFSET));
+            }
+            Command::TrimForwardMany => {
+                self.trim_edit_points(katarina_core::TrimBy::Frames(trim_monitor::LARGE_TRIM_OFFSET));
+            }
+            Command::ExtendSelectedEdit => {
+                let at = self.project.playhead();
+                self.trim_edit_points(katarina_core::TrimBy::To(at));
+            }
+            Command::TrimToPlayhead(next, ripple) => {
+                let (clips, at) = (self.project.selection().to_vec(), self.project.playhead());
+                self.edit(EditCommand::TrimToPlayhead {
+                    clips,
+                    at,
+                    next,
+                    ripple,
+                });
+            }
+            Command::ExtendEdit(next) => {
+                let at = self.project.playhead();
+                self.edit(EditCommand::ExtendEdit { at, next });
+            }
             Command::DeleteTracks => self.open_delete_tracks(),
             Command::ToggleSnap => self.timeline.toggle_snapping(),
             Command::ToggleLinkedSelection => self.timeline.toggle_linked_selection(),
             Command::ZoomIn => self.timeline.zoom_in(self.project.playhead()),
             Command::ZoomOut => self.timeline.zoom_out(self.project.playhead()),
             Command::ZoomToSequence => self.timeline.fit(),
-            Command::WorkspaceEditing | Command::WorkspaceColor | Command::WorkspaceCaptions => {
+            Command::WorkspaceEditing
+            | Command::WorkspaceAssembly
+            | Command::WorkspaceColor
+            | Command::WorkspaceEffects
+            | Command::WorkspaceAudio
+            | Command::WorkspaceCaptions
+            | Command::WorkspaceVertical
+            | Command::WorkspaceAllPanels => {
                 self.mode = Mode::Edit;
-                self.layout.switch(match command {
-                    Command::WorkspaceColor => dock::Workspace::Color,
-                    Command::WorkspaceCaptions => dock::Workspace::CaptionsAndGraphics,
-                    _ => dock::Workspace::Editing,
-                });
+                if let Some((_, workspace)) = crate::menu::WORKSPACES.iter().find(|(c, _)| *c == command) {
+                    self.layout.switch(*workspace);
+                }
             }
             Command::ResetWorkspace => {
                 self.layout.reset();
@@ -2261,6 +2962,8 @@ impl KatarinaApp {
                 self.layout.show_panel(panel);
             }
             Command::ReportIssue => self.ctx.open_url(egui::OpenUrl::new_tab(ISSUES_PAGE)),
+            Command::RevealLogFiles => self.reveal_log_files(),
+            Command::SystemReport => self.open_system_report(),
             Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
             Command::Quit => self.after_saving(Then::Quit),
             Command::PlayStop
@@ -2288,7 +2991,10 @@ impl KatarinaApp {
             Command::GoToStart => self.seek(SeqFrame(0)),
             Command::GoToEnd => self.seek(SeqFrame(i64::MAX)),
             Command::Tool(tool) => self.tool = tool,
-            Command::Deselect => self.project.select(None),
+            Command::Deselect => {
+                self.project.select(None);
+                self.edit_points.clear();
+            }
             Command::EditOriginal => {
                 for path in self.original_files() {
                     (self.services.open_path)(&path);
@@ -2334,13 +3040,31 @@ impl KatarinaApp {
             Action::CancelImport => self.cancel_import(),
             Action::CancelExtraction => self.cancel_extraction(),
             Action::CancelAudioSync => self.cancel_audio_sync(),
+            Action::CancelNormalizeMix => self.cancel_normalize_mix(),
+            Action::CancelProxies => self.cancel_proxies(),
+            Action::CancelRender => self.cancel_render_files(),
+            Action::CancelProjectManager => self.cancel_project_manager(),
+            Action::CancelInterchangeExport => self.cancel_interchange_export(),
+            Action::CancelRemix => self.cancel_remix(),
+            Action::CancelSceneDetection => self.cancel_scene_detection(),
+            Action::CancelAnalysis => katarina_media::analysis::cancel(),
+            Action::ResumeAnalysis => {
+                katarina_media::analysis::resume();
+                // 분석하지 않고 그린 화면을 다시 그린다.
+                self.sync_player();
+            }
             Action::CancelExport => match &self.export {
                 Some(job) => job.cancel(),
                 None => self.queue.cancel_current(),
             },
             Action::Seek(to) => self.seek(to),
             Action::Step(delta) => self.seek(SeqFrame(self.project.playhead().0 + delta)),
-            Action::Select(clips) => self.project.set_selection(clips),
+            // 클립을 고르거나 빈 곳을 누르면 고른 편집점도 놓는다(FilmCraft와 같다).
+            Action::Select(clips) => {
+                self.project.set_selection(clips);
+                self.edit_points.clear();
+            }
+            Action::SelectEditPoint(point, add) => self.select_edit_point(point, add),
             Action::CopyKeys { keys, cut } => {
                 self.copy_keys(&keys);
                 if cut {
@@ -2497,6 +3221,7 @@ impl KatarinaApp {
                 }
                 MonitorEvent::Motion(MotionEvent::LetGo) => self.motion_box = None,
                 MonitorEvent::Camera(tile) => self.select_camera(tile),
+                MonitorEvent::CameraPage(by) => self.turn_camera_page(by),
                 MonitorEvent::PictureDoubleClicked(at) => {
                     // 그 자리에 화면이 보이는 맨 위 클립을 고르고 모션 상자를 그린다.
                     if let Some(clip) = self.clip_picture_at(at) {
@@ -2517,15 +3242,7 @@ impl KatarinaApp {
                         self.monitor_marker(owner, id, action);
                     }
                 }
-                MonitorEvent::Resolution(divisor) => {
-                    let player = match kind {
-                        MonitorKind::Source => self.source.as_ref().and_then(|s| s.player.as_ref()),
-                        MonitorKind::Program => self.player.as_ref(),
-                    };
-                    if let Some(player) = player {
-                        player.set_playback_resolution(divisor);
-                    }
-                }
+                MonitorEvent::Resolution(_) => self.apply_resolution(kind),
             },
             Action::Edit(command) => self.edit(*command),
             Action::EditDrag(command, first) => self.edit_with(*command, !first),
@@ -2533,21 +3250,37 @@ impl KatarinaApp {
                 let continuing = dragging && !std::mem::take(&mut self.effects_drag_started);
                 self.edit_with(*command, continuing);
             }
-            Action::ChooseAsset(asset) => self.chosen_asset = Some(asset),
+            Action::ChooseAsset(asset, pick) => self.pick_item(asset, pick),
             Action::RenameItem(item) => self.open_item_rename(item),
             Action::MatteColor(item) => {
-                self.chosen_asset = Some(item);
+                self.choose(Some(item));
                 self.open_matte_color(item);
             }
-            Action::DuplicateItem(item) => self.duplicate_item(item),
-            Action::ClearItem(item) => self.ask_clear_items(vec![item]),
+            Action::DuplicateItem(item) => self.duplicate_items(self.item_targets(item)),
+            Action::MakeSubclip(item) => self.open_make_subclip(Some(item)),
+            Action::EditSubclip(item) => self.open_edit_subclip(Some(item)),
+            Action::ConvertToMaster(item) => self.edit(EditCommand::EditSubclip { item, subclip: None }),
+            Action::LabelItem(item, label) => {
+                let items = self.item_targets(item);
+                self.edit(EditCommand::SetLabel {
+                    items,
+                    clips: Vec::new(),
+                    label,
+                });
+            }
+            Action::ClearItem(item) => self.ask_clear_items(self.item_targets(item)),
             Action::ShowBin(bin) => {
                 self.project.show_bin(bin);
-                self.chosen_asset = None;
+                self.choose(None);
             }
+            Action::OpenBinTab(bin) => self.open_bin_tab(bin),
+            Action::SwitchBinTab(tab) => self.switch_bin_tab(tab),
+            Action::CloseBinTab(tab) => self.close_bin_tab(tab),
             Action::MoveToBin(items, bin) => self.edit(EditCommand::MoveToBin { items, bin }),
+            Action::PlaceItems(first, items) => self.place_items(*first, items),
             Action::DragAsset(asset) => {
-                self.chosen_asset = Some(asset);
+                // 고른 것 가운데 하나를 끌면 고른 것 모두를 끈다.
+                self.pick_item(asset, Pick::Keep);
                 self.asset_drag = Some(AssetDrag {
                     asset,
                     video: true,
@@ -2579,17 +3312,15 @@ impl KatarinaApp {
                 self.prompt = None;
                 self.proceed(then);
             }
-            (Some(Prompt::Missing(_)), Answer::Locate(asset)) => self.start_import(Some(asset)),
-            (Some(Prompt::Missing(_)), Answer::SkipMissing) => {
-                self.prompt = None;
-                self.say(
-                    MessageKind::Info,
-                    "원본 파일을 찾지 못한 클립은 재생하거나 내보낼 수 없습니다.",
-                );
-            }
             (Some(Prompt::ClearUsed(items)), Answer::ClearAnyway) => {
                 self.prompt = None;
                 self.clear_items(items);
+            }
+            (Some(Prompt::Revert), Answer::Revert) => {
+                self.prompt = None;
+                if let Some(path) = self.project_path.clone() {
+                    self.open_project(path);
+                }
             }
             (_, Answer::Cancel) => self.prompt = None,
             _ => {}
@@ -2773,6 +3504,31 @@ impl KatarinaApp {
     }
 
     /// 고른 클립들.
+    /// 고른 클립 가운데 비디오 트랙의 것.
+    fn selected_video_clips(&self) -> Vec<katarina_core::Clip> {
+        let sequence = self.project.sequence();
+        self.selected_clips()
+            .into_iter()
+            .filter(|c| {
+                sequence
+                    .and_then(|s| s.clip(c.id))
+                    .is_some_and(|(t, _)| t.kind == TrackKind::Video)
+            })
+            .collect()
+    }
+
+    /// 고른 영상 클립 가운데 동영상 원본의 것(시간 보간이 쓰이는 클립).
+    fn selected_movie_clips(&self) -> Vec<katarina_core::Clip> {
+        self.selected_video_clips()
+            .into_iter()
+            .filter(|c| {
+                self.project
+                    .asset(c.asset)
+                    .is_some_and(|a| a.info.kind == katarina_core::MediaKind::Movie && a.info.synthetic.is_none())
+            })
+            .collect()
+    }
+
     fn selected_clips(&self) -> Vec<katarina_core::Clip> {
         let Some(sequence) = self.project.sequence() else {
             return Vec::new();
@@ -2892,6 +3648,8 @@ impl KatarinaApp {
             || self.frame_dialog.is_some()
             || self.caption_dialog.is_some()
             || self.gain.is_open()
+            || self.normalize_mix.is_open()
+            || self.proxies.is_open()
             || self.channels_dialog.is_some()
             || self.marker_dialog.is_some()
             || self.flash_cue_dialog.is_some()
@@ -3039,11 +3797,79 @@ impl KatarinaApp {
             row.spinner();
             row.label(RichText::new("소리로 맞추는 중…").size(11.0).color(theme::TEXT_DIM));
         }
-        // 클립을 분석하는 효과(워프 안정기·자동 리프레임·자동 정렬): 끝나야 그 클립이 보인다.
-        if let Some((read, total)) = katarina_media::analysis::progress() {
+        if self.normalize_mix.is_measuring() {
+            if row.small_button("믹스 트랙 노멀라이즈 취소").clicked() {
+                actions.push(Action::CancelNormalizeMix);
+            }
+            row.spinner();
+            row.label(RichText::new("믹스 피크 재는 중…").size(11.0).color(theme::TEXT_DIM));
+        }
+        if let Some(status) = self.render_status() {
+            if row.small_button("렌더 취소").clicked() {
+                actions.push(Action::CancelRender);
+            }
+            row.spinner();
+            row.label(RichText::new(status).size(11.0).color(theme::TEXT_DIM));
+        }
+        if let Some(status) = self.proxy_status() {
+            if row.small_button("프록시 만들기 취소").clicked() {
+                actions.push(Action::CancelProxies);
+            }
+            row.spinner();
+            row.label(RichText::new(status).size(11.0).color(theme::TEXT_DIM));
+        }
+        if let Some(status) = self.project_manager_status() {
+            if row.small_button("프로젝트 관리자 취소").clicked() {
+                actions.push(Action::CancelProjectManager);
+            }
+            row.spinner();
+            row.label(RichText::new(status).size(11.0).color(theme::TEXT_DIM));
+        }
+        if let Some(status) = self.interchange_export_status() {
+            if row.small_button("내보내기 취소").clicked() {
+                actions.push(Action::CancelInterchangeExport);
+            }
+            row.spinner();
+            row.label(RichText::new(status).size(11.0).color(theme::TEXT_DIM));
+        }
+        if let Some(status) = self.remix_status() {
+            if row.small_button("리믹스 취소").clicked() {
+                actions.push(Action::CancelRemix);
+            }
+            row.spinner();
+            row.label(RichText::new(status).size(11.0).color(theme::TEXT_DIM));
+        }
+        // 장면 편집 감지: 클립 분석과 같은 길로 읽는다(그 진행을 보인다).
+        if self.scene_detecting() {
+            if row.small_button("장면 편집 감지 취소").clicked() {
+                actions.push(Action::CancelSceneDetection);
+            }
+            row.spinner();
+            let percent =
+                katarina_media::analysis::progress().map_or(0, |(read, total)| (read * 100 / total.max(1)).min(99));
+            row.label(
+                RichText::new(format!("장면 편집 감지 중… {percent}%"))
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+            );
+        // 클립을 분석하는 효과(워프 안정기·자동 리프레임·자동 정렬): 끝나야 그 클립이 보인다. 멈추면 다시 분석할
+        // 때까지 그 효과 없이 보인다. 내보내기의 분석은 내보내기 취소로 멈춘다.
+        } else if let Some((read, total)) = katarina_media::analysis::progress() {
+            if self.export_progress().is_none() && row.small_button("분석 취소").clicked() {
+                actions.push(Action::CancelAnalysis);
+            }
             row.spinner();
             row.label(
                 RichText::new(format!("클립 분석 중… {}%", (read * 100 / total.max(1)).min(99)))
+                    .size(11.0)
+                    .color(theme::TEXT_DIM),
+            );
+        } else if katarina_media::analysis::cancelled() {
+            if row.small_button("다시 분석").clicked() {
+                actions.push(Action::ResumeAnalysis);
+            }
+            row.label(
+                RichText::new("클립 분석을 멈췄습니다.")
                     .size(11.0)
                     .color(theme::TEXT_DIM),
             );
@@ -3138,26 +3964,24 @@ impl KatarinaApp {
                             }
                         });
                     }
-                    Prompt::Missing(assets) => {
-                        ui.label(RichText::new("원본 파일을 찾을 수 없습니다").font(theme::semibold(15.0)));
+                    Prompt::Revert => {
+                        ui.label(RichText::new("되돌리기").font(theme::semibold(15.0)));
                         ui.add_space(6.0);
-                        ui.label("파일을 옮겼거나 지운 것 같습니다. 옮긴 곳에서 같은 파일을 찾아 주세요.");
-                        ui.add_space(8.0);
-                        for asset in assets.iter().filter_map(|id| self.project.asset(*id)) {
-                            ui.horizontal(|ui| {
-                                ui.add(egui::Label::new(asset.name()).truncate());
-                                if ui
-                                    .add_enabled(self.importing.is_none(), egui::Button::new("찾기…"))
-                                    .clicked()
-                                {
-                                    actions.push(Action::Answer(Answer::Locate(asset.id)));
-                                }
-                            });
-                        }
+                        let name = self
+                            .project_path
+                            .as_ref()
+                            .and_then(|p| p.file_name())
+                            .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+                        ui.label(format!("'{name}'의 변경 사항을 버릴까요?"));
                         ui.add_space(12.0);
-                        if ui.button("건너뛰기").clicked() {
-                            actions.push(Action::Answer(Answer::SkipMissing));
-                        }
+                        ui.horizontal(|ui| {
+                            if ui.button("예").clicked() {
+                                actions.push(Action::Answer(Answer::Revert));
+                            }
+                            if ui.button("아니요").clicked() {
+                                actions.push(Action::Answer(Answer::Cancel));
+                            }
+                        });
                     }
                     Prompt::ClearUsed(items) => {
                         let names: Vec<String> = items
@@ -3209,7 +4033,11 @@ fn mixer_edit(command: &EditCommand) -> bool {
         | EditCommand::SetAutomation { .. }
         | EditCommand::AddTrackKeyframe { .. }
         | EditCommand::MoveTrackKeyframe { .. }
-        | EditCommand::DeleteTrackKeyframe { .. } => true,
+        | EditCommand::DeleteTrackKeyframe { .. }
+        | EditCommand::AddSubmix { .. }
+        | EditCommand::DeleteSubmix { .. }
+        | EditCommand::SetOutput { .. }
+        | EditCommand::NormalizeMix { .. } => true,
         EditCommand::Track { change, .. } => matches!(
             change,
             TrackChange::Mute(_) | TrackChange::Solo(_) | TrackChange::Channels(_) | TrackChange::RecordArm(_)
@@ -3314,6 +4142,7 @@ fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key, once: bool) 
 impl eframe::App for KatarinaApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.pump();
+        self.settle_edit_points();
         let mut actions = Vec::new();
         // 창 닫기 단추나 ⌘Q로 닫을 때도 저장하지 않은 변경을 묻는다.
         if ui.ctx().input(|i| i.viewport().close_requested()) && !self.closing && self.project.is_dirty() {
@@ -3386,8 +4215,27 @@ impl eframe::App for KatarinaApp {
         self.sequence_dialog(ui.ctx(), &mut actions);
         self.speed_dialog(ui.ctx(), &mut actions);
         self.gain_dialog(ui.ctx(), &mut actions);
+        self.normalize_mix_dialog(ui.ctx());
+        self.create_proxies_dialog(ui.ctx());
+        self.project_manager_dialog(ui.ctx());
+        self.interchange_export_dialog(ui.ctx());
+        self.remix_dialog(ui.ctx());
         self.poll_sound_analysis(&mut actions);
         self.rename_dialog(ui.ctx(), &mut actions);
+        self.attributes_dialog(ui.ctx(), &mut actions);
+        self.simplify_dialog(ui.ctx());
+        self.frame_hold_dialog(ui.ctx());
+        self.system_report_dialog(ui.ctx());
+        self.automate_dialog(ui.ctx());
+        self.guide_dialog(ui.ctx());
+        self.timecode_dialog(ui.ctx());
+        self.interpret_dialog(ui.ctx());
+        self.subclip_dialog(ui.ctx());
+        self.scene_dialog(ui.ctx());
+        self.link_media_dialog(ui.ctx());
+        self.make_offline_dialog(ui.ctx());
+        self.field_options_dialog(ui.ctx());
+        self.find_dialog(ui.ctx());
         self.audio_channels_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
         self.multicam_dialogs(ui.ctx(), &mut actions);
@@ -3409,6 +4257,7 @@ impl eframe::App for KatarinaApp {
         for action in actions {
             self.apply(action);
         }
+        self.follow_playhead();
         self.sync_persistence();
         project_panel::drag_ghost(self, ui.ctx());
         effects_panel::drag_ghost(self, ui.ctx());
@@ -3442,7 +4291,17 @@ impl eframe::App for KatarinaApp {
         }
         self.stop_extraction();
         self.stop_audio_sync();
+        self.stop_scene_detection();
+        self.stop_link_media();
+        self.stop_normalize_mix();
+        self.stop_proxies();
+        self.stop_render_files();
+        self.stop_project_manager();
+        self.stop_interchange_export();
+        self.stop_remix();
         self.stop_frame_export();
+        // 분석 중이면 그만둔다(플레이어가 끝나기를 기다리지 않게).
+        katarina_media::analysis::cancel();
         self.export = None;
         self.queue = Default::default();
         self.player = None;

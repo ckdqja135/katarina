@@ -27,6 +27,12 @@ fn recordings_of_the_same_sound_get_anchors_that_line_them_up() {
             info: probe(&tools, &path).unwrap(),
             name: None,
             channel_map: None,
+            timecode: None,
+            tape_name: None,
+            color_space: None,
+            subclip: None,
+            offline: false,
+            proxy: None,
         }
     };
     let ga = record("가.wav", "atrim=0:10", 5);

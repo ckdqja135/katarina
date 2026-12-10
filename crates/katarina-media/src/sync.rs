@@ -236,7 +236,7 @@ fn gcc(a: &[f32], b: &[f32], n: usize, low: f32) -> Vec<f32> {
 }
 
 /// 제자리 기수 2 FFT(`re.len()`은 2의 거듭제곱). `inverse`면 역변환이고 `n`으로 나누지 않는다.
-fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
+pub(crate) fn fft(re: &mut [f32], im: &mut [f32], inverse: bool) {
     let n = re.len();
     debug_assert!(n.is_power_of_two() && im.len() == n);
     let mut j = 0;

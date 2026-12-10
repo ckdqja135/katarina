@@ -13,8 +13,8 @@ use std::sync::{Mutex, MutexGuard};
 
 use katarina_core::mask::{Mask, MaskChange, MaskEdit, MaskMode, MaskOwner, MaskParam, MaskPath, MaskVertex};
 use katarina_core::{
-    AssetId, Blend, ClipId, EditCommand, EffectEdit, Effects, FxKind, MediaInfo, Project, Property, RenderPlan,
-    SeqFrame, Synthetic,
+    AssetId, Blend, ClipId, ColorSpace, EditCommand, EffectEdit, Effects, FxKind, MediaInfo, Project, Property,
+    RenderPlan, SeqFrame, Synthetic,
 };
 use katarina_media::decode::{audio_command, video_command};
 use katarina_media::{FfmpegTools, probe};
@@ -56,6 +56,7 @@ impl Drop for LutFiles {
             if ["mask-", "blend-", "dissolve-", "graphic-bars", "graphic-leader"]
                 .iter()
                 .any(|p| text.starts_with(p))
+                || text.contains("-to-sdr-")
             {
                 let _ = std::fs::remove_file(lut_dir().join(name));
             }
@@ -743,6 +744,55 @@ fn a_blend_mode_over_nothing_draws_like_normal() {
     assert!(out[5 * 320 + 5][..3].iter().all(|v| *v <= 2));
 }
 
+#[test]
+fn scale_to_frame_size_off_shows_the_source_at_its_own_pixel_size() {
+    // 320×180 시퀀스 위의 160×90 층: 켜져 있으면(기본) 화면을 채우고, 끄면 가운데 160×90만 덮는다. 키프레임이
+    // 있는 비율(200%)도 원본 크기에 곱해 다시 화면을 채운다.
+    let fx = Fixture::new();
+    let (bg, fg) = ([20u8, 20, 20], [230u8, 120, 40]);
+    let (mut project, clip) = two_layers(
+        fx.solid("bg.mp4", 0x141414, (320, 180)),
+        fx.solid("fg.mp4", 0xE67828, (160, 90)),
+    );
+    let near = |p: [u8; 4], c: [u8; 3]| p[..3].iter().zip(c).all(|(a, b)| a.abs_diff(b) <= 4);
+    let corner_and_centre = |project: &Project| {
+        let out = fx.rgba_at(&project.render_plan().unwrap(), 10);
+        (out[20 * 320 + 20], out[90 * 320 + 160])
+    };
+    let (corner, centre) = corner_and_centre(&project);
+    assert!(near(corner, fg) && near(centre, fg), "{corner:?} {centre:?}");
+    project
+        .apply(EditCommand::ScaleToFrame {
+            clips: vec![clip],
+            on: false,
+        })
+        .unwrap();
+    let (corner, centre) = corner_and_centre(&project);
+    assert!(near(corner, bg) && near(centre, fg), "{corner:?} {centre:?}");
+    let out = fx.rgba_at(&project.render_plan().unwrap(), 10);
+    // 원본 크기의 가장자리: 가로 [80, 240), 세로 [45, 135).
+    assert!(near(out[90 * 320 + 82], fg) && near(out[90 * 320 + 77], bg));
+    assert!(near(out[47 * 320 + 160], fg) && near(out[42 * 320 + 160], bg));
+    project
+        .apply(EditCommand::ToggleAnimation {
+            clip,
+            property: Property::Scale,
+            at: SeqFrame(0),
+        })
+        .unwrap();
+    set(
+        &mut project,
+        clip,
+        Effects {
+            scale: 2000,
+            scale_to_frame: false,
+            ..Effects::default()
+        },
+    );
+    let (corner, centre) = corner_and_centre(&project);
+    assert!(near(corner, fg) && near(centre, fg), "{corner:?} {centre:?}");
+}
+
 /// 합성 항목을 만들고 그 번호.
 fn new_synthetic(project: &mut Project, kind: Synthetic) -> AssetId {
     project
@@ -1387,4 +1437,28 @@ fn a_track_matte_works_through_a_dissolve_and_on_continued_reads() {
     assert!(near(late[0][90 * 320 + 160], [r, g, b], 3));
     let after = fx.rgba_at(&plan, 35)[90 * 320 + 160];
     assert!(near(after, [255, 0, 0], 4), "{after:?}");
+}
+
+#[test]
+fn interpret_footage_reads_grey_as_s_log3_and_undo_reads_the_file_again() {
+    // 8비트 비디오 범위의 Y 105는 10비트 코드 약 420, S-Log3의 18% 회색이다. 파일대로(Rec. 709)면 RGB 104
+    // 근처, S-Log3로 해석하면 18% 회색을 SDR로 그려 sRGB로 약 118이다. 회색은 회색으로 남는다.
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(fx.solid("grey.mp4", 0x686868, (320, 180)));
+    let asset = project.assets()[0].id;
+    let centre = |project: &Project| fx.rgba_at(&project.render_plan().unwrap(), 10)[90 * 320 + 160];
+    let grey = |p: [u8; 4]| p[0].abs_diff(p[1]) <= 3 && p[1].abs_diff(p[2]) <= 3;
+    let file = centre(&project);
+    assert!(grey(file) && file[1].abs_diff(104) <= 4, "{file:?}");
+    project
+        .apply(EditCommand::InterpretFootage {
+            items: vec![asset],
+            color_space: Some(ColorSpace::SLog3SGamut3Cine),
+        })
+        .unwrap();
+    let log = centre(&project);
+    assert!(grey(log) && log[1].abs_diff(118) <= 5, "{log:?}");
+    project.undo().unwrap();
+    assert_eq!(centre(&project), file);
 }

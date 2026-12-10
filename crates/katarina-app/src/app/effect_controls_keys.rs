@@ -11,6 +11,7 @@
 //!   푼다. 빈 곳에서 끌면 사각형으로 고른다.
 //! - 키프레임을 끌면 고른 키프레임이 함께 프레임 단위로 옮겨진다(놓을 때 한 번 바꾼다). 클립 밖으로는 나가지
 //!   않고, Shift를 누르면 8점 안의 재생 헤드나 다른 키프레임에 붙는다. Esc는 끌기를 그만둔다.
+//! - 시간 다시 매기기의 키프레임은 하나씩 끌어 옮긴다(고르거나 복사하지는 못한다). 누르면 재생 헤드가 그리로 간다.
 //! - 오른쪽 클릭 메뉴: 잘라내기, 복사, 붙여넣기, 지우기, 보간 7가지. 누른 키프레임이 골라져 있지 않으면 그것만
 //!   고르고, 메뉴는 고른 키프레임 모두에 한다. 편집 ▸ 잘라내기·복사·붙여넣기·지우기도 패널에 포커스가 있으면 고른
 //!   키프레임에 한다(프리미어와 같다).
@@ -88,6 +89,8 @@ struct Shown {
 enum Gesture {
     /// 고른 키프레임들을 끈다: 잡은 키프레임의 프레임.
     Move { anchor: i64 },
+    /// 시간 다시 매기기의 키프레임 하나를 끈다: [`State::marks`]의 번호와 그 프레임.
+    MoveMark { mark: usize, anchor: i64 },
     /// 사각형 선택: 시작 자리, Shift로 시작했는지(그때의 선택에 더한다).
     Marquee { from: Pos2, add: bool },
     /// 눈금자·클립 막대를 끌어 재생 헤드를 옮긴다.
@@ -107,8 +110,8 @@ struct State {
     lane: Option<Lane>,
     /// 복사한 키프레임이 있어 붙여 넣을 수 있는지(메뉴의 붙여넣기).
     can_paste: bool,
-    /// 고르거나 옮길 수 없는 키프레임 표시(시간 다시 매기기): (시퀀스 프레임, 줄의 가운데).
-    marks: Vec<(i64, f32)>,
+    /// 시간 다시 매기기의 키프레임(고를 수는 없고 하나씩 옮긴다): 클립, 번호, 시퀀스 프레임, 줄의 가운데.
+    marks: Vec<(katarina_core::ClipId, usize, i64, f32)>,
 }
 
 fn state_id() -> egui::Id {
@@ -160,11 +163,11 @@ fn register(ui: &Ui, name: &str, nth: usize, key: KeyRef, frame: i64, interp: In
     });
 }
 
-/// 고르거나 옮길 수 없는 키프레임 표시를 알린다(`frames`는 시퀀스 프레임, `y`는 줄의 가운데).
-pub(super) fn register_marks(ui: &Ui, frames: &[i64], y: f32) {
+/// 클립의 시간 다시 매기기 키프레임들을 알린다(`frames`는 키프레임 순서대로의 시퀀스 프레임, `y`는 줄의 가운데).
+pub(super) fn register_marks(ui: &Ui, clip: katarina_core::ClipId, frames: &[i64], y: f32) {
     with_state(ui.ctx(), |s| {
         if s.lane.is_some() {
-            s.marks.extend(frames.iter().map(|&f| (f, y)));
+            s.marks.extend(frames.iter().enumerate().map(|(i, &f)| (clip, i, f, y)));
         }
     });
 }
@@ -221,6 +224,12 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
                 d(a).total_cmp(&d(b))
             })
             .cloned()
+    };
+    let hit_mark = |p: Pos2| {
+        let at = |m: &(katarina_core::ClipId, usize, i64, f32)| pos2(lane.x_of(m.2 as f64), m.3);
+        marks
+            .iter()
+            .position(|m| Rect::from_center_size(at(m), vec2(19.0, 19.0)).contains(p))
     };
     let clip_of = |id| clips.iter().find(|c| c.id == id).copied();
     // 키프레임 프레임을 끈 만큼(프레임 단위, 클립 밖으로는 나가지 않는다, Shift면 붙는다).
@@ -283,6 +292,12 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
                 }
             });
             actions.push(Action::Seek(SeqFrame(k.frame)));
+        } else if let Some(mark) = hit_mark(p) {
+            let anchor = marks[mark].2;
+            if response.drag_started() {
+                with_state(ui.ctx(), |s| s.gesture = Some(Gesture::MoveMark { mark, anchor }));
+            }
+            actions.push(Action::Seek(SeqFrame(anchor)));
         } else if keys_area.contains(p) {
             with_state(ui.ctx(), |s| {
                 if response.drag_started() {
@@ -297,7 +312,20 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
     let gesture = with_state(ui.ctx(), |s| s.gesture);
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
     let mut preview = 0i64;
+    // 끄는 시간 다시 매기기 키프레임과 옮겨 보일 프레임 수.
+    let mut mark_preview: Option<(usize, i64)> = None;
     match gesture {
+        Some(Gesture::MoveMark { mark, anchor }) => {
+            if let Some((p, &(clip, key, _, _))) = pointer.zip(marks.get(mark)) {
+                let to = (lane.frame_at(p.x).round() as i64).clamp(lane.start, lane.end - 1);
+                if response.drag_stopped() && to != anchor && !escape {
+                    let to = SeqFrame(to);
+                    actions.push(Action::Edit(Box::new(EditCommand::MoveRemapKey { clip, key, to })));
+                } else if !escape {
+                    mark_preview = Some((mark, to - anchor));
+                }
+            }
+        }
         Some(Gesture::Scrub) => {
             if let Some(p) = pointer.filter(|_| response.is_pointer_button_down_on() || response.clicked()) {
                 let f = lane.frame_at(p.x).clamp(lane.start as f64, (lane.end - 1) as f64);
@@ -411,9 +439,21 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
         .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &label));
         glyph(&painter, c, s.interp, if on { KEY_SELECTED } else { KEY });
     }
-    for (frame, y) in marks {
+    for (i, (clip, key, frame, y)) in marks.into_iter().enumerate() {
+        let frame = frame
+            + mark_preview
+                .filter(|(mark, _)| *mark == i)
+                .map_or(0, |(_, delta)| delta);
         let c = pos2(lane.x_of(frame as f64), y);
         if keys_area.expand(8.0).contains(c) {
+            // 접근성 이름만 단다(누르기는 영역이 받는다).
+            let label = format!("시간 다시 매기기 속도 키프레임 {}", key + 1);
+            ui.interact(
+                Rect::from_center_size(c, vec2(15.0, 15.0)),
+                egui::Id::unique(("lane-mark", clip, key)),
+                Sense::hover(),
+            )
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
             glyph(&painter, c, Interp::Linear, KEY);
         }
     }

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //!  ☰ ┌──────────┐┌──────────┐┌──────────┐
+//!    │ [믹스   ▾]││ [믹스   ▾]││          │ ← 출력 지정(믹스나 서브믹스)
 //!    │    ◯     ││    ◯     ││          │ ← 팬 노브(L·R)와 팬 값
 //!    │  [ 0.0 ] ││  [ 0.0 ] ││          │
 //!    │ [읽기  ▾]││ [읽기  ▾]││ [읽기  ▾]│ ← 자동화 모드
@@ -15,7 +16,7 @@
 //!   00:00:01:12      [⇤][⇥][▶]      00:00:12:00
 //! ```
 //!
-//! - 스트립은 오디오 트랙(A1…)과 믹스. 너비 98, 간격 100이고, 넘치면 가로로(⇧ 휠도), 높이가 모자라면 세로로 스크롤한다.
+//! - 스트립은 오디오 트랙(A1…), 서브믹스, 믹스. 서브믹스는 M·S만 있고, 이름을 오른쪽 단추로 누르면 지울 수 있다. 너비 98, 간격 100이고, 넘치면 가로로(⇧ 휠도), 높이가 모자라면 세로로 스크롤한다.
 //! - 페이더·팬 노브·값 칸을 끄는 동안의 값은 화면에만 잡고 있다가 놓을 때 한 번 바꾼다(트랙 믹서 조정, 작업 내역 한
 //!   단계). 재생 중이면 멈추지 않고 지금 자리부터 새 소리로 이어 간다(끄는 동안에는 들리지 않는다). 값을 입력하면 바로
 //!   바꾼다. 줄에 트랙 키프레임이 있고 자동화를 읽으면 재생 헤드 자리의 키프레임이 바뀐다.
@@ -44,8 +45,8 @@ const GUTTER: f32 = 18.0;
 const FOOTER_H: f32 = 34.0;
 /// 페이더 눈금 글.
 const SCALE: [f64; 10] = [15.0, 6.0, 0.0, -6.0, -12.0, -20.0, -30.0, -40.0, -60.0, -96.0];
-/// 스트립이 쓸 만한 페이더를 갖는 높이: 위 여백 4, 팬 62, 모드 26, M·S·R 24, 페이더 6 + 170, 값과 이름 42.
-const NEED: f32 = 4.0 + 62.0 + 26.0 + 24.0 + 6.0 + 170.0 + 42.0;
+/// 스트립이 쓸 만한 페이더를 갖는 높이: 위 여백 4, 출력 26, 팬 62, 모드 26, M·S·R 24, 페이더 6 + 170, 값과 이름 42.
+const NEED: f32 = 4.0 + 26.0 + 62.0 + 26.0 + 24.0 + 6.0 + 170.0 + 42.0;
 
 /// 패널의 보기 상태(저장하지 않는다).
 #[derive(Default)]
@@ -201,8 +202,8 @@ impl KatarinaApp {
             .resizable(false)
             .open(&mut open)
             .show(ctx, |ui| {
-                for track in seq.audio_tracks() {
-                    // FilmCraft는 "A1  이름"이지만 Katarina의 트랙 이름은 늘 A1, A2…이다.
+                for track in seq.audio_tracks().iter().chain(seq.submix_tracks()) {
+                    // FilmCraft는 "A1  이름"이지만 Katarina의 트랙 이름은 늘 A1, A2…(서브믹스는 그 이름)이다.
                     let mut shown = !hidden.contains(&track.id);
                     if ui.checkbox(&mut shown, &track.name).changed() {
                         if shown {
@@ -268,6 +269,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     let strips: Vec<Strip> = seq
         .audio_tracks()
         .iter()
+        .chain(seq.submix_tracks())
         .filter(|t| !app.mixer.hidden.contains(&t.id))
         .map(|t| Strip::Track(t.id))
         .chain([Strip::Mix])
@@ -357,6 +359,34 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
     );
     let (x, w) = (sr.left(), sr.width());
     let mut y = sr.top() + 4.0;
+    let submix = track
+        .as_ref()
+        .filter(|t| seq.submix_tracks().iter().any(|s| s.id == t.id));
+
+    // 출력 지정: 믹스나 서브믹스(서브믹스는 그 뒤의 서브믹스로만, FilmCraft와 같다).
+    if let Some(t) = &track {
+        let output = t.output.and_then(|o| seq.track(o));
+        let or = Rect::from_min_size(pos2(x + 4.0, y), vec2(w - 8.0, 20.0));
+        let shown = output.map_or("믹스", |o| o.name.as_str());
+        let response = dropdown(ui, or, shown, &format!("{name} 출력 지정"), id("output"));
+        let me = seq.submix_tracks().iter().position(|s| s.id == t.id);
+        egui::Popup::menu(&response).show(|ui| {
+            theme::menu_style(ui.style_mut());
+            let pick = |output: Option<TrackId>| Action::Edit(Box::new(EditCommand::SetOutput { track: t.id, output }));
+            if ui.selectable_label(t.output.is_none(), "믹스").clicked() {
+                actions.push(pick(None));
+            }
+            for (i, target) in seq.submix_tracks().iter().enumerate() {
+                if me.is_some_and(|m| i <= m) {
+                    continue;
+                }
+                if ui.selectable_label(t.output == Some(target.id), &target.name).clicked() {
+                    actions.push(pick(Some(target.id)));
+                }
+            }
+        });
+    }
+    y += 26.0;
 
     // 팬 노브(믹스는 빈 칸).
     if track.is_some() {
@@ -389,6 +419,8 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
         let bx = sr.center().x - bw * 1.5 - 6.0;
         let b = |i: f32| Rect::from_min_size(pos2(bx + i * (bw + 6.0), y), vec2(bw, 16.0));
         let change = |change: TrackChange| Action::Edit(Box::new(EditCommand::Track { track: t.id, change }));
+        // 서브믹스는 M·S만 있다(가운데로).
+        let b = |i: f32| if submix.is_some() { b(i + 0.5) } else { b(i) };
         if letter(
             ui,
             b(0.0),
@@ -415,17 +447,18 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
         {
             actions.push(change(TrackChange::Solo(!t.solo)));
         }
-        if letter(
-            ui,
-            b(2.0),
-            "R",
-            t.record_arm,
-            theme::RECORD,
-            &format!("{name} 녹음 활성화"),
-            id("R"),
-        )
-        .on_hover_text("트랙 녹음 활성화")
-        .clicked()
+        if submix.is_none()
+            && letter(
+                ui,
+                b(2.0),
+                "R",
+                t.record_arm,
+                theme::RECORD,
+                &format!("{name} 녹음 활성화"),
+                id("R"),
+            )
+            .on_hover_text("트랙 녹음 활성화")
+            .clicked()
         {
             actions.push(change(TrackChange::RecordArm(!t.record_arm)));
         }
@@ -471,6 +504,18 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
                 theme::TEXT,
             );
         }
+    }
+    // 서브믹스 이름을 오른쪽 단추로 누르면 지운다.
+    if let Some(t) = submix {
+        let response = ui.interact(nr, id("name"), Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} 서브믹스")));
+        response.context_menu(|ui| {
+            theme::menu_style(ui.style_mut());
+            if ui.button("서브믹스 트랙 삭제").clicked() {
+                actions.push(Action::Edit(Box::new(EditCommand::DeleteSubmix { track: t.id })));
+                ui.close();
+            }
+        });
     }
 }
 

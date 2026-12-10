@@ -136,7 +136,7 @@ pub fn export_still(
     if !replace && exists(&destination) {
         return Err(ExportError::DestinationExists(destination));
     }
-    katarina_media::analysis::prepare(tools, plan);
+    katarina_media::analysis::prepare_until(tools, plan, &|| false);
     let lut_dir = hdr::prepare_plan(plan)
         .map_err(|e| ExportError::EncodingFailed(format!("could not write the HDR conversion table: {e}")))?;
     // 임시 파일을 직접 새로 만들어 폴더에 쓸 수 있는지 확인한다(기존 파일은 건드릴 수 없다).

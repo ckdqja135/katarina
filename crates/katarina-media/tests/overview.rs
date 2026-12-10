@@ -14,6 +14,12 @@ fn asset(path: &std::path::Path) -> MediaAsset {
         info: probe(&tools, path).expect("probe"),
         name: None,
         channel_map: None,
+        timecode: None,
+        tape_name: None,
+        color_space: None,
+        subclip: None,
+        offline: false,
+        proxy: None,
     }
 }
 

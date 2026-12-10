@@ -29,6 +29,8 @@ fn media(name: &str) -> MediaInfo {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     }
 }
 

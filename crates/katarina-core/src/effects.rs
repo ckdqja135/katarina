@@ -2,8 +2,8 @@
 //! 모드), 볼륨(FilmCraft·프리미어의 효과 컨트롤 맨 위 효과들, `crates/project/src/effect.rs`).
 //!
 //! 값은 0.1 단위의 정수로 둔다. 정확히 같은지 비교할 수 있어 렌더 계획이 같은 효과의 구간을 합치고,
-//! 저장한 값이 그대로 돌아온다. 비율 100%는 지금처럼 화면에 맞춘 크기다(FilmCraft의 "프레임 크기로
-//! 비율 조정"을 켠 것과 같다).
+//! 저장한 값이 그대로 돌아온다. 비율 100%는 화면에 맞춘 크기다(FilmCraft의 "프레임 크기로 비율
+//! 조정"을 켠 것과 같다). 클립 ▸ 비디오 옵션 ▸ 프레임 크기로 비율 조정을 끄면 원본 픽셀 크기가 기준이다.
 //!
 //! **키프레임**: 속성마다 시계(애니메이션)를 켜면 원본 시각에 값을 찍고, 그 사이는 선형으로 바뀐다
 //! (FilmCraft `crates/project/src/keyframe.rs`의 기본 보간). 첫 키프레임 앞은 첫 값, 마지막 뒤는 마지막
@@ -26,7 +26,7 @@ use crate::timeline::{Clip, Sequence};
 pub struct Effects {
     /// 클립 가운데가 놓이는 화면 위치(시퀀스 픽셀, 0.1 단위). `None`이면 화면 가운데.
     pub position: Option<(i32, i32)>,
-    /// 비율(0.1% 단위, 1000이 100%). 화면에 맞춘 크기에 곱한다.
+    /// 비율(0.1% 단위, 1000이 100%). 화면에 맞춘 크기(프레임 크기로 비율 조정이 꺼져 있으면 원본 크기)에 곱한다.
     pub scale: i32,
     /// 회전(0.1° 단위, 시계 방향).
     pub rotation: i32,
@@ -68,6 +68,78 @@ pub struct Effects {
     /// 패너 밸런스(0.1 단위, −100(왼쪽)–100(오른쪽)).
     #[serde(skip_serializing_if = "is_zero")]
     pub balance: i32,
+    /// 클립 ▸ 비디오 옵션 ▸ 프레임 크기로 비율 조정(FilmCraft `TrackItem.scale_to_frame`, 키프레임이 없다): 켜져
+    /// 있으면 비율 100%가 화면에 맞춘 크기, 끄면 원본 픽셀 하나가 시퀀스 픽셀 하나인 원본 크기다. 이 값이 없는 예전
+    /// 프로젝트는 켜진 것으로 읽는다.
+    #[serde(skip_serializing_if = "is_on")]
+    pub scale_to_frame: bool,
+    /// 클립 ▸ 비디오 옵션 ▸ 필드 옵션(키프레임이 없다). 저장하고 보일 뿐 그림을 바꾸지 않는다(FilmCraft와 같다).
+    #[serde(skip_serializing_if = "FieldOptions::is_default")]
+    pub field: FieldOptions,
+    /// 클립 ▸ 비디오 옵션 ▸ 시간 보간(키프레임이 없다): 속도를 바꾸거나 프레임 레이트가 시퀀스와 다를 때 원본 장
+    /// 사이의 시각을 그리는 방법.
+    #[serde(skip_serializing_if = "TimeInterpolation::is_sampling")]
+    pub interpolation: TimeInterpolation,
+}
+
+/// 클립 ▸ 비디오 옵션 ▸ 필드 옵션…(FilmCraft `crates/project/src/track.rs`의 `FieldOptions`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FieldOptions {
+    /// 필드 우선순위 반전.
+    pub reverse_dominance: bool,
+    /// 처리 옵션.
+    pub processing: FieldProcessing,
+}
+
+impl FieldOptions {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// 시간 보간(FilmCraft `crates/project/src/track.rs`의 `TimeInterpolation`, MIT/Apache-2.0).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimeInterpolation {
+    /// 프레임 샘플링: 가장 가까운 원본 장을 되풀이하거나 건너뛴다.
+    #[default]
+    FrameSampling,
+    /// 프레임 혼합: 정확한 원본 시각 앞뒤의 두 장을 그 시각의 비율로 섞는다.
+    FrameBlending,
+    /// 광학 흐름: 두 장의 움직임으로 사이 장을 만든다.
+    OpticalFlow,
+}
+
+impl TimeInterpolation {
+    pub const ALL: [TimeInterpolation; 3] = [
+        TimeInterpolation::FrameSampling,
+        TimeInterpolation::FrameBlending,
+        TimeInterpolation::OpticalFlow,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeInterpolation::FrameSampling => "프레임 샘플링",
+            TimeInterpolation::FrameBlending => "프레임 혼합",
+            TimeInterpolation::OpticalFlow => "광학 흐름",
+        }
+    }
+
+    pub fn is_sampling(&self) -> bool {
+        *self == TimeInterpolation::FrameSampling
+    }
+}
+
+/// 필드 옵션의 처리 옵션.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FieldProcessing {
+    /// 없음.
+    #[default]
+    None,
+    /// 항상 디인터레이스.
+    AlwaysDeinterlace,
+    /// 깜박임 제거.
+    FlickerRemoval,
 }
 
 fn is_zero(v: &i32) -> bool {
@@ -108,6 +180,9 @@ impl Default for Effects {
             channel: (0, 0),
             channel_bypass: false,
             balance: 0,
+            scale_to_frame: true,
+            field: FieldOptions::default(),
+            interpolation: TimeInterpolation::FrameSampling,
         }
     }
 }
@@ -132,6 +207,18 @@ impl Effects {
         *self == Self::default()
     }
 
+    /// 비율 100%에서 `source` 크기 원본의 픽셀 하나가 `size`(시퀀스 크기 `output`을 같은 비율로 줄이거나 늘린 그릴
+    /// 크기) 픽셀에서 차지하는 크기: 프레임 크기로 비율 조정이면 화면에 맞춘 크기, 아니면 원본 크기(원본 픽셀
+    /// 하나가 시퀀스 픽셀 하나).
+    pub fn base_fit(&self, source: (u32, u32), size: (u32, u32), output: (u32, u32)) -> f64 {
+        let (w, h) = (f64::from(size.0), f64::from(size.1));
+        if self.scale_to_frame {
+            (w / f64::from(source.0.max(1))).min(h / f64::from(source.1.max(1)))
+        } else {
+            w / f64::from(output.0.max(1))
+        }
+    }
+
     /// 모션과 불투명도(혼합 모드 포함)가 기본값이라 영상이 화면에 맞춘 그대로 보이는지. 깜박임 방지 필터는 그림을
     /// 바꾸지 않고, 균일 비율이 켜져 있으면 비율 너비는 쓰이지 않는다.
     pub fn is_plain_picture(&self) -> bool {
@@ -150,6 +237,8 @@ impl Effects {
             channel: base.channel,
             channel_bypass: base.channel_bypass,
             balance: base.balance,
+            field: base.field,
+            interpolation: base.interpolation,
             ..*self
         }
         .is_default()
@@ -593,10 +682,19 @@ impl Sequence {
             (target.effects.volume_bypass, target.effects.channel_bypass) = bypass;
             changed = true;
         }
-        // 균일 비율과 혼합 모드도 키프레임이 없다.
-        let plain = (effects.uniform_scale, effects.blend);
-        if plain != (target.effects.uniform_scale, target.effects.blend) {
-            (target.effects.uniform_scale, target.effects.blend) = plain;
+        // 균일 비율과 혼합 모드, 프레임 크기로 비율 조정도 키프레임이 없다.
+        let plain = (effects.uniform_scale, effects.blend, effects.scale_to_frame);
+        let now = (
+            target.effects.uniform_scale,
+            target.effects.blend,
+            target.effects.scale_to_frame,
+        );
+        if plain != now {
+            (
+                target.effects.uniform_scale,
+                target.effects.blend,
+                target.effects.scale_to_frame,
+            ) = plain;
             changed = true;
         }
         if changed { Ok(()) } else { Err(EditError::Unchanged) }
@@ -785,12 +883,13 @@ impl Sequence {
         size: (u32, u32),
         sample_rate: u32,
         scale_motion: bool,
+        sdr: crate::SdrConversion,
     ) -> Result<(), EditError> {
         if !(8_000..=192_000).contains(&sample_rate) {
             return Err(EditError::BadSampleRate);
         }
         let name = name.trim();
-        let old = (self.name.clone(), self.output(), self.sample_rate());
+        let old = (self.name.clone(), self.output(), self.sample_rate(), self.sdr);
         if (old.1.width, old.1.height) != size {
             self.set_frame_size(size.0, size.1, scale_motion)?;
         }
@@ -798,7 +897,8 @@ impl Sequence {
             self.name = name.to_string();
         }
         self.sample_rate = sample_rate;
-        if (self.name.clone(), self.output(), self.sample_rate()) == old {
+        self.sdr = sdr;
+        if (self.name.clone(), self.output(), self.sample_rate(), self.sdr) == old {
             return Err(EditError::Unchanged);
         }
         Ok(())

@@ -10,6 +10,7 @@ mod headers;
 mod interact;
 mod layout;
 mod scrollbars;
+mod speed;
 mod volume;
 
 use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
@@ -175,6 +176,8 @@ pub enum TimelineEvent {
     Seek(SeqFrame),
     /// 고른 클립을 이것으로 바꾼다(연결 클립은 이미 들어 있다).
     Select(Vec<ClipId>),
+    /// 편집점을 고른다(끝을 누름, `true`면 ⇧로 더하거나 뺀다).
+    SelectEditPoint(katarina_core::EditPoint, bool),
     /// 트랙의 이 자리에 있는 빈 구간을 고른다(빈 곳 누르기).
     SelectGap(TrackId, SeqFrame),
     /// 전환을 고른다(`true`면 ⇧로 더하거나 뺀다).
@@ -215,6 +218,32 @@ pub struct TimelineInput<'a> {
     pub effect: Option<katarina_core::FxKind>,
     /// 기본 그래픽 ▸ 찾아보기에서 끌어 오는 템플릿이 있다.
     pub template: bool,
+    /// 복사한 클립이 있다(클립 메뉴의 특성 붙여넣기…).
+    pub copied: bool,
+    /// 소스 모니터에 연 원본이 있다(클립 메뉴의 소스 모니터의 클립으로 바꾸기).
+    pub source_open: bool,
+    /// 고른 편집점(트림 편집): 괄호로 보인다.
+    pub edit_points: &'a [katarina_core::EditPoint],
+    /// 눈금자 아래 렌더 막대.
+    pub render_bar: &'a [BarSpan],
+}
+
+/// 렌더 막대의 한 칸(시퀀스 프레임 `[start, end)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BarSpan {
+    pub start: SeqFrame,
+    pub end: SeqFrame,
+    pub state: BarState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarState {
+    /// 실시간으로 재생된다.
+    Yellow,
+    /// 렌더해야 실시간으로 재생된다.
+    Red,
+    /// 렌더 파일이 있다.
+    Green,
 }
 
 /// 끌어 오는 원본: 놓을 원본 구간과 놓을 것(비디오, 오디오).
@@ -247,6 +276,8 @@ pub struct TimelineView {
     fitted: bool,
     snapping: bool,
     linked_selection: bool,
+    /// 시퀀스 ▸ 연속 편집점 표시.
+    show_through_edits: bool,
     drag: Option<interact::Drag>,
     /// Esc로 끌기를 취소했다. 버튼을 놓을 때까지 입력을 무시한다.
     cancelled: bool,
@@ -256,6 +287,8 @@ pub struct TimelineView {
     caption_drag: Option<captions::CaptionDrag>,
     /// 오디오 클립의 볼륨 선을 끄는 중.
     volume_drag: Option<volume::VolumeDrag>,
+    /// 시간 다시 매기기를 쓰는 영상 클립의 속도 선을 끄는 중.
+    speed_drag: Option<speed::SpeedDrag>,
     /// 오디오 트랙마다 클립 키프레임 대신 보이는 트랙 키프레임 줄(헤더의 ◆ 메뉴, 저장하지 않는다).
     track_lanes: automation::ShownLanes,
     /// 끄는 트랙 키프레임.
@@ -294,11 +327,13 @@ impl Default for TimelineView {
             fitted: false,
             snapping: true,
             linked_selection: true,
+            show_through_edits: false,
             drag: None,
             cancelled: false,
             menu: None,
             caption_drag: None,
             volume_drag: None,
+            speed_drag: None,
             track_lanes: Default::default(),
             lane_drag: None,
             mix_held: None,
@@ -383,6 +418,14 @@ impl TimelineView {
         self.linked_selection = !self.linked_selection;
     }
 
+    pub fn show_through_edits(&self) -> bool {
+        self.show_through_edits
+    }
+
+    pub fn toggle_through_edits(&mut self) {
+        self.show_through_edits = !self.show_through_edits;
+    }
+
     /// 끌기 중인지(끌기 중에는 Esc가 끌기를 취소한다).
     pub fn is_dragging(&self) -> bool {
         self.drag.is_some()
@@ -412,6 +455,33 @@ impl TimelineView {
     pub fn volume_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
         let id = sequence.tracks().find(|t| t.name == track)?.id;
         volume::point(self.layout.as_ref()?, sequence, id, frame)
+    }
+
+    /// 트랙(이름)의 `frame`에 있는 클립의 속도 선(시간 다시 매기기) 위 점.
+    pub fn speed_point(&self, sequence: &Sequence, track: &str, frame: i64) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        speed::point(self.layout.as_ref()?, sequence, id, frame)
+    }
+
+    /// 트랙(이름)의 `frame`에 있는 클립의 `key`번째 시간 다시 매기기 키프레임에서 잡을 점(`right`이면 속도 전환을
+    /// 바꾸는 오른쪽, 아니면 옮기는 왼쪽).
+    pub fn speed_key_point(
+        &self,
+        sequence: &Sequence,
+        track: &str,
+        frame: i64,
+        key: usize,
+        right: bool,
+    ) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        speed::key_point(self.layout.as_ref()?, sequence, id, frame, key, right)
+    }
+
+    /// 트랙(이름)의 `frame`에 있는 클립의 `key`번째 시간 다시 매기기 키프레임에서 속도 전환의 곡선을 잡는 점(전환이
+    /// 그릴 만큼 길 때).
+    pub fn speed_ease_point(&self, sequence: &Sequence, track: &str, frame: i64, key: usize) -> Option<Pos2> {
+        let id = sequence.tracks().find(|t| t.name == track)?.id;
+        speed::ease_point(self.layout.as_ref()?, sequence, id, frame, key)
     }
 
     /// `index`번째 자막 트랙(C1이 0) 줄의 가운데 높이에서 프레임 경계 `frame`의 화면 좌표.
@@ -626,7 +696,9 @@ impl TimelineView {
             input.project.playhead(),
             &mut events,
         );
-        let mut outcome = if volume {
+        // 영상 클립의 속도 선(시간 다시 매기기)도 그렇다.
+        let speed = !volume && speed::handle(self, ui, &response, &layout, sequence, &mut events);
+        let mut outcome = if volume || speed {
             interact::Outcome::default()
         } else {
             interact::handle(self, ui, &response, &layout, &input, &mut events)
@@ -646,15 +718,25 @@ impl TimelineView {
         let shown = outcome.preview.as_ref().unwrap_or(sequence);
 
         draw::lanes(&painter, &layout, shown);
-        draw::clips(&painter, &layout, shown, input.project, input.overview);
+        draw::clips(
+            &painter,
+            &layout,
+            shown,
+            input.project,
+            input.overview,
+            self.show_through_edits,
+        );
         volume::draw(&painter, &layout, shown, self);
+        speed::draw(&painter, &layout, shown, self);
         automation::show(self, ui, &layout, shown, input.tool, &mut events);
         headers::show(ui, &layout, shown, &mut events, &mut self.track_lanes);
         captions::show(ui, self, &layout, shown, input.project, &mut events);
         draw::divider(ui, self, &layout);
         automation::mix_row(self, ui, &layout, sequence, input.project.playhead(), &mut events);
         draw::top(ui, self, &layout, input.project, rate, &mut events);
+        draw::render_bar(ui, &layout, input.render_bar);
         draw::playhead(&painter, &layout, input.project.playhead());
+        draw::edit_points(&painter, &layout, shown, input.edit_points);
         draw::overlays(&painter, &layout, &outcome);
         scrollbars::show(ui, self, &layout);
 

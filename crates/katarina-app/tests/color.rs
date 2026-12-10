@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use katarina_app::dock::Workspace;
+use katarina_app::dock::{Panel, Workspace};
 use katarina_app::scopes::ScopeKind;
 use katarina_app::{KatarinaApp, Services};
 use katarina_core::{Extra, Fx, FxKind, grading as g};
@@ -308,4 +308,36 @@ fn the_color_workspace_grades_the_selected_clip_and_shows_scopes() {
     e.steps(2);
     assert_eq!(e.app().workspace(), Workspace::Editing);
     e.tab("속성");
+
+    // FilmCraft의 다른 작업 영역들: 오디오(⌥⇧5)는 오디오 트랙 믹서와 기본 사운드, 세로는 프로그램 모니터가
+    // 오른쪽 전체 높이, 모든 패널은 모든 패널.
+    e.harness
+        .key_press_modifiers(Modifiers::ALT | Modifiers::SHIFT, Key::Num5);
+    e.steps(2);
+    assert_eq!(e.app().workspace(), Workspace::Audio);
+    let panels = e.app().panels();
+    assert!(panels.contains(&Panel::AudioTrackMixer) && panels.contains(&Panel::EssentialSound));
+    for (path, workspace) in [
+        ("어셈블리", Workspace::Assembly),
+        ("효과", Workspace::Effects),
+        ("세로", Workspace::Vertical),
+        ("모든 패널", Workspace::AllPanels),
+    ] {
+        e.menu(&["창", "작업 영역", path]);
+        e.steps(2);
+        assert_eq!(e.app().workspace(), workspace);
+    }
+    let panels = e.app().panels();
+    for panel in [
+        Panel::Project,
+        Panel::Source,
+        Panel::Program,
+        Panel::Timeline,
+        Panel::ColorGrading,
+        Panel::EssentialSound,
+        Panel::AudioTrackMixer,
+        Panel::VideoScopes,
+    ] {
+        assert!(panels.contains(&panel), "{panel:?}");
+    }
 }

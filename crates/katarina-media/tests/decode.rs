@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use katarina_core::{
-    EditCommand, Effects, Hdr, MediaInfo, MediaKind, MediaNotice, Project, RenderPlan, Segment, SeqFrame, SrcFrame,
-    TrackChange, TransitionKind,
+    EditCommand, Effects, Hdr, HlgSdr, MediaInfo, MediaKind, MediaNotice, Project, RenderPlan, SdrConversion, Segment,
+    SeqFrame, SrcFrame, TimeInterpolation, TrackChange, TransitionKind,
 };
 use katarina_media::decode::{audio_command, preview_size, video_command};
 use katarina_media::{FfmpegTools, ProbeError, ToolError, Unsupported, probe};
@@ -345,6 +345,7 @@ fn seek_returns_exactly_the_requested_frame() {
                 timing: None,
                 fx: None,
                 lead: 0,
+                remix: None,
             };
             assert_eq!(fx.frame_numbers(&plan, &[segment]), [n as u32], "{name}: frame {n}");
         }
@@ -621,17 +622,44 @@ fn hdr_is_converted_to_sdr_for_preview() {
         let info = probe(&fx.tools, &path).unwrap();
         assert_eq!(info.video.as_ref().unwrap().hdr, Some(hdr));
         assert_eq!(info.notices, [MediaNotice::ToneMapped { hdr }]);
-        let plan = plan_keeping(&info, &[(0, 30)]);
-        let raw = kit::run(&mut video_command(&fx.tools, &plan, &plan.segments[..1], (320, 180)).unwrap());
-        let frame = &raw[..320 * 180 * 4];
-        for (i, signal) in signals.iter().enumerate() {
-            let expected = 255.0 * katarina_media::hdr::to_sdr(hdr, [*signal; 3])[0];
-            let at = (90 * 320 + 80 * i + 40) * 4;
-            for (channel, value) in frame[at..at + 3].iter().enumerate() {
-                assert!(
-                    (f64::from(*value) - expected).abs() <= 3.0,
-                    "{name} band {i} channel {channel}: {value} instead of {expected:.1}"
-                );
+        // 시퀀스의 색상 관리: 기본값, 톤 매핑 끄기, HLG를 BT.2446-1 A로.
+        let off = SdrConversion {
+            tone_map: false,
+            ..SdrConversion::default()
+        };
+        let bt2446 = SdrConversion {
+            hlg: HlgSdr::Bt2446,
+            ..SdrConversion::default()
+        };
+        for sdr in [SdrConversion::default(), off, bt2446] {
+            let mut project = kit::project_keeping(info.clone(), &[(0, 30)]);
+            if sdr != SdrConversion::default() {
+                let output = project.sequence().unwrap().output();
+                project
+                    .apply(EditCommand::SequenceSettings {
+                        name: String::new(),
+                        width: output.width,
+                        height: output.height,
+                        sample_rate: 48_000,
+                        scale_motion: true,
+                        sdr,
+                    })
+                    .unwrap();
+            }
+            let plan = project.render_plan().unwrap();
+            let raw = kit::run(&mut video_command(&fx.tools, &plan, &plan.segments[..1], (320, 180)).unwrap());
+            let frame = &raw[..320 * 180 * 4];
+            // 톤 매핑을 끄면 곡선이 가팔라(PQ 100nit 근처는 10비트 한 단계가 출력 약 1) 부호화 오차가 커진다.
+            let tolerance = if sdr.tone_map { 3.0 } else { 4.0 };
+            for (i, signal) in signals.iter().enumerate() {
+                let expected = 255.0 * katarina_media::hdr::to_sdr(hdr.managed(sdr), [*signal; 3])[0];
+                let at = (90 * 320 + 80 * i + 40) * 4;
+                for (channel, value) in frame[at..at + 3].iter().enumerate() {
+                    assert!(
+                        (f64::from(*value) - expected).abs() <= tolerance,
+                        "{name} {sdr:?} band {i} channel {channel}: {value} instead of {expected:.1}"
+                    );
+                }
             }
         }
     }
@@ -988,6 +1016,63 @@ fn stills_repeat_one_picture_for_as_long_as_they_are_placed() {
         assert_eq!(one.len(), 1);
         assert_eq!(kit::frame_number(&one[0], out.0, out.1, 1), 77, "{name}");
     }
+}
+
+#[test]
+fn offline_and_missing_media_show_the_offline_slate_and_play_silence() {
+    let fx = Fixture::new();
+    let spec = ClipSpec {
+        frames: 60,
+        ..ClipSpec::standard()
+    };
+    let info = fx.clip("beach.mp4", &spec);
+    let mut project = Project::new();
+    project.load_media(info.clone());
+    let id = project.assets()[0].id;
+    let slate = |plan: &RenderPlan, what: &str| {
+        let out = (plan.output.width, plan.output.height);
+        let size = (out.0 * out.1 * 4) as usize;
+        // 처음부터와 클립 가운데부터(오프라인 화면은 한 장을 되풀이한다).
+        let late = Segment {
+            src_in: SrcFrame(40),
+            src_out: SrcFrame(41),
+            seq_start: SeqFrame(40),
+            ..plan.segments[0]
+        };
+        for (group, frames) in [(&plan.segments[..], plan.total_frames as usize), (&[late][..], 1)] {
+            let raw = kit::run(&mut video_command(&fx.tools, plan, group, out).unwrap());
+            assert_eq!(raw.len(), frames * size, "{what}");
+            for frame in raw.chunks_exact(size) {
+                // 왼쪽 위는 빨간 바탕이고 가운데 판은 어둡다.
+                let [r, g, b, _] = frame.as_chunks::<4>().0[0];
+                assert!(
+                    (95..=125).contains(&r) && g < 40 && b < 45,
+                    "{what}: corner {r} {g} {b}"
+                );
+                let mid = ((out.1 / 2 + out.1 / 6) * out.0 + out.0 / 2 - out.0 / 3) as usize;
+                let [r, g, b, _] = frame.as_chunks::<4>().0[mid];
+                assert!(r < 45 && g < 30 && b < 30, "{what}: panel {r} {g} {b}");
+            }
+        }
+        let sound = fx.audio(plan, SeqFrame(0), 48_000);
+        assert!(sound.len() >= 48_000, "{what}: {}", sound.len());
+        assert!(sound.iter().all(|s| s.abs() < 1e-6), "{what}: silent");
+        let sound = fx.audio(plan, SeqFrame(30), 48_000);
+        assert!(
+            !sound.is_empty() && sound.iter().all(|s| s.abs() < 1e-6),
+            "{what}: silent from the middle"
+        );
+    };
+    // 파일이 있어도 오프라인으로 만들면 오프라인 화면이다.
+    let plan = project.render_plan().unwrap();
+    assert!(kit::find_bursts(&kit::to_mono(&fx.audio(&plan, SeqFrame(0), 48_000)), 48_000).len() > 1);
+    project.apply(EditCommand::MakeOffline { items: vec![id] }).unwrap();
+    slate(&project.render_plan().unwrap(), "made offline");
+    // 파일을 옮기면 찾을 수 없다(다시 살펴본 뒤).
+    project.undo();
+    std::fs::rename(&info.path, fx.path("moved.mp4")).unwrap();
+    assert_eq!(project.refresh_missing(|p| p.is_file()), [id]);
+    slate(&project.render_plan().unwrap(), "missing");
 }
 
 #[test]
@@ -3304,4 +3389,165 @@ fn eased_and_many_keyframes_are_drawn_by_ffmpeg() {
     assert!(plan.animations[0].of(katarina_core::Property::Rotation).len() >= 59);
     let g = green_at(&fx, &plan, 60);
     assert!(g.iter().any(|v| *v < 70), "drawn");
+}
+
+/// 장마다 밝기가 오르는(Y = 16 + 6 × 장 번호) 2초짜리 회색 영상(320×180, 소리 없음).
+fn ramp_clip(fx: &Fixture, name: &str, fps: u32) -> MediaInfo {
+    let path = fx.derive(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("nullsrc=s=320x180:r={fps}:d=2,geq=lum='16+N*6':cb=128:cr=128"),
+            "-c:v",
+            "libx264",
+            "-qp",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    probe(&fx.tools, &path).unwrap()
+}
+
+#[test]
+fn time_interpolation_blends_the_frames_between_source_frames() {
+    // 30fps 시퀀스: 50%로 늦춘 30fps 클립(0–119)과 속도 100%인 15fps 클립(200–259). 둘 다 시퀀스 두 장에 원본
+    // 한 장이 온다: 프레임 샘플링은 같은 장을 두 번, 프레임 혼합·광학 흐름은 사이 장을 앞뒤 장의 가운데로 그린다.
+    let fx = Fixture::new();
+    let mut project = Project::new();
+    project.load_media(ramp_clip(&fx, "ramp30.mp4", 30));
+    project
+        .apply(EditCommand::Import(ramp_clip(&fx, "ramp15.mp4", 15)))
+        .unwrap();
+    let v1 = project.sequence().unwrap().video_tracks()[0].id;
+    let slow = project.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    project
+        .apply(EditCommand::SetSpeed {
+            clips: vec![slow],
+            speed: 5000,
+            reverse: false,
+            maintain_pitch: false,
+            ripple: false,
+            duration: None,
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::Place {
+            asset: project.assets()[1].id,
+            source_in: katarina_core::Tick(0),
+            frames: 60,
+            at: SeqFrame(200),
+            video: Some(katarina_core::PlaceTrack::Track(v1)),
+            audio: None,
+            insert: false,
+        })
+        .unwrap();
+    let clips: Vec<_> = project.sequence().unwrap().video_tracks()[0]
+        .clips()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    // 시퀀스 `at`부터 여섯 장의 가운데 밝기(빨강).
+    let levels = |project: &Project, at: i64| -> Vec<i32> {
+        let plan = project.render_plan().unwrap();
+        let segment = plan.tail_from(SeqFrame(at))[0];
+        let raw = kit::run(&mut video_command(&fx.tools, &plan, &[segment], (320, 180)).unwrap());
+        raw.as_chunks::<{ 320 * 180 * 4 }>()
+            .0
+            .iter()
+            .take(6)
+            .map(|f| i32::from(f[(90 * 320 + 160) * 4]))
+            .collect()
+    };
+    let paired = |v: &[i32]| v.chunks(2).all(|p| p[0].abs_diff(p[1]) <= 1);
+    let halfway = |v: &[i32]| {
+        v.windows(3)
+            .step_by(2)
+            .all(|w| (2 * w[1] - w[0] - w[2]).abs() <= 2 && w[2] - w[0] >= 6)
+    };
+    for at in [0, 200] {
+        let sampled = levels(&project, at);
+        assert!(paired(&sampled), "{at}: {sampled:?}");
+    }
+    for mode in [TimeInterpolation::FrameBlending, TimeInterpolation::OpticalFlow] {
+        project
+            .apply(EditCommand::TimeInterpolation {
+                clips: clips.clone(),
+                mode,
+            })
+            .unwrap();
+        for at in [0, 200] {
+            let blended = levels(&project, at);
+            assert!(halfway(&blended), "{mode:?} {at}: {blended:?}");
+        }
+    }
+}
+
+#[test]
+fn numbered_stills_play_as_an_image_sequence_with_gaps_holding_the_frame_before() {
+    use katarina_media::probe::probe_image_sequence;
+    use std::sync::atomic::AtomicBool;
+    let fx = Fixture::new();
+    // 장마다 다른 회색(번호 × 20). 4번은 없고, 다른 이름의 파일이 섞여 있다.
+    let gray = |name: &str, v: u8| {
+        let status = Command::new(&fx.tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("color=c=0x{v:02x}{v:02x}{v:02x}:s=64x36"))
+            .args(["-frames:v", "1"])
+            .arg(fx.path(name))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    for n in [1u8, 2, 3, 5, 6] {
+        gray(&format!("s_{n:04}.png"), n * 20);
+    }
+    gray("other_0001.png", 200);
+    let cancel = AtomicBool::new(false);
+    let info = probe_image_sequence(&fx.tools, &fx.path("s_0001.png"), &cancel).unwrap();
+    assert_eq!(info.kind, MediaKind::Movie);
+    assert_eq!(
+        (info.frame_count, info.frame_rate.num(), info.frame_rate.den()),
+        (6, 30_000, 1001)
+    );
+    assert_eq!(info.image_sequence.as_ref().unwrap().missing, [3]);
+    assert_eq!(info.path, fx.path("s_0001.png"));
+
+    let mut project = Project::new();
+    project.load_media(info);
+    let plan = project.render_plan().unwrap();
+    let out = (plan.output.width, plan.output.height);
+    assert_eq!(out, (64, 36));
+    let grays = |group: &[Segment]| -> Vec<u8> {
+        let raw = kit::run(&mut video_command(&fx.tools, &plan, group, out).unwrap());
+        raw.chunks_exact((out.0 * out.1 * 4) as usize).map(|f| f[0]).collect()
+    };
+    let near = |got: Vec<u8>, want: &[u8]| {
+        assert_eq!(got.len(), want.len(), "{got:?}");
+        assert!(
+            got.iter().zip(want).all(|(g, w)| g.abs_diff(*w) <= 3),
+            "{got:?} vs {want:?}"
+        );
+    };
+    near(grays(&plan.segments), &[20, 40, 60, 60, 100, 120]);
+    // 가운데부터 읽어도 그 장이다.
+    let late = Segment {
+        src_in: SrcFrame(3),
+        src_out: SrcFrame(5),
+        seq_start: SeqFrame(3),
+        ..plan.segments[0]
+    };
+    near(grays(&[late]), &[60, 100]);
+
+    // 가운데 번호를 고르면 그 번호부터다. 번호가 없는 사진은 이미지 시퀀스가 아니다.
+    let info = probe_image_sequence(&fx.tools, &fx.path("s_0003.png"), &cancel).unwrap();
+    assert_eq!((info.frame_count, info.image_sequence.unwrap().missing), (4, vec![1]));
+    gray("plain.png", 10);
+    let error = probe_image_sequence(&fx.tools, &fx.path("plain.png"), &cancel).unwrap_err();
+    assert!(
+        matches!(error, ProbeError::Unsupported(ref r) if r == &[Unsupported::NotNumbered]),
+        "{error:?}"
+    );
 }

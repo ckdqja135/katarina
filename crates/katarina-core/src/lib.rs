@@ -4,15 +4,19 @@
 //! 파일 형식을 담는다. UI·FFmpeg·파일 I/O에 의존하지 않으며, 미리보기와 내보내기는
 //! 모두 여기서 만든 [`RenderPlan`]을 통해 같은 편집 결과를 읽는다.
 
+pub mod attributes;
+pub mod automate;
 mod blend;
 mod captions;
 mod edit;
 mod effects;
 pub mod essential;
+pub mod exchange;
 mod fx;
 pub mod grade;
 pub mod graphic;
 pub mod graphic_design;
+pub mod image_sequence;
 mod items;
 pub mod keyframe;
 pub mod keyframe_edit;
@@ -22,17 +26,24 @@ pub mod mask;
 mod model;
 mod multicam;
 mod nest;
+pub mod previews;
 mod project;
+pub mod relink;
 mod remap;
+mod remix;
 mod render;
+pub mod simplify;
 mod speed;
 mod sync;
 mod synthetic;
 pub mod template;
+pub mod through;
 mod time;
 mod timeline;
 mod transition;
+mod trim_edit;
 
+pub use automate::Automate;
 pub use blend::Blend;
 pub use captions::{
     CAPTION_SECONDS, CaptionAlign, CaptionAnchor, CaptionStyle, Cue, NEW_CAPTION_TEXT, parse_srt, write_srt,
@@ -40,9 +51,9 @@ pub use captions::{
 };
 pub use edit::{Clipboard, Edge, EditError, Removed};
 pub use effects::{
-    ANTI_FLICKER_RANGE, BALANCE_RANGE, CHANNEL_RANGE, EffectEdit, Effects, FRAME_SIZE_RANGE, GAIN_RANGE, GainMode,
-    Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, VOLUME_RANGE,
-    fill_scale,
+    ANTI_FLICKER_RANGE, BALANCE_RANGE, CHANNEL_RANGE, EffectEdit, Effects, FRAME_SIZE_RANGE, FieldOptions,
+    FieldProcessing, GAIN_RANGE, GainMode, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property,
+    ROTATION_RANGE, SCALE_RANGE, TimeInterpolation, VOLUME_RANGE, fill_scale,
 };
 pub use essential::{AudioType, EssentialSound, Section, Setting, SlotId};
 pub use fx::{
@@ -57,28 +68,31 @@ pub use marker::{
     MarkerKind, MarkerOwner, ripple_markers, web_url,
 };
 pub use model::{
-    AssetId, AudioChannels, AudioStreamInfo, CaptionId, ChannelMap, ClipId, Hdr, LinkId, MarkerId, MediaAsset,
-    MediaInfo, MediaKind, MediaNotice, STILL_DEFAULT_SECONDS, TrackId, TransitionId, VideoStreamInfo,
+    AssetId, AudioChannels, AudioStreamInfo, CaptionId, ChannelMap, ClipId, ColorSpace, DEFAULT_PQ_PEAK_NITS, Hdr,
+    HlgSdr, LinkId, MarkerId, MediaAsset, MediaInfo, MediaKind, MediaNotice, STILL_DEFAULT_SECONDS, SdrConversion,
+    Subclip, TrackId, TransitionId, VideoStreamInfo,
 };
-pub use multicam::{Camera, MAX_CAMERAS, MulticamAngle, MulticamAudio, MulticamSource};
+pub use multicam::{Camera, CameraPage, MAX_MERGED_AUDIO, MulticamAngle, MulticamAudio, MulticamSource};
 pub use project::{
-    EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, PlaceTrack, Project, ProjectFileError,
-    ProjectSnapshot, RelinkError, TrackChange, playhead_after_removal,
+    EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, ImportFolder, ManagedFile, ManagerPlan,
+    Moved, PlaceTrack, Project, ProjectFileError, ProjectSnapshot, TrackChange, playhead_after_removal,
 };
-pub use remap::{MAX_RAMP, Remap, Run, SpeedKey};
+pub use remap::{MAX_PAUSE, MAX_RAMP, Remap, RemapKeyChange, Run, SpeedKey};
+pub use remix::{Remix, RemixPiece, sample_tick, tick_samples};
 pub use render::{
     Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,
     Stack, Stamp, Timing, TrackStrip, clip_frames, tail_of,
 };
-pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, Pace, SPEED_RANGE};
-pub use sync::{SyncPoint, SyncUnit, parse_timecode};
+pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, HoldOn, Pace, SPEED_RANGE};
+pub use sync::{SyncPoint, SyncUnit, parse_timecode, timecode_time};
 pub use synthetic::{
     MAX_SYNTHETIC_SIZE, SYNTHETIC_DEFAULT_SECONDS, SYNTHETIC_MAX_SECONDS, SYNTHETIC_SAMPLE_RATE, Synthetic,
     SyntheticItem,
 };
 pub use time::{FrameRate, SeqFrame, SrcFrame, TICKS_PER_SECOND, Tick};
 pub use timeline::{
-    AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marks, MixStrip, OutputSettings, Sequence, Strip,
-    Track, TrackChannels, TrackKind, TrackLanes, Transition, TransitionKind, lane_value_at,
+    AutomationMode, Caption, CaptionTrack, Clip, Ids, Lane, LaneKey, Marks, MixStrip, OutputSettings, Sequence,
+    SplitMarks, Strip, Track, TrackChannels, TrackKind, TrackLanes, Transition, TransitionKind, lane_value_at,
 };
 pub use transition::Align;
+pub use trim_edit::{EditPoint, TrimBy, TrimKind};

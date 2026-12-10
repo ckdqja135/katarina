@@ -856,7 +856,7 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             }
         });
     });
-    super::effect_controls_keys::register_marks(ui, &keys, row.response.rect.center().y);
+    super::effect_controls_keys::register_marks(ui, clip.id, &keys, row.response.rect.center().y);
     if !animated {
         return;
     }
@@ -893,6 +893,64 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             }
         });
     });
+    // 그 키프레임의 속도 전환 곡선, 정지 구간, 거꾸로 재생(프리미어는 타임라인에서 키프레임을 끌어 만든다).
+    use katarina_core::RemapKeyChange;
+    let key = clip.remap_key_at(playhead, rate);
+    let reverse_limit = remap.zip(key).map_or(0, |(r, key)| r.reverse_limit(key, rate));
+    let rows = [
+        (
+            "전환 곡선",
+            on_key.map_or(0, |k| i64::from(k.ease)),
+            100,
+            " %",
+            (|v| RemapKeyChange::Ease(v as u8)) as fn(i64) -> RemapKeyChange,
+        ),
+        (
+            "정지 구간",
+            on_key.map_or(0, |k| k.hold),
+            katarina_core::MAX_PAUSE,
+            " 프레임",
+            RemapKeyChange::Hold,
+        ),
+        // 거꾸로 재생은 앞 키프레임과 원본의 처음을 넘지 않는다.
+        (
+            "거꾸로 재생",
+            on_key.map_or(0, |k| k.reverse).min(reverse_limit),
+            reverse_limit,
+            " 프레임",
+            RemapKeyChange::Reverse,
+        ),
+    ];
+    for (name, mut value, most, suffix, change) in rows {
+        // 곡선은 속도 전환이 있어야 쓴다.
+        let on = usable && key.is_some() && (name != "전환 곡선" || on_key.is_some_and(|k| k.ramp > 0));
+        ui.add_enabled_ui(on, |ui| {
+            ui.horizontal(|ui| {
+                ui.allocate_exact_size(vec2(lead, ICON), Sense::hover());
+                super::panels::cell(
+                    ui,
+                    NAME_W - ICON - ui.spacing().item_spacing.x,
+                    RichText::new(name).color(theme::TEXT_DIM),
+                );
+                let r = ui.add(DragValue::new(&mut value).speed(0.5).range(0..=most).suffix(suffix));
+                let enabled = ui.is_enabled();
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, name));
+                if r.drag_started() {
+                    actions.push(Action::EffectsDragStarted);
+                }
+                if let (true, Some(key)) = (r.changed(), key) {
+                    actions.push(Action::EditEffect(
+                        Box::new(EditCommand::SetRemapKey {
+                            clip: clip.id,
+                            key,
+                            change: change(value),
+                        }),
+                        r.dragged(),
+                    ));
+                }
+            });
+        });
+    }
 }
 
 /// 그래프 표시 단추(▸·▾)의 너비.

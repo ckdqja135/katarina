@@ -132,6 +132,7 @@ fn the_default_layout_has_filmcrafts_proportions_and_keeps_narrow_panels_fixed()
         harness.state().panel_group(Panel::Project),
         [
             Panel::Project,
+            Panel::MediaBrowser,
             Panel::Info,
             Panel::Effects,
             Panel::Markers,
@@ -189,6 +190,7 @@ fn dividers_and_tabs_can_be_dragged_and_the_workspace_reset() {
         harness.state().panel_group(Panel::Info),
         [
             Panel::Project,
+            Panel::MediaBrowser,
             Panel::Info,
             Panel::Effects,
             Panel::Markers,
@@ -218,7 +220,13 @@ fn a_closed_panel_comes_back_from_the_window_menu() {
     assert!(!harness.state().panels().contains(&Panel::Info));
     assert_eq!(
         harness.state().panel_group(Panel::Project),
-        [Panel::Project, Panel::Effects, Panel::Markers, Panel::History]
+        [
+            Panel::Project,
+            Panel::MediaBrowser,
+            Panel::Effects,
+            Panel::Markers,
+            Panel::History
+        ]
     );
 
     // 창 ▸ 정보로 다시 열면 원래 묶음으로 돌아가 앞에 나온다.
@@ -228,6 +236,7 @@ fn a_closed_panel_comes_back_from_the_window_menu() {
         harness.state().panel_group(Panel::Info),
         [
             Panel::Project,
+            Panel::MediaBrowser,
             Panel::Effects,
             Panel::Markers,
             Panel::History,

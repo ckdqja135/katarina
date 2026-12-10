@@ -1454,6 +1454,7 @@ fn a_multicam_clip_exports_the_camera_it_shows() {
             items: ids.clone(),
             name: String::new(),
             sync: katarina_core::SyncPoint::InPoints,
+            offset: 0,
             audio: katarina_core::MulticamAudio::Camera1,
         })
         .unwrap();
@@ -1610,6 +1611,50 @@ fn time_remapping_and_its_ramp_are_exported() {
     }
     assert_eq!(&frames[..60], &(0..60).collect::<Vec<u32>>()[..]);
     assert!(frames.windows(2).all(|w| w[1] > w[0]), "{frames:?}");
+}
+
+#[test]
+fn a_reversed_section_and_a_held_frame_are_exported() {
+    use katarina_core::RemapKeyChange;
+    let fx = Fixture::new();
+    let info = fx.clip("clip.mp4", &ClipSpec::standard());
+    let mut project = Project::new();
+    project.load_media(info);
+    let video = project.sequence().unwrap().video_tracks()[0].clips()[0].id;
+    // 원본 60에서 20프레임 되돌아갔다가 다시 오고, 원본 120에서 15프레임 멈춘다.
+    project
+        .apply(EditCommand::ToggleRemap {
+            clip: video,
+            at: SeqFrame(60),
+        })
+        .unwrap();
+    project
+        .apply(EditCommand::ToggleRemapKey {
+            clip: video,
+            at: SeqFrame(120),
+        })
+        .unwrap();
+    for (key, change) in [(0, RemapKeyChange::Reverse(20)), (1, RemapKeyChange::Hold(15))] {
+        project
+            .apply(EditCommand::SetRemapKey {
+                clip: video,
+                key,
+                change,
+            })
+            .unwrap();
+    }
+    let plan = project.render_plan().unwrap();
+    assert_eq!(plan.total_frames, 360 + 40 + 15);
+    let out = fx.path("pauses.mp4");
+    let status = fx.start(plan, &out, &fast()).expect("export starts").wait();
+    assert_eq!(status, ExportStatus::Succeeded(out.clone()));
+    let frames = kit::decode_frame_numbers(&fx.tools, &out);
+    let mut want: Vec<u32> = (0..60).collect();
+    want.extend((41..=60).rev());
+    want.extend(40..120);
+    want.extend([120; 15]);
+    want.extend(120..360);
+    assert_eq!(frames, want);
 }
 
 #[test]

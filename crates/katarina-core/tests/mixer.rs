@@ -39,6 +39,8 @@ fn media(name: &str) -> MediaInfo {
         notices: Vec::new(),
         timecode: None,
         synthetic: None,
+        identity: None,
+        image_sequence: None,
     }
 }
 
@@ -326,4 +328,86 @@ fn soloed_but_muted_tracks_are_silent_and_mute_keyframes_override_the_switch() {
     let plan = p.render_plan().unwrap();
     assert_eq!(plan.audio.len(), 1);
     assert_eq!(plan.audio[0].strip.mute_keys.len(), 1);
+}
+
+#[test]
+fn submixes_collect_tracks_and_carry_their_mixer_into_the_plan() {
+    let mut p = project();
+    let a1 = a(&p, 0);
+    assert!(!p.to_json().contains("submixes"));
+    p.apply(EditCommand::AddSubmix {
+        channels: TrackChannels::Stereo,
+    })
+    .unwrap();
+    assert_eq!(label(&p), "오디오 서브믹스 트랙 추가");
+    p.apply(EditCommand::AddSubmix {
+        channels: TrackChannels::Mono,
+    })
+    .unwrap();
+    let seq = p.sequence().unwrap();
+    let (s1, s2) = (seq.submix_tracks()[0].id, seq.submix_tracks()[1].id);
+    assert_eq!(seq.submix_tracks()[1].name, "서브믹스 2");
+    assert_eq!(seq.audio_tracks().len(), 3, "not a timeline track");
+    assert!(seq.track(s1).is_some());
+
+    // A1 → 서브믹스 1 → 서브믹스 2 → 믹스. 서브믹스는 그 뒤의 서브믹스로만 보낸다.
+    let output = |p: &mut Project, track, output| p.apply(EditCommand::SetOutput { track, output });
+    output(&mut p, a1, Some(s1)).unwrap();
+    assert_eq!(label(&p), "트랙 믹서 설정");
+    output(&mut p, s1, Some(s2)).unwrap();
+    assert_eq!(output(&mut p, s2, Some(s1)), Err(EditError::NoSuchTrack), "no feedback");
+    assert_eq!(output(&mut p, s1, Some(s1)), Err(EditError::NoSuchTrack));
+    assert_eq!(output(&mut p, a1, Some(s1)), Err(EditError::Unchanged));
+    set(&mut p, Strip::Track(s1), Lane::Volume, -60, sec(0)).unwrap();
+    add(&mut p, Strip::Track(s2), Lane::Pan, sec(1), 300).unwrap();
+    let plan = p.render_plan().unwrap();
+    let route = &plan.audio[0].route;
+    assert_eq!(route.len(), 2);
+    assert_eq!(route[0].volume, -60);
+    assert!(route[1].mono);
+    assert_eq!(route[1].pan_keys, [LaneKey { at: sec(1), value: 300 }]);
+    assert_eq!(
+        plan.audio_tail_from(SeqFrame(15))[0].route[1].pan_keys[0].at,
+        Tick(sec(1).0 / 2)
+    );
+    assert_eq!(
+        plan.slice(SeqFrame(30), SeqFrame(90)).audio[0].route[1].pan_keys[0].at,
+        Tick(0)
+    );
+
+    // 지나는 서브믹스를 음소거하면 들리지 않는다. 다른 서브믹스를 솔로로 하면 들리지 않고, 지나는 서브믹스를 솔로로
+    // 하면 들린다.
+    let track = |p: &mut Project, track, change| p.apply(EditCommand::Track { track, change });
+    track(&mut p, s2, TrackChange::Mute(true)).unwrap();
+    assert!(p.render_plan().unwrap().audio.is_empty());
+    p.undo();
+    p.apply(EditCommand::AddSubmix {
+        channels: TrackChannels::Stereo,
+    })
+    .unwrap();
+    let s3 = p.sequence().unwrap().submix_tracks()[2].id;
+    track(&mut p, s3, TrackChange::Solo(true)).unwrap();
+    assert!(p.render_plan().unwrap().audio.is_empty());
+    track(&mut p, s1, TrackChange::Solo(true)).unwrap();
+    assert_eq!(p.render_plan().unwrap().audio.len(), 1);
+
+    // 저장하고 다시 열어도, 시퀀스를 복제해도 같은 길로 간다(사본은 제 서브믹스로).
+    let reopened = Project::from_json(&p.to_json()).unwrap();
+    let seq = reopened.sequence().unwrap();
+    assert_eq!(seq.audio_tracks()[0].output, Some(s1));
+    assert_eq!(seq.route(&seq.audio_tracks()[0]).len(), 2);
+    let original = p.sequence().unwrap().id();
+    p.apply(EditCommand::DuplicateItems { items: vec![original] }).unwrap();
+    let copy = p.sequences().find(|s| s.id() != original).unwrap();
+    let route: Vec<TrackId> = copy.route(&copy.audio_tracks()[0]).iter().map(|t| t.id).collect();
+    assert_eq!(route.len(), 2);
+    assert_eq!(route[0], copy.submix_tracks()[0].id);
+    assert!(!route.contains(&s1) && !route.contains(&s2));
+
+    // 서브믹스를 지우면 그리로 보내던 줄은 믹스로 간다.
+    p.apply(EditCommand::DeleteSubmix { track: s1 }).unwrap();
+    assert_eq!(label(&p), "서브믹스 트랙 삭제");
+    let seq = p.sequence_by_id(original).unwrap();
+    assert_eq!(seq.audio_tracks()[0].output, None);
+    assert_eq!(seq.submix_tracks().len(), 2);
 }

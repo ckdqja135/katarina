@@ -139,6 +139,7 @@ pub fn source_frame_command(
     frame: i64,
     size: (u32, u32),
 ) -> Result<Command, String> {
+    let asset = &asset.interpreted();
     let video = asset.info.video.as_ref().ok_or("no video to decode")?;
     let segment = Segment {
         asset: Some(asset.id),
@@ -153,6 +154,7 @@ pub fn source_frame_command(
         timing: None,
         fx: None,
         lead: 0,
+        remix: None,
     };
     frames_command(tools, asset, video, &[segment], asset.info.frame_rate, size)
 }
@@ -165,11 +167,21 @@ fn frames_command(
     rate: FrameRate,
     size: (u32, u32),
 ) -> Result<Command, String> {
+    // 오프라인 원본(오프라인으로 만든 항목)의 화면은 SDR 사진처럼 맞춘다(렌더 계획의 것과 같다).
+    let clean = crate::offline::status(asset).map(|_| asset.as_offline());
+    let asset = clean.as_ref().unwrap_or(asset);
+    let video = clean.as_ref().and_then(|a| a.info.video.as_ref()).unwrap_or(video);
     let seek = graph::video_seek(asset, group[0].src_in.0, rate);
     // 합성 항목은 필터가 그리거나 작업 폴더에 그린 그림을 읽는다.
     let mut drawn = false;
-    let (input, mut statements, inputs) = match asset.info.synthetic {
-        Some(kind) => {
+    let (input, mut statements, inputs) = match (crate::offline::status(asset), asset.info.synthetic) {
+        // 오프라인 원본은 오프라인 화면을 읽는다.
+        (Some(reason), _) => {
+            drawn = true;
+            let (args, filter) = graph::offline_video(asset, video, reason);
+            ("off".to_string(), vec![format!("[0:0]{filter}[off]")], args)
+        }
+        (None, Some(kind)) => {
             let until = group[group.len() - 1].src_out.0;
             match graph::synthetic_video(kind, video, rate, &seek, until) {
                 (Some(args), filter) => {
@@ -179,11 +191,7 @@ fn frames_command(
                 (None, filter) => ("syn".to_string(), vec![format!("{filter}[syn]")], Vec::new()),
             }
         }
-        None => (
-            format!("0:{}", video.index),
-            Vec::new(),
-            seek.input_args(&asset.info.path),
-        ),
+        (None, None) => (format!("0:{}", video.index), Vec::new(), seek.source_args(&asset.info)),
     };
     let part = graph::video_part(
         &input,
@@ -276,6 +284,20 @@ pub fn read_audio(
     let status = child.wait().map_err(|e| e.to_string())?;
     let log = stderr.join().unwrap_or_default();
     if status.success() { Ok(()) } else { Err(log) }
+}
+
+/// 계획 소리 전체의 표본 피크(dBFS, 믹스 페이더 뒤): 시퀀스 ▸ 믹스 트랙 정규화…가 쓴다(FilmCraft와 같다). 들리는
+/// 소리가 없으면 −∞.
+pub fn mix_peak(tools: &FfmpegTools, plan: &RenderPlan, cancel: &AtomicBool) -> Result<f64, String> {
+    let mut peak = 0f32;
+    read_audio(tools, plan, cancel, |s| {
+        peak = s.iter().fold(peak, |m, x| m.max(x.abs()))
+    })?;
+    Ok(if peak > 0.0 {
+        20.0 * f64::from(peak).log10()
+    } else {
+        f64::NEG_INFINITY
+    })
 }
 
 /// 계획 소리의 통합 음량(LUFS, BS.1770). `mono`면 두 쪽의 평균 한 채널로 잰다(모노 원본은 양쪽이 같다). 들리는 소리가

@@ -116,9 +116,11 @@ pub(crate) fn reframe_fill(look: &[Fx], effects: Effects, source: (u32, u32), ou
         f64::from(output.1) / f64::from(source.1),
     );
     let need = (1000.0 * rw.max(rh) / rw.min(rh)).ceil() as i32;
+    // 채우는 비율은 화면에 맞춘 크기에 대한 값이다.
     Effects {
         scale: effects.scale.max(need),
         scale_width: effects.scale_width.max(need),
+        scale_to_frame: true,
         ..effects
     }
 }

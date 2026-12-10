@@ -23,14 +23,61 @@ const STACKED_BELOW: f32 = 540.0;
 /// 작은 눈금자에서 시작·끝 표시를 잡는 너비.
 const HANDLE_PX: f32 = 12.0;
 /// 확대 목록(%).
-const ZOOMS: [u32; 10] = [10, 25, 50, 75, 100, 150, 200, 400, 800, 1600];
+pub const ZOOMS: [u32; 10] = [10, 25, 50, 75, 100, 150, 200, 400, 800, 1600];
 /// 재생 해상도 목록(나눗수).
-const RESOLUTIONS: [u32; 5] = [1, 2, 4, 8, 16];
+pub const RESOLUTIONS: [u32; 5] = [1, 2, 4, 8, 16];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MonitorKind {
     Source,
     Program,
+}
+
+/// 보기 ▸ 표시 모드(FilmCraft `DisplayMode`의 앞 다섯): 합성 비디오, 또는 한 채널을 회색으로.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DisplayMode {
+    #[default]
+    Composite,
+    Alpha,
+    Red,
+    Green,
+    Blue,
+}
+
+impl DisplayMode {
+    pub const ALL: [DisplayMode; 5] = [
+        DisplayMode::Composite,
+        DisplayMode::Alpha,
+        DisplayMode::Red,
+        DisplayMode::Green,
+        DisplayMode::Blue,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DisplayMode::Composite => "합성 비디오",
+            DisplayMode::Alpha => "알파",
+            DisplayMode::Red => "빨강",
+            DisplayMode::Green => "초록",
+            DisplayMode::Blue => "파랑",
+        }
+    }
+
+    /// 보여 줄 픽셀(RGBA): 합성이 아니면 그 채널을 회색으로.
+    pub fn apply(self, rgba: &[u8]) -> Vec<u8> {
+        let channel = match self {
+            DisplayMode::Composite => return rgba.to_vec(),
+            DisplayMode::Red => 0,
+            DisplayMode::Green => 1,
+            DisplayMode::Blue => 2,
+            DisplayMode::Alpha => 3,
+        };
+        rgba.as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[channel], p[channel], p[channel], 255])
+            .collect()
+    }
 }
 
 /// 화면 확대: 맞춤이거나 원본 크기의 백분율.
@@ -55,6 +102,15 @@ pub struct MonitorView {
     motion_drag: Option<MotionDrag>,
     /// 지난번에 시퀀스 화면을 그린 사각형.
     picture_rect: Option<Rect>,
+    /// 보기 ▸ 안내선 템플릿 ▸ 세이프 마진: 화면의 90 %·80 % 사각형과 가운데 십자.
+    safe_margins: bool,
+    /// 보기 ▸ 일시 정지 해상도(나눗수, FilmCraft와 같이 전체로 시작한다).
+    paused_resolution: u32,
+    /// 보기 ▸ 고품질 재생: 재생 해상도와 일시 정지 해상도 가운데 높은 쪽으로 재생한다.
+    high_quality: bool,
+    display: DisplayMode,
+    /// 보기 ▸ 눈금자 표시·안내선.
+    guides: crate::guides::Guides,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -99,9 +155,12 @@ pub struct CameraGrid<'a> {
     /// 격자를 그린 화면(시퀀스 크기, 칸은 왼쪽 위부터 한 줄에 `columns`개).
     pub texture: Option<&'a TextureHandle>,
     pub columns: usize,
-    /// 재생 헤드의 멀티 카메라 클립의 카메라 이름들. 비면 그 자리에 멀티 카메라 클립이 없다.
+    /// 첫 칸의 카메라(보이는 카메라 가운데 0부터)와 보이는 쪽(쪽, 쪽 수): 카메라가 16대를 넘으면 16대씩 넘겨 본다.
+    pub first: usize,
+    pub page: (usize, usize),
+    /// 재생 헤드의 멀티 카메라 클립의 이 쪽 카메라 이름들. 비면 그 자리에 멀티 카메라 클립이 없다.
     pub names: Vec<String>,
-    /// 보이는 카메라.
+    /// 보이는 카메라(이 쪽의 칸). 다른 쪽에 있으면 없다.
     pub shown: Option<usize>,
     /// 녹화 켜짐과 녹화하며 재생 중인지.
     pub armed: bool,
@@ -134,8 +193,10 @@ pub enum MonitorEvent {
     PictureDoubleClicked(Pos2),
     /// 눈금자의 마커를 두 번 눌렀거나 마커 메뉴에서 골랐다(누름은 [`MonitorEvent::Seek`]).
     Marker(katarina_core::MarkerId, MarkerAction),
-    /// 멀티 카메라 격자의 칸(카메라, 0부터)을 눌렀다.
+    /// 멀티 카메라 격자의 칸(보이는 쪽의 칸, 0부터)을 눌렀다.
     Camera(usize),
+    /// 멀티 카메라 격자를 이만큼 쪽 넘긴다.
+    CameraPage(i64),
 }
 
 impl MonitorView {
@@ -149,6 +210,11 @@ impl MonitorView {
             drag_to: None,
             motion_drag: None,
             picture_rect: None,
+            safe_margins: false,
+            paused_resolution: 1,
+            high_quality: false,
+            display: DisplayMode::Composite,
+            guides: crate::guides::Guides::new(),
         }
     }
 
@@ -164,6 +230,67 @@ impl MonitorView {
 
     pub fn resolution(&self) -> u32 {
         self.resolution
+    }
+
+    /// 보기 ▸ 재생 해상도로 바꾼다(플레이어에는 앱이 알린다).
+    pub fn set_resolution(&mut self, divisor: u32) {
+        self.resolution = divisor;
+    }
+
+    /// 보기 ▸ 확대/축소 비율로 바꾼다.
+    pub fn set_zoom(&mut self, zoom: Zoom) {
+        self.zoom = zoom;
+    }
+
+    pub fn safe_margins(&self) -> bool {
+        self.safe_margins
+    }
+
+    pub fn toggle_safe_margins(&mut self) {
+        self.safe_margins = !self.safe_margins;
+    }
+
+    pub fn guides(&self) -> &crate::guides::Guides {
+        &self.guides
+    }
+
+    pub fn guides_mut(&mut self) -> &mut crate::guides::Guides {
+        &mut self.guides
+    }
+
+    pub fn display(&self) -> DisplayMode {
+        self.display
+    }
+
+    pub fn set_display(&mut self, mode: DisplayMode) {
+        self.display = mode;
+    }
+
+    pub fn paused_resolution(&self) -> u32 {
+        self.paused_resolution
+    }
+
+    pub fn set_paused_resolution(&mut self, divisor: u32) {
+        self.paused_resolution = divisor;
+    }
+
+    pub fn high_quality(&self) -> bool {
+        self.high_quality
+    }
+
+    pub fn toggle_high_quality(&mut self) {
+        self.high_quality = !self.high_quality;
+    }
+
+    /// 플레이어에 알릴 나눗수(재생, 멈춤)(FilmCraft `effective_res`): 고품질 재생이면 둘 가운데 높은 해상도로
+    /// 재생한다.
+    pub fn divisors(&self) -> (u32, u32) {
+        let play = if self.high_quality {
+            self.resolution.min(self.paused_resolution)
+        } else {
+            self.resolution
+        };
+        (play, self.paused_resolution)
     }
 
     pub fn zoom(&self) -> Zoom {
@@ -196,14 +323,54 @@ impl MonitorView {
             picture_area = right.shrink2(vec2(2.0, 0.0));
         }
 
+        // 눈금자를 보이면 화면 자리의 위·왼쪽을 눈금자에 내준다.
+        let (rulers, picture_area) = match input.picture {
+            Some(_) => self.guides.carve(picture_area),
+            None => (None, picture_area),
+        };
         let picture = self.picture(&painter, picture_area, input);
         self.picture_rect = picture;
+        // 합성이 아닌 표시 모드는 화면 오른쪽 위에 이름을 쓴다(FilmCraft와 같다).
+        if self.display != DisplayMode::Composite {
+            painter.text(
+                pos2(picture_area.right() - 8.0, picture_area.top() + 6.0),
+                Align2::RIGHT_TOP,
+                self.display.label(),
+                theme::ui(10.0),
+                theme::TEXT_DIM,
+            );
+        }
+        // 세이프 마진(FilmCraft와 같다): 동작 안전 90 %, 제목 안전 80 %와 가운데 십자.
+        if let Some(rect) = picture.filter(|_| self.safe_margins) {
+            let p = painter.with_clip_rect(picture_area);
+            for (fraction, alpha) in [(0.9, 120), (0.8, 90)] {
+                let r = Rect::from_center_size(rect.center(), rect.size() * fraction);
+                p.rect_stroke(
+                    r,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(alpha)),
+                    StrokeKind::Middle,
+                );
+            }
+            let c = rect.center();
+            let cross = Stroke::new(1.0, Color32::from_white_alpha(120));
+            p.line_segment([c - vec2(8.0, 0.0), c + vec2(8.0, 0.0)], cross);
+            p.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], cross);
+        }
         if let (Some(rect), Some(target)) = (picture, input.motion) {
             let mut motion = Vec::new();
             transform_box::show(ui, rect, picture_area, &target, &mut self.motion_drag, &mut motion);
             events.extend(motion.into_iter().map(MonitorEvent::Motion));
         } else {
             self.motion_drag = None;
+        }
+        // 안내선과 눈금자(모션 상자 뒤에 등록해 그 위에서 끌린다).
+        if let (Some(rect), Some(frame)) = (picture, input.picture) {
+            let id = Id::unique(("monitor guides", self.kind));
+            self.guides.guides(ui, picture_area, rect, frame, id);
+            if let Some(rulers) = rulers {
+                self.guides.rulers(ui, rulers, picture_area, rect, frame, id);
+            }
         }
         // 화면을 두 번 누르면 그 자리를 시퀀스 픽셀로 알린다(그 자리의 클립에 모션 상자).
         if let (Some(rect), Some((w, h))) = (picture, input.picture)
@@ -421,7 +588,8 @@ impl MonitorView {
         for (k, name) in grid.names.iter().enumerate() {
             let uv = tile_uv(k, grid.columns);
             let cell = Rect::from_min_max(pic.lerp_inside(uv.min.to_vec2()), pic.lerp_inside(uv.max.to_vec2()));
-            let label = format!("카메라 {}", k + 1);
+            let number = grid.first + k + 1;
+            let label = format!("카메라 {number}");
             let response = ui
                 .interact(cell, Id::unique(("multicam-camera", k)), Sense::click())
                 .on_hover_text(format!("{label} — {name}"));
@@ -441,7 +609,7 @@ impl MonitorView {
                 let color = if grid.recording { theme::DANGER } else { theme::WARNING };
                 painter.rect_stroke(cell.shrink(1.5), 0.0, Stroke::new(3.0, color), StrokeKind::Inside);
             }
-            let galley = painter.layout_no_wrap(format!("{}  {name}", k + 1), theme::ui(11.0), Color32::WHITE);
+            let galley = painter.layout_no_wrap(format!("{number}  {name}"), theme::ui(11.0), Color32::WHITE);
             let tag = Rect::from_min_size(
                 cell.left_bottom() + vec2(6.0, -galley.size().y - 8.0),
                 galley.size() + vec2(8.0, 4.0),
@@ -471,6 +639,40 @@ impl MonitorView {
         );
         if response.clicked() {
             events.push(MonitorEvent::Command(Command::MulticamRecord));
+        }
+        // 카메라가 한 쪽을 넘으면 쪽 넘기기: ‹ 1/2 ›.
+        let (page, pages) = grid.page;
+        if pages > 1 {
+            let bar = Rect::from_min_size(pic.right_top() + vec2(-92.0, 8.0), vec2(84.0, 18.0));
+            painter.rect_filled(bar, 3.0, Color32::from_black_alpha(140));
+            painter.text(
+                bar.center(),
+                Align2::CENTER_CENTER,
+                format!("{}/{pages}", page + 1),
+                theme::ui(10.5),
+                Color32::WHITE,
+            );
+            let turns = [
+                ("이전 카메라 쪽", "‹", bar.left(), -1, page > 0),
+                ("다음 카메라 쪽", "›", bar.right() - 22.0, 1, page + 1 < pages),
+            ];
+            for (name, arrow, left, by, enabled) in turns {
+                let button = Rect::from_min_size(pos2(left, bar.top()), vec2(22.0, bar.height()));
+                let sense = if enabled { Sense::click() } else { Sense::hover() };
+                let response = ui
+                    .interact(button, Id::unique(("multicam-page", by)), sense)
+                    .on_hover_text(name);
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, name));
+                let color = match (enabled, response.hovered()) {
+                    (false, _) => theme::TEXT_FAINT,
+                    (true, true) => Color32::WHITE,
+                    (true, false) => theme::TEXT_DIM,
+                };
+                painter.text(button.center(), Align2::CENTER_CENTER, arrow, theme::ui(13.0), color);
+                if response.clicked() {
+                    events.push(MonitorEvent::CameraPage(by));
+                }
+            }
         }
     }
 

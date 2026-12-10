@@ -42,7 +42,7 @@ impl KatarinaApp {
     /// 원본(없으면 고른 항목). 시퀀스와 그래픽처럼 파일이 없는 것, 디스크에 없거나 가져올 수 없는 형식의 파일은
     /// 뺀다([`super::openable`]). 같은 파일은 한 번만.
     pub(super) fn original_files(&self) -> Vec<std::path::PathBuf> {
-        let chosen = || self.chosen_item().into_iter().collect::<Vec<_>>();
+        let chosen = || self.chosen_items();
         let ids: Vec<AssetId> = if self.focused_panel() == Some(Panel::Project) {
             chosen()
         } else {
@@ -77,7 +77,7 @@ impl KatarinaApp {
     }
 
     pub(super) fn extract_targets(&self) -> Vec<AssetId> {
-        let chosen = || self.chosen_item().into_iter().collect::<Vec<_>>();
+        let chosen = || self.chosen_items();
         let mut ids: Vec<AssetId> = if self.focused_panel() == Some(Panel::Project) {
             chosen()
         } else {
@@ -195,7 +195,7 @@ impl KatarinaApp {
                 let steps = self.project.history().len();
                 self.edit(EditCommand::ExtractAudio(infos));
                 if self.project.history().len() != steps {
-                    self.chosen_asset = self.project.assets().last().map(|a| a.id);
+                    self.choose(self.project.assets().last().map(|a| a.id));
                     self.say(
                         MessageKind::Success,
                         format!("오디오를 추출했습니다: {}", names.join(", ")),
