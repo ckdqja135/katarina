@@ -1,0 +1,60 @@
+# crates/katarina-app/src/app/color_panel.rs — 색 보정 패널. 형식: crates/katarina-i18n/src/table.rs
+루마	Luma
+녹색	Green
+(선택된 클립 없음)	(no clip selected)
+마스터 · {name}	Master · {name}
+클립에 색 보정 추가	Add Color Grading to clip
+색 보정 켜기/끄기	Color Grading On/Off
+기본 보정	Basic Correction
+입력 LUT	Input LUT
+색온도	Temperature
+tint	색조	Tint
+hue	색조	Hue
+채도	Saturation
+노출	Exposure
+대비	Contrast
+밝은 영역	Highlights
+어두운 영역	Shadows
+grading	흰색	Whites
+grading	검정	Blacks
+크리에이티브	Creative
+룩	Look
+룩 LUT	Look LUT
+강도	Intensity
+grading	조정	Adjustments
+바랜 필름	Faded Film
+선명하게	Sharpen
+활기	Vibrance
+곡선	Curves
+RGB 곡선	RGB Curves
+{channel} 곡선	{channel} Curve
+색조 채도 곡선	Hue Saturation Curves
+색조 대 채도	Hue vs Sat
+색조 대 색조	Hue vs Hue
+색조 대 휘도	Hue vs Luma
+휘도 대 채도	Luma vs Sat
+채도 대 채도	Sat vs Sat
+색상 휠 및 일치	Color Wheels & Match
+중간 톤	Midtones
+HSL 보조	HSL Secondary
+키	Key
+색조 범위	Hue Range
+채도 최소	Saturation Min
+휘도 최소	Luma Min
+휘도 최대	Luma Max
+grading	부드럽게	Soft
+마스크 표시	Show Mask
+다듬기	Refine
+노이즈 제거	Denoise
+흐림	Blur
+보정	Correction
+색조 이동	Hue Shift
+비네트	Vignette
+양	Amount
+중간점	Midpoint
+둥글기	Roundness
+페더	Feather
+{name} 켜기/끄기	{name} On/Off
+{label} 값	{label} Value
+{name} 휠	{name} Wheel
+{name} 밝기	{name} Brightness

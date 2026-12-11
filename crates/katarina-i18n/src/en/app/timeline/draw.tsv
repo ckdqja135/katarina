@@ -1,0 +1,8 @@
+# crates/katarina-app/src/timeline/draw.rs — 타임라인 왼쪽 위 단추, 렌더 막대, 놓기 표시. 형식: crates/katarina-i18n/src/table.rs
+타임라인에서 스냅 (S)	Snap in Timeline (S)
+연결된 선택	Linked Selection
+마커 추가 (M)	Add Marker (M)
+렌더 안 됨: 실시간 재생 가능	Unrendered: should play back in real time
+렌더 안 됨: 실시간 재생하려면 렌더 필요	Unrendered: render to play back in real time
+렌더된 미리 보기	Rendered preview
+삽입	Insert

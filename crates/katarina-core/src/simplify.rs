@@ -4,6 +4,7 @@
 //! 텍스트(그래픽 클립과 자막 트랙)를 지우고, 영상 클립을 들어갈 수 있는 가장 낮은 트랙으로 내리고, 영상이나
 //! 소리만 남길 수 있다.
 
+use katarina_i18n::tf;
 use serde::{Deserialize, Serialize};
 
 use crate::Ids;
@@ -62,7 +63,7 @@ pub(crate) fn simplified(
 ) -> Result<Sequence, EditError> {
     let mut q = parent.renumbered(ids);
     q.name = match o.name.trim() {
-        "" => format!("{}(단순화)", parent.name),
+        "" => tf!("{name}(단순화)", name = parent.name),
         name => name.to_string(),
     };
     q.multicam = None;

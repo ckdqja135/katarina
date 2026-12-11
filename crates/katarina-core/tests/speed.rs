@@ -448,3 +448,65 @@ fn frame_hold_options_hold_the_chosen_frame_and_let_it_go_again() {
         Err(EditError::MediaTooShort)
     );
 }
+
+fn stretch(p: &mut Project, clip: ClipId, edge: Edge, delta: i64, linked: bool) -> Result<(), EditError> {
+    p.apply(EditCommand::RateStretch {
+        clip,
+        edge,
+        delta,
+        linked,
+    })
+}
+
+fn pace_of(p: &Project, clip: ClipId) -> u32 {
+    p.sequence().unwrap().clip(clip).unwrap().1.pace.speed
+}
+
+/// 속도 조정 도구(FilmCraft·프리미어와 같다): 끝을 끌면 같은 원본 구간을 새 길이에 보이도록 속도가 바뀌고, 연결
+/// 클립도 같은 속도가 된다. 이웃 클립을 덮지 않고 한 프레임보다 짧아지지 않는다.
+#[test]
+fn rate_stretch_fits_the_same_source_into_the_dragged_length() {
+    let mut p = loaded();
+    p.apply(EditCommand::AddEdit { at: SeqFrame(120) }).unwrap();
+    let [first, second] = [clips_on(&p, "V1")[0].2, clips_on(&p, "V1")[1].2];
+    let first_audio = clips_on(&p, "A1")[0].2;
+
+    // 끝을 60프레임 당기면(120 → 60) 같은 원본 120프레임을 200%로 보인다. 소리도 함께.
+    stretch(&mut p, first, Edge::Out, -60, true).unwrap();
+    assert_eq!(clips_on(&p, "V1")[0].1, 60);
+    assert_eq!((pace_of(&p, first), pace_of(&p, first_audio)), (20_000, 20_000));
+    assert_eq!((shows(&p, first, 0), shows(&p, first, 59)), (0, 118));
+    assert_eq!(clips_on(&p, "A1")[0].1, 60);
+    assert_eq!(
+        EditCommand::RateStretch {
+            clip: first,
+            edge: Edge::Out,
+            delta: 1,
+            linked: true
+        }
+        .label(),
+        "속도 조정"
+    );
+    // 다음 클립(120)까지만 늘어난다: 끝을 100 끌어도 120에서 멈추고 다시 100%다.
+    stretch(&mut p, first, Edge::Out, 100, true).unwrap();
+    assert_eq!(clips_on(&p, "V1")[0].1, 120);
+    assert_eq!(pace_of(&p, first), 10_000);
+    // 더 늘릴 자리가 없으면 바뀌지 않는다.
+    assert_eq!(stretch(&mut p, first, Edge::Out, 10, true), Err(EditError::Unchanged));
+
+    // 뒤 클립의 시작을 120 끌면(240 → 120프레임) 원본 240프레임을 200%로, 클립은 240에서 시작한다. ⌥(연결 없이)면
+    // 소리는 그대로다.
+    stretch(&mut p, second, Edge::In, 120, false).unwrap();
+    assert_eq!(clips_on(&p, "V1")[1].0, 240);
+    assert_eq!(pace_of(&p, second), 20_000);
+    assert_eq!((shows(&p, second, 240), shows(&p, second, 359)), (120, 358));
+    assert_eq!(clips_on(&p, "A1")[1].0, 120);
+    // 한 프레임보다 짧아지지 않는다.
+    stretch(&mut p, second, Edge::In, 500, false).unwrap();
+    assert_eq!(clips_on(&p, "V1")[1].1 - clips_on(&p, "V1")[1].0, 1);
+    // 되돌리면 한 번에 하나씩 돌아간다.
+    p.undo();
+    p.undo();
+    assert_eq!(clips_on(&p, "V1")[1].0, 120);
+    assert_eq!(pace_of(&p, second), 10_000);
+}

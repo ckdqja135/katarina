@@ -10,6 +10,7 @@ use std::path::Path;
 
 use eframe::egui::{self, ComboBox, Key, RichText};
 use katarina_core::exchange::{Format, Timeline};
+use katarina_i18n::{t, tf};
 
 use super::export_page::SidecarFormat;
 use super::{KatarinaApp, MessageKind};
@@ -37,7 +38,7 @@ pub(super) fn stem(name: &str) -> String {
         .collect();
     let stem = stem.trim();
     if stem.is_empty() {
-        "제목 없음".into()
+        t!("제목 없음").into()
     } else {
         stem.into()
     }
@@ -50,14 +51,14 @@ pub(super) fn write_new(path: &Path, data: impl AsRef<[u8]>) -> Result<(), Strin
         .create_new(true)
         .open(path)
         .map_err(|e| match e.kind() {
-            std::io::ErrorKind::AlreadyExists => format!(
-                "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다. 다른 이름을 선택하세요: {}",
-                path.file_name().unwrap_or_default().to_string_lossy()
+            std::io::ErrorKind::AlreadyExists => tf!(
+                "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다. 다른 이름을 선택하세요: {name}",
+                name = path.file_name().unwrap_or_default().to_string_lossy()
             ),
-            _ => format!("파일을 쓸 수 없습니다: {e}"),
+            _ => tf!("파일을 쓸 수 없습니다: {e}", e),
         })?;
     file.write_all(data.as_ref())
-        .map_err(|e| format!("파일을 쓸 수 없습니다: {e}"))
+        .map_err(|e| tf!("파일을 쓸 수 없습니다: {e}", e))
 }
 
 impl KatarinaApp {
@@ -66,7 +67,7 @@ impl KatarinaApp {
         self.project_path
             .as_ref()
             .and_then(|p| p.file_stem())
-            .map_or_else(|| "제목 없음".to_string(), |s| s.to_string_lossy().into_owned())
+            .map_or_else(|| t!("제목 없음").to_string(), |s| s.to_string_lossy().into_owned())
     }
 
     /// 저장할 곳을 물어 `text`를 새 파일로 쓰고 알린다. 취소하면 아무것도 하지 않는다.
@@ -78,9 +79,13 @@ impl KatarinaApp {
         let (text, warnings) = text(&path);
         match write_new(&path, &text) {
             Ok(()) => {
-                let mut done = format!("{} 내보냄", path.display());
+                let mut done = tf!("{path} 내보냄", path = path.display());
                 if !warnings.is_empty() {
-                    done.push_str(&format!(" · 경고 {}개: {}", warnings.len(), warnings.join(" ")));
+                    done.push_str(&tf!(
+                        " · 경고 {n}개: {list}",
+                        n = warnings.len(),
+                        list = warnings.join(" ")
+                    ));
                 }
                 self.say(MessageKind::Success, done);
             }
@@ -120,7 +125,7 @@ impl KatarinaApp {
         };
         let name = format!("{}.csv", stem(&sequence.name));
         match write_marker_csv(sequence) {
-            Ok(text) => self.save_text("마커 보고서 (CSV)", "csv", &name, |_| (text, Vec::new())),
+            Ok(text) => self.save_text(t!("마커 보고서 (CSV)"), "csv", &name, |_| (text, Vec::new())),
             Err(error) => self.say(MessageKind::Error, error),
         }
     }
@@ -140,7 +145,7 @@ impl KatarinaApp {
             chosen
         };
         let Some(text) = write_ale(&items) else {
-            self.say(MessageKind::Error, "기록할 수 있는 클립이 없습니다.");
+            self.say(MessageKind::Error, t!("기록할 수 있는 클립이 없습니다."));
             return;
         };
         let name = format!("{}.ale", stem(&self.project_name()));
@@ -173,13 +178,13 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(
-                    RichText::new("자막 내보내기 설정")
+                    RichText::new(t!("자막 내보내기 설정"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    super::panels::cell(ui, 70.0, RichText::new("파일 형식").color(theme::TEXT_DIM));
+                    super::panels::cell(ui, 70.0, RichText::new(t!("파일 형식")).color(theme::text_dim()));
                     let r = ComboBox::from_id_salt("caption-export-format")
                         .selected_text(d.format.name())
                         .show_ui(ui, |ui| {
@@ -188,10 +193,10 @@ impl KatarinaApp {
                             }
                         })
                         .response;
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "파일 형식"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("파일 형식")));
                 });
                 ui.horizontal(|ui| {
-                    super::panels::cell(ui, 70.0, RichText::new("자막 트랙").color(theme::TEXT_DIM));
+                    super::panels::cell(ui, 70.0, RichText::new(t!("자막 트랙")).color(theme::text_dim()));
                     let r = ComboBox::from_id_salt("caption-export-track")
                         .selected_text(names.get(d.track).cloned().unwrap_or_default())
                         .show_ui(ui, |ui| {
@@ -200,7 +205,7 @@ impl KatarinaApp {
                             }
                         })
                         .response;
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "자막 트랙"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("자막 트랙")));
                 });
                 if let Some(ok) = super::tracks_dialog::buttons(ui, !names.is_empty()) {
                     done = Some(ok);
@@ -232,7 +237,7 @@ impl KatarinaApp {
                         katarina_core::SeqFrame(i64::MAX),
                     ),
                 };
-                self.save_text("자막", ext, &name, |_| (text, Vec::new()));
+                self.save_text(t!("자막"), ext, &name, |_| (text, Vec::new()));
             }
         }
     }

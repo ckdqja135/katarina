@@ -20,6 +20,8 @@ pub enum Icon {
     TrackSelectBackward,
     Ripple,
     Rolling,
+    RateStretch,
+    Remix,
     Slip,
     Slide,
     Hand,
@@ -71,6 +73,8 @@ pub enum Icon {
     ExternalLink,
     /// 한 단계 위로(프로젝트 패널의 빈): 위쪽 화살표.
     ArrowUp,
+    /// 보이스오버 녹음: 마이크.
+    Mic,
 }
 
 /// `rect` 안에 아이콘을 그린다. 아이콘은 정사각형 24 단위 격자에서 그린 뒤 맞춘다.
@@ -252,6 +256,27 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
                 line(&[(18.0, 16.0), (18.0, 20.0), (14.0, 20.0)]);
                 fill(&[(5.0, 8.5), (1.0, 12.0), (5.0, 15.5)]);
             }
+        }
+        Icon::RateStretch => {
+            // 양쪽 끝과 안쪽을 향한 화살표(FilmCraft와 같은 그림).
+            line(&[(3.75, 4.5), (3.75, 19.5)]);
+            line(&[(20.25, 4.5), (20.25, 19.5)]);
+            line(&[(6.75, 12.0), (17.25, 12.0)]);
+            fill(&[(6.0, 12.0), (9.75, 9.0), (9.75, 15.0)]);
+            fill(&[(18.0, 12.0), (14.25, 9.0), (14.25, 15.0)]);
+            painter.circle_stroke(p(12.0, 6.0), 2.1 * k, stroke);
+            painter.circle_stroke(p(12.0, 18.0), 2.1 * k, stroke);
+        }
+        Icon::Remix => {
+            // 세 조각으로 자른 파형의 자리가 바뀐다(FilmCraft와 같은 그림).
+            line(&[(3.0, 12.0), (4.5, 8.25), (6.0, 15.75), (7.5, 10.5)]);
+            line(&[(16.5, 10.5), (18.0, 15.75), (19.5, 8.25), (21.0, 12.0)]);
+            line(&[(10.5, 4.5), (10.5, 19.5)]);
+            line(&[(13.5, 4.5), (13.5, 19.5)]);
+            line(&[(6.0, 3.75), (18.0, 3.75)]);
+            fill(&[(18.75, 3.75), (15.75, 1.5), (15.75, 6.0)]);
+            line(&[(18.0, 20.25), (6.0, 20.25)]);
+            fill(&[(5.25, 20.25), (8.25, 18.0), (8.25, 22.5)]);
         }
         Icon::Slip | Icon::Slide => {
             // 클립과 양쪽 화살표: 밀어넣기는 클립 안, 슬라이드는 클립째.
@@ -459,6 +484,23 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::ArrowUp => {
             line(&[(12.0, 19.0), (12.0, 5.0)]);
             line(&[(6.0, 11.0), (12.0, 5.0), (18.0, 11.0)]);
+        }
+        Icon::Mic => {
+            // 머리, 그 아래를 받치는 반원, 받침대(FilmCraft의 마이크).
+            painter.rect_stroke(
+                Rect::from_min_max(p(9.0, 3.0), p(15.0, 15.0)),
+                3.0 * k,
+                stroke,
+                eframe::egui::StrokeKind::Middle,
+            );
+            let arc: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * i as f32 / 16.0;
+                    (12.0 + 6.75 * a.cos(), 12.0 + 6.75 * a.sin())
+                })
+                .collect();
+            line(&arc);
+            line(&[(12.0, 18.75), (12.0, 21.75)]);
         }
     }
 }

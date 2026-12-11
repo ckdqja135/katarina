@@ -1,0 +1,13 @@
+# app/app/tracks_dialog.rs
+비디오 트랙 추가	Add video tracks
+오디오 트랙 추가	Add audio tracks
+{name} 뒤	After {name}
+첫 트랙 앞	Before First Track
+트랙 유형	Track type
+비디오 트랙	Video Tracks
+비디오 트랙 삭제	Delete Video Tracks
+오디오 트랙	Audio Tracks
+오디오 트랙 삭제	Delete Audio Tracks
+모든 빈 트랙	All Empty Tracks
+{title} 배치	{title} Placement
+{check} 대상	{check} Target

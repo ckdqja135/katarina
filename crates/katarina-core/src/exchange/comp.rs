@@ -15,6 +15,8 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use katarina_i18n::{t, tf};
+
 use super::{Fade, Gain, Item, Lane, Mark, Media, Timeline, color_word, kind_of, label_of};
 use crate::model::MediaKind;
 use crate::time::{FrameRate, TICKS_PER_SECOND, Tick};
@@ -373,7 +375,7 @@ pub fn document(timeline: &Timeline, opts: &ExportOptions, warnings: &mut Vec<St
         }
     }
     if opts.audio_only && !timeline.video.iter().all(|l| l.clips.is_empty()) {
-        warn(ex.warnings, "OMF에는 소리만 씁니다. 비디오 트랙은 빠졌습니다.");
+        warn(ex.warnings, t!("OMF에는 소리만 씁니다. 비디오 트랙은 빠졌습니다."));
     }
     ex.doc.compositions.push(comp);
     ex.doc
@@ -541,14 +543,14 @@ impl Exporter<'_> {
             if c.speed != 1.0 {
                 warn(
                     self.warnings,
-                    "속도·역방향·프레임 고정은 쓰지 않았습니다(클립은 100%로 재생합니다).",
+                    t!("속도·역방향·프레임 고정은 쓰지 않았습니다(클립은 100%로 재생합니다)."),
                 );
             }
             let offset = self.doc.sources[src].offset;
             // 100%로 쓰므로 타임라인과 미디어가 함께 간다.
             let start = c.source_in.0 + (seg_start - s) - offset;
             if start < 0 {
-                warn(self.warnings, "클립이 잘라 낸 에센스보다 앞의 미디어를 씁니다.");
+                warn(self.warnings, t!("클립이 잘라 낸 에센스보다 앞의 미디어를 씁니다."));
             }
             let mut gain = c.gain.clone().filter(|_| kind == CKind::Sound);
             if let Some(Gain::Varying { points, .. }) = &mut gain {
@@ -613,7 +615,7 @@ fn effect_kind(name: &str, sound: bool, warnings: &mut Vec<String>) -> Transitio
         ("dip_to_black", false) => TransitionKind::DipToBlack,
         (n, false) => {
             if n.contains("wipe") {
-                warn(warnings, "와이프 전환은 교차 디졸브로 가져왔습니다.");
+                warn(warnings, t!("와이프 전환은 교차 디졸브로 가져왔습니다."));
             }
             TransitionKind::CrossDissolve
         }
@@ -654,7 +656,10 @@ pub fn timeline(doc: &Document, folder: &Path, warnings: &mut Vec<String>) -> Op
     if doc.compositions.len() > 1 {
         warn(
             warnings,
-            format!("시퀀스 {}개 가운데 첫 시퀀스만 가져왔습니다.", doc.compositions.len()),
+            tf!(
+                "시퀀스 {n}개 가운데 첫 시퀀스만 가져왔습니다.",
+                n = doc.compositions.len()
+            ),
         );
     }
     let rate = FrameRate::new(comp.rate.num(), comp.rate.den()).unwrap_or(comp.rate);
@@ -722,7 +727,7 @@ pub fn timeline(doc: &Document, folder: &Path, warnings: &mut Vec<String>) -> Op
             (None, None) => {
                 warn(
                     warnings,
-                    "파일도 데이터도 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다.",
+                    t!("파일도 데이터도 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다."),
                 );
                 continue;
             }
@@ -798,7 +803,7 @@ pub fn timeline(doc: &Document, folder: &Path, warnings: &mut Vec<String>) -> Op
     if inexact {
         warn(
             warnings,
-            "프레임 경계에 놓이지 않은 시간은 가까운 프레임으로 맞췄습니다.",
+            t!("프레임 경계에 놓이지 않은 시간은 가까운 프레임으로 맞췄습니다."),
         );
     }
     timeline.tidy(warnings);

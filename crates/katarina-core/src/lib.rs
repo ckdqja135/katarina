@@ -8,6 +8,7 @@ pub mod attributes;
 pub mod automate;
 mod blend;
 mod captions;
+pub mod defaults;
 mod edit;
 mod effects;
 pub mod essential;
@@ -28,10 +29,12 @@ mod multicam;
 mod nest;
 pub mod previews;
 mod project;
+mod project_settings;
 pub mod relink;
 mod remap;
 mod remix;
 mod render;
+mod search_bin;
 pub mod simplify;
 mod speed;
 mod sync;
@@ -40,6 +43,7 @@ pub mod template;
 pub mod through;
 mod time;
 mod timeline;
+pub mod transcript;
 mod transition;
 mod trim_edit;
 
@@ -77,12 +81,14 @@ pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, ImportFolder, ManagedFile, ManagerPlan,
     Moved, PlaceTrack, Project, ProjectFileError, ProjectSnapshot, TrackChange, playhead_after_removal,
 };
+pub use project_settings::{CaptureFormat, IngestAction, IngestSettings, ProjectSettings, ScratchDisks, TimeDisplay};
 pub use remap::{MAX_PAUSE, MAX_RAMP, Remap, RemapKeyChange, Run, SpeedKey};
 pub use remix::{Remix, RemixPiece, sample_tick, tick_samples};
 pub use render::{
     Animation, AudioCurve, AudioLane, AudioSpan, Fade, Layer, Mix, PICKED_SOURCE, RenderError, RenderPlan, Segment,
     Stack, Stamp, Timing, TrackStrip, clip_frames, tail_of,
 };
+pub use search_bin::{FindOp, FindQuery, FindRow, SearchBin};
 pub use speed::{FULL_SPEED, HOLD_SEGMENT_SECONDS, HoldOn, Pace, SPEED_RANGE};
 pub use sync::{SyncPoint, SyncUnit, parse_timecode, timecode_time};
 pub use synthetic::{

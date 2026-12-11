@@ -1,0 +1,19 @@
+# crates/katarina-core/src/effects.rs — 클립 효과. 형식: crates/katarina-i18n/src/table.rs
+# 클립 ▸ 비디오 옵션 ▸ 시간 보간
+프레임 샘플링	Frame Sampling
+프레임 혼합	Frame Blending
+광학 흐름	Optical Flow
+효과 재설정	Reset Effect
+불투명도	Opacity
+밸런스	Balance
+비율 너비	Scale Width
+깜박임 방지 필터	Anti-flicker Filter
+모션 변경	Change Motion
+불투명도 변경	Change Opacity
+볼륨 변경	Change Volume
+채널 볼륨 변경	Change Channel Volume
+패너 변경	Change Panner
+property	비율	Scale
+회전	Rotation
+레벨	Level
+기준점	Anchor Point

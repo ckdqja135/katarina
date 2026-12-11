@@ -25,6 +25,7 @@ use katarina_core::{
     Align, ClipId, Edge, EditCommand, EditPoint, MarkerChange, MarkerColor, MarkerId, MarkerOwner, PlaceTrack, Project,
     SeqFrame, Sequence, Track, TrackId, TrackKind, TransitionId, TransitionKind, TrimKind,
 };
+use katarina_i18n::{t, t_dyn};
 
 use super::layout::Layout;
 use super::{AUDIO_H, Dropping, EDGE_PX, SNAP_PX, TimelineEvent, TimelineInput, TimelineView, Tool, VIDEO_H};
@@ -51,6 +52,23 @@ pub(crate) enum Drag {
         mode: TrimMode,
         linked: bool,
         /// 끌기 시작 때 편집점 위치.
+        at: SeqFrame,
+        grab_frame: f64,
+        delta: i64,
+    },
+    /// 속도 조정 도구로 끝을 끈다.
+    Stretch {
+        clip: ClipId,
+        edge: Edge,
+        linked: bool,
+        /// 끌기 시작 때 편집점 위치.
+        at: SeqFrame,
+        grab_frame: f64,
+        delta: i64,
+    },
+    /// 리믹스 도구로 음악 클립의 끝을 끈다: 놓으면 새 길이로 리믹스한다.
+    Remix {
+        clip: ClipId,
         at: SeqFrame,
         grab_frame: f64,
         delta: i64,
@@ -213,6 +231,17 @@ pub(super) fn handle(
         if let Drag::Move { locked: true, .. } = drag {
             ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
         }
+        // 리믹스는 놓은 뒤 음악을 분석해 짜므로 새 길이만 보인다.
+        if let Drag::Remix { clip, at, delta, .. } = drag
+            && let Some((track, c)) = sequence.clip(*clip)
+            && let Some(row) = layout.row(track.id)
+        {
+            let lane = layout.visible(row);
+            let (left, right) = (layout.x_of(c.start.0 as f64), layout.x_of((at.0 + delta) as f64));
+            out.drop = vec![Rect::from_x_y_ranges(left..=right, lane.y_range())];
+            out.bracket = Some((right, lane, theme::TRIM_ROLL, false));
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
+        }
         if let Drag::Marquee { origin, .. } = drag
             && let Some(p) = pointer
         {
@@ -222,10 +251,17 @@ pub(super) fn handle(
 
     // 놓음.
     if response.drag_stopped() {
-        if let Some(drag) = view.drag.take()
-            && let Some(command) = command_of(&drag, sequence, modifiers)
-        {
-            events.push(TimelineEvent::Edit(Box::new(command)));
+        match view.drag.take() {
+            Some(Drag::Remix { clip, at, delta, .. }) if delta != 0 => {
+                let frames = sequence.clip(clip).map_or(1, |(_, c)| at.0 + delta - c.start.0);
+                events.push(TimelineEvent::Remix(clip, frames));
+            }
+            Some(drag) => {
+                if let Some(command) = command_of(&drag, sequence, modifiers) {
+                    events.push(TimelineEvent::Edit(Box::new(command)));
+                }
+            }
+            None => {}
         }
     } else if response.clicked()
         && view.drag.is_none()
@@ -310,6 +346,11 @@ pub(super) fn handle(
         out.bracket = bracket(layout, shown, *clip, *edge, *mode);
         ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
     }
+    if let Some(Drag::Stretch { clip, edge, .. }) = &view.drag {
+        let shown = out.preview.as_ref().unwrap_or(sequence);
+        out.bracket = bracket(layout, shown, *clip, *edge, TrimMode::Regular);
+        ui.ctx().set_cursor_icon(CursorIcon::ResizeColumn);
+    }
     out
 }
 
@@ -373,9 +414,9 @@ pub(super) fn transition_drop(
         return;
     };
     let label = match (placed.from, placed.to) {
-        (Some(_), None) => Align::End.name(),
-        (None, Some(_)) => Align::Start.name(),
-        _ => align.name(),
+        (Some(_), None) => t_dyn(Align::End.name()),
+        (None, Some(_)) => t_dyn(Align::Start.name()),
+        _ => t_dyn(align.name()),
     };
     let rect = Rect::from_min_max(
         pos2(layout.x_of(start.0 as f64), row.rect.top() + 1.0),
@@ -450,7 +491,7 @@ pub(super) fn template_drop(
     if !layout.content.contains(p) {
         return;
     }
-    let at = SeqFrame(snapped_playhead(view, layout, sequence, p.x).0.max(0));
+    let at = SeqFrame(snapped_frame(view, layout, sequence, p.x).0.max(0));
     let row = layout.row_at(p).filter(|r| r.kind == TrackKind::Video);
     if let Some(row) = row {
         let x = layout.x_of(at.0 as f64);
@@ -572,7 +613,7 @@ fn press(
         Hit::Ruler => {
             let at = match layout.marker_at(sequence, p) {
                 Some(m) => m.at,
-                None => snapped_playhead(view, layout, sequence, p.x),
+                None => snapped_playhead(view, layout, sequence, p.x, modifiers),
             };
             events.push(TimelineEvent::Seek(at));
         }
@@ -580,7 +621,13 @@ fn press(
         Hit::Body { clip } | Hit::Edge { clip, .. }
             if matches!(
                 tool,
-                Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide
+                Tool::Selection
+                    | Tool::Ripple
+                    | Tool::Rolling
+                    | Tool::RateStretch
+                    | Tool::Remix
+                    | Tool::Slip
+                    | Tool::Slide
             ) =>
         {
             let selection = project.selection();
@@ -697,8 +744,8 @@ fn context_menu(
         for &command in group {
             let label = match command {
                 Command::Enable if all_enabled => format!("✓ {}", command.label()),
-                Command::Link if linked => "연결 해제".to_string(),
-                Command::ReplaceFromSource => "소스 모니터의 클립으로 바꾸기".to_string(),
+                Command::Link if linked => t!("연결 해제").to_string(),
+                Command::ReplaceFromSource => t!("소스 모니터의 클립으로 바꾸기").to_string(),
                 _ => command.label(),
             };
             let enabled = match command {
@@ -763,9 +810,9 @@ fn transition_menu(
     };
     for &kind in kinds {
         let label = if current.kind == kind {
-            format!("✓ {}", kind.name())
+            format!("✓ {}", t_dyn(kind.name()))
         } else {
-            kind.name().to_string()
+            t_dyn(kind.name()).to_string()
         };
         if ui.button(label).clicked() {
             if current.kind != kind {
@@ -792,7 +839,7 @@ fn marker_menu(ui: &mut Ui, sequence: &Sequence, id: MarkerId, events: &mut Vec<
         return;
     };
     let owner = MarkerOwner::Sequence(sequence.id());
-    if ui.button("마커 편집…").clicked() {
+    if ui.button(t!("마커 편집…")).clicked() {
         events.push(TimelineEvent::EditMarker(id));
         ui.close();
     }
@@ -808,7 +855,7 @@ fn marker_menu(ui: &mut Ui, sequence: &Sequence, id: MarkerId, events: &mut Vec<
         })));
         ui.close();
     }
-    if ui.button("마커 삭제").clicked() {
+    if ui.button(t!("마커 삭제")).clicked() {
         events.push(TimelineEvent::Edit(Box::new(EditCommand::DeleteMarkers {
             owner,
             ids: vec![id],
@@ -924,6 +971,8 @@ fn click(
         Tool::Selection
         | Tool::Ripple
         | Tool::Rolling
+        | Tool::RateStretch
+        | Tool::Remix
         | Tool::Slip
         | Tool::Slide
         | Tool::Pen
@@ -943,12 +992,10 @@ fn click(
             if let Hit::Edge { clip, edge } = target
                 && matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling)
             {
-                let kind = match tool {
-                    Tool::Ripple => TrimKind::Ripple,
-                    Tool::Rolling => TrimKind::Roll,
-                    _ if modifiers.command && modifiers.shift => TrimKind::Roll,
-                    _ if modifiers.command => TrimKind::Ripple,
-                    _ => TrimKind::Trim,
+                let kind = match edge_mode(view, layout, sequence, tool, modifiers, clip, edge, p.x) {
+                    TrimMode::Ripple => TrimKind::Ripple,
+                    TrimMode::Roll => TrimKind::Roll,
+                    TrimMode::Regular => TrimKind::Trim,
                 };
                 let add = modifiers.shift && !modifiers.command;
                 events.push(TimelineEvent::SelectEditPoint(EditPoint { clip, edge, kind }, add));
@@ -991,13 +1038,7 @@ fn start_drag(
             scroll: view.scroll,
         }),
         Hit::Edge { clip, edge } if matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling) => {
-            let mode = match tool {
-                Tool::Ripple => TrimMode::Ripple,
-                Tool::Rolling => TrimMode::Roll,
-                _ if modifiers.command && modifiers.shift => TrimMode::Roll,
-                _ if modifiers.command => TrimMode::Ripple,
-                _ => TrimMode::Regular,
-            };
+            let mode = edge_mode(view, layout, sequence, tool, modifiers, clip, edge, origin.x);
             let (_, c) = sequence.clip(clip)?;
             let at = if edge == Edge::In { c.start } else { c.end() };
             Some(Drag::Trim {
@@ -1010,6 +1051,23 @@ fn start_drag(
                 delta: 0,
             })
         }
+        Hit::Edge { clip, edge } if tool == Tool::RateStretch => {
+            let (_, c) = sequence.clip(clip)?;
+            Some(Drag::Stretch {
+                clip,
+                edge,
+                linked: !modifiers.alt,
+                at: if edge == Edge::In { c.start } else { c.end() },
+                grab_frame,
+                delta: 0,
+            })
+        }
+        Hit::Edge { clip, edge: Edge::Out } if tool == Tool::Remix => Some(Drag::Remix {
+            clip,
+            at: sequence.clip(clip)?.1.end(),
+            grab_frame,
+            delta: 0,
+        }),
         Hit::Body { clip } | Hit::Edge { clip, .. } => match tool {
             Tool::Slip => Some(Drag::Slip {
                 clip,
@@ -1045,7 +1103,13 @@ fn start_drag(
         Hit::Empty { .. }
             if matches!(
                 tool,
-                Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::Slip | Tool::Slide
+                Tool::Selection
+                    | Tool::Ripple
+                    | Tool::Rolling
+                    | Tool::RateStretch
+                    | Tool::Remix
+                    | Tool::Slip
+                    | Tool::Slide
             ) =>
         {
             let additive = modifiers.shift || modifiers.command;
@@ -1077,7 +1141,7 @@ fn update_drag(
     let here = layout.frame_f(p.x);
     match drag {
         Drag::Scrub => {
-            let at = snapped_playhead(view, layout, sequence, p.x);
+            let at = snapped_playhead(view, layout, sequence, p.x, modifiers);
             if at != project.playhead() {
                 events.push(TimelineEvent::Seek(at));
             }
@@ -1143,6 +1207,43 @@ fn update_drag(
                 at,
                 grab_frame,
                 delta,
+            }
+        }
+        Drag::Stretch {
+            clip,
+            edge,
+            linked,
+            at,
+            grab_frame,
+            ..
+        } => {
+            let raw = (here - grab_frame).round() as i64;
+            let mut delta = raw;
+            if view.snapping
+                && let Some((frame, x)) = snap(view, layout, sequence, at.0 + raw, &[clip], true)
+            {
+                delta = frame - at.0;
+                out.snap_x = Some(x);
+            }
+            Drag::Stretch {
+                clip,
+                edge,
+                linked,
+                at,
+                grab_frame,
+                delta,
+            }
+        }
+        // 리믹스는 한 프레임보다 짧아지지 않는다(스냅하지 않는다, FilmCraft와 같다).
+        Drag::Remix {
+            clip, at, grab_frame, ..
+        } => {
+            let start = sequence.clip(clip).map_or(0, |(_, c)| c.start.0);
+            Drag::Remix {
+                clip,
+                at,
+                grab_frame,
+                delta: ((here - grab_frame).round() as i64).max(start + 1 - at.0),
             }
         }
         // 밀어넣기와 슬라이드는 스냅하지 않는다(FilmCraft와 같다).
@@ -1246,6 +1347,18 @@ fn command_of(drag: &Drag, sequence: &Sequence, modifiers: Modifiers) -> Option<
             TrimMode::Ripple => trim(*clip, *edge, *delta, true, *linked),
             TrimMode::Regular => trim(*clip, *edge, *delta, false, *linked),
         }),
+        Drag::Stretch {
+            clip,
+            edge,
+            linked,
+            delta,
+            ..
+        } if *delta != 0 => Some(EditCommand::RateStretch {
+            clip: *clip,
+            edge: *edge,
+            delta: *delta,
+            linked: *linked,
+        }),
         // 밀어넣기: 끈 방향으로 화면이 따라가도록 소스는 반대로 움직인다.
         Drag::Slip { clip, delta, .. } if *delta != 0 => Some(EditCommand::Slip {
             clip: *clip,
@@ -1283,6 +1396,42 @@ fn trim(clip: ClipId, edge: Edge, delta: i64, ripple: bool, linked: bool) -> Edi
 }
 
 /// 롤링할 편집점의 왼쪽 클립: 끝을 잡았으면 그 클립, 시작을 잡았으면 바로 앞에 붙은 클립.
+/// 끝을 잡았을 때의 트림(FilmCraft `selection_trim_kind`): 리플·롤 도구는 그 트림, 선택 도구는 ⌘⇧ 롤, ⌘ 리플이다.
+/// 설정 ▸ 트림 ▸ "수정 키 없이 선택 도구로 롤 및 리플 트림 선택 허용"이 켜져 있으면 키 없이도 반대쪽에 클립이 붙은
+/// 편집점에서 2.5점 안이면 롤, 아니면 리플이고, 꺼져 있으면 보통 트림이다.
+#[allow(clippy::too_many_arguments)]
+fn edge_mode(
+    view: &TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    tool: Tool,
+    modifiers: Modifiers,
+    clip: ClipId,
+    edge: Edge,
+    x: f32,
+) -> TrimMode {
+    /// 롤로 잡는 편집점과의 거리(점, FilmCraft `ROLL_PX`).
+    const ROLL_PX: f32 = 2.5;
+    match tool {
+        Tool::Ripple => TrimMode::Ripple,
+        Tool::Rolling => TrimMode::Roll,
+        _ if modifiers.command && modifiers.shift => TrimMode::Roll,
+        _ if modifiers.command => TrimMode::Ripple,
+        _ if view.behaviour.roll_ripple => {
+            let cut = sequence
+                .clip(clip)
+                .map(|(_, c)| if edge == Edge::In { c.start } else { c.end() });
+            let near = cut.is_some_and(|cut| (layout.x_of(cut.0 as f64) - x).abs() <= ROLL_PX);
+            if near && roll_pair(sequence, clip, edge).is_some() {
+                TrimMode::Roll
+            } else {
+                TrimMode::Ripple
+            }
+        }
+        _ => TrimMode::Regular,
+    }
+}
+
 fn roll_pair(sequence: &Sequence, clip: ClipId, edge: Edge) -> Option<ClipId> {
     let (track, c) = sequence.clip(clip)?;
     match edge {
@@ -1373,7 +1522,9 @@ fn hit(layout: &Layout, sequence: &Sequence, p: Pos2, tool: Tool) -> Hit {
         };
         return Hit::Transition { id: t.id, edge };
     }
-    let edges_matter = matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling);
+    // 리믹스 도구는 오디오 트랙 클립의 끝만 잡는다(FilmCraft와 같다).
+    let remix = tool == Tool::Remix && track.kind == TrackKind::Audio;
+    let edges_matter = remix || matches!(tool, Tool::Selection | Tool::Ripple | Tool::Rolling | Tool::RateStretch);
     if edges_matter {
         // (거리, 안쪽인지, 뒤 클립의 시작인지)로 가장 나은 편집점을 고른다.
         let mut best: Option<((f32, bool, bool), ClipId, Edge)> = None;
@@ -1382,7 +1533,7 @@ fn hit(layout: &Layout, sequence: &Sequence, p: Pos2, tool: Tool) -> Hit {
             let reach = EDGE_PX.min((right - left) / 3.0);
             for (edge, x) in [(Edge::In, left), (Edge::Out, right)] {
                 let d = (p.x - x).abs();
-                if d > reach {
+                if d > reach || (remix && edge == Edge::In) {
                     continue;
                 }
                 let inside = (left..=right).contains(&p.x);
@@ -1437,8 +1588,24 @@ fn snap(
         .min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs()))
 }
 
-/// 눈금자를 누르거나 끈 자리의 재생 헤드 위치(스냅이 켜져 있으면 클립 끝에 붙는다).
-fn snapped_playhead(view: &TimelineView, layout: &Layout, sequence: &Sequence, x: f32) -> SeqFrame {
+/// 눈금자를 누르거나 끈 자리의 재생 헤드 위치: 스냅이 켜져 있고 설정 ▸ 타임라인 ▸ "스냅 사용 시 타임라인에서 재생
+/// 헤드 스냅"이 켜져 있거나 ⇧를 누르고 있으면 클립 끝에 붙는다(FilmCraft와 같다).
+fn snapped_playhead(
+    view: &TimelineView,
+    layout: &Layout,
+    sequence: &Sequence,
+    x: f32,
+    modifiers: Modifiers,
+) -> SeqFrame {
+    if view.behaviour.snap_playhead || modifiers.shift {
+        snapped_frame(view, layout, sequence, x)
+    } else {
+        layout.frame_at(x)
+    }
+}
+
+/// `x`의 프레임(스냅이 켜져 있으면 클립 끝에 붙는다).
+fn snapped_frame(view: &TimelineView, layout: &Layout, sequence: &Sequence, x: f32) -> SeqFrame {
     let at = layout.frame_at(x);
     if view.snapping
         && let Some((frame, _)) = snap(view, layout, sequence, layout.edge_at(x).0, &[], false)
@@ -1496,14 +1663,13 @@ fn hover(
         }
         (Tool::Slip | Tool::Slide, Hit::Body { .. } | Hit::Edge { .. }) => Some(CursorIcon::ResizeHorizontal),
         (_, Hit::Transition { edge: Some(_), .. }) => Some(CursorIcon::ResizeColumn),
+        (Tool::RateStretch | Tool::Remix, Hit::Edge { clip, edge }) => {
+            out.bracket = bracket(layout, sequence, clip, edge, TrimMode::Regular)
+                .map(|(x, r, c, right)| (x, r, c.gamma_multiply(0.5), right));
+            Some(CursorIcon::ResizeColumn)
+        }
         (_, Hit::Edge { clip, edge }) => {
-            let mode = match tool {
-                Tool::Ripple => TrimMode::Ripple,
-                Tool::Rolling => TrimMode::Roll,
-                _ if modifiers.command && modifiers.shift => TrimMode::Roll,
-                _ if modifiers.command => TrimMode::Ripple,
-                _ => TrimMode::Regular,
-            };
+            let mode = edge_mode(view, layout, sequence, tool, modifiers, clip, edge, p.x);
             out.bracket = bracket(layout, sequence, clip, edge, mode)
                 .map(|(x, r, c, right)| (x, r, c.gamma_multiply(0.5), right));
             Some(CursorIcon::ResizeColumn)

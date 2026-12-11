@@ -1,0 +1,9 @@
+# crates/katarina-app/src/app/effect_controls_masks.rs — 효과 컨트롤의 마스크 줄. 형식: crates/katarina-i18n/src/table.rs
+타원 마스크 만들기	Create ellipse mask
+4점 다각형 마스크 만들기	Create 4-point polygon mask
+자유 그리기 베지어	Free draw bezier
+{name} 펼치기	Expand {name}
+마스크 삭제	Delete Mask
+{name} 마스크 모드	{name} Mask Mode
+반전됨	Inverted
+{name} 반전됨	{name} Inverted

@@ -1,0 +1,39 @@
+# crates/katarina-app/src/app/link_media.rs — 미디어 연결, 오프라인으로 만들기. 형식: crates/katarina-i18n/src/table.rs
+연결이 끊긴 미디어가 없습니다.	There is no missing media.
+미디어 연결	Link Media
+클립 {n}개의 미디어를 찾을 수 없습니다. 찾기, 폴더 검색 또는 오프라인 유지를 선택하세요.	Clips that can't find their media: {n}. Locate them, search a folder, or leave them offline.
+클립 이름	Clip Name
+파일 이름	File Name
+파일 경로	File Path
+상태	Status
+media	없음	Missing
+일치시킬 파일 속성:	Match file properties:
+파일 확장자	File Extension
+클립 ID(지문)	Clip ID (fingerprint)
+길이	Duration
+프레임 크기/속도	Frame Size / Rate
+나머지 자동 재연결	Relink others automatically
+검색 위치:	Search in:
+폴더	Folder
+정확한 이름만 일치	Exact name matches only
+후보 없음 — 폴더를 검색하거나 파일을 찾으세요.	No candidates yet — Search a folder or Locate the file.
+✔ 같은 파일	✔ same file
+✔ 일치	✔ matches
+✖ 다른 파일	✖ different file
+파일을 확인하는 중…	Checking files…
+모두 오프라인	Offline All
+link_media	찾기…	Locate…
+FFmpeg를 찾지 못해 파일을 확인할 수 없습니다.	FFmpeg wasn't found, so the files can't be checked.
+해당 이름을 찾을 수 없습니다.	Nothing found with that name.
+{new}이(가) {old}와(과) 맞지 않습니다: {problems}	{new} doesn't match {old}: {problems}
+미디어를 다시 연결했습니다.	Media relinked.
+미디어 {n}개를 다시 연결했습니다.	Media relinked: {n}.
+# 오프라인으로 만들기
+오프라인으로 만들기	Make Offline
+선택한 클립 {n}개를 오프라인으로 만듭니다. 다시 연결할 때까지 오프라인 슬레이트가 표시됩니다.	Selected clips to make offline: {n}. They show the offline slate until you link them again.
+미디어 파일을 디스크에 유지	Media files remain on disk
+미디어 파일 삭제	Media files are deleted
+항목 {n}개를 오프라인으로 만들었습니다.	Items made offline: {n}.
+ 미디어 파일 {deleted}개를 지웠습니다.	 Media files deleted: {deleted}.
+ {kept}개는 가져온 파일과 같은지 확인할 수 없거나 이미지 시퀀스라 지우지 않았습니다.	 Not deleted because they couldn't be confirmed as the imported files or are image sequences: {kept}.
+ {busy}개는 다른 프로그램이 쓰고 있어 지우지 못했습니다.	 Couldn't delete because another program is using them: {busy}.

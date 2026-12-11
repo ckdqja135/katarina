@@ -1,0 +1,25 @@
+# crates/katarina-app/src/dock.rs — 패널 이름과 패널 메뉴. 형식: crates/katarina-i18n/src/table.rs
+프로젝트	Project
+정보	Info
+효과	Effects
+작업 내역	History
+도구	Tools
+타임라인	Timeline
+오디오 미터	Audio Meters
+소스	Source
+효과 컨트롤	Effect Controls
+프로그램	Program
+속성	Properties
+텍스트	Text
+색 보정	Color Grading
+비디오 스코프	Video Scopes
+기본 그래픽	Essential Graphics
+오디오 트랙 믹서	Audio Track Mixer
+기본 사운드	Essential Sound
+마커	Markers
+미디어 브라우저	Media Browser
+패널 닫기	Close Panel
+패널 도킹	Dock Panel
+패널 도킹 해제	Undock Panel
+프레임 복원	Restore Frame
+프레임 최대화	Maximize Frame

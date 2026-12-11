@@ -31,6 +31,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use katarina_i18n::{t, tf};
+
 /// Bento 그릇을 여는 8바이트 마법수.
 const MAGIC: [u8; 8] = [0xA4, b'C', b'M', 0xA5, b'H', b'd', b'r', 0xD7];
 const LABEL_SIZE: usize = 24;
@@ -247,15 +249,15 @@ impl<'a> Container<'a> {
     /// `data`를 Bento 그릇으로 연다.
     pub fn open(data: &'a [u8]) -> Result<Container<'a>, String> {
         if !sniff(data) {
-            return Err("파일 끝에 Bento 레이블이 없습니다".into());
+            return Err(t!("파일 끝에 Bento 레이블이 없습니다").into());
         }
         let l = &data[data.len() - LABEL_SIZE..];
         let buf = usize::from(u16::from_be_bytes([l[10], l[11]])).max(1) * 1024;
         let toc_at = be32(l, 16).unwrap_or(0) as usize;
         let toc_len = be32(l, 20).unwrap_or(0) as usize;
         let toc = data
-            .get(toc_at..toc_at.checked_add(toc_len).ok_or("잘못된 TOC 크기")?)
-            .ok_or("TOC가 파일 밖에 있습니다")?;
+            .get(toc_at..toc_at.checked_add(toc_len).ok_or(t!("잘못된 TOC 크기"))?)
+            .ok_or(t!("TOC가 파일 밖에 있습니다"))?;
         let mut c = Container {
             data,
             objects: BTreeMap::new(),
@@ -267,7 +269,7 @@ impl<'a> Container<'a> {
             let op = toc[i];
             i += 1;
             let need =
-                |n: usize| -> Result<&[u8], String> { toc.get(i..i + n).ok_or_else(|| "잘린 TOC".to_string()) };
+                |n: usize| -> Result<&[u8], String> { toc.get(i..i + n).ok_or_else(|| t!("잘린 TOC").to_string()) };
             match op {
                 OP_NEW_OBJECT => {
                     obj = be32(need(4)?, 0).unwrap_or(0);
@@ -294,7 +296,7 @@ impl<'a> Container<'a> {
                 }
                 OP_OFFSET8_LEN4 | OP_CONTD_OFFSET8_LEN4 => {
                     let b = need(12)?;
-                    let off = u64::from_be_bytes(b[..8].try_into().map_err(|_| "잘린 TOC")?);
+                    let off = u64::from_be_bytes(b[..8].try_into().map_err(|_| t!("잘린 TOC"))?);
                     let seg = Seg::At(off, be32(b, 8).unwrap_or(0));
                     i += 12;
                     c.push_seg(obj, seg)?;
@@ -313,7 +315,7 @@ impl<'a> Container<'a> {
                 // 이 TOC 버퍼의 나머지는 쓰지 않는다.
                 OP_END_OF_BUFFER => i = (i - 1) / buf * buf + buf,
                 OP_PADDING | 0 => {}
-                other => return Err(format!("모르는 TOC 연산 {other}")),
+                other => return Err(tf!("모르는 TOC 연산 {other}", other)),
             }
         }
         // 전역 이름
@@ -327,7 +329,7 @@ impl<'a> Container<'a> {
             if let Some(n) = name {
                 name_bytes = name_bytes.saturating_add(n.len());
                 if name_bytes > MAX_NAME_BYTES {
-                    return Err("Bento 전역 이름이 한계를 넘습니다".into());
+                    return Err(t!("Bento 전역 이름이 한계를 넘습니다").into());
                 }
                 names.push((String::from_utf8_lossy(&n).trim_end_matches('\0').to_string(), id));
             }
@@ -341,9 +343,9 @@ impl<'a> Container<'a> {
             .objects
             .get_mut(&obj)
             .and_then(|v| v.last_mut())
-            .ok_or("TOC에 형식 없는 값")?;
+            .ok_or(t!("TOC에 형식 없는 값"))?;
         if p.segs.len() > 1 << 20 {
-            return Err("값 조각이 너무 많습니다".into());
+            return Err(t!("값 조각이 너무 많습니다").into());
         }
         p.segs.push(seg);
         Ok(())
@@ -356,21 +358,21 @@ impl<'a> Container<'a> {
                 Seg::Imm(b) => b.len(),
                 Seg::At(_, len) => *len as usize,
             };
-            total.checked_add(len).ok_or("Bento 값 길이가 넘칩니다")
+            total.checked_add(len).ok_or(t!("Bento 값 길이가 넘칩니다"))
         })?;
         if total > cap {
-            return Err("Bento 값이 한계를 넘습니다".into());
+            return Err(t!("Bento 값이 한계를 넘습니다").into());
         }
         let mut out = Vec::new();
         out.try_reserve_exact(total)
-            .map_err(|_| "Bento 값을 담을 메모리가 없습니다")?;
+            .map_err(|_| t!("Bento 값을 담을 메모리가 없습니다"))?;
         for s in &p.segs {
             match s {
                 Seg::Imm(b) => out.extend_from_slice(b),
                 Seg::At(off, len) => {
-                    let start = usize::try_from(*off).map_err(|_| "값 위치가 너무 큽니다")?;
-                    let end = start.checked_add(*len as usize).ok_or("잘못된 값 길이")?;
-                    out.extend_from_slice(self.data.get(start..end).ok_or("값이 파일 밖에 있습니다")?);
+                    let start = usize::try_from(*off).map_err(|_| t!("값 위치가 너무 큽니다"))?;
+                    let end = start.checked_add(*len as usize).ok_or(t!("잘못된 값 길이"))?;
+                    out.extend_from_slice(self.data.get(start..end).ok_or(t!("값이 파일 밖에 있습니다"))?);
                 }
             }
         }

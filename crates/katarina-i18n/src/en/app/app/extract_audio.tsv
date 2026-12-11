@@ -1,0 +1,6 @@
+# app/app/extract_audio.rs
+{stem} 오디오 추출.wav	{stem} Extracted Audio.wav
+{stem} 오디오 추출 {n}.wav	{stem} Extracted Audio {n}.wav
+오디오를 추출했습니다: {names}	Audio extracted: {names}
+오디오 추출을 취소했습니다.	Audio extraction canceled.
+오디오를 추출하지 못했습니다.	Couldn't extract the audio.

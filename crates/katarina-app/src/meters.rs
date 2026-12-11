@@ -13,6 +13,7 @@
 //!   ([`MeterPrefs`]).
 
 use eframe::egui::{Align2, Color32, FontId, Id, Painter, Rect, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
+use katarina_i18n::{t, tf};
 use katarina_media::Player;
 use katarina_media::loudness::Loudness;
 
@@ -145,7 +146,7 @@ impl AudioMeters {
         let rect = ui.max_rect();
         let changed = self.interact(ui, rect);
         let painter = ui.painter().clone();
-        let size = |text: &str, font: FontId| painter.layout_no_wrap(text.to_string(), font, theme::TEXT).size();
+        let size = |text: &str, font: FontId| painter.layout_no_wrap(text.to_string(), font, theme::text()).size();
         let parts = parts(rect, self.prefs.range_db, &size);
         if let Some((readout, units)) = parts.readout {
             self.readout(&painter, readout, units);
@@ -156,7 +157,7 @@ impl AudioMeters {
                 pos2(rect.right() - 4.0, parts.area.bottom() + 4.0),
             ),
             0.0,
-            theme::METER_BG,
+            theme::meter_bg(),
         );
         let (w, pitch) = bar_pitch(parts.area);
         for (ch, m) in self.levels.iter().enumerate() {
@@ -173,7 +174,7 @@ impl AudioMeters {
                 Align2::RIGHT_CENTER,
                 db.to_string(),
                 theme::ui(SCALE_FONT),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
         if let Some(r) = parts.unit {
@@ -182,11 +183,17 @@ impl AudioMeters {
                 Align2::RIGHT_CENTER,
                 "dB",
                 theme::ui(SCALE_FONT),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
         for r in &parts.names {
-            painter.text(r.center(), Align2::CENTER_CENTER, "S", theme::ui(10.0), theme::TEXT_DIM);
+            painter.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                "S",
+                theme::ui(10.0),
+                theme::text_dim(),
+            );
         }
         changed.then_some(self.prefs)
     }
@@ -194,7 +201,7 @@ impl AudioMeters {
     /// 클릭하면 다음 막대 모양, 오른쪽 클릭하면 메뉴. 표시를 바꿨으면 `true`.
     fn interact(&mut self, ui: &mut Ui, rect: Rect) -> bool {
         let response = ui.interact(rect, Id::unique("audio meters"), Sense::click());
-        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, "오디오 미터"));
+        response.widget_info(|| WidgetInfo::labeled(Role::Button, true, t!("오디오 미터")));
         let mut changed = response.clicked();
         if changed {
             self.prefs.style = self.prefs.style.next();
@@ -205,18 +212,20 @@ impl AudioMeters {
                 changed |= ui.radio_value(&mut prefs.style, style, style.name()).changed();
             }
             ui.separator();
-            changed |= ui.checkbox(&mut prefs.valleys, "최저점 표시").changed();
-            changed |= ui.checkbox(&mut prefs.gradient, "색 그라디언트 표시").changed();
+            changed |= ui.checkbox(&mut prefs.valleys, t!("최저점 표시")).changed();
+            changed |= ui.checkbox(&mut prefs.gradient, t!("색 그라디언트 표시")).changed();
             ui.separator();
             changed |= ui
-                .radio_value(&mut prefs.static_peaks, false, "최고점 움직임")
+                .radio_value(&mut prefs.static_peaks, false, t!("최고점 움직임"))
                 .changed();
-            changed |= ui.radio_value(&mut prefs.static_peaks, true, "최고점 고정").changed();
-            let reset = ui.button("표시 초기화").clicked();
+            changed |= ui
+                .radio_value(&mut prefs.static_peaks, true, t!("최고점 고정"))
+                .changed();
+            let reset = ui.button(t!("표시 초기화")).clicked();
             ui.separator();
             for range in MeterPrefs::RANGES {
                 changed |= ui
-                    .radio_value(&mut prefs.range_db, range, format!("{range} dB 범위"))
+                    .radio_value(&mut prefs.range_db, range, tf!("{range} dB 범위", range))
                     .changed();
             }
             if reset {
@@ -231,7 +240,7 @@ impl AudioMeters {
 
     /// 맨 아래 수치 칸: M·S·I LUFS와 TP dBTP.
     fn readout(&self, painter: &Painter, rect: Rect, units: bool) {
-        painter.rect_filled(rect, 2.0, theme::METER_READOUT_BG);
+        painter.rect_filled(rect, 2.0, theme::meter_readout_bg());
         let [m, s, i, tp] = self.loudness();
         let text = |v: f64| {
             if v.is_finite() && v > -70.0 {
@@ -248,15 +257,15 @@ impl AudioMeters {
                 Align2::LEFT_CENTER,
                 label,
                 theme::ui(READOUT_FONT),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             let over = label == "TP" && value > -1.0;
             let color = if over {
                 Color32::from_rgb(0xe0, 0x50, 0x40)
             } else if label == "I" {
-                theme::TIMECODE
+                theme::timecode_color()
             } else {
-                theme::TEXT
+                theme::text()
             };
             let unit = match (units, label == "TP") {
                 (false, _) => "",

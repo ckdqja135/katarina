@@ -7,6 +7,7 @@ use katarina_core::{
     AssetId, EditCommand, MAX_SYNTHETIC_SIZE, SYNTHETIC_DEFAULT_SECONDS, SYNTHETIC_MAX_SECONDS, Synthetic,
     TICKS_PER_SECOND, Tick,
 };
+use katarina_i18n::t;
 
 use super::KatarinaApp;
 use crate::theme;
@@ -82,13 +83,13 @@ impl KatarinaApp {
         };
         let mut done = None;
         let modal = modal(ctx, "new-color-matte", |ui| {
-            title(ui, "새 색상 매트");
-            row(ui, "색상:", |ui| color_button(ui, &mut draft.color, "색상"));
-            row(ui, "이름:", |ui| {
+            title(ui, t!("새 색상 매트"));
+            row(ui, t!("색상:"), |ui| color_button(ui, &mut draft.color, t!("색상")));
+            row(ui, t!("이름:"), |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(220.0));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "이름"));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("이름")));
             });
-            for (name, value) in [("가로:", &mut draft.width), ("세로:", &mut draft.height)] {
+            for (name, value) in [(t!("가로:"), &mut draft.width), (t!("세로:"), &mut draft.height)] {
                 row(ui, name, |ui| {
                     let r = ui.add(DragValue::new(value).range(1..=MAX_SYNTHETIC_SIZE).suffix(" px"));
                     r.widget_info(|| {
@@ -96,15 +97,15 @@ impl KatarinaApp {
                     });
                 });
             }
-            row(ui, "길이:", |ui| {
+            row(ui, t!("길이:"), |ui| {
                 let r = ui.add(
                     DragValue::new(&mut draft.seconds)
                         .range(0.04..=SYNTHETIC_MAX_SECONDS as f64)
                         .speed(0.1)
                         .max_decimals(2)
-                        .suffix(" 초"),
+                        .suffix(t!(" 초")),
                 );
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "길이"));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("길이")));
             });
             done = super::tracks_dialog::buttons(ui, true);
         });
@@ -140,8 +141,8 @@ impl KatarinaApp {
         }
         let mut done = None;
         let modal = modal(ctx, "matte-color", |ui| {
-            title(ui, "색상 매트 색상");
-            row(ui, "색상:", |ui| color_button(ui, &mut matte.color, "색상"));
+            title(ui, t!("색상 매트 색상"));
+            row(ui, t!("색상:"), |ui| color_button(ui, &mut matte.color, t!("색상")));
             done = super::tracks_dialog::buttons(ui, true);
         });
         if ctx.input(|i| i.key_pressed(Key::Enter)) && !ctx.egui_wants_keyboard_input() {
@@ -177,13 +178,13 @@ fn modal(ctx: &egui::Context, id: &str, add: impl FnOnce(&mut egui::Ui)) -> egui
 }
 
 fn title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::semibold(14.0)).color(theme::TEXT));
+    ui.label(RichText::new(text).font(theme::semibold(14.0)).color(theme::text()));
     ui.add_space(8.0);
 }
 
 fn row(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
-        super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::TEXT_DIM));
+        super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::text_dim()));
         add(ui);
     });
 }
@@ -194,6 +195,6 @@ fn color_button(ui: &mut egui::Ui, color: &mut [u8; 3], name: &str) {
     ui.label(
         RichText::new(format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2]))
             .monospace()
-            .color(theme::TEXT_DIM),
+            .color(theme::text_dim()),
     );
 }

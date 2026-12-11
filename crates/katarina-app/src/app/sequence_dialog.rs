@@ -14,6 +14,7 @@
 
 use eframe::egui::{self, ComboBox, DragValue, Key, RichText, Ui};
 use katarina_core::{EditCommand, FRAME_SIZE_RANGE, FrameRate, HlgSdr, SdrConversion, Sequence};
+use katarina_i18n::{t, t_dyn, tf, tn};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -39,7 +40,7 @@ const TIMEBASES: [(u32, u32); 15] = [
     (120, 1),
 ];
 /// 바꿀 수 없는 항목의 안내.
-const NOT_YET: &str = "Katarina에서 아직 지원되지 않음";
+const NOT_YET: &str = tn!("Katarina에서 아직 지원되지 않음");
 /// 이름 칸 너비.
 const LABEL_W: f32 = 130.0;
 
@@ -119,9 +120,13 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(
-                    RichText::new(if draft.new { "새 시퀀스" } else { "시퀀스 설정" })
-                        .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                    RichText::new(if draft.new {
+                        t!("새 시퀀스")
+                    } else {
+                        t!("시퀀스 설정")
+                    })
+                    .font(theme::semibold(14.0))
+                    .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 form(ui, &mut draft);
@@ -164,17 +169,17 @@ impl KatarinaApp {
 /// 이름 칸과 값 한 줄. `enabled`가 아니면 흐리게 보이고 "아직 지원되지 않음"을 알린다.
 fn row(ui: &mut Ui, name: &str, enabled: bool, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::TEXT_DIM));
+        super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::text_dim()));
         let inner = ui.add_enabled_ui(enabled, add).response;
         if !enabled {
-            inner.on_disabled_hover_text(NOT_YET);
+            inner.on_disabled_hover_text(t_dyn(NOT_YET));
         }
     });
 }
 
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::TEXT));
+    ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::text()));
 }
 
 /// 두 수의 가로세로 비(예: 16:9).
@@ -192,22 +197,22 @@ fn aspect(width: u32, height: u32) -> String {
 /// 시간 기준 표기: 정수면 그대로, 아니면 소수 둘째 자리까지(23.98프레임/초).
 fn timebase(rate: FrameRate) -> String {
     if rate.den() == 1 {
-        format!("{}프레임/초", rate.num())
+        tf!("{rate}프레임/초", rate = rate.num())
     } else {
-        format!("{:.2}프레임/초", rate.as_f64())
+        tf!("{rate}프레임/초", rate = format!("{:.2}", rate.as_f64()))
     }
 }
 
 fn form(ui: &mut Ui, d: &mut SequenceDraft) {
-    row(ui, "시퀀스 이름:", true, |ui| {
+    row(ui, t!("시퀀스 이름:"), true, |ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "시퀀스 이름"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("시퀀스 이름")));
     });
-    row(ui, "편집 모드:", false, |ui| {
-        ui.label("사용자 정의");
+    row(ui, t!("편집 모드:"), false, |ui| {
+        ui.label(t!("사용자 정의"));
     });
     // 시간 기준은 만들 때만 고른다(만든 뒤에는 아직 바꾸지 못한다).
-    row(ui, "시간 기준:", d.new, |ui| {
+    row(ui, t!("시간 기준:"), d.new, |ui| {
         if !d.new {
             ui.label(timebase(d.frame_rate));
             return;
@@ -223,14 +228,14 @@ fn form(ui: &mut Ui, d: &mut SequenceDraft) {
                 }
             })
             .response;
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "시간 기준"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("시간 기준")));
     });
 
-    section(ui, "비디오");
-    row(ui, "프레임 크기:", true, |ui| {
+    section(ui, t!("비디오"));
+    row(ui, t!("프레임 크기:"), true, |ui| {
         for (value, name, what) in [
-            (&mut d.width, "가로", "프레임 크기 가로"),
-            (&mut d.height, "세로", "프레임 크기 세로"),
+            (&mut d.width, t!("가로"), t!("프레임 크기 가로")),
+            (&mut d.height, t!("세로"), t!("프레임 크기 세로")),
         ] {
             let r = ui.add(
                 DragValue::new(value)
@@ -238,26 +243,26 @@ fn form(ui: &mut Ui, d: &mut SequenceDraft) {
                     .speed(2.0),
             );
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, what));
-            ui.label(RichText::new(name).color(theme::TEXT_DIM));
+            ui.label(RichText::new(name).color(theme::text_dim()));
         }
-        ui.label(RichText::new(aspect(d.width, d.height)).color(theme::TEXT_DIM));
+        ui.label(RichText::new(aspect(d.width, d.height)).color(theme::text_dim()));
     });
     if !d.valid() {
         ui.label(
-            RichText::new("프레임 크기는 16–8192의 짝수여야 합니다.")
+            RichText::new(t!("프레임 크기는 16–8192의 짝수여야 합니다."))
                 .size(11.5)
                 .color(theme::DANGER),
         );
     }
-    row(ui, "픽셀 종횡비:", false, |ui| {
-        ui.label("정사각형 픽셀 (1.0)");
+    row(ui, t!("픽셀 종횡비:"), false, |ui| {
+        ui.label(t!("정사각형 픽셀 (1.0)"));
     });
-    row(ui, "필드:", false, |ui| {
-        ui.label("필드 없음 (프로그레시브 스캔)");
+    row(ui, t!("필드:"), false, |ui| {
+        ui.label(t!("필드 없음 (프로그레시브 스캔)"));
     });
 
-    section(ui, "오디오");
-    row(ui, "샘플 레이트:", true, |ui| {
+    section(ui, t!("오디오"));
+    row(ui, t!("샘플 레이트:"), true, |ui| {
         let r = ComboBox::from_id_salt("sequence-sample-rate")
             .selected_text(format!("{} Hz", d.sample_rate))
             .show_ui(ui, |ui| {
@@ -271,28 +276,28 @@ fn form(ui: &mut Ui, d: &mut SequenceDraft) {
                 }
             })
             .response;
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "샘플 레이트"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("샘플 레이트")));
     });
     if !d.new {
         ui.add_space(8.0);
-        ui.checkbox(&mut d.scale_motion, "프레임 크기 변경 시 모션 효과 비율 맞춤");
+        ui.checkbox(&mut d.scale_motion, t!("프레임 크기 변경 시 모션 효과 비율 맞춤"));
 
-        section(ui, "색상 관리");
-        row(ui, "작업 색 공간:", false, |ui| {
+        section(ui, t!("색상 관리"));
+        row(ui, t!("작업 색 공간:"), false, |ui| {
             ui.label("Rec. 709");
         });
-        ui.checkbox(&mut d.sdr.tone_map, "미디어 자동 톤 매핑 (HDR 및 로그를 SDR로)");
-        row(ui, "HLG를 SDR로:", true, |ui| {
+        ui.checkbox(&mut d.sdr.tone_map, t!("미디어 자동 톤 매핑 (HDR 및 로그를 SDR로)"));
+        row(ui, t!("HLG를 SDR로:"), true, |ui| {
             let r = ComboBox::from_id_salt("sequence-hlg-sdr")
                 .width(200.0)
-                .selected_text(d.sdr.hlg.label())
+                .selected_text(t_dyn(d.sdr.hlg.label()))
                 .show_ui(ui, |ui| {
                     for hlg in HlgSdr::ALL {
-                        ui.selectable_value(&mut d.sdr.hlg, hlg, hlg.label());
+                        ui.selectable_value(&mut d.sdr.hlg, hlg, t_dyn(hlg.label()));
                     }
                 })
                 .response;
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "HLG를 SDR로"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("HLG를 SDR로")));
         });
     }
 }

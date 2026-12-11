@@ -6,6 +6,7 @@
 
 use eframe::egui::{self, Color32, DragValue, Key, RichText};
 use katarina_core::{EditCommand, Transition, TransitionId};
+use katarina_i18n::{t, tf};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -37,21 +38,22 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(280.0);
-                ui.label(RichText::new("전환 지속 시간 설정").font(theme::semibold(15.0)));
+                ui.label(RichText::new(t!("전환 지속 시간 설정")).font(theme::semibold(15.0)));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.label("길이");
-                    ui.add(DragValue::new(&mut dialog.frames).range(1..=9999).suffix(" 프레임"))
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "길이"));
-                    ui.label(RichText::new(format!("{:.2}초", dialog.frames as f64 / rate)).color(theme::TEXT_DIM));
+                    ui.label(t!("길이"));
+                    ui.add(DragValue::new(&mut dialog.frames).range(1..=9999).suffix(t!(" 프레임")))
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("길이")));
+                    let secs = format!("{:.2}", dialog.frames as f64 / rate);
+                    ui.label(RichText::new(tf!("{secs}초", secs)).color(theme::text_dim()));
                 });
                 ui.add_space(12.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let ok = egui::Button::new(RichText::new("확인").color(Color32::WHITE)).fill(theme::ACCENT);
+                    let ok = egui::Button::new(RichText::new(t!("확인")).color(Color32::WHITE)).fill(theme::accent());
                     if ui.add(ok).clicked() {
                         done = Some(true);
                     }
-                    if ui.button("취소").clicked() {
+                    if ui.button(t!("취소")).clicked() {
                         done = Some(false);
                     }
                 });

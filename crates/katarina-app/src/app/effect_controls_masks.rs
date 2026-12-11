@@ -21,6 +21,7 @@ use eframe::egui::{self, DragValue, RichText, Sense, Stroke, Ui, vec2};
 use katarina_core::keyframe_edit::KeyTarget;
 use katarina_core::mask::{Mask, MaskChange, MaskEdit, MaskMode, MaskParam, MaskPath};
 use katarina_core::{Clip, FrameRate, SeqFrame};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::mask_overlay::MaskAction;
 use super::{Action, KatarinaApp};
@@ -66,21 +67,22 @@ fn tools(ui: &mut Ui, app: &KatarinaApp, clip: &Clip, locked: bool, actions: &mu
         ui.horizontal(|ui| {
             ui.add_space(ICON + 4.0);
             for (icon, tip) in [
-                (Icon::Ellipse, "타원 마스크 만들기"),
-                (Icon::Rectangle, "4점 다각형 마스크 만들기"),
-                (Icon::Pen, "자유 그리기 베지어"),
+                (Icon::Ellipse, t!("타원 마스크 만들기")),
+                (Icon::Rectangle, t!("4점 다각형 마스크 만들기")),
+                (Icon::Pen, t!("자유 그리기 베지어")),
             ] {
                 let (rect, response) = ui.allocate_exact_size(vec2(20.0, 18.0), Sense::click());
                 let enabled = ui.is_enabled();
                 let on = icon == Icon::Pen && pen_on;
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, tip));
                 if response.hovered() && enabled {
-                    ui.painter().rect_filled(rect, 3.0, theme::ACCENT.gamma_multiply(0.18));
+                    ui.painter()
+                        .rect_filled(rect, 3.0, theme::accent().gamma_multiply(0.18));
                 }
                 let colour = match (enabled, on) {
-                    (false, _) => theme::TEXT_FAINT,
-                    (true, true) => theme::ACCENT,
-                    (true, false) => theme::TEXT_DIM,
+                    (false, _) => theme::text_faint(),
+                    (true, true) => theme::accent(),
+                    (true, false) => theme::text_dim(),
                 };
                 icons::paint(ui.painter(), rect.shrink(3.0), icon, colour);
                 if response.on_hover_text(tip).clicked()
@@ -141,7 +143,7 @@ fn mask_rows(
             // 펼치기.
             let (twirl, toggle) = ui.allocate_exact_size(vec2(10.0, ICON), Sense::click());
             let enabled = ui.is_enabled();
-            let label = format!("{} 펼치기", mask.name);
+            let label = tf!("{name} 펼치기", name = mask.name);
             toggle.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, &label));
             let c = twirl.center();
             let points = if open {
@@ -150,17 +152,21 @@ fn mask_rows(
                 vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
             };
             ui.painter()
-                .add(egui::Shape::convex_polygon(points, theme::TEXT_DIM, Stroke::NONE));
+                .add(egui::Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
             if toggle.clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(open_id(clip, mask), !open));
             }
             // 모양과 이름: 누르면 고르고, 고른 것을 누르면 놓는다.
             let (shape, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-            let tint = if selected { theme::ACCENT } else { theme::TEXT_DIM };
+            let tint = if selected { theme::accent() } else { theme::text_dim() };
             icons::paint(ui.painter(), shape, glyph(&mask.path), tint);
             let name = ui.add(
-                egui::Label::new(RichText::new(&mask.name).color(if selected { theme::TEXT } else { theme::TEXT_DIM }))
-                    .sense(Sense::click()),
+                egui::Label::new(RichText::new(&mask.name).color(if selected {
+                    theme::text()
+                } else {
+                    theme::text_dim()
+                }))
+                .sense(Sense::click()),
             );
             name.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, selected, &mask.name));
             if name.clicked() {
@@ -169,7 +175,7 @@ fn mask_rows(
             }
             name.context_menu(|ui| {
                 theme::menu_style(ui.style_mut());
-                if ui.button("마스크 삭제").clicked() {
+                if ui.button(t!("마스크 삭제")).clicked() {
                     actions.push(edit(MaskEdit::Delete { mask: mask.uid }));
                     ui.close();
                 }
@@ -177,13 +183,13 @@ fn mask_rows(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(14.0);
                 let mut mode = mask.mode;
-                let label = format!("{} 마스크 모드", mask.name);
+                let label = tf!("{name} 마스크 모드", name = mask.name);
                 let response = egui::ComboBox::from_id_salt(("mask-mode", clip.id, mask.uid))
                     .width(88.0)
-                    .selected_text(mode.name())
+                    .selected_text(t_dyn(mode.name()))
                     .show_ui(ui, |ui| {
                         for m in MaskMode::ALL {
-                            ui.selectable_value(&mut mode, m, m.name());
+                            ui.selectable_value(&mut mode, m, t_dyn(m.name()));
                         }
                     })
                     .response;
@@ -206,11 +212,11 @@ fn mask_rows(
         // 반전됨(키프레임이 없다).
         ui.horizontal(|ui| {
             ui.add_space(ICON + 4.0 + 10.0 + ICON + 2.0 * ui.spacing().item_spacing.x);
-            super::panels::cell(ui, NAME_W - ICON, RichText::new("반전됨").color(theme::TEXT_DIM));
+            super::panels::cell(ui, NAME_W - ICON, RichText::new(t!("반전됨")).color(theme::text_dim()));
             let mut inverted = mask.inverted;
             let response = ui.checkbox(&mut inverted, "");
             let enabled = ui.is_enabled();
-            let label = format!("{} 반전됨", mask.name);
+            let label = tf!("{name} 반전됨", name = mask.name);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, inverted, &label));
             if response.changed() {
                 actions.push(edit(MaskEdit::Change {
@@ -239,7 +245,7 @@ fn value_row(
         MaskParam::Expansion => mask.expansion_keys.iter().map(|k| (k.at, k.interp)).collect(),
     };
     let animated = !times.is_empty();
-    let name = format!("{} {}", mask.name, param.name());
+    let name = format!("{} {}", mask.name, t_dyn(param.name()));
     let edit = |edit: MaskEdit, dragging: bool| {
         Action::Mask(MaskAction::Edit {
             clip: clip.id,
@@ -252,13 +258,22 @@ fn value_row(
         let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
         let enabled = ui.is_enabled();
         watch.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, enabled, animated, format!("{name} 애니메이션 전환"))
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                enabled,
+                animated,
+                tf!("{name} 애니메이션 전환", name),
+            )
         });
         super::effect_controls::stopwatch(ui, rect, animated, watch.hovered());
-        if watch.on_hover_text("애니메이션 전환").clicked() {
+        if watch.on_hover_text(t!("애니메이션 전환")).clicked() {
             actions.push(edit(MaskEdit::ToggleAnimation { mask: mask.uid, param }, false));
         }
-        super::panels::cell(ui, NAME_W - ICON, RichText::new(param.name()).color(theme::TEXT_DIM));
+        super::panels::cell(
+            ui,
+            NAME_W - ICON,
+            RichText::new(t_dyn(param.name())).color(theme::text_dim()),
+        );
         ui.allocate_ui_with_layout(
             vec2(VALUES_W, ICON + 4.0),
             egui::Layout::left_to_right(egui::Align::Center),

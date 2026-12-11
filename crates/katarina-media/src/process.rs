@@ -3,7 +3,7 @@
 //! FFmpeg는 항상 구조화된 인자로 직접 실행한다(셸 문자열 없음). 종료시키는
 //! 대상은 이 모듈이 직접 시작해 핸들을 가진 프로세스뿐이다.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -80,11 +80,32 @@ pub enum RunError {
 /// 명령을 실행하고 표준 출력을 모은다. 시간·출력 크기 상한을 넘거나 취소되면
 /// 프로세스를 종료시키고 회수한 뒤 돌아온다. 어떤 경우에도 프로세스가 남지 않는다.
 pub fn run_limited(command: &mut Command, limits: Limits<'_>) -> Result<Captured, RunError> {
+    run(command, None, limits)
+}
+
+/// [`run_limited`]과 같고, `input`을 표준 입력으로 준다(다 쓰면 닫는다). 명령줄 인자는 다른 사용자도 볼 수
+/// 있으므로 비밀(API 키 등)은 이렇게 넘긴다. 입력은 따로 스레드에서 써서, 자식이 출력을 내느라 입력을 읽지
+/// 않아도 파이프가 서로 막히지 않는다.
+pub fn run_limited_input(command: &mut Command, input: Vec<u8>, limits: Limits<'_>) -> Result<Captured, RunError> {
+    run(command, Some(input), limits)
+}
+
+fn run(command: &mut Command, input: Option<Vec<u8>>, limits: Limits<'_>) -> Result<Captured, RunError> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(RunError::Spawn)?;
+    // 자식이 일찍 끝나거나 종료되면 쓰기가 실패한다(깨진 파이프). 그때는 그냥 멈춘다.
+    let writer = input.map(|input| {
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        thread::spawn(move || {
+            let _ = stdin.write_all(&input);
+        })
+    });
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));
 
@@ -128,6 +149,9 @@ pub fn run_limited(command: &mut Command, limits: Limits<'_>) -> Result<Captured
     if outcome.is_err() {
         let _ = child.kill();
         let _ = child.wait();
+    }
+    if let Some(writer) = writer {
+        let _ = writer.join();
     }
     let stdout = reader.join().unwrap_or_default();
     let stderr = stderr.join().unwrap_or_default();
@@ -272,6 +296,44 @@ mod tests {
             limits(&cancel, Duration::from_secs(30), 64 * 1024),
         );
         assert!(matches!(result, Err(RunError::OutputTooLarge)), "{result:?}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn input_reaches_the_process_and_large_input_does_not_deadlock() {
+        let cancel = AtomicBool::new(false);
+        let mut cat = command(Path::new("cat"));
+        let captured = run_limited_input(
+            &mut cat,
+            b"--url x".to_vec(),
+            limits(&cancel, Duration::from_secs(10), 1024),
+        )
+        .unwrap();
+        assert_eq!(captured.stdout, b"--url x");
+        // 파이프 버퍼보다 훨씬 큰 입력을 다 읽기 전에 출력부터 내는 명령도 끝까지 간다.
+        let big = vec![b'a'; 4 << 20];
+        let mut cat = command(Path::new("cat"));
+        let captured =
+            run_limited_input(&mut cat, big.clone(), limits(&cancel, Duration::from_secs(30), 8 << 20)).unwrap();
+        assert_eq!(captured.stdout.len(), big.len());
+        // 입력을 읽지 않고 끝나는 명령에서도 돌아온다.
+        let mut quit = command(Path::new("sh"));
+        quit.args(["-c", "exit 0"]);
+        let captured = run_limited_input(&mut quit, big, limits(&cancel, Duration::from_secs(30), 1024)).unwrap();
+        assert!(captured.status.success());
+    }
+
+    #[test]
+    fn a_process_waiting_for_more_input_is_still_stopped_at_the_timeout() {
+        let cancel = AtomicBool::new(false);
+        let started = Instant::now();
+        let result = run_limited_input(
+            &mut sleeper(),
+            vec![b'a'; 4 << 20],
+            limits(&cancel, Duration::from_millis(200), 1024),
+        );
+        assert!(matches!(result, Err(RunError::TimedOut)), "{result:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

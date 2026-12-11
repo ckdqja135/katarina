@@ -1,0 +1,5 @@
+# crates/katarina-app/src/app/text_properties_dialog.rs — 텍스트 속성 창. 형식: crates/katarina-i18n/src/table.rs
+텍스트 레이어 유형	Text Layer Type
+단락 텍스트	Paragraph Text
+포인트 텍스트	Point Text
+텍스트 스타일	Text Styling

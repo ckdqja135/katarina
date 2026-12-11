@@ -1,0 +1,25 @@
+# crates/katarina-app/src/app/marker_dialog.rs — 마커 창, Flash 큐 마커 창. 형식: crates/katarina-i18n/src/table.rs
+올바른 HH:MM:SS:FF 타임코드를 입력하세요	Enter a valid HH:MM:SS:FF timecode
+범위 마커에는 양수 길이가 필요합니다	A range marker needs a positive duration
+시퀀스: {name}	Sequence: {name}
+소스: {name}	Source: {name}
+마커가 변경되거나 제거되었습니다. 계속하려면 다시 여세요.	Marker changed or was removed. Reopen it to continue.
+마커가 속한 항목을 사용할 수 없습니다	Marker owner is unavailable
+마커 편집 @ {time}	Edit Marker @ {time}
+Flash 큐 마커	Flash Cue Marker
+작성자	Creator
+시간	Time
+범위 마커	Range marker
+메모	Notes
+옵션	Options
+주석 마커	Comment Marker
+챕터 마커	Chapter Marker
+세그먼트 마커	Segmentation Marker
+웹 링크	Web Link
+링크 열기	Open Link
+이 주소를 웹 브라우저에서 엽니다	Opens this address in your web browser
+인증 정보가 없는 올바른 HTTP 또는 HTTPS URL을 입력하세요	Enter a valid HTTP or HTTPS URL without credentials
+완료	Done
+이전	Previous
+다음	Next
+삭제	Delete

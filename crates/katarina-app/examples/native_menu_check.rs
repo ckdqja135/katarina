@@ -223,14 +223,22 @@ mod mac {
             pick_save_file: Box::new(|_: &str, _: &str, _: &str| None),
             templates: None,
             audio: AudioBackend::Disabled,
+            // 녹음하지 않는다(장치는 녹음을 시작할 때에만 연다).
+            audio_input: Box::new(katarina_media::DeviceInput::new()),
             export: ExportSettings::default(),
             export_folder: Some(dir.path().to_path_buf()),
             check_update: |_| None,
+            update_interval: std::time::Duration::from_secs(3600),
             native_menu: true,
             // 사용자의 설정 파일은 건드리지 않는다.
             preferences: None,
             // 확인 중에 다른 앱을 열지 않는다.
             open_path: Box::new(|_: &Path| {}),
+            // 사용자의 키체인은 건드리지 않는다. 키가 없으니 AI 요청도 나가지 않는다.
+            keys: Arc::new(katarina_app::ai::MemoryKeys::default()),
+            http: Arc::new(katarina_app::ai::curl::Curl),
+            // 메뉴를 한국어 이름으로 찾는다(이 Mac의 언어와 상관없이).
+            system_languages: || vec!["ko-KR".to_string()],
         };
 
         let saved = project_file.clone();

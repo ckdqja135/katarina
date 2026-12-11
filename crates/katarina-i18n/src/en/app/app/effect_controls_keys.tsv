@@ -1,0 +1,6 @@
+# crates/katarina-app/src/app/effect_controls_keys.rs — 효과 컨트롤의 키프레임 영역. 형식: crates/katarina-i18n/src/table.rs
+키프레임 영역	Keyframe Area
+{name} 키프레임 {n}	{name} keyframe {n}
+시간 다시 매기기 속도 키프레임 {n}	Time Remapping Speed keyframe {n}
+잘라내기	Cut
+붙여넣기	Paste

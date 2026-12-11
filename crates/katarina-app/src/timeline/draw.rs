@@ -9,6 +9,7 @@ use eframe::egui::{
 use katarina_core::{
     Clip, ClipId, Edge, EditCommand, FrameRate, MediaAsset, MediaKind, Project, SeqFrame, Sequence, TrackKind,
 };
+use katarina_i18n::{t, t_dyn};
 use katarina_media::overview::{PEAK_RATE, SAMPLES_PER_PEAK};
 
 use super::interact::Outcome;
@@ -22,13 +23,13 @@ use crate::theme;
 
 /// 트랙 줄의 바탕과 구분선.
 pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
-    painter.rect_filled(layout.content, 0.0, theme::PANEL_BG);
+    painter.rect_filled(layout.content, 0.0, theme::panel_bg());
     // 시작·끝 표시 구간은 트랙 전체에 음영을 깐다.
     if let Some((a, b)) = marked_x(layout, sequence) {
         painter.with_clip_rect(layout.content).rect_filled(
             Rect::from_min_max(pos2(a, layout.content.top()), pos2(b, layout.content.bottom())),
             0.0,
-            theme::IN_OUT_SHADE,
+            theme::in_out_shade(),
         );
     }
     let top_video = sequence.video_tracks().len();
@@ -43,7 +44,7 @@ pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
                 pos2(lane.left(), row.rect.bottom() - 0.5),
                 pos2(lane.right(), row.rect.bottom() - 0.5),
             ],
-            Stroke::new(1.0, theme::SEPARATOR),
+            Stroke::new(1.0, theme::separator()),
         );
         if row.kind == TrackKind::Video && row.index + 1 == top_video {
             p.line_segment(
@@ -51,7 +52,7 @@ pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
                     pos2(lane.left(), row.rect.top() + 0.5),
                     pos2(lane.right(), row.rect.top() + 0.5),
                 ],
-                Stroke::new(1.0, theme::SEPARATOR),
+                Stroke::new(1.0, theme::separator()),
             );
         }
     }
@@ -59,7 +60,7 @@ pub(super) fn lanes(painter: &Painter, layout: &Layout, sequence: &Sequence) {
 
 /// 클립의 레이블 색: 편집 ▸ 레이블로 붙인 색, 없으면 원본 항목의 레이블([`Project::clip_label`]).
 fn label_color(project: &Project, clip: &katarina_core::Clip) -> Color32 {
-    crate::markers::color32(project.clip_label(clip).rgb())
+    crate::markers::color32(theme::label_rgb(project.clip_label(clip)))
 }
 
 pub(super) fn clips(
@@ -159,7 +160,7 @@ pub(super) fn clips(
                     name,
                     theme::ui(11.5),
                     if clip.disabled {
-                        theme::TEXT_FAINT
+                        theme::text_faint()
                     } else {
                         theme::CLIP_NAME
                     },
@@ -311,7 +312,7 @@ fn transitions(p: &Painter, layout: &Layout, row: &Row, track: &katarina_core::T
             StrokeKind::Inside,
         );
         if project.selected_transitions().contains(&t.id) {
-            cp.rect_stroke(r, 0.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+            cp.rect_stroke(r, 0.0, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
         }
         if r.width() > 34.0 && !audio {
             let tag = Rect::from_min_size(r.min + vec2(2.0, 2.0), vec2((r.width() - 4.0).min(80.0), 13.0));
@@ -319,7 +320,7 @@ fn transitions(p: &Painter, layout: &Layout, row: &Row, track: &katarina_core::T
             cp.text(
                 pos2(tag.left() + 3.0, tag.center().y),
                 Align2::LEFT_CENTER,
-                t.kind.name(),
+                t_dyn(t.kind.name()),
                 theme::ui(10.5),
                 Color32::from_rgb(0xd9, 0xd9, 0xd9),
             );
@@ -454,7 +455,7 @@ pub(super) fn divider(ui: &mut Ui, view: &mut TimelineView, layout: &Layout) {
         pos2(layout.panel.left(), layout.video_area.bottom()),
         pos2(layout.content.right(), layout.audio_area.top()),
     );
-    ui.painter().rect_filled(rect, 0.0, theme::APP_BG);
+    ui.painter().rect_filled(rect, 0.0, theme::app_bg());
     let response = ui.interact(rect, eframe::egui::Id::unique("timeline-divider"), Sense::drag());
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(CursorIcon::ResizeVertical);
@@ -480,18 +481,18 @@ pub(super) fn top(
     painter.rect_filled(
         Rect::from_min_max(panel.min, pos2(panel.right(), layout.ruler.bottom())),
         0.0,
-        theme::PANEL_BG,
+        theme::panel_bg(),
     );
     painter.text(
         pos2(panel.left() + 14.0, panel.top() + 14.0),
         Align2::LEFT_CENTER,
         smpte(project.playhead().0, rate),
         theme::timecode(),
-        theme::TIMECODE,
+        theme::timecode_color(),
     );
     let toggles = [
-        (Icon::Magnet, "타임라인에서 스냅 (S)", view.snapping),
-        (Icon::Link, "연결된 선택", view.linked_selection),
+        (Icon::Magnet, t!("타임라인에서 스냅 (S)"), view.snapping),
+        (Icon::Link, t!("연결된 선택"), view.linked_selection),
     ];
     for (i, (icon, tip, on)) in toggles.into_iter().enumerate() {
         let r = Rect::from_min_size(
@@ -503,15 +504,15 @@ pub(super) fn top(
             .on_hover_text(tip);
         response.widget_info(|| eframe::egui::WidgetInfo::selected(eframe::egui::Role::Button, true, on, tip));
         if on {
-            painter.rect_filled(r, 4.0, theme::PRESSED);
+            painter.rect_filled(r, 4.0, theme::pressed());
         } else if response.hovered() {
-            painter.rect_filled(r, 4.0, theme::HOVER);
+            painter.rect_filled(r, 4.0, theme::hover());
         }
         icons::paint(
             &painter,
             r.shrink(7.0),
             icon,
-            if on { theme::TEXT } else { theme::TEXT_DIM },
+            if on { theme::text() } else { theme::text_dim() },
         );
         if response.clicked() {
             match i {
@@ -522,16 +523,16 @@ pub(super) fn top(
     }
     // 마커 추가 단추(켜고 끄는 단추가 아니다).
     let r = Rect::from_min_size(pos2(panel.left() + 12.0 + 60.0, panel.top() + 26.0), vec2(28.0, 28.0));
-    let tip = "마커 추가 (M)";
+    let tip = t!("마커 추가 (M)");
     let enabled = project.sequence().is_some();
     let response = ui
         .interact(r, eframe::egui::Id::unique("timeline-add-marker"), Sense::click())
         .on_hover_text(tip);
     response.widget_info(|| eframe::egui::WidgetInfo::labeled(eframe::egui::Role::Button, enabled, tip));
     if response.hovered() && enabled {
-        painter.rect_filled(r, 4.0, theme::HOVER);
+        painter.rect_filled(r, 4.0, theme::hover());
     }
-    icons::paint(&painter, r.shrink(7.0), Icon::Marker, theme::TEXT_DIM);
+    icons::paint(&painter, r.shrink(7.0), Icon::Marker, theme::text_dim());
     if response.clicked() && enabled {
         events.push(TimelineEvent::Edit(Box::new(EditCommand::AddMarker {
             at: project.playhead(),
@@ -590,7 +591,7 @@ fn markers(ui: &Ui, painter: &Painter, layout: &Layout, sequence: &Sequence) {
     let p = painter.with_clip_rect(ruler);
     let glyph = |x: f32| Rect::from_min_size(pos2(x - 4.0, ruler.top() + 2.0), vec2(8.0, 12.0));
     for m in sequence.markers() {
-        let color = markers::color32(m.rgb());
+        let color = markers::color32(theme::marker_rgb(m));
         if let Some(band) = layout.marker_band(m).filter(|r| r.width() > 0.0) {
             p.rect_filled(band, 0.0, color.gamma_multiply(0.6));
         }
@@ -679,7 +680,7 @@ fn ruler(painter: &Painter, layout: &Layout, rate: FrameRate) {
         let h = if major { 10.0 } else { 4.0 };
         p.line_segment(
             [pos2(x, tick_base - h), pos2(x, tick_base)],
-            Stroke::new(1.0, theme::RULER_TICK),
+            Stroke::new(1.0, theme::ruler_tick()),
         );
         if major {
             p.text(
@@ -687,7 +688,7 @@ fn ruler(painter: &Painter, layout: &Layout, rate: FrameRate) {
                 Align2::CENTER_CENTER,
                 smpte(frame, rate),
                 theme::ui(11.0),
-                theme::RULER_TEXT,
+                theme::ruler_text(),
             );
         }
         frame += minor;
@@ -701,9 +702,9 @@ pub(super) fn render_bar(ui: &Ui, layout: &Layout, bar: &[super::BarSpan]) {
     let painter = ui.painter().with_clip_rect(ruler);
     for (i, span) in bar.iter().enumerate() {
         let (color, what) = match span.state {
-            super::BarState::Yellow => (theme::RENDER_YELLOW, "렌더 안 됨: 실시간 재생 가능"),
-            super::BarState::Red => (theme::RENDER_RED, "렌더 안 됨: 실시간 재생하려면 렌더 필요"),
-            super::BarState::Green => (theme::RENDER_GREEN, "렌더된 미리 보기"),
+            super::BarState::Yellow => (theme::RENDER_YELLOW, t!("렌더 안 됨: 실시간 재생 가능")),
+            super::BarState::Red => (theme::RENDER_RED, t!("렌더 안 됨: 실시간 재생하려면 렌더 필요")),
+            super::BarState::Green => (theme::RENDER_GREEN, t!("렌더된 미리 보기")),
         };
         let r = Rect::from_min_max(
             pos2(layout.x_of(span.start.0 as f64), strip.top()),
@@ -742,12 +743,12 @@ pub(super) fn playhead(painter: &Painter, layout: &Layout, at: SeqFrame) {
             pos2(x, tip),
             pos2(x - 5.0, tip - 5.0),
         ],
-        theme::PLAYHEAD,
+        theme::playhead(),
         Stroke::NONE,
     ));
     painter.add(Shape::line(
         vec![pos2(x, tip), pos2(x, layout.content.bottom())],
-        Stroke::new(1.0, theme::PLAYHEAD),
+        Stroke::new(1.0, theme::playhead()),
     ));
 }
 
@@ -799,7 +800,7 @@ pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
     let p = painter.with_clip_rect(Rect::from_min_max(layout.ruler.min, layout.content.max));
     // 끌어 온 전환이 놓일 자리: 파란 칸과 빗금, 컷의 굵은 선, 정렬 이름(FilmCraft와 같다).
     if let Some((rect, cut, label, at)) = outcome.transition_drop {
-        let accent = theme::ACCENT;
+        let accent = theme::accent();
         p.rect_filled(rect, 2.0, accent.gamma_multiply(0.35));
         let hatch = Color32::from_rgba_unmultiplied(0xd9, 0xd9, 0xd9, 110);
         let cp = p.with_clip_rect(rect.intersect(p.clip_rect()));
@@ -818,11 +819,11 @@ pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
         );
         let galley = p.layout_no_wrap(label.to_string(), theme::ui(11.0), accent);
         let tag = Rect::from_center_size(at, vec2(galley.size().x + 8.0, 15.0));
-        p.rect_filled(tag, 2.0, theme::PANEL_BG);
+        p.rect_filled(tag, 2.0, theme::panel_bg());
         p.galley(tag.center() - galley.size() / 2.0, galley, accent);
     }
     if let Some(rect) = outcome.fx_drop {
-        p.rect_stroke(rect, 2.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+        p.rect_stroke(rect, 2.0, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
     }
     if let Some(rect) = outcome.template_drop {
         p.rect_stroke(rect, 3.0, Stroke::new(1.5, Color32::WHITE), StrokeKind::Inside);
@@ -835,7 +836,7 @@ pub(super) fn overlays(painter: &Painter, layout: &Layout, outcome: &Outcome) {
             p.text(
                 band.left_top() + vec2(4.0, -2.0),
                 Align2::LEFT_BOTTOM,
-                "삽입",
+                t!("삽입"),
                 theme::ui(10.0),
                 Color32::WHITE,
             );

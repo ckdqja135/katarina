@@ -1,0 +1,19 @@
+# crates/katarina-app/src/app/automate_dialog.rs — 시퀀스로 자동화 창
+{name}(으)로	To {name}
+정렬:	Ordering:
+정렬 순서	Sort Order
+선택 순서	Selection Order
+배치:	Placement:
+순차적으로	Sequentially
+번호 없는 마커에	At Unnumbered Markers
+방법:	Method:
+삽입 편집	Insert Edit
+덮어쓰기 편집	Overwrite Edit
+클립 겹침:	Clip Overlap:
+스틸당 프레임:	Frames per Still:
+automate	전환	Transitions
+기본 오디오 전환 적용	Apply Default Audio Transition
+기본 비디오 전환 적용	Apply Default Video Transition
+무시 옵션	Ignore Options
+오디오 무시	Ignore Audio
+비디오 무시	Ignore Video

@@ -1,0 +1,17 @@
+# crates/katarina-app/src/app/text_panel.rs — 텍스트 패널(자막). 형식: crates/katarina-i18n/src/table.rs
+시퀀스가 없습니다	No sequence
++ 자막 추가	+ Add Caption
+재생 헤드 위치에 자막을 추가하세요(⌘⌥C)	Add a caption at the playhead (⌘⌥C)
+자막 글 {id}	Caption text {id}
+트랙 스타일 복사	Copy Track Style
+트랙 스타일 붙여넣기	Paste Track Style
+자막 스타일 메뉴	Caption Style Menu
+자막 글꼴	Caption Font
+자막 글꼴 스타일	Caption Font Style
+자막 크기	Caption Size
+자막 글자 색	Caption Text Color
+상자	Box
+가운데 정렬	Align Center
+위치: 위	Position: top
+위치: 가운데	Position: middle
+위치: 아래	Position: bottom

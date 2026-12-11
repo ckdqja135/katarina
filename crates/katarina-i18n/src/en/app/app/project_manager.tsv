@@ -1,0 +1,24 @@
+# crates/katarina-app/src/app/project_manager.rs — 프로젝트 관리자. 형식: crates/katarina-i18n/src/table.rs
+ProRes 422 LT(원래 크기)	ProRes 422 LT (original size)
+ProRes 422 HQ(원래 크기)	ProRes 422 HQ (original size)
+H.264(원래 크기)	H.264 (original size)
+{name}(사본)	{name} (copy)
+프로젝트 관리자	Project Manager
+시퀀스	Sequence
+결과 프로젝트	Resulting Project
+파일 수집 후 새 위치로 복사	Collect Files and Copy to New Location
+통합 및 트랜스코딩	Consolidate and Transcode
+사용하지 않는 클립 제외	Exclude Unused Clips
+핸들 포함:	Include Handles:
+핸들 포함	Include Handles
+프록시 포함	Include Proxies
+대상 경로	Destination Path
+디스크 공간: 원본 {original} · 결과 {result}(파일 {n}개)	Disk space: original {original} · resulting {result} (files: {n})
+디스크 공간: —	Disk space: —
+계산	Calculate
+{path}이(가) 이미 있습니다.	{path} already exists.
+프로젝트 관리자: {at}/{total}	Project Manager: {at}/{total}
+프로젝트 관리자: 새 프로젝트를 만들었습니다({path}).	Project Manager: created a new project ({path}).
+프로젝트 관리자를 취소했습니다.	Project Manager canceled.
+프로젝트 관리자: {error}	Project Manager: {error}
+{name}을(를) 복사하지 못했습니다: {e}	Couldn't copy {name}: {e}

@@ -13,6 +13,7 @@
 
 use std::collections::BTreeMap;
 
+use katarina_i18n::tn;
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
@@ -211,6 +212,8 @@ const fn text(name: &'static str, default: &'static str) -> Param {
 /// 색 보정 효과([`FxKind::ColorGrading`]) 매개변수의 자리(FilmCraft `crates/project/src/effect.rs`의 `lumetri`와
 /// 같은 순서, HDR에서만 듣는 값은 뺐다).
 pub mod grading {
+    use katarina_i18n::tn;
+
     pub const BASIC_ON: usize = 0;
     pub const INPUT_LUT: usize = 1;
     pub const TEMPERATURE: usize = 2;
@@ -270,26 +273,28 @@ pub mod grading {
     pub const VIGNETTE_FEATHER: usize = 56;
     /// 룩 메뉴(0은 없음).
     pub const LOOKS: &[&str] = &[
-        "없음",
-        "틸 & 오렌지",
-        "따뜻한 필름",
-        "차가운 파랑",
-        "블리치 바이패스",
-        "바랜 매트",
-        "단색",
-        "골든 아워",
-        "야간",
+        tn!("없음"),
+        tn!("틸 & 오렌지"),
+        tn!("따뜻한 필름"),
+        tn!("차가운 파랑"),
+        tn!("블리치 바이패스"),
+        tn!("바랜 매트"),
+        tn!("단색"),
+        tn!("골든 아워"),
+        tn!("야간"),
     ];
     /// 마스크 표시 메뉴.
-    pub const MASK_VIEWS: &[&str] = &["끔", "색상/회색", "색상/검정", "흰색/검정"];
+    pub const MASK_VIEWS: &[&str] = &[tn!("끔"), tn!("색상/회색"), tn!("색상/검정"), tn!("흰색/검정")];
 }
 
 /// 울트라 키([`FxKind::UltraKey`])의 설정 메뉴와 그 값들(FilmCraft `ultra_key_setting`).
 pub mod ultra_key {
+    use katarina_i18n::tn;
+
     /// 설정 매개변수의 자리.
     pub const SETTING: usize = 2;
     /// 설정 메뉴. 마지막(사용자 정의)만 아래 매개변수 값을 그대로 쓴다.
-    pub const SETTINGS: &[&str] = &["기본값", "느슨함", "강하게", "사용자 정의"];
+    pub const SETTINGS: &[&str] = &[tn!("기본값"), tn!("느슨함"), tn!("강하게"), tn!("사용자 정의")];
     /// 설정이 정하는 매개변수들의 첫 자리(투명도부터 루마까지 13개, 매개변수 순서).
     pub const PRESET_FIRST: usize = 3;
 
@@ -317,15 +322,15 @@ fn track_param(kind: FxKind) -> Option<usize> {
 
 /// 다른 비디오 트랙을 읽는 효과의 트랙 메뉴(FilmCraft `TRACK_CHOICES`): 없음, 비디오 1–8.
 const TRACKS: &[&str] = &[
-    "없음",
-    "비디오 1",
-    "비디오 2",
-    "비디오 3",
-    "비디오 4",
-    "비디오 5",
-    "비디오 6",
-    "비디오 7",
-    "비디오 8",
+    tn!("없음"),
+    tn!("비디오 1"),
+    tn!("비디오 2"),
+    tn!("비디오 3"),
+    tn!("비디오 4"),
+    tn!("비디오 5"),
+    tn!("비디오 6"),
+    tn!("비디오 7"),
+    tn!("비디오 8"),
 ];
 const DB: &str = " dB";
 const HZ: &str = " Hz";
@@ -339,7 +344,7 @@ macro_rules! light {
             choice(
                 concat!("조명 ", $n, " 유형"),
                 $kind,
-                &["없음", "방향성", "무지향", "스포트라이트"],
+                &[tn!("없음"), tn!("방향성"), tn!("무지향"), tn!("스포트라이트")],
             ),
             color(concat!("조명 ", $n, " 색상"), 0xFF_FFFF),
             point(concat!("조명 ", $n, " 중앙 X"), 5000),
@@ -369,13 +374,13 @@ const LIGHTING: [Param; LIGHTS * LIGHT_PARAMS + 7] = {
         light!("5", 0),
     ];
     let shared = [
-        color("앰비언스 조명 색상", 0xFF_FFFF),
-        number("앰비언스 강도", 200, -1000, 1000, 1, ""),
-        number("표면 광택", 0, -1000, 1000, 1, ""),
-        number("표면 재질", 0, -1000, 1000, 1, ""),
-        number("노출", 0, -1000, 1000, 1, ""),
-        number("돌출 높이", 0, -1000, 1000, 1, ""),
-        check("흰색이 높음", true),
+        color(tn!("앰비언스 조명 색상"), 0xFF_FFFF),
+        number(tn!("앰비언스 강도"), 200, -1000, 1000, 1, ""),
+        number(tn!("표면 광택"), 0, -1000, 1000, 1, ""),
+        number(tn!("표면 재질"), 0, -1000, 1000, 1, ""),
+        number(tn!("노출"), 0, -1000, 1000, 1, ""),
+        number(tn!("돌출 높이"), 0, -1000, 1000, 1, ""),
+        check(tn!("흰색이 높음"), true),
     ];
     let mut out = [check("", false); LIGHTS * LIGHT_PARAMS + 7];
     let mut i = 0;
@@ -390,7 +395,12 @@ const LIGHTING: [Param; LIGHTS * LIGHT_PARAMS + 7] = {
     out
 };
 
-const EASINGS: &[&str] = &["선형", "천천히 들어가기", "천천히 나오기", "천천히 시작 및 끝"];
+const EASINGS: &[&str] = &[
+    tn!("선형"),
+    tn!("천천히 들어가기"),
+    tn!("천천히 나오기"),
+    tn!("천천히 시작 및 끝"),
+];
 
 /// 효과의 종류(FilmCraft `crates/project/src/effect.rs`·`effect/audio.rs`의 효과 가운데 Katarina에 있는 것).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -715,154 +725,154 @@ impl FxKind {
     /// 효과 이름(FilmCraft의 한국어 이름).
     pub fn name(self) -> &'static str {
         match self {
-            FxKind::Levels => "레벨",
-            FxKind::GaussianBlur => "가우시안 흐림",
-            FxKind::Sharpen => "선명하게",
-            FxKind::BrightnessContrast => "밝기 및 대비",
-            FxKind::Tint => "색조",
-            FxKind::Vignette => "비네트",
-            FxKind::BlackAndWhite => "흑백",
-            FxKind::GammaCorrection => "감마 보정",
-            FxKind::Invert | FxKind::InvertAudio => "반전",
-            FxKind::LumaKey => "루마 키",
-            FxKind::Noise => "노이즈",
-            FxKind::Mosaic => "모자이크",
-            FxKind::Posterize => "포스터화",
-            FxKind::HorizontalFlip => "가로 뒤집기",
-            FxKind::VerticalFlip => "세로 뒤집기",
-            FxKind::Crop => "자르기",
-            FxKind::DropShadow => "그림자 효과",
-            FxKind::LensDistortion => "렌즈 왜곡",
-            FxKind::CameraBlur => "카메라 흐림",
-            FxKind::EdgeFeather => "가장자리 페더",
-            FxKind::LinearWipe => "선형 닦아내기(레거시)",
-            FxKind::ColorGrading => "색 보정",
-            FxKind::UltraKey => "울트라 키",
-            FxKind::ColorKey => "색상 키",
-            FxKind::Transform => "변형",
-            FxKind::Mirror => "미러",
-            FxKind::DirectionalBlur => "방향 흐림",
-            FxKind::UnsharpMask => "언샤프 마스크",
+            FxKind::Levels => tn!("레벨"),
+            FxKind::GaussianBlur => tn!("가우시안 흐림"),
+            FxKind::Sharpen => tn!("선명하게"),
+            FxKind::BrightnessContrast => tn!("밝기 및 대비"),
+            FxKind::Tint => tn!("색조"),
+            FxKind::Vignette => tn!("비네트"),
+            FxKind::BlackAndWhite => tn!("흑백"),
+            FxKind::GammaCorrection => tn!("감마 보정"),
+            FxKind::Invert | FxKind::InvertAudio => tn!("반전"),
+            FxKind::LumaKey => tn!("루마 키"),
+            FxKind::Noise => tn!("노이즈"),
+            FxKind::Mosaic => tn!("모자이크"),
+            FxKind::Posterize => tn!("포스터화"),
+            FxKind::HorizontalFlip => tn!("가로 뒤집기"),
+            FxKind::VerticalFlip => tn!("세로 뒤집기"),
+            FxKind::Crop => tn!("자르기"),
+            FxKind::DropShadow => tn!("그림자 효과"),
+            FxKind::LensDistortion => tn!("렌즈 왜곡"),
+            FxKind::CameraBlur => tn!("카메라 흐림"),
+            FxKind::EdgeFeather => tn!("가장자리 페더"),
+            FxKind::LinearWipe => tn!("선형 닦아내기(레거시)"),
+            FxKind::ColorGrading => tn!("색 보정"),
+            FxKind::UltraKey => tn!("울트라 키"),
+            FxKind::ColorKey => tn!("색상 키"),
+            FxKind::Transform => tn!("변형"),
+            FxKind::Mirror => tn!("미러"),
+            FxKind::DirectionalBlur => tn!("방향 흐림"),
+            FxKind::UnsharpMask => tn!("언샤프 마스크"),
             FxKind::ProcAmp => "ProcAmp",
-            FxKind::RoundedCrop => "둥근 자르기",
+            FxKind::RoundedCrop => tn!("둥근 자르기"),
             // FilmCraft의 한국어 이름은 편집 명령(구간 삭제)과 같아 효과의 뜻으로 쓴다.
-            FxKind::Extract => "추출",
-            FxKind::ChannelBlur => "채널 흐림",
-            FxKind::ReduceInterlaceFlicker => "인터레이스 깜박임 줄이기",
+            FxKind::Extract => tn!("추출"),
+            FxKind::ChannelBlur => tn!("채널 흐림"),
+            FxKind::ReduceInterlaceFlicker => tn!("인터레이스 깜박임 줄이기"),
             FxKind::AscCdl => "ASC CDL",
-            FxKind::VideoLimiter => "비디오 리미터",
-            FxKind::ChannelMix => "채널 혼합",
-            FxKind::ColorPass => "색상 패스",
-            FxKind::ColorReplace => "색상 바꾸기",
-            FxKind::AlphaAdjust => "알파 조정",
-            FxKind::LogoCutout => "로고 잘라내기",
-            FxKind::FindEdges => "가장자리 찾기",
-            FxKind::CineonConverter => "Cineon 변환기",
-            FxKind::ColorEmboss => "색상 엠보스",
-            FxKind::LeaveColor => "색상 유지",
-            FxKind::ChangeToColor => "색상 변경",
-            FxKind::ColorBalance => "색상 균형",
-            FxKind::ThreeWayColorCorrector => "3방향 색상 교정기",
-            FxKind::Median => "중앙값",
-            FxKind::Emboss => "엠보스",
-            FxKind::DirectionalBlurLegacy => "방향 흐림(레거시)",
-            FxKind::GaussianBlurLegacy => "가우시안 흐림(레거시)",
-            FxKind::MosaicLegacy => "모자이크(레거시)",
-            FxKind::NoiseLegacy => "노이즈(레거시)",
-            FxKind::CornerPin => "모서리 고정",
-            FxKind::Offset => "오프셋",
-            FxKind::Magnify => "돋보기",
-            FxKind::Twirl => "소용돌이",
-            FxKind::Spherize => "구형화",
-            FxKind::Basic3d => "기본 3D",
-            FxKind::Rotate3d => "3D 회전",
-            FxKind::Gradient => "그레이디언트",
-            FxKind::FourColorGradient => "4색 그라디언트",
-            FxKind::Ramp => "램프",
-            FxKind::FocusBlur => "초점 흐림",
-            FxKind::Spacer => "스페이서",
-            FxKind::Clone => "복제",
-            FxKind::Stroke => "선",
-            FxKind::MagnifyLegacy => "돋보기(레거시)",
-            FxKind::TwirlLegacy => "소용돌이(레거시)",
-            FxKind::CameraShake => "카메라 흔들림",
-            FxKind::Wiggle => "흔들기",
-            FxKind::Grow => "확대",
-            FxKind::Shrink => "축소",
-            FxKind::Move => "이동",
+            FxKind::VideoLimiter => tn!("비디오 리미터"),
+            FxKind::ChannelMix => tn!("채널 혼합"),
+            FxKind::ColorPass => tn!("색상 패스"),
+            FxKind::ColorReplace => tn!("색상 바꾸기"),
+            FxKind::AlphaAdjust => tn!("알파 조정"),
+            FxKind::LogoCutout => tn!("로고 잘라내기"),
+            FxKind::FindEdges => tn!("가장자리 찾기"),
+            FxKind::CineonConverter => tn!("Cineon 변환기"),
+            FxKind::ColorEmboss => tn!("색상 엠보스"),
+            FxKind::LeaveColor => tn!("색상 유지"),
+            FxKind::ChangeToColor => tn!("색상 변경"),
+            FxKind::ColorBalance => tn!("색상 균형"),
+            FxKind::ThreeWayColorCorrector => tn!("3방향 색상 교정기"),
+            FxKind::Median => tn!("중앙값"),
+            FxKind::Emboss => tn!("엠보스"),
+            FxKind::DirectionalBlurLegacy => tn!("방향 흐림(레거시)"),
+            FxKind::GaussianBlurLegacy => tn!("가우시안 흐림(레거시)"),
+            FxKind::MosaicLegacy => tn!("모자이크(레거시)"),
+            FxKind::NoiseLegacy => tn!("노이즈(레거시)"),
+            FxKind::CornerPin => tn!("모서리 고정"),
+            FxKind::Offset => tn!("오프셋"),
+            FxKind::Magnify => tn!("돋보기"),
+            FxKind::Twirl => tn!("소용돌이"),
+            FxKind::Spherize => tn!("구형화"),
+            FxKind::Basic3d => tn!("기본 3D"),
+            FxKind::Rotate3d => tn!("3D 회전"),
+            FxKind::Gradient => tn!("그레이디언트"),
+            FxKind::FourColorGradient => tn!("4색 그라디언트"),
+            FxKind::Ramp => tn!("램프"),
+            FxKind::FocusBlur => tn!("초점 흐림"),
+            FxKind::Spacer => tn!("스페이서"),
+            FxKind::Clone => tn!("복제"),
+            FxKind::Stroke => tn!("선"),
+            FxKind::MagnifyLegacy => tn!("돋보기(레거시)"),
+            FxKind::TwirlLegacy => tn!("소용돌이(레거시)"),
+            FxKind::CameraShake => tn!("카메라 흔들림"),
+            FxKind::Wiggle => tn!("흔들기"),
+            FxKind::Grow => tn!("확대"),
+            FxKind::Shrink => tn!("축소"),
+            FxKind::Move => tn!("이동"),
             // FilmCraft의 이름이다(모션의 회전과 같은 말).
-            FxKind::Spin => "회전",
-            FxKind::WaveWarp => "파동 왜곡",
-            FxKind::StrobeLight => "스트로브 조명",
-            FxKind::PosterizeTime => "시간 포스터화",
-            FxKind::RgbSplit => "RGB 분할",
-            FxKind::EchoGlow => "에코 광선",
-            FxKind::EdgeGlow => "가장자리 광선",
-            FxKind::Glint => "반짝임",
-            FxKind::LensFlare => "렌즈 플레어",
-            FxKind::LightLeaks => "라이트 릭",
-            FxKind::VolumetricRays => "볼륨 광선",
-            FxKind::WonderGlow => "원더 글로우",
-            FxKind::BokehBlur => "보케 흐림",
-            FxKind::LongShadow => "긴 그림자",
-            FxKind::AlphaGlow => "알파 광선",
-            FxKind::LightingEffects => "조명 효과",
-            FxKind::SimpleText => "단순 텍스트",
-            FxKind::MetadataBurnIn => "메타데이터 및 타임코드 번인",
-            FxKind::ClipName => "클립 이름",
-            FxKind::Timecode => "타임코드",
-            FxKind::TrackMatteKey => "트랙 매트 키",
-            FxKind::CompoundBlur => "복합 흐림",
-            FxKind::GradientWipeLegacy => "그레이디언트 와이프(레거시)",
-            FxKind::Echo => "에코",
-            FxKind::WarpStabilizer => "워프 안정기",
-            FxKind::AutoReframe => "자동 리프레임",
-            FxKind::AutoAlign => "자동 정렬",
-            FxKind::NotchFilter => "노치 필터",
-            FxKind::Distortion => "왜곡",
-            FxKind::VocalEnhancer => "보컬 향상",
-            FxKind::ClickRemover => "자동 클릭 제거",
-            FxKind::TubeCompressor => "진공관 모델 컴프레서",
-            FxKind::GraphicEq20 => "그래픽 이퀄라이저(20밴드)",
-            FxKind::GraphicEq30 => "그래픽 이퀄라이저(30밴드)",
-            FxKind::FftFilter => "FFT 필터",
-            FxKind::Volume => "볼륨",
-            FxKind::ChorusFlanger => "코러스/플랜저",
-            FxKind::Dynamics => "다이내믹",
-            FxKind::MultibandCompressor => "멀티밴드 컴프레서",
-            FxKind::SurroundReverb => "서라운드 리버브",
-            FxKind::EnhanceSpeech => "음성 향상",
-            FxKind::ParametricEq => "파라메트릭 이퀄라이저",
-            FxKind::SingleBandCompressor => "단일 대역 컴프레서",
-            FxKind::DeEsser => "디에서",
-            FxKind::StudioReverb => "스튜디오 리버브",
-            FxKind::ConvolutionReverb => "컨볼루션 리버브",
-            FxKind::Amplify => "증폭",
-            FxKind::ChannelMixer => "채널 믹서",
-            FxKind::ChannelVolume => "채널 볼륨",
-            FxKind::MultitapDelay => "멀티탭 딜레이",
-            FxKind::GraphicEq10 => "그래픽 이퀄라이저(10밴드)",
-            FxKind::Flanger => "플랜저",
-            FxKind::DeHummer => "험 제거",
-            FxKind::DeNoise => "노이즈 제거",
-            FxKind::StereoExpander => "스테레오 확장기",
-            FxKind::PitchShifter => "피치 시프터",
-            FxKind::Balance => "밸런스",
-            FxKind::DynamicsProcessing => "다이내믹 처리",
-            FxKind::HardLimiter => "하드 리미터",
-            FxKind::Delay => "지연",
-            FxKind::Bandpass => "대역 통과",
-            FxKind::Bass => "저음",
-            FxKind::Highpass => "하이패스",
-            FxKind::Lowpass => "로우패스",
-            FxKind::SimpleNotch => "단순 노치 필터",
-            FxKind::SimpleEq => "단순 파라메트릭 EQ",
-            FxKind::Treble => "고음",
-            FxKind::FillLeft => "왼쪽을 오른쪽으로 채우기",
-            FxKind::FillRight => "오른쪽을 왼쪽으로 채우기",
-            FxKind::SwapChannels => "채널 바꾸기",
-            FxKind::StereoWidth => "스테레오 폭",
-            FxKind::Mute => "음소거",
+            FxKind::Spin => tn!("회전"),
+            FxKind::WaveWarp => tn!("파동 왜곡"),
+            FxKind::StrobeLight => tn!("스트로브 조명"),
+            FxKind::PosterizeTime => tn!("시간 포스터화"),
+            FxKind::RgbSplit => tn!("RGB 분할"),
+            FxKind::EchoGlow => tn!("에코 광선"),
+            FxKind::EdgeGlow => tn!("가장자리 광선"),
+            FxKind::Glint => tn!("반짝임"),
+            FxKind::LensFlare => tn!("렌즈 플레어"),
+            FxKind::LightLeaks => tn!("라이트 릭"),
+            FxKind::VolumetricRays => tn!("볼륨 광선"),
+            FxKind::WonderGlow => tn!("원더 글로우"),
+            FxKind::BokehBlur => tn!("보케 흐림"),
+            FxKind::LongShadow => tn!("긴 그림자"),
+            FxKind::AlphaGlow => tn!("알파 광선"),
+            FxKind::LightingEffects => tn!("조명 효과"),
+            FxKind::SimpleText => tn!("단순 텍스트"),
+            FxKind::MetadataBurnIn => tn!("메타데이터 및 타임코드 번인"),
+            FxKind::ClipName => tn!("클립 이름"),
+            FxKind::Timecode => tn!("타임코드"),
+            FxKind::TrackMatteKey => tn!("트랙 매트 키"),
+            FxKind::CompoundBlur => tn!("복합 흐림"),
+            FxKind::GradientWipeLegacy => tn!("그레이디언트 와이프(레거시)"),
+            FxKind::Echo => tn!("에코"),
+            FxKind::WarpStabilizer => tn!("워프 안정기"),
+            FxKind::AutoReframe => tn!("자동 리프레임"),
+            FxKind::AutoAlign => tn!("자동 정렬"),
+            FxKind::NotchFilter => tn!("노치 필터"),
+            FxKind::Distortion => tn!("왜곡"),
+            FxKind::VocalEnhancer => tn!("보컬 향상"),
+            FxKind::ClickRemover => tn!("자동 클릭 제거"),
+            FxKind::TubeCompressor => tn!("진공관 모델 컴프레서"),
+            FxKind::GraphicEq20 => tn!("그래픽 이퀄라이저(20밴드)"),
+            FxKind::GraphicEq30 => tn!("그래픽 이퀄라이저(30밴드)"),
+            FxKind::FftFilter => tn!("FFT 필터"),
+            FxKind::Volume => tn!("볼륨"),
+            FxKind::ChorusFlanger => tn!("코러스/플랜저"),
+            FxKind::Dynamics => tn!("다이내믹"),
+            FxKind::MultibandCompressor => tn!("멀티밴드 컴프레서"),
+            FxKind::SurroundReverb => tn!("서라운드 리버브"),
+            FxKind::EnhanceSpeech => tn!("음성 향상"),
+            FxKind::ParametricEq => tn!("파라메트릭 이퀄라이저"),
+            FxKind::SingleBandCompressor => tn!("단일 대역 컴프레서"),
+            FxKind::DeEsser => tn!("디에서"),
+            FxKind::StudioReverb => tn!("스튜디오 리버브"),
+            FxKind::ConvolutionReverb => tn!("컨볼루션 리버브"),
+            FxKind::Amplify => tn!("증폭"),
+            FxKind::ChannelMixer => tn!("채널 믹서"),
+            FxKind::ChannelVolume => tn!("채널 볼륨"),
+            FxKind::MultitapDelay => tn!("멀티탭 딜레이"),
+            FxKind::GraphicEq10 => tn!("그래픽 이퀄라이저(10밴드)"),
+            FxKind::Flanger => tn!("플랜저"),
+            FxKind::DeHummer => tn!("험 제거"),
+            FxKind::DeNoise => tn!("노이즈 제거"),
+            FxKind::StereoExpander => tn!("스테레오 확장기"),
+            FxKind::PitchShifter => tn!("피치 시프터"),
+            FxKind::Balance => tn!("밸런스"),
+            FxKind::DynamicsProcessing => tn!("다이내믹 처리"),
+            FxKind::HardLimiter => tn!("하드 리미터"),
+            FxKind::Delay => tn!("지연"),
+            FxKind::Bandpass => tn!("대역 통과"),
+            FxKind::Bass => tn!("저음"),
+            FxKind::Highpass => tn!("하이패스"),
+            FxKind::Lowpass => tn!("로우패스"),
+            FxKind::SimpleNotch => tn!("단순 노치 필터"),
+            FxKind::SimpleEq => tn!("단순 파라메트릭 EQ"),
+            FxKind::Treble => tn!("고음"),
+            FxKind::FillLeft => tn!("왼쪽을 오른쪽으로 채우기"),
+            FxKind::FillRight => tn!("오른쪽을 왼쪽으로 채우기"),
+            FxKind::SwapChannels => tn!("채널 바꾸기"),
+            FxKind::StereoWidth => tn!("스테레오 폭"),
+            FxKind::Mute => tn!("음소거"),
         }
     }
 
@@ -1024,7 +1034,7 @@ impl FxKind {
     pub fn folder(self) -> (&'static str, &'static str, &'static str) {
         use FxKind::*;
         let (ko, en) = match self {
-            Levels | ProcAmp | Extract | LightingEffects => ("조정", "Adjust"),
+            Levels | ProcAmp | Extract | LightingEffects => (tn!("조정"), "Adjust"),
             GaussianBlur
             | Sharpen
             | DirectionalBlur
@@ -1033,29 +1043,29 @@ impl FxKind {
             | ReduceInterlaceFlicker
             | FocusBlur
             | BokehBlur
-            | CompoundBlur => ("흐림 및 선명", "Blur & Sharpen"),
+            | CompoundBlur => (tn!("흐림 및 선명"), "Blur & Sharpen"),
             BrightnessContrast | Tint | Vignette | ColorGrading | AscCdl | VideoLimiter => {
-                ("색상 보정", "Color Correction")
+                (tn!("색상 보정"), "Color Correction")
             }
             BlackAndWhite | GammaCorrection | Invert | RoundedCrop | ChannelMix | ColorPass | ColorReplace => {
-                ("이미지 컨트롤", "Image Control")
+                (tn!("이미지 컨트롤"), "Image Control")
             }
-            LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout | TrackMatteKey => ("키잉", "Keying"),
-            Noise => ("노이즈 및 그레인", "Noise & Grain"),
-            Mosaic | Posterize | FindEdges | ColorEmboss | StrobeLight => ("스타일화", "Stylize"),
+            LumaKey | UltraKey | ColorKey | AlphaAdjust | LogoCutout | TrackMatteKey => (tn!("키잉"), "Keying"),
+            Noise => (tn!("노이즈 및 그레인"), "Noise & Grain"),
+            Mosaic | Posterize | FindEdges | ColorEmboss | StrobeLight => (tn!("스타일화"), "Stylize"),
             HorizontalFlip | VerticalFlip | Transform | Offset | Rotate3d | Spacer | CameraShake | Wiggle | Grow
-            | Shrink | Move | Spin | AutoReframe => ("변형", "Transform"),
+            | Shrink | Move | Spin | AutoReframe => (tn!("변형"), "Transform"),
             LensDistortion | Mirror | CornerPin | Magnify | Twirl | Spherize | WaveWarp | WarpStabilizer => {
-                ("왜곡", "Distort")
+                (tn!("왜곡"), "Distort")
             }
-            PosterizeTime => ("시간", "Time"),
+            PosterizeTime => (tn!("시간"), "Time"),
             RgbSplit | EchoGlow | EdgeGlow | Glint | LensFlare | LightLeaks | VolumetricRays | WonderGlow => {
-                ("조명 및 글로우", "Lights & Glows")
+                (tn!("조명 및 글로우"), "Lights & Glows")
             }
-            DropShadow | Basic3d | LongShadow => ("원근", "Perspective"),
-            Gradient | FourColorGradient => ("생성", "Generate"),
-            CineonConverter | Clone | Stroke | SimpleText | AutoAlign => ("유틸리티", "Utility"),
-            MetadataBurnIn => ("비디오", "Video"),
+            DropShadow | Basic3d | LongShadow => (tn!("원근"), "Perspective"),
+            Gradient | FourColorGradient => (tn!("생성"), "Generate"),
+            CineonConverter | Clone | Stroke | SimpleText | AutoAlign => (tn!("유틸리티"), "Utility"),
+            MetadataBurnIn => (tn!("비디오"), "Video"),
             LeaveColor
             | ChangeToColor
             | ColorBalance
@@ -1064,7 +1074,7 @@ impl FxKind {
             | Emboss
             | ClipName
             | Timecode
-            | Echo => ("사용 안 함", "Obsolete"),
+            | Echo => (tn!("사용 안 함"), "Obsolete"),
             Crop
             | CameraBlur
             | EdgeFeather
@@ -1077,26 +1087,26 @@ impl FxKind {
             | TwirlLegacy
             | Ramp
             | AlphaGlow
-            | GradientWipeLegacy => return ("레거시", "비디오 효과", "Video Effects"),
+            | GradientWipeLegacy => return (tn!("레거시"), tn!("비디오 효과"), "Video Effects"),
             Amplify | DynamicsProcessing | HardLimiter | ChannelMixer | ChannelVolume | SingleBandCompressor
-            | DeEsser | TubeCompressor | Dynamics | MultibandCompressor => ("진폭 및 압축", "1"),
-            Delay | MultitapDelay => ("지연 및 에코", "2"),
+            | DeEsser | TubeCompressor | Dynamics | MultibandCompressor => (tn!("진폭 및 압축"), "1"),
+            Delay | MultitapDelay => (tn!("지연 및 에코"), "2"),
             Bandpass | Bass | Highpass | Lowpass | SimpleNotch | SimpleEq | Treble | GraphicEq10 | ParametricEq
-            | NotchFilter | GraphicEq20 | GraphicEq30 | FftFilter => ("필터 및 EQ", "3"),
-            Flanger | ChorusFlanger => ("변조", "4"),
-            DeHummer | DeNoise | ClickRemover | EnhanceSpeech => ("노이즈 감소/복원", "5"),
-            StudioReverb | ConvolutionReverb | SurroundReverb => ("잔향", "6"),
-            FillLeft | FillRight | SwapChannels | InvertAudio | Distortion | VocalEnhancer => ("특수", "7"),
-            StereoExpander | StereoWidth => ("스테레오 이미지", "8"),
-            PitchShifter => ("시간 및 피치", "9"),
+            | NotchFilter | GraphicEq20 | GraphicEq30 | FftFilter => (tn!("필터 및 EQ"), "3"),
+            Flanger | ChorusFlanger => (tn!("변조"), "4"),
+            DeHummer | DeNoise | ClickRemover | EnhanceSpeech => (tn!("노이즈 감소/복원"), "5"),
+            StudioReverb | ConvolutionReverb | SurroundReverb => (tn!("잔향"), "6"),
+            FillLeft | FillRight | SwapChannels | InvertAudio | Distortion | VocalEnhancer => (tn!("특수"), "7"),
+            StereoExpander | StereoWidth => (tn!("스테레오 이미지"), "8"),
+            PitchShifter => (tn!("시간 및 피치"), "9"),
             Mute | Balance | Volume => ("", "z"),
         };
         // 오디오 효과의 폴더는 FilmCraft의 정의 순서로 놓는다(영어 이름 대신 그 순번으로 정렬한다).
         (
             if self.is_audio() {
-                "오디오 효과"
+                tn!("오디오 효과")
             } else {
-                "비디오 효과"
+                tn!("비디오 효과")
             },
             ko,
             en,
@@ -1141,148 +1151,152 @@ impl FxKind {
             Levels => {
                 const {
                     &[
-                        number("(RGB) 입력 검정 레벨", 0, 0, 255, 0, ""),
-                        number("(RGB) 입력 흰색 레벨", 255, 0, 255, 0, ""),
-                        number("(RGB) 출력 검정 레벨", 0, 0, 255, 0, ""),
-                        number("(RGB) 출력 흰색 레벨", 255, 0, 255, 0, ""),
-                        soft(number("(RGB) 감마", 100, 10, 1000, 0, ""), 10, 300),
+                        number(tn!("(RGB) 입력 검정 레벨"), 0, 0, 255, 0, ""),
+                        number(tn!("(RGB) 입력 흰색 레벨"), 255, 0, 255, 0, ""),
+                        number(tn!("(RGB) 출력 검정 레벨"), 0, 0, 255, 0, ""),
+                        number(tn!("(RGB) 출력 흰색 레벨"), 255, 0, 255, 0, ""),
+                        soft(number(tn!("(RGB) 감마"), 100, 10, 1000, 0, ""), 10, 300),
                     ]
                 }
             }
             GaussianBlur => {
                 const {
                     &[
-                        soft(number("흐림 정도", 0, 0, 30_000, 1, ""), 0, 1000),
-                        choice("흐림 방향", 0, &["가로 및 세로", "가로", "세로"]),
-                        check("가장자리 픽셀 반복", false),
+                        soft(number(tn!("흐림 정도"), 0, 0, 30_000, 1, ""), 0, 1000),
+                        choice(tn!("흐림 방향"), 0, &[tn!("가로 및 세로"), tn!("가로"), tn!("세로")]),
+                        check(tn!("가장자리 픽셀 반복"), false),
                     ]
                 }
             }
-            Sharpen => const { &[soft(number("선명하게 양", 0, 0, 4000, 0, ""), 0, 100)] },
+            Sharpen => const { &[soft(number(tn!("선명하게 양"), 0, 0, 4000, 0, ""), 0, 100)] },
             BrightnessContrast => {
                 const {
                     &[
-                        number("밝기", 0, -1000, 1000, 1, ""),
-                        number("대비", 0, -1000, 1000, 1, ""),
+                        number(tn!("밝기"), 0, -1000, 1000, 1, ""),
+                        number(tn!("대비"), 0, -1000, 1000, 1, ""),
                     ]
                 }
             }
             Tint => {
                 const {
                     &[
-                        color("검정 매핑 대상", 0x00_0000),
-                        color("흰색 매핑 대상", 0xFF_FFFF),
-                        number("색조 입히기 양", 1000, 0, 1000, 1, PERCENT),
+                        color(tn!("검정 매핑 대상"), 0x00_0000),
+                        color(tn!("흰색 매핑 대상"), 0xFF_FFFF),
+                        number(tn!("색조 입히기 양"), 1000, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             Vignette => {
                 const {
                     &[
-                        number("양", -500, -1000, 1000, 1, ""),
-                        number("중간점", 500, 0, 1000, 1, PERCENT),
-                        number("둥글기", 0, -1000, 1000, 1, ""),
-                        number("페더", 500, 0, 1000, 1, PERCENT),
-                        color("색상", 0x00_0000),
+                        number(tn!("양"), -500, -1000, 1000, 1, ""),
+                        number(tn!("중간점"), 500, 0, 1000, 1, PERCENT),
+                        number(tn!("둥글기"), 0, -1000, 1000, 1, ""),
+                        number(tn!("페더"), 500, 0, 1000, 1, PERCENT),
+                        color(tn!("색상"), 0x00_0000),
                     ]
                 }
             }
-            GammaCorrection => const { &[number("감마", 10, 1, 28, 0, "")] },
+            GammaCorrection => const { &[number(tn!("감마"), 10, 1, 28, 0, "")] },
             Invert => {
                 const {
                     &[
-                        choice("채널", 0, &["RGB", "빨강", "초록", "파랑", "알파"]),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        choice(
+                            tn!("채널"),
+                            0,
+                            &["RGB", tn!("빨강"), tn!("초록"), tn!("파랑"), tn!("알파")],
+                        ),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             LumaKey => {
                 const {
                     &[
-                        number("임계값", 0, 0, 1000, 1, PERCENT),
-                        number("차단", 0, 0, 1000, 1, PERCENT),
-                        check("밝은 영역 키 아웃", false),
+                        number(tn!("임계값"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("차단"), 0, 0, 1000, 1, PERCENT),
+                        check(tn!("밝은 영역 키 아웃"), false),
                     ]
                 }
             }
             Noise => {
                 const {
                     &[
-                        number("노이즈 양", 0, 0, 1000, 1, PERCENT),
-                        check("색상 노이즈 사용", true),
-                        check("클리핑", true),
-                        soft(number("그레인 크기", 1, 1, 10, 0, ""), 1, 6),
+                        number(tn!("노이즈 양"), 0, 0, 1000, 1, PERCENT),
+                        check(tn!("색상 노이즈 사용"), true),
+                        check(tn!("클리핑"), true),
+                        soft(number(tn!("그레인 크기"), 1, 1, 10, 0, ""), 1, 6),
                     ]
                 }
             }
             Mosaic => {
                 const {
                     &[
-                        soft(number("가로 블록", 10, 1, 4000, 0, ""), 1, 200),
-                        soft(number("세로 블록", 10, 1, 4000, 0, ""), 1, 200),
-                        check("선명한 색상", false),
-                        number("부드러움", 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("가로 블록"), 10, 1, 4000, 0, ""), 1, 200),
+                        soft(number(tn!("세로 블록"), 10, 1, 4000, 0, ""), 1, 200),
+                        check(tn!("선명한 색상"), false),
+                        number(tn!("부드러움"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
-            Posterize => const { &[soft(number("레벨", 7, 2, 255, 0, ""), 2, 32)] },
+            Posterize => const { &[soft(number(tn!("레벨"), 7, 2, 255, 0, ""), 2, 32)] },
             Crop => {
                 const {
                     &[
-                        number("왼쪽", 0, 0, 1000, 1, PERCENT),
-                        number("위쪽", 0, 0, 1000, 1, PERCENT),
-                        number("오른쪽", 0, 0, 1000, 1, PERCENT),
-                        number("아래쪽", 0, 0, 1000, 1, PERCENT),
-                        check("확대/축소", false),
-                        soft(number("가장자리 페더", 0, 0, 1000, 0, ""), 0, 100),
+                        number(tn!("왼쪽"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("위쪽"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("오른쪽"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("아래쪽"), 0, 0, 1000, 1, PERCENT),
+                        check(tn!("확대/축소"), false),
+                        soft(number(tn!("가장자리 페더"), 0, 0, 1000, 0, ""), 0, 100),
                     ]
                 }
             }
-            Amplify => const { &[soft(number("게인", 0, -960, 240, 1, DB), -240, 240)] },
+            Amplify => const { &[soft(number(tn!("게인"), 0, -960, 240, 1, DB), -240, 240)] },
             DynamicsProcessing => {
                 const {
                     &[
-                        number("임계값", -200, -600, 0, 1, DB),
-                        number("비율", 40, 10, 300, 1, ":1"),
-                        number("어택", 100, 1, 5000, 1, MS),
-                        number("릴리스", 100, 1, 5000, 0, MS),
+                        number(tn!("임계값"), -200, -600, 0, 1, DB),
+                        number(tn!("비율"), 40, 10, 300, 1, ":1"),
+                        number(tn!("어택"), 100, 1, 5000, 1, MS),
+                        number(tn!("릴리스"), 100, 1, 5000, 0, MS),
                     ]
                 }
             }
             HardLimiter => {
                 const {
                     &[
-                        number("최대 진폭", -1, -300, 0, 1, DB),
-                        number("입력 부스트", 0, -300, 300, 1, DB),
-                        number("예측 시간", 70, 0, 300, 1, MS),
-                        number("해제 시간", 100, 1, 1000, 0, MS),
+                        number(tn!("최대 진폭"), -1, -300, 0, 1, DB),
+                        number(tn!("입력 부스트"), 0, -300, 300, 1, DB),
+                        number(tn!("예측 시간"), 70, 0, 300, 1, MS),
+                        number(tn!("해제 시간"), 100, 1, 1000, 0, MS),
                     ]
                 }
             }
             Delay => {
                 const {
                     &[
-                        number("지연", 100, 0, 200, 2, " 초"),
-                        number("피드백", 0, 0, 1000, 1, PERCENT),
-                        number("믹스", 500, 0, 1000, 1, PERCENT),
+                        number(tn!("지연"), 100, 0, 200, 2, tn!(" 초")),
+                        number(tn!("피드백"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("믹스"), 500, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             Bandpass => {
                 const {
                     &[
-                        number("중앙", 1000, 20, 20_000, 0, HZ),
+                        number(tn!("중앙"), 1000, 20, 20_000, 0, HZ),
                         number("Q", 100, 10, 2000, 2, ""),
                     ]
                 }
             }
-            Bass | Treble => const { &[number("부스트", 0, -240, 240, 1, DB)] },
-            Highpass => const { &[soft(number("차단", 80, 20, 20_000, 0, HZ), 20, 2000)] },
-            Lowpass => const { &[soft(number("차단", 8000, 20, 20_000, 0, HZ), 500, 20_000)] },
+            Bass | Treble => const { &[number(tn!("부스트"), 0, -240, 240, 1, DB)] },
+            Highpass => const { &[soft(number(tn!("차단"), 80, 20, 20_000, 0, HZ), 20, 2000)] },
+            Lowpass => const { &[soft(number(tn!("차단"), 8000, 20, 20_000, 0, HZ), 500, 20_000)] },
             SimpleNotch => {
                 const {
                     &[
-                        number("중앙", 1000, 20, 20_000, 0, HZ),
+                        number(tn!("중앙"), 1000, 20, 20_000, 0, HZ),
                         number("Q", 100, 1, 1000, 1, ""),
                     ]
                 }
@@ -1290,82 +1304,82 @@ impl FxKind {
             SimpleEq => {
                 const {
                     &[
-                        number("중앙", 1000, 20, 20_000, 0, HZ),
+                        number(tn!("중앙"), 1000, 20, 20_000, 0, HZ),
                         number("Q", 100, 10, 2000, 2, ""),
-                        number("부스트", 0, -240, 240, 1, DB),
+                        number(tn!("부스트"), 0, -240, 240, 1, DB),
                     ]
                 }
             }
-            StereoWidth => const { &[number("너비", 100, 0, 200, 0, PERCENT)] },
-            Mute => const { &[check("음소거", false)] },
+            StereoWidth => const { &[number(tn!("너비"), 100, 0, 200, 0, PERCENT)] },
+            Mute => const { &[check(tn!("음소거"), false)] },
             DropShadow => {
                 const {
                     &[
-                        color("그림자 색상", 0x00_0000),
-                        number("불투명도", 500, 0, 1000, 1, PERCENT),
-                        soft(number("방향", 1350, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        soft(number("거리", 50, 0, 40_000, 1, ""), 0, 1200),
-                        soft(number("부드러움", 0, 0, 10_000, 1, ""), 0, 2500),
-                        check("그림자만", false),
+                        color(tn!("그림자 색상"), 0x00_0000),
+                        number(tn!("불투명도"), 500, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("방향"), 1350, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number(tn!("거리"), 50, 0, 40_000, 1, ""), 0, 1200),
+                        soft(number(tn!("부드러움"), 0, 0, 10_000, 1, ""), 0, 2500),
+                        check(tn!("그림자만"), false),
                     ]
                 }
             }
             LensDistortion => {
                 const {
                     &[
-                        number("곡률", 0, -1000, 1000, 1, ""),
-                        number("세로 중심 이탈", 0, -1000, 1000, 1, ""),
-                        number("가로 편심", 0, -1000, 1000, 1, ""),
+                        number(tn!("곡률"), 0, -1000, 1000, 1, ""),
+                        number(tn!("세로 중심 이탈"), 0, -1000, 1000, 1, ""),
+                        number(tn!("가로 편심"), 0, -1000, 1000, 1, ""),
                     ]
                 }
             }
-            CameraBlur => const { &[number("흐림 비율", 0, 0, 1000, 1, "")] },
-            EdgeFeather => const { &[number("양", 0, 0, 100, 0, "")] },
+            CameraBlur => const { &[number(tn!("흐림 비율"), 0, 0, 1000, 1, "")] },
+            EdgeFeather => const { &[number(tn!("양"), 0, 0, 100, 0, "")] },
             LinearWipe => {
                 const {
                     &[
-                        number("전환 완료", 0, 0, 1000, 1, PERCENT),
-                        soft(number("와이프 각도", 900, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        soft(number("페더", 0, 0, 40_000, 1, ""), 0, 4000),
+                        number(tn!("전환 완료"), 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("와이프 각도"), 900, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number(tn!("페더"), 0, 0, 40_000, 1, ""), 0, 4000),
                     ]
                 }
             }
             ChannelMixer => {
                 const {
                     &[
-                        number("왼쪽 - 왼쪽", 100, -100, 100, 0, PERCENT),
-                        number("왼쪽 - 오른쪽", 0, -100, 100, 0, PERCENT),
-                        check("왼쪽 반전", false),
-                        number("오른쪽 - 왼쪽", 0, -100, 100, 0, PERCENT),
-                        number("오른쪽 - 오른쪽", 100, -100, 100, 0, PERCENT),
-                        check("오른쪽 반전", false),
+                        number(tn!("왼쪽 - 왼쪽"), 100, -100, 100, 0, PERCENT),
+                        number(tn!("왼쪽 - 오른쪽"), 0, -100, 100, 0, PERCENT),
+                        check(tn!("왼쪽 반전"), false),
+                        number(tn!("오른쪽 - 왼쪽"), 0, -100, 100, 0, PERCENT),
+                        number(tn!("오른쪽 - 오른쪽"), 100, -100, 100, 0, PERCENT),
+                        check(tn!("오른쪽 반전"), false),
                     ]
                 }
             }
             ChannelVolume => {
                 const {
                     &[
-                        soft(number("왼쪽", 0, -960, 240, 1, DB), -600, 60),
-                        soft(number("오른쪽", 0, -960, 240, 1, DB), -600, 60),
+                        soft(number(tn!("왼쪽"), 0, -960, 240, 1, DB), -600, 60),
+                        soft(number(tn!("오른쪽"), 0, -960, 240, 1, DB), -600, 60),
                     ]
                 }
             }
             MultitapDelay => {
                 const {
                     &[
-                        number("지연 1", 2500, 10, 40_000, 1, MS),
-                        number("피드백 1", 0, 0, 95, 0, PERCENT),
-                        number("레벨 1", -60, -960, 0, 1, DB),
-                        number("지연 2", 5000, 10, 40_000, 1, MS),
-                        number("피드백 2", 0, 0, 95, 0, PERCENT),
-                        number("레벨 2", -90, -960, 0, 1, DB),
-                        number("지연 3", 7500, 10, 40_000, 1, MS),
-                        number("피드백 3", 0, 0, 95, 0, PERCENT),
-                        number("레벨 3", -120, -960, 0, 1, DB),
-                        number("지연 4", 10_000, 10, 40_000, 1, MS),
-                        number("피드백 4", 0, 0, 95, 0, PERCENT),
-                        number("레벨 4", -150, -960, 0, 1, DB),
-                        number("믹스", 50, 0, 100, 0, PERCENT),
+                        number(tn!("지연 1"), 2500, 10, 40_000, 1, MS),
+                        number(tn!("피드백 1"), 0, 0, 95, 0, PERCENT),
+                        number(tn!("레벨 1"), -60, -960, 0, 1, DB),
+                        number(tn!("지연 2"), 5000, 10, 40_000, 1, MS),
+                        number(tn!("피드백 2"), 0, 0, 95, 0, PERCENT),
+                        number(tn!("레벨 2"), -90, -960, 0, 1, DB),
+                        number(tn!("지연 3"), 7500, 10, 40_000, 1, MS),
+                        number(tn!("피드백 3"), 0, 0, 95, 0, PERCENT),
+                        number(tn!("레벨 3"), -120, -960, 0, 1, DB),
+                        number(tn!("지연 4"), 10_000, 10, 40_000, 1, MS),
+                        number(tn!("피드백 4"), 0, 0, 95, 0, PERCENT),
+                        number(tn!("레벨 4"), -150, -960, 0, 1, DB),
+                        number(tn!("믹스"), 50, 0, 100, 0, PERCENT),
                     ]
                 }
             }
@@ -1382,207 +1396,219 @@ impl FxKind {
                         number("4 kHz", 0, -240, 240, 1, DB),
                         number("8 kHz", 0, -240, 240, 1, DB),
                         number("16 kHz", 0, -240, 240, 1, DB),
-                        number("마스터 게인", 0, -240, 240, 1, DB),
+                        number(tn!("마스터 게인"), 0, -240, 240, 1, DB),
                     ]
                 }
             }
             Flanger => {
                 const {
                     &[
-                        number("초기 지연", 10, 1, 200, 1, MS),
-                        number("최종 지연", 50, 1, 200, 1, MS),
-                        number("스테레오 위상", 90, 0, 180, 0, "°"),
-                        number("피드백", 50, -100, 100, 0, PERCENT),
-                        number("변조 속도", 50, 1, 1000, 2, HZ),
-                        check("반전됨", false),
-                        check("특수 효과", false),
-                        check("사인파", true),
-                        number("믹스", 50, 0, 100, 0, PERCENT),
+                        number(tn!("초기 지연"), 10, 1, 200, 1, MS),
+                        number(tn!("최종 지연"), 50, 1, 200, 1, MS),
+                        number(tn!("스테레오 위상"), 90, 0, 180, 0, "°"),
+                        number(tn!("피드백"), 50, -100, 100, 0, PERCENT),
+                        number(tn!("변조 속도"), 50, 1, 1000, 2, HZ),
+                        check(tn!("반전됨"), false),
+                        check(tn!("특수 효과"), false),
+                        check(tn!("사인파"), true),
+                        number(tn!("믹스"), 50, 0, 100, 0, PERCENT),
                     ]
                 }
             }
             DeHummer => {
                 const {
                     &[
-                        choice("주파수", 1, &["50 Hz", "60 Hz"]),
-                        number("게인", -400, -800, 0, 1, DB),
-                        number("배음 수", 5, 1, 10, 0, ""),
+                        choice(tn!("주파수"), 1, &["50 Hz", "60 Hz"]),
+                        number(tn!("게인"), -400, -800, 0, 1, DB),
+                        number(tn!("배음 수"), 5, 1, 10, 0, ""),
                         number("Q", 30, 1, 100, 0, ""),
                     ]
                 }
             }
-            DeNoise => const { &[number("양", 400, 0, 1000, 1, PERCENT)] },
+            DeNoise => const { &[number(tn!("양"), 400, 0, 1000, 1, PERCENT)] },
             StereoExpander => {
                 const {
                     &[
-                        number("센터 채널 팬", 0, -100, 100, 0, ""),
-                        number("스테레오 확장", 100, 0, 300, 0, PERCENT),
+                        number(tn!("센터 채널 팬"), 0, -100, 100, 0, ""),
+                        number(tn!("스테레오 확장"), 100, 0, 300, 0, PERCENT),
                     ]
                 }
             }
-            PitchShifter => const { &[number("반음", 0, -12, 12, 0, ""), number("센트", 0, -100, 100, 0, "")] },
-            Balance => const { &[number("밸런스", 0, -1000, 1000, 1, "")] },
+            PitchShifter => {
+                const {
+                    &[
+                        number(tn!("반음"), 0, -12, 12, 0, ""),
+                        number(tn!("센트"), 0, -100, 100, 0, ""),
+                    ]
+                }
+            }
+            Balance => const { &[number(tn!("밸런스"), 0, -1000, 1000, 1, "")] },
             ColorGrading => {
                 const {
                     &[
-                        check("기본 보정", true),
-                        lut("입력 LUT"),
-                        number("색온도", 0, -1000, 1000, 1, ""),
-                        number("색조", 0, -1000, 1000, 1, ""),
-                        number("노출", 0, -50, 50, 1, ""),
-                        number("대비", 0, -1000, 1000, 1, ""),
-                        number("밝은 영역", 0, -1000, 1000, 1, ""),
-                        number("어두운 영역", 0, -1000, 1000, 1, ""),
-                        number("흰색", 0, -1000, 1000, 1, ""),
-                        number("검정", 0, -1000, 1000, 1, ""),
-                        number("채도", 1000, 0, 2000, 1, ""),
-                        check("크리에이티브", true),
-                        choice("룩", 0, grading::LOOKS),
-                        lut("룩 LUT"),
-                        number("강도", 1000, 0, 2000, 1, ""),
-                        number("바랜 필름", 0, 0, 1000, 1, ""),
-                        number("선명하게", 0, -1000, 1000, 1, ""),
-                        number("활기", 0, -1000, 1000, 1, ""),
-                        number("채도", 1000, 0, 2000, 1, ""),
-                        color("그림자 색조", 0x80_8080),
-                        color("밝은 영역 색조", 0x80_8080),
-                        check("곡선", true),
-                        curve("루마 곡선", false),
-                        curve("빨강 곡선", false),
-                        curve("녹색 곡선", false),
-                        curve("파랑 곡선", false),
-                        curve("색조 대 채도", true),
-                        curve("색조 대 색조", true),
-                        curve("색조 대 휘도", true),
-                        curve("휘도 대 채도", true),
-                        curve("채도 대 채도", true),
-                        check("색상 휠 및 일치", true),
-                        wheel("어두운 영역"),
-                        number("어두운 영역 밝기", 0, -1000, 1000, 1, ""),
-                        wheel("중간 톤"),
-                        number("중간 톤 밝기", 0, -1000, 1000, 1, ""),
-                        wheel("밝은 영역"),
-                        number("밝은 영역 밝기", 0, -1000, 1000, 1, ""),
-                        check("HSL 보조 사용", false),
-                        number("색조 중심", 0, 0, 360, 0, "°"),
-                        number("색조 범위", 30, 1, 180, 0, "°"),
-                        number("채도 최소", 10, 0, 100, 0, ""),
-                        number("휘도 최소", 5, 0, 100, 0, ""),
-                        number("휘도 최대", 95, 0, 100, 0, ""),
-                        number("부드럽게", 200, 0, 1000, 1, ""),
-                        choice("마스크 표시", 0, grading::MASK_VIEWS),
-                        number("노이즈 제거", 0, 0, 1000, 1, ""),
-                        number("흐림", 0, 0, 1000, 1, ""),
-                        number("색온도", 0, -1000, 1000, 1, ""),
-                        number("색조", 0, -1000, 1000, 1, ""),
-                        number("채도", 1000, 0, 2000, 1, ""),
-                        number("색조 이동", 0, -1800, 1800, 1, "°"),
-                        check("비네트", true),
-                        number("양", 0, -50, 50, 1, ""),
-                        number("중간점", 500, 0, 1000, 1, ""),
-                        number("둥글기", 0, -1000, 1000, 1, ""),
-                        number("페더", 500, 0, 1000, 1, ""),
+                        check(tn!("기본 보정"), true),
+                        lut(tn!("입력 LUT")),
+                        number(tn!("색온도"), 0, -1000, 1000, 1, ""),
+                        number(tn!("색조"), 0, -1000, 1000, 1, ""),
+                        number(tn!("노출"), 0, -50, 50, 1, ""),
+                        number(tn!("대비"), 0, -1000, 1000, 1, ""),
+                        number(tn!("밝은 영역"), 0, -1000, 1000, 1, ""),
+                        number(tn!("어두운 영역"), 0, -1000, 1000, 1, ""),
+                        number(tn!("흰색"), 0, -1000, 1000, 1, ""),
+                        number(tn!("검정"), 0, -1000, 1000, 1, ""),
+                        number(tn!("채도"), 1000, 0, 2000, 1, ""),
+                        check(tn!("크리에이티브"), true),
+                        choice(tn!("룩"), 0, grading::LOOKS),
+                        lut(tn!("룩 LUT")),
+                        number(tn!("강도"), 1000, 0, 2000, 1, ""),
+                        number(tn!("바랜 필름"), 0, 0, 1000, 1, ""),
+                        number(tn!("선명하게"), 0, -1000, 1000, 1, ""),
+                        number(tn!("활기"), 0, -1000, 1000, 1, ""),
+                        number(tn!("채도"), 1000, 0, 2000, 1, ""),
+                        color(tn!("그림자 색조"), 0x80_8080),
+                        color(tn!("밝은 영역 색조"), 0x80_8080),
+                        check(tn!("곡선"), true),
+                        curve(tn!("루마 곡선"), false),
+                        curve(tn!("빨강 곡선"), false),
+                        curve(tn!("녹색 곡선"), false),
+                        curve(tn!("파랑 곡선"), false),
+                        curve(tn!("색조 대 채도"), true),
+                        curve(tn!("색조 대 색조"), true),
+                        curve(tn!("색조 대 휘도"), true),
+                        curve(tn!("휘도 대 채도"), true),
+                        curve(tn!("채도 대 채도"), true),
+                        check(tn!("색상 휠 및 일치"), true),
+                        wheel(tn!("어두운 영역")),
+                        number(tn!("어두운 영역 밝기"), 0, -1000, 1000, 1, ""),
+                        wheel(tn!("중간 톤")),
+                        number(tn!("중간 톤 밝기"), 0, -1000, 1000, 1, ""),
+                        wheel(tn!("밝은 영역")),
+                        number(tn!("밝은 영역 밝기"), 0, -1000, 1000, 1, ""),
+                        check(tn!("HSL 보조 사용"), false),
+                        number(tn!("색조 중심"), 0, 0, 360, 0, "°"),
+                        number(tn!("색조 범위"), 30, 1, 180, 0, "°"),
+                        number(tn!("채도 최소"), 10, 0, 100, 0, ""),
+                        number(tn!("휘도 최소"), 5, 0, 100, 0, ""),
+                        number(tn!("휘도 최대"), 95, 0, 100, 0, ""),
+                        number(tn!("부드럽게"), 200, 0, 1000, 1, ""),
+                        choice(tn!("마스크 표시"), 0, grading::MASK_VIEWS),
+                        number(tn!("노이즈 제거"), 0, 0, 1000, 1, ""),
+                        number(tn!("흐림"), 0, 0, 1000, 1, ""),
+                        number(tn!("색온도"), 0, -1000, 1000, 1, ""),
+                        number(tn!("색조"), 0, -1000, 1000, 1, ""),
+                        number(tn!("채도"), 1000, 0, 2000, 1, ""),
+                        number(tn!("색조 이동"), 0, -1800, 1800, 1, "°"),
+                        check(tn!("비네트"), true),
+                        number(tn!("양"), 0, -50, 50, 1, ""),
+                        number(tn!("중간점"), 500, 0, 1000, 1, ""),
+                        number(tn!("둥글기"), 0, -1000, 1000, 1, ""),
+                        number(tn!("페더"), 500, 0, 1000, 1, ""),
                     ]
                 }
             }
             UltraKey => {
                 const {
                     &[
-                        color("키 색상", 0x00_CC33),
-                        choice("출력", 0, &["합성", "알파 채널", "색상 채널"]),
-                        choice("설정", 0, ultra_key::SETTINGS),
-                        number("투명도", 450, 0, 1000, 1, ""),
-                        number("밝은 영역", 100, 0, 1000, 1, ""),
-                        number("그림자", 500, 0, 1000, 1, ""),
-                        number("허용치", 500, 0, 1000, 1, ""),
-                        number("페데스탈", 100, 0, 1000, 1, ""),
-                        number("초크", 0, 0, 1000, 1, ""),
-                        number("부드럽게", 0, 0, 1000, 1, ""),
-                        number("대비", 0, 0, 1000, 1, ""),
-                        number("중간점", 500, 0, 1000, 1, ""),
-                        number("번짐", 500, 0, 1000, 1, ""),
-                        number("채도 감소", 250, 0, 1000, 1, ""),
-                        number("범위", 500, 0, 1000, 1, ""),
-                        number("루마", 500, 0, 1000, 1, ""),
-                        number("채도", 1000, 0, 2000, 1, ""),
-                        angle("색조"),
-                        number("휘도", 1000, 0, 2000, 1, ""),
+                        color(tn!("키 색상"), 0x00_CC33),
+                        choice(tn!("출력"), 0, &[tn!("합성"), tn!("알파 채널"), tn!("색상 채널")]),
+                        choice(tn!("설정"), 0, ultra_key::SETTINGS),
+                        number(tn!("투명도"), 450, 0, 1000, 1, ""),
+                        number(tn!("밝은 영역"), 100, 0, 1000, 1, ""),
+                        number(tn!("그림자"), 500, 0, 1000, 1, ""),
+                        number(tn!("허용치"), 500, 0, 1000, 1, ""),
+                        number(tn!("페데스탈"), 100, 0, 1000, 1, ""),
+                        number(tn!("초크"), 0, 0, 1000, 1, ""),
+                        number(tn!("부드럽게"), 0, 0, 1000, 1, ""),
+                        number(tn!("대비"), 0, 0, 1000, 1, ""),
+                        number(tn!("중간점"), 500, 0, 1000, 1, ""),
+                        number(tn!("번짐"), 500, 0, 1000, 1, ""),
+                        number(tn!("채도 감소"), 250, 0, 1000, 1, ""),
+                        number(tn!("범위"), 500, 0, 1000, 1, ""),
+                        number(tn!("루마"), 500, 0, 1000, 1, ""),
+                        number(tn!("채도"), 1000, 0, 2000, 1, ""),
+                        angle(tn!("색조")),
+                        number(tn!("휘도"), 1000, 0, 2000, 1, ""),
                     ]
                 }
             }
             ColorKey => {
                 const {
                     &[
-                        color("키 색상", 0x00_00FF),
-                        number("색상 허용치", 0, 0, 255, 0, ""),
+                        color(tn!("키 색상"), 0x00_00FF),
+                        number(tn!("색상 허용치"), 0, 0, 255, 0, ""),
                         // FilmCraft도 읽지 않는 값이다(맞춰 둘 뿐이다).
-                        number("가장자리 얇게", 0, -5, 5, 0, ""),
-                        number("가장자리 페더", 0, 0, 500, 1, ""),
+                        number(tn!("가장자리 얇게"), 0, -5, 5, 0, ""),
+                        number(tn!("가장자리 페더"), 0, 0, 500, 1, ""),
                     ]
                 }
             }
             Transform => {
                 const {
                     &[
-                        point("기준점 X", 5000),
-                        point("기준점 Y", 5000),
-                        point("위치 X", 5000),
-                        point("위치 Y", 5000),
-                        check("균일 비율", true),
-                        soft(number("비율 높이", 1000, 0, 100_000, 1, ""), 0, 6000),
-                        soft(number("비율 너비", 1000, 0, 100_000, 1, ""), 0, 6000),
-                        number("기울이기", 0, -700, 700, 1, ""),
-                        angle("기울이기 축"),
-                        angle("회전"),
-                        number("불투명도", 1000, 0, 1000, 1, ""),
+                        point(tn!("기준점 X"), 5000),
+                        point(tn!("기준점 Y"), 5000),
+                        point(tn!("위치 X"), 5000),
+                        point(tn!("위치 Y"), 5000),
+                        check(tn!("균일 비율"), true),
+                        soft(number(tn!("비율 높이"), 1000, 0, 100_000, 1, ""), 0, 6000),
+                        soft(number(tn!("비율 너비"), 1000, 0, 100_000, 1, ""), 0, 6000),
+                        number(tn!("기울이기"), 0, -700, 700, 1, ""),
+                        angle(tn!("기울이기 축")),
+                        angle(tn!("회전")),
+                        number(tn!("불투명도"), 1000, 0, 1000, 1, ""),
                         // 셔터 각도는 키프레임이 있어야 듣는다(FilmCraft도 값이 그대로면 흐림이 없다).
-                        check("효과 셔터 각도 사용", false),
-                        number("셔터 각도", 1800, 0, 3600, 1, ""),
+                        check(tn!("효과 셔터 각도 사용"), false),
+                        number(tn!("셔터 각도"), 1800, 0, 3600, 1, ""),
                     ]
                 }
             }
             Mirror => {
                 const {
                     &[
-                        point("반사 중심 X", 5000),
-                        point("반사 중심 Y", 5000),
-                        angle("반사 각도"),
+                        point(tn!("반사 중심 X"), 5000),
+                        point(tn!("반사 중심 Y"), 5000),
+                        angle(tn!("반사 각도")),
                     ]
                 }
             }
             DirectionalBlur | DirectionalBlurLegacy => {
-                const { &[angle("방향"), soft(number("흐림 길이", 0, 0, 10_000, 1, ""), 0, 200)] }
+                const {
+                    &[
+                        angle(tn!("방향")),
+                        soft(number(tn!("흐림 길이"), 0, 0, 10_000, 1, ""), 0, 200),
+                    ]
+                }
             }
             UnsharpMask => {
                 const {
                     &[
-                        number("수량", 50, 0, 500, 0, ""),
-                        number("반경", 10, 1, 2500, 1, ""),
-                        number("임계값", 0, 0, 255, 0, ""),
+                        number(tn!("수량"), 50, 0, 500, 0, ""),
+                        number(tn!("반경"), 10, 1, 2500, 1, ""),
+                        number(tn!("임계값"), 0, 0, 255, 0, ""),
                     ]
                 }
             }
             ProcAmp => {
                 const {
                     &[
-                        number("밝기", 0, -1000, 1000, 1, ""),
-                        number("대비", 1000, 0, 2000, 1, ""),
-                        angle("색조"),
-                        number("채도", 1000, 0, 2000, 1, ""),
+                        number(tn!("밝기"), 0, -1000, 1000, 1, ""),
+                        number(tn!("대비"), 1000, 0, 2000, 1, ""),
+                        angle(tn!("색조")),
+                        number(tn!("채도"), 1000, 0, 2000, 1, ""),
                     ]
                 }
             }
             RoundedCrop => {
                 const {
                     &[
-                        number("왼쪽", 0, 0, 1000, 1, PERCENT),
-                        number("위쪽", 0, 0, 1000, 1, PERCENT),
-                        number("오른쪽", 0, 0, 1000, 1, PERCENT),
-                        number("아래쪽", 0, 0, 1000, 1, PERCENT),
-                        soft(number("둥글기", 400, 0, 20_000, 1, ""), 0, 4000),
-                        soft(number("페더", 0, 0, 5000, 1, ""), 0, 1000),
-                        soft(number("테두리 너비", 0, 0, 5000, 1, ""), 0, 1000),
-                        color("테두리 색상", 0xFF_FFFF),
+                        number(tn!("왼쪽"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("위쪽"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("오른쪽"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("아래쪽"), 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("둥글기"), 400, 0, 20_000, 1, ""), 0, 4000),
+                        soft(number(tn!("페더"), 0, 0, 5000, 1, ""), 0, 1000),
+                        soft(number(tn!("테두리 너비"), 0, 0, 5000, 1, ""), 0, 1000),
+                        color(tn!("테두리 색상"), 0xFF_FFFF),
                     ]
                 }
             }
@@ -1590,64 +1616,64 @@ impl FxKind {
                 const SLOPES: &[&str] = &["12 dB/oct", "24 dB/oct", "36 dB/oct", "48 dB/oct"];
                 // 밴드마다 켬, 주파수, 게인, Q(이름, 주파수, Q × 100).
                 macro_rules! bands {
-                    ($(($name:literal, $freq:expr, $q:expr)),*) => {
+                    ($(($name:expr, $freq:expr, $q:expr)),*) => {
                         const {
                             &[
-                                number("마스터 게인", 0, -300, 300, 1, DB),
-                                check("하이 패스 켬", false),
-                                number("하이 패스 주파수", 30, 10, 20_000, 0, HZ),
-                                choice("하이 패스 기울기", 0, SLOPES),
+                                number(tn!("마스터 게인"), 0, -300, 300, 1, DB),
+                                check(tn!("하이 패스 켬"), false),
+                                number(tn!("하이 패스 주파수"), 30, 10, 20_000, 0, HZ),
+                                choice(tn!("하이 패스 기울기"), 0, SLOPES),
                                 $(
                                     check(concat!($name, " 켬"), true),
                                     number(concat!($name, " 주파수"), $freq, 20, 20_000, 0, HZ),
                                     number(concat!($name, " 게인"), 0, -300, 300, 1, DB),
                                     number(concat!($name, " Q"), $q, 10, 3000, 2, ""),
                                 )*
-                                check("로우 패스 켬", false),
-                                number("로우 패스 주파수", 18_000, 20, 22_000, 0, HZ),
-                                choice("로우 패스 기울기", 0, SLOPES),
+                                check(tn!("로우 패스 켬"), false),
+                                number(tn!("로우 패스 주파수"), 18_000, 20, 22_000, 0, HZ),
+                                choice(tn!("로우 패스 기울기"), 0, SLOPES),
                             ]
                         }
                     };
                 }
                 bands!(
-                    ("로우 셸프", 100, 71),
-                    ("밴드 1", 200, 100),
-                    ("밴드 2", 500, 100),
-                    ("밴드 3", 1000, 100),
-                    ("밴드 4", 2000, 100),
-                    ("밴드 5", 5000, 100),
-                    ("하이 셸프", 8000, 71)
+                    (tn!("로우 셸프"), 100, 71),
+                    (tn!("밴드 1"), 200, 100),
+                    (tn!("밴드 2"), 500, 100),
+                    (tn!("밴드 3"), 1000, 100),
+                    (tn!("밴드 4"), 2000, 100),
+                    (tn!("밴드 5"), 5000, 100),
+                    (tn!("하이 셸프"), 8000, 71)
                 )
             }
             SingleBandCompressor => {
                 const {
                     &[
-                        number("임계값", -200, -600, 0, 1, DB),
-                        number("비율", 40, 10, 300, 1, ":1"),
-                        number("어택", 100, 1, 3000, 1, MS),
-                        number("릴리스", 1000, 10, 30_000, 1, MS),
-                        number("출력 게인", 0, -300, 300, 1, DB),
+                        number(tn!("임계값"), -200, -600, 0, 1, DB),
+                        number(tn!("비율"), 40, 10, 300, 1, ":1"),
+                        number(tn!("어택"), 100, 1, 3000, 1, MS),
+                        number(tn!("릴리스"), 1000, 10, 30_000, 1, MS),
+                        number(tn!("출력 게인"), 0, -300, 300, 1, DB),
                     ]
                 }
             }
             DeEsser => {
                 const {
                     &[
-                        number("주파수", 6000, 2000, 12_000, 0, HZ),
-                        number("임계값", -120, -400, 0, 1, DB),
-                        number("최대 감소량", 80, 0, 240, 1, DB),
+                        number(tn!("주파수"), 6000, 2000, 12_000, 0, HZ),
+                        number(tn!("임계값"), -120, -400, 0, 1, DB),
+                        number(tn!("최대 감소량"), 80, 0, 240, 1, DB),
                     ]
                 }
             }
             StudioReverb => {
                 const {
                     &[
-                        number("공간 크기", 500, 0, 1000, 1, PERCENT),
-                        number("감쇠", 500, 0, 1000, 1, PERCENT),
-                        number("고주파 감쇠", 500, 0, 1000, 1, PERCENT),
-                        number("드라이", 900, 0, 1000, 1, PERCENT),
-                        number("웻", 350, 0, 1000, 1, PERCENT),
+                        number(tn!("공간 크기"), 500, 0, 1000, 1, PERCENT),
+                        number(tn!("감쇠"), 500, 0, 1000, 1, PERCENT),
+                        number(tn!("고주파 감쇠"), 500, 0, 1000, 1, PERCENT),
+                        number(tn!("드라이"), 900, 0, 1000, 1, PERCENT),
+                        number(tn!("웻"), 350, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
@@ -1655,64 +1681,64 @@ impl FxKind {
                 const {
                     &[
                         choice(
-                            "임펄스",
+                            tn!("임펄스"),
                             1,
                             &[
-                                "작은 방",
-                                "중형 룸",
-                                "대형 홀",
-                                "대성당",
-                                "플레이트",
-                                "앰비언스",
-                                "보컬 부스",
+                                tn!("작은 방"),
+                                tn!("중형 룸"),
+                                tn!("대형 홀"),
+                                tn!("대성당"),
+                                tn!("플레이트"),
+                                tn!("앰비언스"),
+                                tn!("보컬 부스"),
                             ],
                         ),
-                        number("믹스", 30, 0, 100, 0, PERCENT),
-                        number("공간 크기", 100, 10, 100, 0, PERCENT),
-                        number("저역 감쇠", 10, 10, 1000, 0, HZ),
-                        number("고역 감쇠", 20_000, 1000, 20_000, 0, HZ),
-                        number("프리딜레이", 0, 0, 5000, 1, MS),
-                        number("너비", 100, 0, 100, 0, PERCENT),
-                        number("게인", 0, -240, 120, 1, DB),
+                        number(tn!("믹스"), 30, 0, 100, 0, PERCENT),
+                        number(tn!("공간 크기"), 100, 10, 100, 0, PERCENT),
+                        number(tn!("저역 감쇠"), 10, 10, 1000, 0, HZ),
+                        number(tn!("고역 감쇠"), 20_000, 1000, 20_000, 0, HZ),
+                        number(tn!("프리딜레이"), 0, 0, 5000, 1, MS),
+                        number(tn!("너비"), 100, 0, 100, 0, PERCENT),
+                        number(tn!("게인"), 0, -240, 120, 1, DB),
                     ]
                 }
             }
             Extract => {
                 const {
                     &[
-                        number("검정 입력 레벨", 0, 0, 255, 0, ""),
-                        number("흰색 입력 레벨", 255, 0, 255, 0, ""),
-                        number("부드러움", 0, 0, 1000, 1, ""),
-                        check("반전", false),
+                        number(tn!("검정 입력 레벨"), 0, 0, 255, 0, ""),
+                        number(tn!("흰색 입력 레벨"), 255, 0, 255, 0, ""),
+                        number(tn!("부드러움"), 0, 0, 1000, 1, ""),
+                        check(tn!("반전"), false),
                     ]
                 }
             }
             ChannelBlur => {
                 const {
                     &[
-                        soft(number("빨강 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
-                        soft(number("녹색 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
-                        soft(number("파랑 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
-                        soft(number("알파 흐림", 0, 0, 10_000, 1, ""), 0, 1000),
-                        check("가장자리 픽셀 반복", false),
-                        choice("흐림 방향", 0, &["가로 및 세로", "가로", "세로"]),
+                        soft(number(tn!("빨강 흐림"), 0, 0, 10_000, 1, ""), 0, 1000),
+                        soft(number(tn!("녹색 흐림"), 0, 0, 10_000, 1, ""), 0, 1000),
+                        soft(number(tn!("파랑 흐림"), 0, 0, 10_000, 1, ""), 0, 1000),
+                        soft(number(tn!("알파 흐림"), 0, 0, 10_000, 1, ""), 0, 1000),
+                        check(tn!("가장자리 픽셀 반복"), false),
+                        choice(tn!("흐림 방향"), 0, &[tn!("가로 및 세로"), tn!("가로"), tn!("세로")]),
                     ]
                 }
             }
-            ReduceInterlaceFlicker => const { &[number("부드러움", 0, 0, 1000, 2, "")] },
+            ReduceInterlaceFlicker => const { &[number(tn!("부드러움"), 0, 0, 1000, 2, "")] },
             AscCdl => {
                 const {
                     &[
-                        soft(number("빨강 기울기", 1000, 0, 10_000, 3, ""), 0, 4000),
-                        number("빨강 오프셋", 0, -1000, 1000, 3, ""),
-                        soft(number("빨강 파워", 1000, 0, 10_000, 3, ""), 0, 4000),
-                        soft(number("녹색 기울기", 1000, 0, 10_000, 3, ""), 0, 4000),
-                        number("녹색 오프셋", 0, -1000, 1000, 3, ""),
-                        soft(number("녹색 파워", 1000, 0, 10_000, 3, ""), 0, 4000),
-                        soft(number("파랑 기울기", 1000, 0, 10_000, 3, ""), 0, 4000),
-                        number("파랑 오프셋", 0, -1000, 1000, 3, ""),
-                        soft(number("파랑 파워", 1000, 0, 10_000, 3, ""), 0, 4000),
-                        soft(number("채도", 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number(tn!("빨강 기울기"), 1000, 0, 10_000, 3, ""), 0, 4000),
+                        number(tn!("빨강 오프셋"), 0, -1000, 1000, 3, ""),
+                        soft(number(tn!("빨강 파워"), 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number(tn!("녹색 기울기"), 1000, 0, 10_000, 3, ""), 0, 4000),
+                        number(tn!("녹색 오프셋"), 0, -1000, 1000, 3, ""),
+                        soft(number(tn!("녹색 파워"), 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number(tn!("파랑 기울기"), 1000, 0, 10_000, 3, ""), 0, 4000),
+                        number(tn!("파랑 오프셋"), 0, -1000, 1000, 3, ""),
+                        soft(number(tn!("파랑 파워"), 1000, 0, 10_000, 3, ""), 0, 4000),
+                        soft(number(tn!("채도"), 1000, 0, 10_000, 3, ""), 0, 4000),
                     ]
                 }
             }
@@ -1720,172 +1746,183 @@ impl FxKind {
                 const {
                     &[
                         choice(
-                            "클립 레벨",
+                            tn!("클립 레벨"),
                             0,
                             &[
                                 "100 IRE", "101 IRE", "102 IRE", "103 IRE", "104 IRE", "105 IRE", "106 IRE", "107 IRE",
                                 "108 IRE", "109 IRE",
                             ],
                         ),
-                        choice("클리핑 전 압축", 1, &["없음", "3%", "5%", "10%", "20%"]),
-                        choice("축 줄이기", 3, &["루마", "채도", "루마 및 크로마", "스마트 제한"]),
-                        check("색역 경고", false),
-                        color("색역 경고 색상", 0xFF_0000),
+                        choice(tn!("클리핑 전 압축"), 1, &[tn!("없음"), "3%", "5%", "10%", "20%"]),
+                        choice(
+                            tn!("축 줄이기"),
+                            3,
+                            &[tn!("루마"), tn!("채도"), tn!("루마 및 크로마"), tn!("스마트 제한")],
+                        ),
+                        check(tn!("색역 경고"), false),
+                        color(tn!("색역 경고 색상"), 0xFF_0000),
                     ]
                 }
             }
             ChannelMix => {
                 const {
                     &[
-                        number("빨강-빨강", 1000, -2000, 2000, 1, ""),
-                        number("빨강-초록", 0, -2000, 2000, 1, ""),
-                        number("빨강-파랑", 0, -2000, 2000, 1, ""),
-                        number("빨강-상수", 0, -2000, 2000, 1, ""),
-                        number("녹색-빨강", 0, -2000, 2000, 1, ""),
-                        number("녹색-녹색", 1000, -2000, 2000, 1, ""),
-                        number("녹색-파랑", 0, -2000, 2000, 1, ""),
-                        number("녹색-상수", 0, -2000, 2000, 1, ""),
-                        number("파랑-빨강", 0, -2000, 2000, 1, ""),
-                        number("파랑-녹색", 0, -2000, 2000, 1, ""),
-                        number("파랑-파랑", 1000, -2000, 2000, 1, ""),
-                        number("파랑-상수", 0, -2000, 2000, 1, ""),
-                        check("단색", false),
+                        number(tn!("빨강-빨강"), 1000, -2000, 2000, 1, ""),
+                        number(tn!("빨강-초록"), 0, -2000, 2000, 1, ""),
+                        number(tn!("빨강-파랑"), 0, -2000, 2000, 1, ""),
+                        number(tn!("빨강-상수"), 0, -2000, 2000, 1, ""),
+                        number(tn!("녹색-빨강"), 0, -2000, 2000, 1, ""),
+                        number(tn!("녹색-녹색"), 1000, -2000, 2000, 1, ""),
+                        number(tn!("녹색-파랑"), 0, -2000, 2000, 1, ""),
+                        number(tn!("녹색-상수"), 0, -2000, 2000, 1, ""),
+                        number(tn!("파랑-빨강"), 0, -2000, 2000, 1, ""),
+                        number(tn!("파랑-녹색"), 0, -2000, 2000, 1, ""),
+                        number(tn!("파랑-파랑"), 1000, -2000, 2000, 1, ""),
+                        number(tn!("파랑-상수"), 0, -2000, 2000, 1, ""),
+                        check(tn!("단색"), false),
                     ]
                 }
             }
             ColorPass => {
                 const {
                     &[
-                        color("색상", 0xFF_0000),
-                        number("유사성", 100, 0, 1000, 1, ""),
-                        check("반전", false),
+                        color(tn!("색상"), 0xFF_0000),
+                        number(tn!("유사성"), 100, 0, 1000, 1, ""),
+                        check(tn!("반전"), false),
                     ]
                 }
             }
             ColorReplace => {
                 const {
                     &[
-                        number("유사성", 100, 0, 1000, 1, PERCENT),
-                        check("단색", false),
-                        color("대상 색상", 0xFF_0000),
-                        color("색상 바꾸기", 0x00_00FF),
+                        number(tn!("유사성"), 100, 0, 1000, 1, PERCENT),
+                        check(tn!("단색"), false),
+                        color(tn!("대상 색상"), 0xFF_0000),
+                        color(tn!("색상 바꾸기"), 0x00_00FF),
                     ]
                 }
             }
             AlphaAdjust => {
                 const {
                     &[
-                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
-                        check("알파 무시", false),
-                        check("알파 반전", false),
-                        check("마스크만", false),
+                        number(tn!("불투명도"), 1000, 0, 1000, 1, PERCENT),
+                        check(tn!("알파 무시"), false),
+                        check(tn!("알파 반전"), false),
+                        check(tn!("마스크만"), false),
                     ]
                 }
             }
             LogoCutout => {
                 const {
                     &[
-                        choice("배경", 0, &["흰색", "검정", "사용자 정의 색상"]),
-                        color("배경 색상", 0xFF_FFFF),
-                        number("임계값", 50, 0, 1000, 1, PERCENT),
-                        number("부드러움", 100, 0, 1000, 1, PERCENT),
-                        check("가장자리 색 번짐 제거", true),
-                        check("반전", false),
+                        choice(tn!("배경"), 0, &[tn!("흰색"), tn!("검정"), tn!("사용자 정의 색상")]),
+                        color(tn!("배경 색상"), 0xFF_FFFF),
+                        number(tn!("임계값"), 50, 0, 1000, 1, PERCENT),
+                        number(tn!("부드러움"), 100, 0, 1000, 1, PERCENT),
+                        check(tn!("가장자리 색 번짐 제거"), true),
+                        check(tn!("반전"), false),
                     ]
                 }
             }
-            FindEdges => const { &[check("반전", false), number("원본과 혼합", 0, 0, 1000, 1, PERCENT)] },
+            FindEdges => {
+                const {
+                    &[
+                        check(tn!("반전"), false),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
+                    ]
+                }
+            }
             CineonConverter => {
                 const {
                     &[
                         choice(
-                            "변환 유형",
+                            tn!("변환 유형"),
                             0,
-                            &["로그에서 선형으로", "선형에서 로그로", "로그에서 로그로"],
+                            &[tn!("로그에서 선형으로"), tn!("선형에서 로그로"), tn!("로그에서 로그로")],
                         ),
-                        number("10비트 검정 점", 95, 0, 1023, 0, ""),
-                        number("내부 검정 점", 0, 0, 255, 0, ""),
-                        number("10비트 흰색 점", 685, 0, 1023, 0, ""),
-                        number("내부 흰색 점", 255, 0, 255, 0, ""),
-                        number("감마", 170, 10, 500, 2, ""),
-                        soft(number("밝은 영역 롤오프", 20, 0, 255, 0, ""), 0, 100),
+                        number(tn!("10비트 검정 점"), 95, 0, 1023, 0, ""),
+                        number(tn!("내부 검정 점"), 0, 0, 255, 0, ""),
+                        number(tn!("10비트 흰색 점"), 685, 0, 1023, 0, ""),
+                        number(tn!("내부 흰색 점"), 255, 0, 255, 0, ""),
+                        number(tn!("감마"), 170, 10, 500, 2, ""),
+                        soft(number(tn!("밝은 영역 롤오프"), 20, 0, 255, 0, ""), 0, 100),
                     ]
                 }
             }
             ColorEmboss => {
                 const {
                     &[
-                        soft(number("방향", 450, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        number("부조", 100, 0, 1000, 2, ""),
-                        number("대비", 1000, 0, 5000, 1, ""),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("방향"), 450, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        number(tn!("부조"), 100, 0, 1000, 2, ""),
+                        number(tn!("대비"), 1000, 0, 5000, 1, ""),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             LeaveColor => {
                 const {
                     &[
-                        number("색상 제거 양", 0, 0, 1000, 1, PERCENT),
-                        color("유지할 색상", 0xFF_0000),
-                        number("허용치", 150, 0, 1000, 1, PERCENT),
-                        number("가장자리 부드러움", 0, 0, 1000, 1, PERCENT),
+                        number(tn!("색상 제거 양"), 0, 0, 1000, 1, PERCENT),
+                        color(tn!("유지할 색상"), 0xFF_0000),
+                        number(tn!("허용치"), 150, 0, 1000, 1, PERCENT),
+                        number(tn!("가장자리 부드러움"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             ChangeToColor => {
                 const {
                     &[
-                        color("시작", 0xFF_0000),
-                        color("끝", 0x00_00FF),
-                        number("색조 허용치", 50, 0, 1000, 1, PERCENT),
-                        number("부드러움", 500, 0, 1000, 1, PERCENT),
+                        color(tn!("시작"), 0xFF_0000),
+                        color(tn!("끝"), 0x00_00FF),
+                        number(tn!("색조 허용치"), 50, 0, 1000, 1, PERCENT),
+                        number(tn!("부드러움"), 500, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             ColorBalance => {
                 const {
                     &[
-                        number("그림자 빨강 균형", 0, -1000, 1000, 1, ""),
-                        number("그림자 초록 균형", 0, -1000, 1000, 1, ""),
-                        number("그림자 파랑 균형", 0, -1000, 1000, 1, ""),
-                        number("중간 톤 빨강 균형", 0, -1000, 1000, 1, ""),
-                        number("중간 톤 녹색 균형", 0, -1000, 1000, 1, ""),
-                        number("중간 톤 파랑 균형", 0, -1000, 1000, 1, ""),
-                        number("밝은 영역 빨강 균형", 0, -1000, 1000, 1, ""),
-                        number("밝은 영역 녹색 균형", 0, -1000, 1000, 1, ""),
-                        number("밝은 영역 파랑 균형", 0, -1000, 1000, 1, ""),
-                        check("광도 유지", false),
+                        number(tn!("그림자 빨강 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("그림자 초록 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("그림자 파랑 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("중간 톤 빨강 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("중간 톤 녹색 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("중간 톤 파랑 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("밝은 영역 빨강 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("밝은 영역 녹색 균형"), 0, -1000, 1000, 1, ""),
+                        number(tn!("밝은 영역 파랑 균형"), 0, -1000, 1000, 1, ""),
+                        check(tn!("광도 유지"), false),
                     ]
                 }
             }
             ThreeWayColorCorrector => {
                 const {
                     &[
-                        number("어두운 영역 색조", 0, 0, 360, 0, "°"),
-                        number("어두운 영역 균형", 0, 0, 1000, 1, ""),
-                        number("어두운 영역 레벨", 0, -1000, 1000, 1, ""),
-                        number("중간 톤 색조", 0, 0, 360, 0, "°"),
-                        number("중간 톤 균형", 0, 0, 1000, 1, ""),
-                        number("중간 톤 레벨", 0, -1000, 1000, 1, ""),
-                        number("밝은 영역 색조", 0, 0, 360, 0, "°"),
-                        number("밝은 영역 균형", 0, 0, 1000, 1, ""),
-                        number("밝은 영역 레벨", 0, -1000, 1000, 1, ""),
-                        number("어두운 영역 임계값", 330, 0, 1000, 1, ""),
-                        number("어두운 영역 부드러움", 300, 0, 1000, 1, ""),
-                        number("밝은 영역 임계값", 660, 0, 1000, 1, ""),
-                        number("밝은 영역 부드러움", 300, 0, 1000, 1, ""),
-                        number("채도", 1000, 0, 2000, 1, ""),
+                        number(tn!("어두운 영역 색조"), 0, 0, 360, 0, "°"),
+                        number(tn!("어두운 영역 균형"), 0, 0, 1000, 1, ""),
+                        number(tn!("어두운 영역 레벨"), 0, -1000, 1000, 1, ""),
+                        number(tn!("중간 톤 색조"), 0, 0, 360, 0, "°"),
+                        number(tn!("중간 톤 균형"), 0, 0, 1000, 1, ""),
+                        number(tn!("중간 톤 레벨"), 0, -1000, 1000, 1, ""),
+                        number(tn!("밝은 영역 색조"), 0, 0, 360, 0, "°"),
+                        number(tn!("밝은 영역 균형"), 0, 0, 1000, 1, ""),
+                        number(tn!("밝은 영역 레벨"), 0, -1000, 1000, 1, ""),
+                        number(tn!("어두운 영역 임계값"), 330, 0, 1000, 1, ""),
+                        number(tn!("어두운 영역 부드러움"), 300, 0, 1000, 1, ""),
+                        number(tn!("밝은 영역 임계값"), 660, 0, 1000, 1, ""),
+                        number(tn!("밝은 영역 부드러움"), 300, 0, 1000, 1, ""),
+                        number(tn!("채도"), 1000, 0, 2000, 1, ""),
                     ]
                 }
             }
-            Median => const { &[soft(number("반경", 0, 0, 100, 0, ""), 0, 20)] },
+            Median => const { &[soft(number(tn!("반경"), 0, 0, 100, 0, ""), 0, 20)] },
             Emboss => {
                 const {
                     &[
-                        soft(number("방향", 450, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        number("부조", 18, 0, 100, 1, ""),
-                        number("대비", 1000, 0, 5000, 1, ""),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("방향"), 450, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        number(tn!("부조"), 18, 0, 100, 1, ""),
+                        number(tn!("대비"), 1000, 0, 5000, 1, ""),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
@@ -1894,26 +1931,26 @@ impl FxKind {
             GaussianBlurLegacy => {
                 const {
                     &[
-                        soft(number("흐림 정도", 0, 0, 30_000, 1, ""), 0, 1000),
-                        choice("흐림 방향", 0, &["가로 및 세로", "가로", "세로"]),
+                        soft(number(tn!("흐림 정도"), 0, 0, 30_000, 1, ""), 0, 1000),
+                        choice(tn!("흐림 방향"), 0, &[tn!("가로 및 세로"), tn!("가로"), tn!("세로")]),
                     ]
                 }
             }
             MosaicLegacy => {
                 const {
                     &[
-                        soft(number("가로 블록", 10, 1, 4000, 0, ""), 1, 200),
-                        soft(number("세로 블록", 10, 1, 4000, 0, ""), 1, 200),
-                        check("선명한 색상", false),
+                        soft(number(tn!("가로 블록"), 10, 1, 4000, 0, ""), 1, 200),
+                        soft(number(tn!("세로 블록"), 10, 1, 4000, 0, ""), 1, 200),
+                        check(tn!("선명한 색상"), false),
                     ]
                 }
             }
             NoiseLegacy => {
                 const {
                     &[
-                        number("노이즈 양", 0, 0, 1000, 1, PERCENT),
-                        check("색상 노이즈 사용", true),
-                        check("클리핑", true),
+                        number(tn!("노이즈 양"), 0, 0, 1000, 1, PERCENT),
+                        check(tn!("색상 노이즈 사용"), true),
+                        check(tn!("클리핑"), true),
                     ]
                 }
             }
@@ -1921,37 +1958,41 @@ impl FxKind {
             CornerPin => {
                 const {
                     &[
-                        point("왼쪽 위 X", 0),
-                        point("왼쪽 위 Y", 0),
-                        point("오른쪽 위 X", 10_000),
-                        point("오른쪽 위 Y", 0),
-                        point("왼쪽 아래 X", 0),
-                        point("왼쪽 아래 Y", 10_000),
-                        point("오른쪽 아래 X", 10_000),
-                        point("오른쪽 아래 Y", 10_000),
+                        point(tn!("왼쪽 위 X"), 0),
+                        point(tn!("왼쪽 위 Y"), 0),
+                        point(tn!("오른쪽 위 X"), 10_000),
+                        point(tn!("오른쪽 위 Y"), 0),
+                        point(tn!("왼쪽 아래 X"), 0),
+                        point(tn!("왼쪽 아래 Y"), 10_000),
+                        point(tn!("오른쪽 아래 X"), 10_000),
+                        point(tn!("오른쪽 아래 Y"), 10_000),
                     ]
                 }
             }
             Offset => {
                 const {
                     &[
-                        point("중심 이동 위치 X", 5000),
-                        point("중심 이동 위치 Y", 5000),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        point(tn!("중심 이동 위치 X"), 5000),
+                        point(tn!("중심 이동 위치 Y"), 5000),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             Magnify | MagnifyLegacy => {
                 const {
                     &[
-                        choice("모양", 0, &["원", "정사각형"]),
-                        point("중앙 X", 5000),
-                        point("중앙 Y", 5000),
-                        number("확대/축소 비율", 2000, 1000, 6000, 1, ""),
-                        soft(number("크기", 1000, 0, 40_000, 1, ""), 0, 6000),
-                        soft(number("페더", 0, 0, 10_000, 1, ""), 0, 2000),
-                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
-                        choice("혼합 모드", 0, &["표준", "추가", "스크린", "곱하기", "오버레이"]),
+                        choice(tn!("모양"), 0, &[tn!("원"), tn!("정사각형")]),
+                        point(tn!("중앙 X"), 5000),
+                        point(tn!("중앙 Y"), 5000),
+                        number(tn!("확대/축소 비율"), 2000, 1000, 6000, 1, ""),
+                        soft(number(tn!("크기"), 1000, 0, 40_000, 1, ""), 0, 6000),
+                        soft(number(tn!("페더"), 0, 0, 10_000, 1, ""), 0, 2000),
+                        number(tn!("불투명도"), 1000, 0, 1000, 1, PERCENT),
+                        choice(
+                            tn!("혼합 모드"),
+                            0,
+                            &[tn!("표준"), tn!("추가"), tn!("스크린"), tn!("곱하기"), tn!("오버레이")],
+                        ),
                     ]
                 }
             }
@@ -1959,76 +2000,80 @@ impl FxKind {
             Twirl | TwirlLegacy => {
                 const {
                     &[
-                        soft(number("각도", 500, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        number("소용돌이 반경", 300, 0, 1000, 1, ""),
-                        point("소용돌이 중심 X", 5000),
-                        point("소용돌이 중심 Y", 5000),
+                        soft(number(tn!("각도"), 500, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        number(tn!("소용돌이 반경"), 300, 0, 1000, 1, ""),
+                        point(tn!("소용돌이 중심 X"), 5000),
+                        point(tn!("소용돌이 중심 Y"), 5000),
                     ]
                 }
             }
             Spherize => {
                 const {
                     &[
-                        soft(number("반경", 0, 0, 25_000, 1, ""), 0, 6000),
-                        point("구의 중심 X", 5000),
-                        point("구의 중심 Y", 5000),
+                        soft(number(tn!("반경"), 0, 0, 25_000, 1, ""), 0, 6000),
+                        point(tn!("구의 중심 X"), 5000),
+                        point(tn!("구의 중심 Y"), 5000),
                     ]
                 }
             }
             Basic3d => {
                 const {
                     &[
-                        angle("회전축"),
-                        angle("기울이기"),
-                        soft(number("이미지까지 거리", 0, -100_000, 100_000, 1, ""), -1000, 1000),
+                        angle(tn!("회전축")),
+                        angle(tn!("기울이기")),
+                        soft(number(tn!("이미지까지 거리"), 0, -100_000, 100_000, 1, ""), -1000, 1000),
                     ]
                 }
             }
             Rotate3d => {
                 const {
                     &[
-                        angle("X 회전"),
-                        angle("Y 회전"),
-                        angle("Z 회전"),
-                        number("원근", 50, 0, 100, 0, ""),
-                        soft(number("Z 위치", 0, -10_000, 10_000, 0, ""), -2000, 2000),
-                        check("뒷면 숨기기", false),
+                        angle(tn!("X 회전")),
+                        angle(tn!("Y 회전")),
+                        angle(tn!("Z 회전")),
+                        number(tn!("원근"), 50, 0, 100, 0, ""),
+                        soft(number(tn!("Z 위치"), 0, -10_000, 10_000, 0, ""), -2000, 2000),
+                        check(tn!("뒷면 숨기기"), false),
                     ]
                 }
             }
             Gradient => {
                 const {
                     &[
-                        point("그레이디언트 시작 X", 5000),
-                        point("그레이디언트 시작 Y", 0),
-                        color("시작 색상", 0x00_0000),
-                        point("그레이디언트 끝 X", 5000),
-                        point("그레이디언트 끝 Y", 10_000),
-                        color("끝 색상", 0xFF_FFFF),
-                        choice("그레이디언트 모양", 0, &["선형", "방사형", "반사", "다이아몬드"]),
-                        number("그레이디언트 분산", 0, 0, 1000, 1, PERCENT),
-                        number("중간점", 500, 0, 1000, 1, PERCENT),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        point(tn!("그레이디언트 시작 X"), 5000),
+                        point(tn!("그레이디언트 시작 Y"), 0),
+                        color(tn!("시작 색상"), 0x00_0000),
+                        point(tn!("그레이디언트 끝 X"), 5000),
+                        point(tn!("그레이디언트 끝 Y"), 10_000),
+                        color(tn!("끝 색상"), 0xFF_FFFF),
+                        choice(
+                            tn!("그레이디언트 모양"),
+                            0,
+                            &[tn!("선형"), tn!("방사형"), tn!("반사"), tn!("다이아몬드")],
+                        ),
+                        number(tn!("그레이디언트 분산"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("중간점"), 500, 0, 1000, 1, PERCENT),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             FourColorGradient => {
                 const {
                     &[
-                        point("점 1 X", 2500),
-                        point("점 1 Y", 2500),
-                        color("색상 1", 0xFF_FF00),
-                        point("점 2 X", 7500),
-                        point("점 2 Y", 2500),
-                        color("색상 2", 0x00_FF00),
-                        point("점 3 X", 2500),
-                        point("점 3 Y", 7500),
-                        color("색상 3", 0xFF_00FF),
-                        point("점 4 X", 7500),
-                        point("점 4 Y", 7500),
-                        color("색상 4", 0x00_00FF),
-                        number("혼합", 1000, 10, 10_000, 1, ""),
-                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                        point(tn!("점 1 X"), 2500),
+                        point(tn!("점 1 Y"), 2500),
+                        color(tn!("색상 1"), 0xFF_FF00),
+                        point(tn!("점 2 X"), 7500),
+                        point(tn!("점 2 Y"), 2500),
+                        color(tn!("색상 2"), 0x00_FF00),
+                        point(tn!("점 3 X"), 2500),
+                        point(tn!("점 3 Y"), 7500),
+                        color(tn!("색상 3"), 0xFF_00FF),
+                        point(tn!("점 4 X"), 7500),
+                        point(tn!("점 4 Y"), 7500),
+                        color(tn!("색상 4"), 0x00_00FF),
+                        number(tn!("혼합"), 1000, 10, 10_000, 1, ""),
+                        number(tn!("불투명도"), 1000, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
@@ -2036,28 +2081,28 @@ impl FxKind {
             Ramp => {
                 const {
                     &[
-                        point("램프 시작 X", 5000),
-                        point("램프 시작 Y", 0),
-                        color("시작 색상", 0x00_0000),
-                        point("램프 끝 X", 5000),
-                        point("램프 끝 Y", 5000),
-                        color("끝 색상", 0xFF_FFFF),
-                        choice("램프 모양", 0, &["선형 램프", "방사형 램프"]),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        point(tn!("램프 시작 X"), 5000),
+                        point(tn!("램프 시작 Y"), 0),
+                        color(tn!("시작 색상"), 0x00_0000),
+                        point(tn!("램프 끝 X"), 5000),
+                        point(tn!("램프 끝 Y"), 5000),
+                        color(tn!("끝 색상"), 0xFF_FFFF),
+                        choice(tn!("램프 모양"), 0, &[tn!("선형 램프"), tn!("방사형 램프")]),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             FocusBlur => {
                 const {
                     &[
-                        choice("초점 모양", 0, &["방사형", "선형"]),
-                        point("초점 X", 5000),
-                        point("초점 Y", 5000),
-                        angle("각도"),
-                        soft(number("초점 크기", 2000, 0, 40_000, 1, ""), 0, 10_000),
-                        soft(number("페더", 2000, 0, 40_000, 1, ""), 0, 10_000),
-                        soft(number("흐림 양", 200, 0, 5000, 1, ""), 0, 1000),
-                        check("초점 영역 표시", false),
+                        choice(tn!("초점 모양"), 0, &[tn!("방사형"), tn!("선형")]),
+                        point(tn!("초점 X"), 5000),
+                        point(tn!("초점 Y"), 5000),
+                        angle(tn!("각도")),
+                        soft(number(tn!("초점 크기"), 2000, 0, 40_000, 1, ""), 0, 10_000),
+                        soft(number(tn!("페더"), 2000, 0, 40_000, 1, ""), 0, 10_000),
+                        soft(number(tn!("흐림 양"), 200, 0, 5000, 1, ""), 0, 1000),
+                        check(tn!("초점 영역 표시"), false),
                     ]
                 }
             }
@@ -2065,48 +2110,48 @@ impl FxKind {
             Spacer => {
                 const {
                     &[
-                        soft(number("왼쪽", 400, 0, 40_000, 1, ""), 0, 4000),
-                        soft(number("위쪽", 400, 0, 40_000, 1, ""), 0, 4000),
-                        soft(number("오른쪽", 400, 0, 40_000, 1, ""), 0, 4000),
-                        soft(number("아래쪽", 400, 0, 40_000, 1, ""), 0, 4000),
-                        check("균일 간격", true),
-                        soft(number("모서리 반경", 0, 0, 20_000, 1, ""), 0, 2000),
-                        check("배경 채우기", false),
-                        color("배경 색상", 0x00_0000),
+                        soft(number(tn!("왼쪽"), 400, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number(tn!("위쪽"), 400, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number(tn!("오른쪽"), 400, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number(tn!("아래쪽"), 400, 0, 40_000, 1, ""), 0, 4000),
+                        check(tn!("균일 간격"), true),
+                        soft(number(tn!("모서리 반경"), 0, 0, 20_000, 1, ""), 0, 2000),
+                        check(tn!("배경 채우기"), false),
+                        color(tn!("배경 색상"), 0x00_0000),
                     ]
                 }
             }
             Clone => {
                 const {
                     &[
-                        number("열", 2, 1, 16, 0, ""),
-                        number("행", 1, 1, 16, 0, ""),
-                        soft(number("간격", 0, 0, 10_000, 1, ""), 0, 1000),
-                        check("교대 미러", false),
+                        number(tn!("열"), 2, 1, 16, 0, ""),
+                        number(tn!("행"), 1, 1, 16, 0, ""),
+                        soft(number(tn!("간격"), 0, 0, 10_000, 1, ""), 0, 1000),
+                        check(tn!("교대 미러"), false),
                     ]
                 }
             }
             Stroke => {
                 const {
                     &[
-                        color("색상", 0xFF_FFFF),
-                        soft(number("너비", 40, 0, 5000, 1, ""), 0, 1000),
-                        choice("위치", 0, &["외부", "중앙", "내부"]),
-                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
-                        check("선만", false),
+                        color(tn!("색상"), 0xFF_FFFF),
+                        soft(number(tn!("너비"), 40, 0, 5000, 1, ""), 0, 1000),
+                        choice(tn!("위치"), 0, &[tn!("외부"), tn!("중앙"), tn!("내부")]),
+                        number(tn!("불투명도"), 1000, 0, 1000, 1, PERCENT),
+                        check(tn!("선만"), false),
                     ]
                 }
             }
             CameraShake => {
                 const {
                     &[
-                        soft(number("위치 양", 200, 0, 10_000, 1, ""), 0, 2000),
-                        soft(number("회전량", 100, 0, 4500, 2, "°"), 0, 1000),
-                        number("확대/축소 양", 50, 0, 1000, 1, PERCENT),
-                        soft(number("주파수", 400, 10, 6000, 2, HZ), 10, 2000),
-                        number("복잡도", 3, 1, 6, 0, ""),
-                        number("모션 흐림", 0, 0, 1000, 1, PERCENT),
-                        soft(number("무작위 시드", 0, 0, 10_000, 0, ""), 0, 1000),
+                        soft(number(tn!("위치 양"), 200, 0, 10_000, 1, ""), 0, 2000),
+                        soft(number(tn!("회전량"), 100, 0, 4500, 2, "°"), 0, 1000),
+                        number(tn!("확대/축소 양"), 50, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("주파수"), 400, 10, 6000, 2, HZ), 10, 2000),
+                        number(tn!("복잡도"), 3, 1, 6, 0, ""),
+                        number(tn!("모션 흐림"), 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("무작위 시드"), 0, 0, 10_000, 0, ""), 0, 1000),
                     ]
                 }
             }
@@ -2114,34 +2159,34 @@ impl FxKind {
             Wiggle => {
                 const {
                     &[
-                        soft(number("주파수", 200, 0, 6000, 2, HZ), 0, 1000),
-                        soft(number("위치 양", 200, 0, 20_000, 1, ""), 0, 2000),
-                        soft(number("회전량", 0, 0, 1800, 1, "°"), 0, 450),
-                        number("비율 양", 0, 0, 1000, 1, PERCENT),
-                        choice("크기", 0, &["가로 및 세로", "가로", "세로"]),
-                        soft(number("무작위 시드", 0, 0, 10_000, 0, ""), 0, 1000),
+                        soft(number(tn!("주파수"), 200, 0, 6000, 2, HZ), 0, 1000),
+                        soft(number(tn!("위치 양"), 200, 0, 20_000, 1, ""), 0, 2000),
+                        soft(number(tn!("회전량"), 0, 0, 1800, 1, "°"), 0, 450),
+                        number(tn!("비율 양"), 0, 0, 1000, 1, PERCENT),
+                        choice(tn!("크기"), 0, &[tn!("가로 및 세로"), tn!("가로"), tn!("세로")]),
+                        soft(number(tn!("무작위 시드"), 0, 0, 10_000, 0, ""), 0, 1000),
                     ]
                 }
             }
             Grow => {
                 const {
                     &[
-                        soft(number("비율 시작", 1000, 10, 10_000, 1, PERCENT), 500, 2000),
-                        soft(number("비율 끝", 1200, 10, 10_000, 1, PERCENT), 500, 2000),
-                        point("중앙 X", 5000),
-                        point("중앙 Y", 5000),
-                        choice("이징", 0, EASINGS),
+                        soft(number(tn!("비율 시작"), 1000, 10, 10_000, 1, PERCENT), 500, 2000),
+                        soft(number(tn!("비율 끝"), 1200, 10, 10_000, 1, PERCENT), 500, 2000),
+                        point(tn!("중앙 X"), 5000),
+                        point(tn!("중앙 Y"), 5000),
+                        choice(tn!("이징"), 0, EASINGS),
                     ]
                 }
             }
             Shrink => {
                 const {
                     &[
-                        soft(number("비율 시작", 1200, 10, 10_000, 1, PERCENT), 500, 2000),
-                        soft(number("비율 끝", 1000, 10, 10_000, 1, PERCENT), 500, 2000),
-                        point("중앙 X", 5000),
-                        point("중앙 Y", 5000),
-                        choice("이징", 0, EASINGS),
+                        soft(number(tn!("비율 시작"), 1200, 10, 10_000, 1, PERCENT), 500, 2000),
+                        soft(number(tn!("비율 끝"), 1000, 10, 10_000, 1, PERCENT), 500, 2000),
+                        point(tn!("중앙 X"), 5000),
+                        point(tn!("중앙 Y"), 5000),
+                        choice(tn!("이징"), 0, EASINGS),
                     ]
                 }
             }
@@ -2150,26 +2195,30 @@ impl FxKind {
                 const {
                     &[
                         soft(
-                            number("오프셋 시작 X", -1000, -400_000, 400_000, 1, ""),
+                            number(tn!("오프셋 시작 X"), -1000, -400_000, 400_000, 1, ""),
                             -20_000,
                             20_000,
                         ),
-                        soft(number("오프셋 시작 Y", 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
-                        soft(number("오프셋 끝 X", 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
-                        soft(number("오프셋 끝 Y", 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
-                        choice("이징", 3, EASINGS),
-                        number("모션 흐림", 0, 0, 1000, 1, PERCENT),
+                        soft(
+                            number(tn!("오프셋 시작 Y"), 0, -400_000, 400_000, 1, ""),
+                            -20_000,
+                            20_000,
+                        ),
+                        soft(number(tn!("오프셋 끝 X"), 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
+                        soft(number(tn!("오프셋 끝 Y"), 0, -400_000, 400_000, 1, ""), -20_000, 20_000),
+                        choice(tn!("이징"), 3, EASINGS),
+                        number(tn!("모션 흐림"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             Spin => {
                 const {
                     &[
-                        soft(number("회전량", 3600, -360_000, 360_000, 1, "°"), -7200, 7200),
-                        point("중앙 X", 5000),
-                        point("중앙 Y", 5000),
-                        choice("이징", 3, EASINGS),
-                        soft(number("배율", 1000, 10, 10_000, 1, PERCENT), 500, 2000),
+                        soft(number(tn!("회전량"), 3600, -360_000, 360_000, 1, "°"), -7200, 7200),
+                        point(tn!("중앙 X"), 5000),
+                        point(tn!("중앙 Y"), 5000),
+                        choice(tn!("이징"), 3, EASINGS),
+                        soft(number(tn!("배율"), 1000, 10, 10_000, 1, PERCENT), 500, 2000),
                     ]
                 }
             }
@@ -2177,157 +2226,169 @@ impl FxKind {
             WaveWarp => {
                 const {
                     &[
-                        soft(number("파동 높이", 10, -4000, 4000, 0, ""), -100, 100),
-                        soft(number("파동 너비", 40, 1, 4000, 0, ""), 1, 400),
-                        soft(number("방향", 900, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        soft(number("파동 속도", 10, -1000, 1000, 1, ""), -100, 100),
+                        soft(number(tn!("파동 높이"), 10, -4000, 4000, 0, ""), -100, 100),
+                        soft(number(tn!("파동 너비"), 40, 1, 4000, 0, ""), 1, 400),
+                        soft(number(tn!("방향"), 900, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number(tn!("파동 속도"), 10, -1000, 1000, 1, ""), -100, 100),
                     ]
                 }
             }
             StrobeLight => {
                 const {
                     &[
-                        color("스트로브 색상", 0xFF_FFFF),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
-                        soft(number("스트로브 지속 시간(초)", 5, 0, 3000, 2, ""), 0, 100),
-                        soft(number("스트로브 주기(초)", 50, 0, 3000, 2, ""), 0, 200),
+                        color(tn!("스트로브 색상"), 0xFF_FFFF),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("스트로브 지속 시간(초)"), 5, 0, 3000, 2, ""), 0, 100),
+                        soft(number(tn!("스트로브 주기(초)"), 50, 0, 3000, 2, ""), 0, 200),
                     ]
                 }
             }
-            PosterizeTime => const { &[soft(number("프레임 속도", 1200, 10, 9900, 2, ""), 100, 6000)] },
+            PosterizeTime => const { &[soft(number(tn!("프레임 속도"), 1200, 10, 9900, 2, ""), 100, 6000)] },
             // 조명 및 글로우(FilmCraft `crates/project/src/effect/vfx.rs`): 빛은 선형 빛으로 더한다.
             EchoGlow => {
                 const {
                     &[
-                        number("임계값", 600, 0, 1000, 1, PERCENT),
-                        number("에코", 4, 1, 12, 0, ""),
-                        soft(number("반경", 120, 0, 5000, 1, ""), 0, 1000),
-                        number("확산", 180, 100, 400, 2, ""),
-                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
-                        number("감쇠", 500, 0, 1000, 1, PERCENT),
-                        color("광선 색상", 0xFF_D999),
+                        number(tn!("임계값"), 600, 0, 1000, 1, PERCENT),
+                        number(tn!("에코"), 4, 1, 12, 0, ""),
+                        soft(number(tn!("반경"), 120, 0, 5000, 1, ""), 0, 1000),
+                        number(tn!("확산"), 180, 100, 400, 2, ""),
+                        soft(number(tn!("강도"), 100, 0, 1000, 0, PERCENT), 0, 400),
+                        number(tn!("감쇠"), 500, 0, 1000, 1, PERCENT),
+                        color(tn!("광선 색상"), 0xFF_D999),
                     ]
                 }
             }
             EdgeGlow => {
                 const {
                     &[
-                        number("가장자리 임계값", 200, 0, 1000, 1, PERCENT),
-                        soft(number("가장자리 너비", 20, 0, 500, 1, ""), 0, 100),
-                        soft(number("광선 반경", 100, 0, 5000, 1, ""), 0, 1000),
-                        soft(number("강도", 150, 0, 1000, 0, PERCENT), 0, 400),
-                        color("광선 색상", 0x4D_CCFF),
-                        check("광선만", false),
+                        number(tn!("가장자리 임계값"), 200, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("가장자리 너비"), 20, 0, 500, 1, ""), 0, 100),
+                        soft(number(tn!("광선 반경"), 100, 0, 5000, 1, ""), 0, 1000),
+                        soft(number(tn!("강도"), 150, 0, 1000, 0, PERCENT), 0, 400),
+                        color(tn!("광선 색상"), 0x4D_CCFF),
+                        check(tn!("광선만"), false),
                     ]
                 }
             }
             Glint => {
                 const {
                     &[
-                        number("임계값", 750, 0, 1000, 1, PERCENT),
-                        choice("광선", 1, &["2", "4", "6", "8"]),
-                        soft(number("길이", 600, 0, 20_000, 1, ""), 0, 4000),
-                        soft(number("회전", 450, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
-                        color("색상", 0xFF_FFFF),
-                        number("색상화", 0, 0, 1000, 1, PERCENT),
+                        number(tn!("임계값"), 750, 0, 1000, 1, PERCENT),
+                        choice(tn!("광선"), 1, &["2", "4", "6", "8"]),
+                        soft(number(tn!("길이"), 600, 0, 20_000, 1, ""), 0, 4000),
+                        soft(number(tn!("회전"), 450, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number(tn!("강도"), 100, 0, 1000, 0, PERCENT), 0, 400),
+                        color(tn!("색상"), 0xFF_FFFF),
+                        number(tn!("색상화"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             LensFlare => {
                 const {
                     &[
-                        point("플레어 중심 X", 5000),
-                        point("플레어 중심 Y", 5000),
-                        number("플레어 밝기", 1000, 0, 3000, 1, PERCENT),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        point(tn!("플레어 중심 X"), 5000),
+                        point(tn!("플레어 중심 Y"), 5000),
+                        number(tn!("플레어 밝기"), 1000, 0, 3000, 1, PERCENT),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                         choice(
-                            "렌즈 유형",
+                            tn!("렌즈 유형"),
                             0,
-                            &["50-300mm 줌", "35mm 단초점", "105mm 단초점", "아나모픽"],
+                            &[
+                                tn!("50-300mm 줌"),
+                                tn!("35mm 단초점"),
+                                tn!("105mm 단초점"),
+                                tn!("아나모픽"),
+                            ],
                         ),
-                        color("플레어 색상", 0xFF_E6BF),
-                        soft(number("크기", 100, 10, 400, 0, PERCENT), 10, 300),
-                        number("고스트", 3, 0, 8, 0, ""),
+                        color(tn!("플레어 색상"), 0xFF_E6BF),
+                        soft(number(tn!("크기"), 100, 10, 400, 0, PERCENT), 10, 300),
+                        number(tn!("고스트"), 3, 0, 8, 0, ""),
                     ]
                 }
             }
             LightLeaks => {
                 const {
                     &[
-                        color("색상 1", 0xFF_731A),
-                        color("색상 2", 0xFF_2659),
-                        number("강도", 700, 0, 1000, 1, PERCENT),
-                        soft(number("배율", 100, 10, 1000, 0, PERCENT), 20, 400),
-                        soft(number("방향", 300, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        soft(number("속도", 100, 0, 2000, 2, ""), 0, 500),
-                        soft(number("무작위 시드", 0, 0, 10_000, 0, ""), 0, 1000),
-                        choice("혼합 모드", 0, &["스크린", "추가", "오버레이"]),
+                        color(tn!("색상 1"), 0xFF_731A),
+                        color(tn!("색상 2"), 0xFF_2659),
+                        number(tn!("강도"), 700, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("배율"), 100, 10, 1000, 0, PERCENT), 20, 400),
+                        soft(number(tn!("방향"), 300, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number(tn!("속도"), 100, 0, 2000, 2, ""), 0, 500),
+                        soft(number(tn!("무작위 시드"), 0, 0, 10_000, 0, ""), 0, 1000),
+                        choice(tn!("혼합 모드"), 0, &[tn!("스크린"), tn!("추가"), tn!("오버레이")]),
                     ]
                 }
             }
             VolumetricRays => {
                 const {
                     &[
-                        point("소스 지점 X", 5000),
-                        point("소스 지점 Y", 2500),
-                        number("임계값", 600, 0, 1000, 1, PERCENT),
-                        number("광선 길이", 50, 0, 100, 0, PERCENT),
-                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
-                        color("광선 색상", 0xFF_F2CC),
-                        check("광선만", false),
+                        point(tn!("소스 지점 X"), 5000),
+                        point(tn!("소스 지점 Y"), 2500),
+                        number(tn!("임계값"), 600, 0, 1000, 1, PERCENT),
+                        number(tn!("광선 길이"), 50, 0, 100, 0, PERCENT),
+                        soft(number(tn!("강도"), 100, 0, 1000, 0, PERCENT), 0, 400),
+                        color(tn!("광선 색상"), 0xFF_F2CC),
+                        check(tn!("광선만"), false),
                     ]
                 }
             }
             WonderGlow => {
                 const {
                     &[
-                        number("임계값", 600, 0, 1000, 1, PERCENT),
-                        soft(number("반경", 250, 0, 10_000, 1, ""), 0, 2000),
-                        soft(number("강도", 100, 0, 1000, 0, PERCENT), 0, 400),
-                        soft(number("채도", 100, 0, 400, 0, PERCENT), 0, 200),
-                        check("광선 색상 사용", false),
-                        color("광선 색상", 0xFF_CC80),
-                        choice("혼합 모드", 0, &["추가", "스크린"]),
+                        number(tn!("임계값"), 600, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("반경"), 250, 0, 10_000, 1, ""), 0, 2000),
+                        soft(number(tn!("강도"), 100, 0, 1000, 0, PERCENT), 0, 400),
+                        soft(number(tn!("채도"), 100, 0, 400, 0, PERCENT), 0, 200),
+                        check(tn!("광선 색상 사용"), false),
+                        color(tn!("광선 색상"), 0xFF_CC80),
+                        choice(tn!("혼합 모드"), 0, &[tn!("추가"), tn!("스크린")]),
                     ]
                 }
             }
             BokehBlur => {
                 const {
                     &[
-                        soft(number("흐림 양", 100, 0, 5000, 1, ""), 0, 600),
+                        soft(number(tn!("흐림 양"), 100, 0, 5000, 1, ""), 0, 600),
                         choice(
-                            "아이리스 모양",
+                            tn!("아이리스 모양"),
                             4,
-                            &["원", "삼각형", "정사각형", "오각형", "육각형", "팔각형"],
+                            &[
+                                tn!("원"),
+                                tn!("삼각형"),
+                                tn!("정사각형"),
+                                tn!("오각형"),
+                                tn!("육각형"),
+                                tn!("팔각형"),
+                            ],
                         ),
-                        angle("아이리스 회전"),
-                        number("밝은 영역 명도", 500, 0, 1000, 1, PERCENT),
-                        number("밝은 영역 임계값", 800, 0, 1000, 1, PERCENT),
+                        angle(tn!("아이리스 회전")),
+                        number(tn!("밝은 영역 명도"), 500, 0, 1000, 1, PERCENT),
+                        number(tn!("밝은 영역 임계값"), 800, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             LongShadow => {
                 const {
                     &[
-                        soft(number("각도", 1350, -360_000, 360_000, 1, "°"), -3600, 3600),
-                        soft(number("길이", 1000, 0, 40_000, 1, ""), 0, 6000),
-                        color("그림자 색상", 0x00_0000),
-                        number("불투명도", 500, 0, 1000, 1, PERCENT),
-                        check("페이드", true),
-                        check("그림자만", false),
+                        soft(number(tn!("각도"), 1350, -360_000, 360_000, 1, "°"), -3600, 3600),
+                        soft(number(tn!("길이"), 1000, 0, 40_000, 1, ""), 0, 6000),
+                        color(tn!("그림자 색상"), 0x00_0000),
+                        number(tn!("불투명도"), 500, 0, 1000, 1, PERCENT),
+                        check(tn!("페이드"), true),
+                        check(tn!("그림자만"), false),
                     ]
                 }
             }
             AlphaGlow => {
                 const {
                     &[
-                        number("광선", 30, 0, 100, 0, ""),
-                        number("밝기", 252, 0, 255, 0, ""),
-                        color("시작 색상", 0xFF_FFFF),
-                        color("끝 색상", 0xFF_FFFF),
-                        check("끝 색상 사용", false),
-                        check("페이드 아웃", true),
+                        number(tn!("광선"), 30, 0, 100, 0, ""),
+                        number(tn!("밝기"), 252, 0, 255, 0, ""),
+                        color(tn!("시작 색상"), 0xFF_FFFF),
+                        color(tn!("끝 색상"), 0xFF_FFFF),
+                        check(tn!("끝 색상 사용"), false),
+                        check(tn!("페이드 아웃"), true),
                     ]
                 }
             }
@@ -2335,14 +2396,14 @@ impl FxKind {
             SimpleText => {
                 const {
                     &[
-                        text("텍스트", "Simple Text"),
-                        point("위치 X", 5000),
-                        point("위치 Y", 5000),
-                        soft(number("크기", 64, 1, 1000, 0, ""), 4, 300),
-                        choice("글꼴", 0, &["Inter", "JetBrains Mono"]),
-                        choice("정렬", 1, &["왼쪽", "가운데", "오른쪽"]),
-                        color("색상", 0xFF_FFFF),
-                        number("배경 불투명도", 0, 0, 1000, 1, PERCENT),
+                        text(tn!("텍스트"), "Simple Text"),
+                        point(tn!("위치 X"), 5000),
+                        point(tn!("위치 Y"), 5000),
+                        soft(number(tn!("크기"), 64, 1, 1000, 0, ""), 4, 300),
+                        choice(tn!("글꼴"), 0, &["Inter", "JetBrains Mono"]),
+                        choice(tn!("정렬"), 1, &[tn!("왼쪽"), tn!("가운데"), tn!("오른쪽")]),
+                        color(tn!("색상"), 0xFF_FFFF),
+                        number(tn!("배경 불투명도"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
@@ -2350,126 +2411,149 @@ impl FxKind {
                 const {
                     &[
                         choice(
-                            "소스",
+                            tn!("소스"),
                             0,
                             &[
-                                "시퀀스 타임코드",
-                                "미디어 타임코드",
-                                "클립 이름",
-                                "파일 이름",
-                                "프레임 수",
-                                "시퀀스 이름",
+                                tn!("시퀀스 타임코드"),
+                                tn!("미디어 타임코드"),
+                                tn!("클립 이름"),
+                                tn!("파일 이름"),
+                                tn!("프레임 수"),
+                                tn!("시퀀스 이름"),
                             ],
                         ),
                         choice(
-                            "시간 형식",
-                            0,
-                            &["타임코드", "피트 + 프레임 35mm", "피트 + 프레임 16mm", "프레임"],
-                        ),
-                        point("위치 X", 5000),
-                        point("위치 Y", 5000),
-                        choice(
-                            "정렬",
+                            tn!("시간 형식"),
                             0,
                             &[
-                                "아래 가운데",
-                                "아래 왼쪽",
-                                "아래 오른쪽",
-                                "위 가운데",
-                                "위 왼쪽",
-                                "위 오른쪽",
-                                "사용자 정의",
+                                tn!("타임코드"),
+                                tn!("피트 + 프레임 35mm"),
+                                tn!("피트 + 프레임 16mm"),
+                                tn!("프레임"),
                             ],
                         ),
-                        soft(number("크기", 60, 10, 1000, 1, PERCENT), 10, 300),
-                        color("텍스트 색상", 0xFF_FFFF),
-                        number("배경 불투명도", 600, 0, 1000, 1, PERCENT),
-                        text("접두사", ""),
+                        point(tn!("위치 X"), 5000),
+                        point(tn!("위치 Y"), 5000),
+                        choice(
+                            tn!("정렬"),
+                            0,
+                            &[
+                                tn!("아래 가운데"),
+                                tn!("아래 왼쪽"),
+                                tn!("아래 오른쪽"),
+                                tn!("위 가운데"),
+                                tn!("위 왼쪽"),
+                                tn!("위 오른쪽"),
+                                tn!("사용자 정의"),
+                            ],
+                        ),
+                        soft(number(tn!("크기"), 60, 10, 1000, 1, PERCENT), 10, 300),
+                        color(tn!("텍스트 색상"), 0xFF_FFFF),
+                        number(tn!("배경 불투명도"), 600, 0, 1000, 1, PERCENT),
+                        text(tn!("접두사"), ""),
                     ]
                 }
             }
             ClipName => {
                 const {
                     &[
-                        point("위치 X", 5000),
-                        point("위치 Y", 5000),
-                        soft(number("크기", 150, 10, 1000, 1, PERCENT), 10, 500),
+                        point(tn!("위치 X"), 5000),
+                        point(tn!("위치 Y"), 5000),
+                        soft(number(tn!("크기"), 150, 10, 1000, 1, PERCENT), 10, 500),
                     ]
                 }
             }
             Timecode => {
                 const {
                     &[
-                        point("위치 X", 5000),
-                        point("위치 Y", 5000),
-                        soft(number("크기", 150, 10, 1000, 1, PERCENT), 10, 500),
-                        number("불투명도", 1000, 0, 1000, 1, PERCENT),
+                        point(tn!("위치 X"), 5000),
+                        point(tn!("위치 Y"), 5000),
+                        soft(number(tn!("크기"), 150, 10, 1000, 1, PERCENT), 10, 500),
+                        number(tn!("불투명도"), 1000, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             TrackMatteKey => {
                 const {
                     &[
-                        choice("매트", 0, TRACKS),
-                        choice("합성 기준", 0, &["매트 알파", "매트 루마"]),
-                        check("반전", false),
+                        choice(tn!("매트"), 0, TRACKS),
+                        choice(tn!("합성 기준"), 0, &[tn!("매트 알파"), tn!("매트 루마")]),
+                        check(tn!("반전"), false),
                     ]
                 }
             }
             CompoundBlur => {
                 const {
                     &[
-                        choice("흐림 레이어", 0, TRACKS),
-                        soft(number("최대 흐림", 200, 0, 5000, 1, ""), 0, 1000),
-                        check("맵을 맞게 늘이기", true),
-                        check("흐림 반전", false),
+                        choice(tn!("흐림 레이어"), 0, TRACKS),
+                        soft(number(tn!("최대 흐림"), 200, 0, 5000, 1, ""), 0, 1000),
+                        check(tn!("맵을 맞게 늘이기"), true),
+                        check(tn!("흐림 반전"), false),
                     ]
                 }
             }
             WarpStabilizer => {
                 const {
                     &[
-                        choice("결과", 0, &["부드러운 동작", "모션 없음"]),
-                        soft(number("부드러움", 50, 0, 1000, 0, PERCENT), 0, 200),
-                        choice("방법", 1, &["위치", "위치, 비율, 회전", "원근", "하위 공간 왜곡"]),
-                        check("비율 유지", false),
+                        choice(tn!("결과"), 0, &[tn!("부드러운 동작"), tn!("모션 없음")]),
+                        soft(number(tn!("부드러움"), 50, 0, 1000, 0, PERCENT), 0, 200),
                         choice(
-                            "프레이밍",
+                            tn!("방법"),
+                            1,
+                            &[tn!("위치"), tn!("위치, 비율, 회전"), tn!("원근"), tn!("하위 공간 왜곡")],
+                        ),
+                        check(tn!("비율 유지"), false),
+                        choice(
+                            tn!("프레이밍"),
                             2,
                             &[
-                                "안정화만",
-                                "안정화, 자르기",
-                                "안정화, 자르기, 자동 비율",
-                                "안정화, 가장자리 합성",
+                                tn!("안정화만"),
+                                tn!("안정화, 자르기"),
+                                tn!("안정화, 자르기, 자동 비율"),
+                                tn!("안정화, 가장자리 합성"),
                             ],
                         ),
-                        soft(number("최대 비율", 150, 100, 1000, 0, PERCENT), 100, 300),
-                        number("액션 세이프 여백", 0, 0, 1000, 1, PERCENT),
-                        soft(number("추가 비율", 100, 50, 400, 0, PERCENT), 50, 200),
-                        check("상세 분석", false),
-                        number("덜 자르기 <-> 더 부드럽게", 500, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("최대 비율"), 150, 100, 1000, 0, PERCENT), 100, 300),
+                        number(tn!("액션 세이프 여백"), 0, 0, 1000, 1, PERCENT),
+                        soft(number(tn!("추가 비율"), 100, 50, 400, 0, PERCENT), 50, 200),
+                        check(tn!("상세 분석"), false),
+                        number(tn!("덜 자르기 <-> 더 부드럽게"), 500, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             AutoReframe => {
                 const {
                     &[
-                        choice("모션 사전 설정", 1, &["더 느린 동작", "기본값", "빠른 모션"]),
-                        soft(
-                            number("리프레임 오프셋 X", 0, -400_000, 400_000, 1, ""),
-                            -20_000,
-                            20_000,
-                        ),
-                        soft(
-                            number("리프레임 오프셋 Y", 0, -400_000, 400_000, 1, ""),
-                            -20_000,
-                            20_000,
-                        ),
-                        soft(number("리프레임 확대/축소", 1000, 1000, 4000, 1, PERCENT), 1000, 2000),
                         choice(
-                            "대상 종횡비",
+                            tn!("모션 사전 설정"),
+                            1,
+                            &[tn!("더 느린 동작"), tn!("기본값"), tn!("빠른 모션")],
+                        ),
+                        soft(
+                            number(tn!("리프레임 오프셋 X"), 0, -400_000, 400_000, 1, ""),
+                            -20_000,
+                            20_000,
+                        ),
+                        soft(
+                            number(tn!("리프레임 오프셋 Y"), 0, -400_000, 400_000, 1, ""),
+                            -20_000,
+                            20_000,
+                        ),
+                        soft(
+                            number(tn!("리프레임 확대/축소"), 1000, 1000, 4000, 1, PERCENT),
+                            1000,
+                            2000,
+                        ),
+                        choice(
+                            tn!("대상 종횡비"),
                             0,
-                            &["시퀀스", "세로 9:16", "정사각형 1:1", "세로 4:5", "가로 16:9"],
+                            &[
+                                tn!("시퀀스"),
+                                tn!("세로 9:16"),
+                                tn!("정사각형 1:1"),
+                                tn!("세로 4:5"),
+                                tn!("가로 16:9"),
+                            ],
                         ),
                     ]
                 }
@@ -2477,24 +2561,40 @@ impl FxKind {
             AutoAlign => {
                 const {
                     &[
-                        choice("가로 정렬", 2, &["없음", "왼쪽", "중앙", "오른쪽"]),
-                        choice("세로 정렬", 2, &["없음", "위쪽", "중앙", "아래쪽"]),
-                        soft(number("가로 여백", 0, 0, 40_000, 1, ""), 0, 4000),
-                        soft(number("세로 여백", 0, 0, 40_000, 1, ""), 0, 4000),
+                        choice(
+                            tn!("가로 정렬"),
+                            2,
+                            &[tn!("없음"), tn!("왼쪽"), tn!("중앙"), tn!("오른쪽")],
+                        ),
+                        choice(
+                            tn!("세로 정렬"),
+                            2,
+                            &[tn!("없음"), tn!("위쪽"), tn!("중앙"), tn!("아래쪽")],
+                        ),
+                        soft(number(tn!("가로 여백"), 0, 0, 40_000, 1, ""), 0, 4000),
+                        soft(number(tn!("세로 여백"), 0, 0, 40_000, 1, ""), 0, 4000),
                     ]
                 }
             }
             Echo => {
                 const {
                     &[
-                        soft(number("에코 시간(초)", -33, -10_000, 10_000, 3, ""), -2000, 2000),
-                        number("에코 수", 1, 0, 30, 0, ""),
-                        number("시작 강도", 100, 0, 100, 2, ""),
-                        number("감쇠", 100, 0, 200, 2, ""),
+                        soft(number(tn!("에코 시간(초)"), -33, -10_000, 10_000, 3, ""), -2000, 2000),
+                        number(tn!("에코 수"), 1, 0, 30, 0, ""),
+                        number(tn!("시작 강도"), 100, 0, 100, 2, ""),
+                        number(tn!("감쇠"), 100, 0, 200, 2, ""),
                         choice(
-                            "에코 연산자",
+                            tn!("에코 연산자"),
                             0,
-                            &["추가", "최대", "최소", "스크린", "뒤에 합성", "앞에 합성", "혼합"],
+                            &[
+                                tn!("추가"),
+                                tn!("최대"),
+                                tn!("최소"),
+                                tn!("스크린"),
+                                tn!("뒤에 합성"),
+                                tn!("앞에 합성"),
+                                tn!("혼합"),
+                            ],
                         ),
                     ]
                 }
@@ -2502,34 +2602,38 @@ impl FxKind {
             GradientWipeLegacy => {
                 const {
                     &[
-                        number("전환 완료", 0, 0, 1000, 1, PERCENT),
-                        number("전환 부드러움", 0, 0, 1000, 1, PERCENT),
-                        choice("그레이디언트 레이어", 0, TRACKS),
+                        number(tn!("전환 완료"), 0, 0, 1000, 1, PERCENT),
+                        number(tn!("전환 부드러움"), 0, 0, 1000, 1, PERCENT),
+                        choice(tn!("그레이디언트 레이어"), 0, TRACKS),
                         choice(
-                            "그레이디언트 배치",
+                            tn!("그레이디언트 배치"),
                             2,
-                            &["그레이디언트 타일", "중앙 그레이디언트", "그레이디언트를 맞게 늘이기"],
+                            &[
+                                tn!("그레이디언트 타일"),
+                                tn!("중앙 그레이디언트"),
+                                tn!("그레이디언트를 맞게 늘이기"),
+                            ],
                         ),
-                        check("그레이디언트 반전", false),
+                        check(tn!("그레이디언트 반전"), false),
                     ]
                 }
             }
             RgbSplit => {
                 const {
                     &[
-                        choice("모드", 0, &["선형", "방사형"]),
-                        soft(number("수량", 100, 0, 10_000, 1, ""), 0, 1000),
-                        angle("각도"),
-                        point("중앙 X", 5000),
-                        point("중앙 Y", 5000),
-                        number("원본과 혼합", 0, 0, 1000, 1, PERCENT),
+                        choice(tn!("모드"), 0, &[tn!("선형"), tn!("방사형")]),
+                        soft(number(tn!("수량"), 100, 0, 10_000, 1, ""), 0, 1000),
+                        angle(tn!("각도")),
+                        point(tn!("중앙 X"), 5000),
+                        point(tn!("중앙 Y"), 5000),
+                        number(tn!("원본과 혼합"), 0, 0, 1000, 1, PERCENT),
                     ]
                 }
             }
             NotchFilter => {
                 // 노치마다 켬, 주파수(60 × 번호 Hz), 게인.
                 macro_rules! notches {
-                    ($(($on:literal, $freq_name:literal, $gain:literal, $freq:expr)),*) => {
+                    ($(($on:expr, $freq_name:expr, $gain:expr, $freq:expr)),*) => {
                         const {
                             &[
                                 $(
@@ -2537,49 +2641,60 @@ impl FxKind {
                                     number($freq_name, $freq, 20, 20_000, 0, HZ),
                                     number($gain, -300, -900, 0, 1, DB),
                                 )*
-                                choice("노치 폭", 0, &["좁게", "아주 좁음", "매우 좁음"]),
+                                choice(tn!("노치 폭"), 0, &[tn!("좁게"), tn!("아주 좁음"), tn!("매우 좁음")]),
                             ]
                         }
                     };
                 }
                 notches!(
-                    ("노치 1 켬", "노치 1 주파수", "노치 1 게인", 60),
-                    ("노치 2 켬", "노치 2 주파수", "노치 2 게인", 120),
-                    ("노치 3 켬", "노치 3 주파수", "노치 3 게인", 180),
-                    ("노치 4 켬", "노치 4 주파수", "노치 4 게인", 240),
-                    ("노치 5 켬", "노치 5 주파수", "노치 5 게인", 300),
-                    ("노치 6 켬", "노치 6 주파수", "노치 6 게인", 360)
+                    (tn!("노치 1 켬"), tn!("노치 1 주파수"), tn!("노치 1 게인"), 60),
+                    (tn!("노치 2 켬"), tn!("노치 2 주파수"), tn!("노치 2 게인"), 120),
+                    (tn!("노치 3 켬"), tn!("노치 3 주파수"), tn!("노치 3 게인"), 180),
+                    (tn!("노치 4 켬"), tn!("노치 4 주파수"), tn!("노치 4 게인"), 240),
+                    (tn!("노치 5 켬"), tn!("노치 5 주파수"), tn!("노치 5 게인"), 300),
+                    (tn!("노치 6 켬"), tn!("노치 6 주파수"), tn!("노치 6 게인"), 360)
                 )
             }
             Distortion => {
                 const {
                     &[
-                        number("드라이브", 120, 0, 480, 1, DB),
-                        choice("곡선", 0, &["소프트 클립", "하드 클립", "진공관", "폴드백"]),
-                        number("비대칭", 0, -100, 100, 0, PERCENT),
-                        number("톤", 20_000, 500, 20_000, 0, HZ),
-                        number("출력 게인", 0, -480, 120, 1, DB),
-                        number("믹스", 100, 0, 100, 0, PERCENT),
+                        number(tn!("드라이브"), 120, 0, 480, 1, DB),
+                        choice(
+                            tn!("곡선"),
+                            0,
+                            &[tn!("소프트 클립"), tn!("하드 클립"), tn!("진공관"), tn!("폴드백")],
+                        ),
+                        number(tn!("비대칭"), 0, -100, 100, 0, PERCENT),
+                        number(tn!("톤"), 20_000, 500, 20_000, 0, HZ),
+                        number(tn!("출력 게인"), 0, -480, 120, 1, DB),
+                        number(tn!("믹스"), 100, 0, 100, 0, PERCENT),
                     ]
                 }
             }
-            VocalEnhancer => const { &[choice("모드", 0, &["남성", "여성", "음악"])] },
-            ClickRemover => const { &[number("임계값", 30, 1, 100, 0, ""), number("복잡도", 16, 1, 100, 0, "")] },
+            VocalEnhancer => const { &[choice(tn!("모드"), 0, &[tn!("남성"), tn!("여성"), tn!("음악")])] },
+            ClickRemover => {
+                const {
+                    &[
+                        number(tn!("임계값"), 30, 1, 100, 0, ""),
+                        number(tn!("복잡도"), 16, 1, 100, 0, ""),
+                    ]
+                }
+            }
             TubeCompressor => {
                 const {
                     &[
-                        number("임계값", -200, -600, 0, 1, DB),
-                        number("비율", 40, 10, 300, 1, ":1"),
-                        number("어택", 100, 1, 5000, 1, MS),
-                        number("릴리스", 1000, 10, 50_000, 1, MS),
-                        number("출력 게인", 0, -300, 300, 1, DB),
+                        number(tn!("임계값"), -200, -600, 0, 1, DB),
+                        number(tn!("비율"), 40, 10, 300, 1, ":1"),
+                        number(tn!("어택"), 100, 1, 5000, 1, MS),
+                        number(tn!("릴리스"), 1000, 10, 50_000, 1, MS),
+                        number(tn!("출력 게인"), 0, -300, 300, 1, DB),
                     ]
                 }
             }
             GraphicEq20 => {
                 macro_rules! bands {
                     ($($name:literal),*) => {
-                        const { &[$(number($name, 0, -240, 240, 1, DB),)* number("마스터 게인", 0, -240, 240, 1, DB)] }
+                        const { &[$(number($name, 0, -240, 240, 1, DB),)* number(tn!("마스터 게인"), 0, -240, 240, 1, DB)] }
                     };
                 }
                 bands!(
@@ -2591,7 +2706,7 @@ impl FxKind {
             GraphicEq30 => {
                 macro_rules! bands {
                     ($($name:literal),*) => {
-                        const { &[$(number($name, 0, -240, 240, 1, DB),)* number("마스터 게인", 0, -240, 240, 1, DB)] }
+                        const { &[$(number($name, 0, -240, 240, 1, DB),)* number(tn!("마스터 게인"), 0, -240, 240, 1, DB)] }
                     };
                 }
                 bands!(
@@ -2604,46 +2719,46 @@ impl FxKind {
             FftFilter => {
                 // 점마다 주파수와 게인.
                 macro_rules! points {
-                    ($(($freq_name:literal, $gain:literal, $freq:expr)),*) => {
+                    ($(($freq_name:expr, $gain:expr, $freq:expr)),*) => {
                         const {
                             &[
                                 $(
                                     number($freq_name, $freq, 20, 20_000, 0, HZ),
                                     number($gain, 0, -600, 200, 1, DB),
                                 )*
-                                choice("보간", 1, &["선형", "부드럽게"]),
+                                choice(tn!("보간"), 1, &[tn!("선형"), tn!("부드럽게")]),
                             ]
                         }
                     };
                 }
                 points!(
-                    ("점 1 주파수", "점 1 게인", 40),
-                    ("점 2 주파수", "점 2 게인", 100),
-                    ("점 3 주파수", "점 3 게인", 250),
-                    ("점 4 주파수", "점 4 게인", 600),
-                    ("점 5 주파수", "점 5 게인", 1500),
-                    ("점 6 주파수", "점 6 게인", 4000),
-                    ("점 7 주파수", "점 7 게인", 9000),
-                    ("점 8 주파수", "점 8 게인", 16_000)
+                    (tn!("점 1 주파수"), tn!("점 1 게인"), 40),
+                    (tn!("점 2 주파수"), tn!("점 2 게인"), 100),
+                    (tn!("점 3 주파수"), tn!("점 3 게인"), 250),
+                    (tn!("점 4 주파수"), tn!("점 4 게인"), 600),
+                    (tn!("점 5 주파수"), tn!("점 5 게인"), 1500),
+                    (tn!("점 6 주파수"), tn!("점 6 게인"), 4000),
+                    (tn!("점 7 주파수"), tn!("점 7 게인"), 9000),
+                    (tn!("점 8 주파수"), tn!("점 8 게인"), 16_000)
                 )
             }
             Volume => {
                 const {
                     &[
-                        check("바이패스", false),
-                        soft(number("레벨", 0, -960, 150, 1, DB), -600, 150),
+                        check(tn!("바이패스"), false),
+                        soft(number(tn!("레벨"), 0, -960, 150, 1, DB), -600, 150),
                     ]
                 }
             }
             ChorusFlanger => {
                 const {
                     &[
-                        choice("모드", 0, &["코러스", "플랜저"]),
-                        number("속도", 80, 5, 1000, 2, HZ),
-                        number("너비", 50, 0, 100, 0, PERCENT),
-                        number("강도", 30, 0, 100, 0, PERCENT),
-                        number("트랜지언스", 0, 0, 100, 0, PERCENT),
-                        number("믹스", 50, 0, 100, 0, PERCENT),
+                        choice(tn!("모드"), 0, &[tn!("코러스"), tn!("플랜저")]),
+                        number(tn!("속도"), 80, 5, 1000, 2, HZ),
+                        number(tn!("너비"), 50, 0, 100, 0, PERCENT),
+                        number(tn!("강도"), 30, 0, 100, 0, PERCENT),
+                        number(tn!("트랜지언스"), 0, 0, 100, 0, PERCENT),
+                        number(tn!("믹스"), 50, 0, 100, 0, PERCENT),
                     ]
                 }
             }
@@ -2651,38 +2766,38 @@ impl FxKind {
             Dynamics => {
                 const {
                     &[
-                        check("자동 게이트", false),
-                        number("자동 게이트 임계값", -500, -800, 0, 1, DB),
-                        number("자동 게이트 어택", 20, 1, 1000, 1, MS),
-                        number("자동 게이트 릴리스", 1000, 10, 30_000, 1, MS),
-                        number("자동 게이트 홀드", 500, 0, 10_000, 1, MS),
-                        check("컴프레서", true),
-                        number("컴프레서 임계값", -200, -600, 0, 1, DB),
-                        number("컴프레서 비율", 20, 10, 300, 1, ":1"),
-                        number("컴프레서 어택", 100, 1, 3000, 1, MS),
-                        number("컴프레서 릴리스", 1000, 10, 30_000, 1, MS),
-                        check("자동 메이크업", false),
-                        number("메이크업", 0, 0, 300, 1, DB),
-                        check("익스팬더", false),
-                        number("익스팬더 임계값", -600, -800, 0, 1, DB),
-                        number("익스팬더 비율", 20, 10, 300, 1, ":1"),
-                        check("리미터", false),
-                        number("리미터 임계값", -10, -300, 0, 1, DB),
-                        number("리미터 릴리스", 500, 10, 10_000, 1, MS),
-                        check("소프트 클립", false),
-                        number("출력 게인", 0, -300, 300, 1, DB),
+                        check(tn!("자동 게이트"), false),
+                        number(tn!("자동 게이트 임계값"), -500, -800, 0, 1, DB),
+                        number(tn!("자동 게이트 어택"), 20, 1, 1000, 1, MS),
+                        number(tn!("자동 게이트 릴리스"), 1000, 10, 30_000, 1, MS),
+                        number(tn!("자동 게이트 홀드"), 500, 0, 10_000, 1, MS),
+                        check(tn!("컴프레서"), true),
+                        number(tn!("컴프레서 임계값"), -200, -600, 0, 1, DB),
+                        number(tn!("컴프레서 비율"), 20, 10, 300, 1, ":1"),
+                        number(tn!("컴프레서 어택"), 100, 1, 3000, 1, MS),
+                        number(tn!("컴프레서 릴리스"), 1000, 10, 30_000, 1, MS),
+                        check(tn!("자동 메이크업"), false),
+                        number(tn!("메이크업"), 0, 0, 300, 1, DB),
+                        check(tn!("익스팬더"), false),
+                        number(tn!("익스팬더 임계값"), -600, -800, 0, 1, DB),
+                        number(tn!("익스팬더 비율"), 20, 10, 300, 1, ":1"),
+                        check(tn!("리미터"), false),
+                        number(tn!("리미터 임계값"), -10, -300, 0, 1, DB),
+                        number(tn!("리미터 릴리스"), 500, 10, 10_000, 1, MS),
+                        check(tn!("소프트 클립"), false),
+                        number(tn!("출력 게인"), 0, -300, 300, 1, DB),
                     ]
                 }
             }
             MultibandCompressor => {
                 // 밴드마다 임계값, 비율, 어택, 릴리스, 게인, 솔로, 바이패스.
                 macro_rules! bands {
-                    ($(($t:literal, $r:literal, $a:literal, $rel:literal, $g:literal, $s:literal, $b:literal)),*) => {
+                    ($(($t:expr, $r:expr, $a:expr, $rel:expr, $g:expr, $s:expr, $b:expr)),*) => {
                         const {
                             &[
-                                number("크로스오버 낮음", 120, 20, 1000, 0, HZ),
-                                number("크로스오버 중간", 2000, 100, 8000, 0, HZ),
-                                number("크로스오버 높음", 10_000, 1000, 20_000, 0, HZ),
+                                number(tn!("크로스오버 낮음"), 120, 20, 1000, 0, HZ),
+                                number(tn!("크로스오버 중간"), 2000, 100, 8000, 0, HZ),
+                                number(tn!("크로스오버 높음"), 10_000, 1000, 20_000, 0, HZ),
                                 $(
                                     number($t, -180, -600, 0, 1, DB),
                                     number($r, 30, 10, 300, 1, ":1"),
@@ -2692,77 +2807,77 @@ impl FxKind {
                                     check($s, false),
                                     check($b, false),
                                 )*
-                                number("출력 게인", 0, -180, 180, 1, DB),
-                                check("리미터", false),
-                                number("리미터 임계값", -1, -300, 0, 1, DB),
-                                number("리미터 릴리스", 500, 10, 10_000, 1, MS),
-                                check("채널 연결", true),
+                                number(tn!("출력 게인"), 0, -180, 180, 1, DB),
+                                check(tn!("리미터"), false),
+                                number(tn!("리미터 임계값"), -1, -300, 0, 1, DB),
+                                number(tn!("리미터 릴리스"), 500, 10, 10_000, 1, MS),
+                                check(tn!("채널 연결"), true),
                             ]
                         }
                     };
                 }
                 bands!(
                     (
-                        "밴드 1 임계값",
-                        "밴드 1 비율",
-                        "밴드 1 어택",
-                        "밴드 1 릴리스",
-                        "밴드 1 게인",
-                        "밴드 1 솔로",
-                        "밴드 1 바이패스"
+                        tn!("밴드 1 임계값"),
+                        tn!("밴드 1 비율"),
+                        tn!("밴드 1 어택"),
+                        tn!("밴드 1 릴리스"),
+                        tn!("밴드 1 게인"),
+                        tn!("밴드 1 솔로"),
+                        tn!("밴드 1 바이패스")
                     ),
                     (
-                        "밴드 2 임계값",
-                        "밴드 2 비율",
-                        "밴드 2 어택",
-                        "밴드 2 릴리스",
-                        "밴드 2 게인",
-                        "밴드 2 솔로",
-                        "밴드 2 바이패스"
+                        tn!("밴드 2 임계값"),
+                        tn!("밴드 2 비율"),
+                        tn!("밴드 2 어택"),
+                        tn!("밴드 2 릴리스"),
+                        tn!("밴드 2 게인"),
+                        tn!("밴드 2 솔로"),
+                        tn!("밴드 2 바이패스")
                     ),
                     (
-                        "밴드 3 임계값",
-                        "밴드 3 비율",
-                        "밴드 3 어택",
-                        "밴드 3 릴리스",
-                        "밴드 3 게인",
-                        "밴드 3 솔로",
-                        "밴드 3 바이패스"
+                        tn!("밴드 3 임계값"),
+                        tn!("밴드 3 비율"),
+                        tn!("밴드 3 어택"),
+                        tn!("밴드 3 릴리스"),
+                        tn!("밴드 3 게인"),
+                        tn!("밴드 3 솔로"),
+                        tn!("밴드 3 바이패스")
                     ),
                     (
-                        "밴드 4 임계값",
-                        "밴드 4 비율",
-                        "밴드 4 어택",
-                        "밴드 4 릴리스",
-                        "밴드 4 게인",
-                        "밴드 4 솔로",
-                        "밴드 4 바이패스"
+                        tn!("밴드 4 임계값"),
+                        tn!("밴드 4 비율"),
+                        tn!("밴드 4 어택"),
+                        tn!("밴드 4 릴리스"),
+                        tn!("밴드 4 게인"),
+                        tn!("밴드 4 솔로"),
+                        tn!("밴드 4 바이패스")
                     )
                 )
             }
             SurroundReverb => {
                 const {
                     &[
-                        number("센터 입력", 100, 0, 100, 0, PERCENT),
-                        number("공간 크기", 50, 0, 100, 0, PERCENT),
+                        number(tn!("센터 입력"), 100, 0, 100, 0, PERCENT),
+                        number(tn!("공간 크기"), 50, 0, 100, 0, PERCENT),
                         // FilmCraft는 감쇠(Decay)와 고주파 감쇠(Damping)가 둘 다 "감쇠"다.
-                        number("감쇠 시간", 150, 10, 2000, 2, " 초"),
-                        number("프리딜레이", 200, 0, 2000, 1, MS),
-                        number("감쇠", 40, 0, 100, 0, PERCENT),
-                        number("초기 반사", 40, 0, 100, 0, PERCENT),
-                        number("저주파 차단", 20, 20, 1000, 0, HZ),
-                        number("고주파 차단", 12_000, 1000, 20_000, 0, HZ),
-                        number("너비", 100, 0, 100, 0, PERCENT),
-                        number("드라이", 80, 0, 100, 0, PERCENT),
-                        number("웻", 30, 0, 100, 0, PERCENT),
+                        number(tn!("감쇠 시간"), 150, 10, 2000, 2, tn!(" 초")),
+                        number(tn!("프리딜레이"), 200, 0, 2000, 1, MS),
+                        number(tn!("감쇠"), 40, 0, 100, 0, PERCENT),
+                        number(tn!("초기 반사"), 40, 0, 100, 0, PERCENT),
+                        number(tn!("저주파 차단"), 20, 20, 1000, 0, HZ),
+                        number(tn!("고주파 차단"), 12_000, 1000, 20_000, 0, HZ),
+                        number(tn!("너비"), 100, 0, 100, 0, PERCENT),
+                        number(tn!("드라이"), 80, 0, 100, 0, PERCENT),
+                        number(tn!("웻"), 30, 0, 100, 0, PERCENT),
                     ]
                 }
             }
             EnhanceSpeech => {
                 const {
                     &[
-                        number("믹스", 1000, 0, 1000, 1, PERCENT),
-                        choice("음성", 0, &["저음", "고음"]),
+                        number(tn!("믹스"), 1000, 0, 1000, 1, PERCENT),
+                        choice(tn!("음성"), 0, &[tn!("저음"), tn!("고음")]),
                     ]
                 }
             }

@@ -1079,3 +1079,58 @@ fn right_click(e: &mut Editor, p: Pos2) {
     e.harness.event(button(false));
     e.steps(3);
 }
+
+#[test]
+fn a_search_bin_shows_what_its_query_finds_and_follows_every_change() {
+    let mut e = editor();
+    let file = e.app().project().assets()[0].id;
+    // 파일 ▸ 새로 만들기 ▸ 검색 빈…: 이름을 비우면 찾을 글자가 이름이다. 찾을 글자가 없으면 확인할 수 없다.
+    e.menu(&["파일", "새로 만들기", "검색 빈…"]);
+    e.steps(2);
+    assert!(e.harness.query_by_label("검색 빈 만들기").is_some());
+    assert!(
+        e.harness
+            .get_by_role_and_label(Role::Button, "확인")
+            .accesskit_node()
+            .is_disabled()
+    );
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "찾을 글자")
+        .type_text("원본");
+    e.steps(1);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(3);
+    assert_eq!(e.labels().last(), Some(&"새 검색 빈"));
+    let bin = e.app().project().search_bins()[0].clone();
+    assert_eq!(bin.name, "원본");
+
+    // 맨 위에 맞는 항목 수와 함께 보이고, 두 번 누르면 맞는 항목만 보인다(빈은 그대로 맨 위).
+    assert!(e.shows_item("원본 (1)"));
+    e.screenshot("search-bin");
+    common::double_click_item(&mut e.harness, "원본 (1)");
+    e.steps(2);
+    assert_eq!(e.app().project().shown_bin(), None);
+    assert!(e.shows_item("원본.mp4"));
+    assert!(!e.shows_item("시퀀스 01"));
+    assert!(e.harness.query_by_label("제목 없음 / 원본").is_some());
+    e.harness.get_by_role_and_label(Role::Button, "한 단계 위로").click();
+    e.steps(2);
+    assert!(e.shows_item("시퀀스 01"));
+
+    // 내용은 항목이 바뀌면 따라간다: 시퀀스 이름에 찾는 글자가 들어가면 그것도 맞는다.
+    e.item_menu("시퀀스 01", "이름 바꾸기…");
+    e.rename_to("원본 편집");
+    assert!(e.shows_item("원본 (2)"));
+    // 항목은 검색 빈 안으로 옮겨지지 않는다(여전히 맨 위).
+    assert_eq!(e.app().project().bin_of(file), None);
+
+    // 오른쪽 단추 ▸ 검색 빈 삭제, 되돌리면 돌아온다.
+    e.item_menu("원본 (2)", "검색 빈 삭제");
+    assert_eq!(e.labels().last(), Some(&"검색 빈 삭제"));
+    assert!(e.app().project().search_bins().is_empty());
+    assert!(!e.shows_item("원본 (2)"));
+    e.press(Modifiers::COMMAND, Key::Z);
+    assert_eq!(e.app().project().search_bins(), [bin]);
+    assert!(e.shows_item("원본 (2)"));
+    common::check_names(&e.harness);
+}

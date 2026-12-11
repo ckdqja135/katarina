@@ -12,6 +12,7 @@
 
 use eframe::egui::{self, Color32, Id, Rect, Sense, Ui, pos2, vec2};
 use katarina_core::{EditCommand, FxKind, TransitionKind};
+use katarina_i18n::{t, t_dyn, tn};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -31,17 +32,21 @@ impl Entry {
         }
     }
 
-    /// 검색어(소문자)에 맞는지: 한국어 이름이나 영어 이름에 들어 있다.
+    /// 검색어(소문자)에 맞는지: 한국어 이름이나 영어 이름, 화면에 보이는 이름에 들어 있다.
     fn matches(self, query: &str) -> bool {
         let english = match self {
             Entry::Effect(kind) => kind.english(),
             Entry::Transition(_) => "",
         };
-        query.is_empty() || self.name().to_lowercase().contains(query) || english.to_lowercase().contains(query)
+        query.is_empty()
+            || self.name().to_lowercase().contains(query)
+            || english.to_lowercase().contains(query)
+            || t_dyn(self.name()).to_lowercase().contains(query)
     }
 }
 
-/// 위 폴더 하나와 그 아래 폴더들(이름, 항목). 이름이 빈 아래 폴더는 위 폴더에 바로 놓인다.
+/// 위 폴더 하나와 그 아래 폴더들(이름, 항목). 이름이 빈 아래 폴더는 위 폴더에 바로 놓인다. 이름은 한국어 원문이고
+/// ([`FxKind::folder`]와 견준다) 그릴 때 옮긴다.
 type Folder = (&'static str, Vec<(&'static str, Vec<Entry>)>);
 
 /// 폴더 나무(프리미어의 순서: 오디오 효과, 오디오 전환, 비디오 효과, 비디오 전환). 효과의 아래 폴더는
@@ -68,11 +73,11 @@ fn tree() -> Vec<Folder> {
             .collect::<Vec<_>>()
     };
     vec![
-        ("오디오 효과", effects("오디오 효과")),
+        (tn!("오디오 효과"), effects(tn!("오디오 효과"))),
         (
-            "오디오 전환",
+            tn!("오디오 전환"),
             vec![(
-                "크로스페이드",
+                tn!("크로스페이드"),
                 vec![
                     Entry::Transition(TransitionKind::ConstantGain),
                     Entry::Transition(TransitionKind::ConstantPower),
@@ -80,18 +85,18 @@ fn tree() -> Vec<Folder> {
                 ],
             )],
         ),
-        ("비디오 효과", effects("비디오 효과")),
+        (tn!("비디오 효과"), effects(tn!("비디오 효과"))),
         (
-            "비디오 전환",
+            tn!("비디오 전환"),
             vec![(
-                "디졸브",
+                tn!("디졸브"),
                 vec![
                     Entry::Transition(TransitionKind::CrossDissolve),
                     Entry::Transition(TransitionKind::DipToBlack),
                 ],
             )],
         ),
-        ("레거시", effects("레거시")),
+        (tn!("레거시"), effects(tn!("레거시"))),
     ]
 }
 
@@ -104,10 +109,10 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     );
     let search = inner.add(
         egui::TextEdit::singleline(&mut app.effects_search)
-            .hint_text("효과 검색")
+            .hint_text(t!("효과 검색"))
             .desired_width(rect.width()),
     );
-    search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "효과 검색"));
+    search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("효과 검색")));
     inner.add_space(6.0);
     let query = app.effects_search.trim().to_lowercase();
     let matches = |entry: &Entry| entry.matches(&query);
@@ -119,7 +124,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
                 if !folders.iter().any(|(_, entries)| entries.iter().any(matches)) {
                     continue;
                 }
-                egui::CollapsingHeader::new(top)
+                egui::CollapsingHeader::new(t_dyn(top))
                     .id_salt(("effects", top))
                     .open(open)
                     .show(ui, |ui| {
@@ -134,7 +139,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
                                 }
                                 continue;
                             }
-                            egui::CollapsingHeader::new(*folder)
+                            egui::CollapsingHeader::new(t_dyn(folder))
                                 .id_salt(("effects", top, *folder))
                                 .open(open)
                                 .show(ui, |ui| {
@@ -151,12 +156,12 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
 /// 항목 한 줄. 끌면 타임라인으로 가져가고, 두 번 누르면 고른 클립에 적용한다.
 fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, entry.name()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, t_dyn(entry.name())));
     if response.hovered() {
-        ui.painter().rect_filled(rect, 2.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 2.0, theme::hover());
     }
     let icon = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(12.0, 10.0));
-    let stroke = egui::Stroke::new(1.0, theme::TEXT_DIM);
+    let stroke = egui::Stroke::new(1.0, theme::text_dim());
     ui.painter().rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
     match entry {
         // 전환 아이콘: 두 칸이 비스듬히 겹친 모양.
@@ -171,16 +176,16 @@ fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>)
                 egui::Align2::CENTER_CENTER,
                 "fx",
                 theme::ui(8.0),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         }
     }
     ui.painter().text(
         pos2(rect.left() + 22.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
-        entry.name(),
+        t_dyn(entry.name()),
         theme::ui(12.0),
-        theme::TEXT,
+        theme::text(),
     );
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(match entry {

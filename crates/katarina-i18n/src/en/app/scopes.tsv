@@ -1,0 +1,21 @@
+# crates/katarina-app/src/scopes.rs — 비디오 스코프의 이름과 사전 설정. 형식: crates/katarina-i18n/src/table.rs
+벡터스코프 YUV	Vectorscope YUV
+벡터스코프 HLS	Vectorscope HLS
+히스토그램	Histogram
+퍼레이드	Parade
+파형	Waveform
+YC(크로마 없음)	YC no Chroma
+RGB-흰색	RGB-White
+흐리게	Dimmed
+표준	Normal
+밝음	Bright
+8비트	8 bit
+부동	Float
+파형(RGB)	Waveform (RGB)
+파형(루마)	Waveform (Luma)
+퍼레이드(RGB)	Parade (RGB)
+벡터스코프(YUV)	Vectorscope (YUV)
+벡터스코프 + 파형 YC	Vectorscope + Waveform YC
+4개 스코프(YUV, 부동, 클램프 없음)	Four Scopes (YUV, float, no clamp)
+4개 스코프(RGB, 8비트)	Four Scopes (RGB, 8 bit)
+HLS 벡터스코프 + 히스토그램	HLS Vectorscope + Histogram

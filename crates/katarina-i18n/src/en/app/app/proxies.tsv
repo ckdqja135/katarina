@@ -1,0 +1,28 @@
+# crates/katarina-app/src/app/proxies.rs — 프록시 만들기, 프록시 연결. 형식: crates/katarina-i18n/src/table.rs
+ProRes 422 Proxy, ¼ 크기	ProRes 422 Proxy, ¼ size
+ProRes 422 Proxy, ½ 크기	ProRes 422 Proxy, ½ size
+ProRes 422 LT, ½ 크기	ProRes 422 LT, ½ size
+H.264, ¼ 크기	H.264, ¼ size
+H.264, ½ 크기	H.264, ½ size
+프록시에 영상이 없습니다.	The proxy has no video.
+프록시의 첫 스트림이 영상이 아니어서 쓸 수 없습니다.	The proxy's first stream isn't video, so it can't be used.
+프록시는 {proxy} fps인데 {name}은(는) {original} fps입니다.	The proxy is {proxy} fps, but {name} is {original} fps.
+{file}: 프록시 길이({proxy}초)가 {name}({original}초)과 다릅니다.	{file}: The proxy length ({proxy} s) differs from {name} ({original} s).
+프록시 만들기	Create Proxies
+클립 {n}개 선택됨.	Clips selected: {n}.
+형식 및 크기	Format and size
+대상 위치	Destination
+원본 미디어 옆 Proxies 폴더	Next to the original media, in a Proxies folder
+프록시는 백그라운드에서 생성되어 완료 시 연결됩니다. 내보내기는 항상 원본 해상도 미디어를 사용합니다.	Proxies are made in the background and attached when done. Export always uses full-resolution media.
+{name}: 파일이 없습니다.	{name}: The file is missing.
+{dir}: 폴더를 만들 수 없습니다({e}).	{dir}: Can't create the folder ({e}).
+프록시를 만들 클립이 없습니다. {skipped}	There are no clips to create proxies for. {skipped}
+일부는 건너뜁니다: {skipped}	Skipping some: {skipped}
+프록시 파일 {total}개 만드는 중… ({at}/{total})	Creating proxy files: {total}… ({at}/{total})
+프록시를 만들지 못했습니다. {error}	Couldn't create proxies. {error}
+프록시 만들기를 취소했습니다. 다 만든 {attached}개는 연결했습니다.	Proxy creation canceled. Finished proxies were attached: {attached}.
+프록시 {attached}개를 만들어 연결했습니다.	Proxies created and attached: {attached}.
+프록시를 연결했습니다.	Proxy attached.
+수집: 일부는 건너뜁니다: {skipped}	Ingest: some items were skipped: {skipped}
+수집: 트랜스코딩 중… ({at}/{total})	Ingest: transcoding… ({at}/{total})
+트랜스코딩 취소	Cancel Transcoding

@@ -1,0 +1,18 @@
+# core/exchange/mod.rs
+{format}에는 클립 볼륨을 쓰지 않습니다.	{format} does not store clip volume.
+FCPXML에는 V1의 전환만 씁니다. 다른 트랙의 전환은 빠졌습니다.	FCPXML stores only V1 transitions. Transitions on other tracks were left out.
+FCPXML에는 클립의 오디오 채널 선택을 쓰지 않습니다.	FCPXML does not store a clip's audio channel choice.
+FCPXML에는 트랙이 없어 트랙 끄기·잠금이 빠졌습니다.	FCPXML has no tracks, so track off and lock were left out.
+전환 “{name}”은(는) 없어 {fallback}(으)로 가져왔습니다.	Transition “{name}” doesn't exist, so it was imported as {fallback}.
+그래픽·합성 항목·중첩 시퀀스 클립 {skipped}개는 파일이 아니라 쓰지 않았습니다.	Graphics, synthetic items and nested sequence clips are not files and were not written: {skipped}.
+효과와 키프레임은 쓰지 않았습니다.	Effects and keyframes were not written.
+시간 다시 매기기는 고른 속도로 썼습니다.	Time remapping was written as constant speed.
+이미지 시퀀스는 첫 장의 파일로 썼습니다.	Image sequences were written as their first file.
+자막 트랙은 쓰지 않았습니다.	Caption tracks were not written.
+프레임 레이트 {fps}은(는) 쓸 수 없어 29.97로 가져왔습니다.	Frame rate {fps} can't be used, so 29.97 was used.
+가져온 시퀀스	Imported Sequence
+비디오 트랙은 {n}개까지만 가져왔습니다.	Only the first {n} video tracks were imported.
+오디오 트랙은 {n}개까지만 가져왔습니다.	Only the first {n} audio tracks were imported.
+읽을 수 없는 클립 {dropped}개는 가져오지 않았습니다.	Unreadable clips were not imported: {dropped}.
+같은 트랙에서 겹친 클립 {overlapped}개는 가져오지 않았습니다.	Overlapping clips on the same track were not imported: {overlapped}.
+속도는 0.01%–10000% 안으로 맞췄습니다.	Speed was kept within 0.01%–10000%.

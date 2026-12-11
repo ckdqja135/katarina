@@ -1,0 +1,12 @@
+# crates/katarina-app/src/app/sequence_tools.rs — 시퀀스 단순화, 역방향 프레임 일치
+소스 모니터의 프레임이 이 시퀀스에 쓰이지 않았습니다.	The Source Monitor frame isn't used in this sequence.
+{name}(단순화)	{name} (Simplified)
+비활성 클립	Disabled clips
+빈 트랙	Empty tracks
+simplify	간격	Gaps
+텍스트(그래픽 및 자막)	Text (graphics and captions)
+simplify	클립	Clips
+클립을 가능한 가장 낮은 트랙으로 이동	Move clips to the lowest track possible
+유지:	Keep:
+비디오 및 오디오	Video and Audio
+비디오만	Video Only

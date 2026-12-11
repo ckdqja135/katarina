@@ -25,6 +25,7 @@ use katarina_core::graphic_design::{
     CharStyle, Param, PinTo, Roll, RollMode, adjust_runs, apply_char_style, range_styles,
 };
 use katarina_core::{Clip, ClipId, EditCommand, FrameRate, Graphic, GraphicLayer, SeqFrame, Tick};
+use katarina_i18n::{t, tc, tf};
 
 use super::graphics::{self, GraphicAction};
 use super::{Action, KatarinaApp};
@@ -48,9 +49,15 @@ pub(super) fn essential(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Ac
             Tab::Browse
         });
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    ui.painter()
-        .hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, theme::SEPARATOR));
-    for (i, (which, name)) in [(Tab::Browse, "찾아보기"), (Tab::Edit, "편집")].into_iter().enumerate() {
+    ui.painter().hline(
+        head.x_range(),
+        head.bottom() - 0.5,
+        Stroke::new(1.0, theme::separator()),
+    );
+    for (i, (which, name)) in [(Tab::Browse, t!("찾아보기")), (Tab::Edit, t!("편집"))]
+        .into_iter()
+        .enumerate()
+    {
         let r = Rect::from_min_size(pos2(head.left() + 8.0 + 80.0 * i as f32, head.top()), vec2(76.0, 30.0));
         let response = ui.interact(r, egui::Id::unique(("gfx-tab", name)), Sense::click());
         let active = tab == which;
@@ -60,12 +67,15 @@ pub(super) fn essential(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Ac
             egui::Align2::CENTER_CENTER,
             name,
             theme::semibold(12.0),
-            if active { theme::TEXT } else { theme::TEXT_DIM },
+            if active { theme::text() } else { theme::text_dim() },
         );
         if active {
             let y = r.bottom() - 1.5;
-            ui.painter()
-                .hline((r.left() + 6.0)..=(r.right() - 6.0), y, Stroke::new(2.0, theme::ACCENT));
+            ui.painter().hline(
+                (r.left() + 6.0)..=(r.right() - 6.0),
+                y,
+                Stroke::new(2.0, theme::accent()),
+            );
         }
         if response.clicked() {
             app.graphics.tab = Some(which);
@@ -85,13 +95,13 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
         ui.painter().text(
             rect.center() - vec2(0.0, 10.0),
             egui::Align2::CENTER_CENTER,
-            "그래픽 클립을 선택하거나 프로그램 모니터에서 문자 도구(T) 사용",
+            t!("그래픽 클립을 선택하거나 프로그램 모니터에서 문자 도구(T) 사용"),
             theme::ui(12.0),
-            theme::TEXT_FAINT,
+            theme::text_faint(),
         );
         let button = Rect::from_center_size(rect.center() + vec2(0.0, 30.0), vec2(150.0, 26.0));
         let enabled = app.project.sequence().is_some();
-        if ui.put(button, egui::Button::new("새 그래픽 만들기")).clicked()
+        if ui.put(button, egui::Button::new(t!("새 그래픽 만들기"))).clicked()
             && enabled
             && let Some(action) = graphics::menu_new(app, NewLayer::Text)
         {
@@ -118,7 +128,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
         egui::Align2::LEFT_CENTER,
         graphic.clip_name(),
         theme::semibold(12.5),
-        theme::TEXT,
+        theme::text(),
     );
     let selected = graphics::selected_layers(app, clip.id);
     ui.add_enabled_ui(!locked, |ui| {
@@ -130,7 +140,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
             let Some(&index) = selected.first() else {
                 time_section(app, ui, &clip, &graphic, actions);
                 ui.add_space(6.0);
-                ui.label(RichText::new("속성을 편집할 레이어를 선택하세요.").color(theme::TEXT_FAINT));
+                ui.label(RichText::new(t!("속성을 편집할 레이어를 선택하세요.")).color(theme::text_faint()));
                 return;
             };
             pin_section(app, ui, &clip, &graphic, index, actions);
@@ -178,20 +188,20 @@ fn section_head(ui: &mut Ui, key: &str, name: &str) -> (bool, Rect) {
     let enabled = ui.is_enabled();
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, name));
     let painter = ui.painter();
-    painter.hline(r.x_range(), r.top(), Stroke::new(1.0, theme::SEPARATOR));
+    painter.hline(r.x_range(), r.top(), Stroke::new(1.0, theme::separator()));
     let c = pos2(r.left() + 6.0, r.center().y);
     let points = if open {
         vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
     } else {
         vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
     };
-    painter.add(egui::Shape::convex_polygon(points, theme::TEXT_DIM, Stroke::NONE));
+    painter.add(egui::Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
     painter.text(
         pos2(r.left() + 18.0, r.center().y),
         egui::Align2::LEFT_CENTER,
         name,
         theme::semibold(13.0),
-        theme::TEXT,
+        theme::text(),
     );
     if response.clicked() {
         open = !open;
@@ -214,7 +224,7 @@ fn row_rect(ui: &mut Ui, label: &str) -> Rect {
         egui::Align2::LEFT_CENTER,
         label,
         theme::ui(12.0),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     r
 }
@@ -257,14 +267,14 @@ fn pin_section(
     index: usize,
     actions: &mut Vec<Action>,
 ) {
-    if !section(ui, "pin", "반응형 디자인 - 위치") {
+    if !section(ui, "pin", t!("반응형 디자인 - 위치")) {
         return;
     }
     let Some(layer) = graphic.layers.get(index) else { return };
     let pin = layer.pin;
     let shown = match pin.map(|p| p.to) {
-        None => String::from("없음"),
-        Some(PinTo::Frame) => String::from("비디오 프레임"),
+        None => String::from(t!("없음")),
+        Some(PinTo::Frame) => String::from(t!("비디오 프레임")),
         Some(PinTo::Layer(uid)) => graphic
             .layers
             .iter()
@@ -273,17 +283,20 @@ fn pin_section(
             .map(|(i, l)| l.display_name(i))
             .unwrap_or_default(),
     };
-    row(ui, "고정 대상", |ui| {
+    row(ui, t!("고정 대상"), |ui| {
         let mut chosen: Option<Option<PinTo>> = None;
         let response = egui::ComboBox::from_id_salt("gfx-pin-to")
             .width(150.0)
             .selected_text(&shown)
             .show_ui(ui, |ui| {
                 theme::menu_style(ui.style_mut());
-                if ui.selectable_label(shown == "없음", "없음").clicked() {
+                if ui.selectable_label(pin.is_none(), t!("없음")).clicked() {
                     chosen = Some(None);
                 }
-                if ui.selectable_label(shown == "비디오 프레임", "비디오 프레임").clicked() {
+                if ui
+                    .selectable_label(pin.is_some_and(|p| p.to == PinTo::Frame), t!("비디오 프레임"))
+                    .clicked()
+                {
                     chosen = Some(Some(PinTo::Frame));
                 }
                 for (i, other) in graphic.layers.iter().enumerate().filter(|(i, _)| *i != index) {
@@ -296,7 +309,7 @@ fn pin_section(
         let enabled = ui.is_enabled();
         response
             .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, "고정 대상"));
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, t!("고정 대상")));
         if let Some(to) = chosen
             && let Some(action) = graphics::pin(app, clip, index, to, [true; 4])
         {
@@ -304,12 +317,12 @@ fn pin_section(
         }
     });
     let Some(pin) = pin else { return };
-    row(ui, "고정된 가장자리", |ui| {
+    row(ui, t!("고정된 가장자리"), |ui| {
         for (k, (letter, tip)) in [
-            ("L", "왼쪽 고정"),
-            ("T", "위쪽 고정"),
-            ("R", "오른쪽 고정"),
-            ("B", "아래쪽 고정"),
+            ("L", t!("왼쪽 고정")),
+            ("T", t!("위쪽 고정")),
+            ("R", t!("오른쪽 고정")),
+            ("B", t!("아래쪽 고정")),
         ]
         .into_iter()
         .enumerate()
@@ -330,7 +343,7 @@ type RollField = fn(&mut Roll) -> &mut i64;
 
 /// 반응형 디자인 - 시간: 인트로·아웃트로 길이와 롤·크롤(레이어를 고르지 않았을 때). 바꿀 때마다 한 단계.
 fn time_section(app: &KatarinaApp, ui: &mut Ui, clip: &Clip, graphic: &Graphic, actions: &mut Vec<Action>) {
-    if !section(ui, "time", "반응형 디자인 - 시간") {
+    if !section(ui, "time", t!("반응형 디자인 - 시간")) {
         return;
     }
     let Some(rate) = app.project.sequence().map(|s| s.frame_rate()) else {
@@ -341,8 +354,8 @@ fn time_section(app: &KatarinaApp, ui: &mut Ui, clip: &Clip, graphic: &Graphic, 
     let ticks = |f: i64| rate.frame_to_tick(f.max(0)).0;
     let edit = |command| Action::Edit(Box::new(command));
     let time = graphic.time;
-    row(ui, "인트로 길이", |ui| {
-        if let Some(f) = frame_field(ui, frames(time.intro), "인트로 길이") {
+    row(ui, t!("인트로 길이"), |ui| {
+        if let Some(f) = frame_field(ui, frames(time.intro), t!("인트로 길이")) {
             actions.push(edit(EditCommand::SetResponsiveTime {
                 clip: clip.id,
                 intro: Some(ticks(f)),
@@ -350,8 +363,8 @@ fn time_section(app: &KatarinaApp, ui: &mut Ui, clip: &Clip, graphic: &Graphic, 
             }));
         }
     });
-    row(ui, "아웃트로 길이", |ui| {
-        if let Some(f) = frame_field(ui, frames(time.outro), "아웃트로 길이") {
+    row(ui, t!("아웃트로 길이"), |ui| {
+        if let Some(f) = frame_field(ui, frames(time.outro), t!("아웃트로 길이")) {
             actions.push(edit(EditCommand::SetResponsiveTime {
                 clip: clip.id,
                 intro: None,
@@ -361,33 +374,33 @@ fn time_section(app: &KatarinaApp, ui: &mut Ui, clip: &Clip, graphic: &Graphic, 
     });
     let roll = graphic.roll;
     let mut changed = roll;
-    row(ui, "롤", |ui| {
+    row(ui, t!("롤"), |ui| {
         Editor::choice(
             ui,
             &mut changed.mode,
             &[
-                (RollMode::Off, "끔"),
-                (RollMode::Roll, "롤"),
-                (RollMode::CrawlLeft, "왼쪽으로 크롤"),
-                (RollMode::CrawlRight, "오른쪽으로 크롤"),
+                (RollMode::Off, t!("끔")),
+                (RollMode::Roll, t!("롤")),
+                (RollMode::CrawlLeft, t!("왼쪽으로 크롤")),
+                (RollMode::CrawlRight, t!("오른쪽으로 크롤")),
             ],
             120.0,
-            "롤",
+            t!("롤"),
         )
     });
     if roll.mode != RollMode::Off {
         row(ui, "", |ui| {
-            Editor::check(ui, &mut changed.start_off, "화면 밖에서 시작");
-            ui.label(RichText::new("화면 밖에서 시작").color(theme::TEXT_DIM));
+            Editor::check(ui, &mut changed.start_off, t!("화면 밖에서 시작"));
+            ui.label(RichText::new(t!("화면 밖에서 시작")).color(theme::text_dim()));
             ui.add_space(8.0);
-            Editor::check(ui, &mut changed.end_off, "화면 밖에서 끝");
-            ui.label(RichText::new("화면 밖에서 끝").color(theme::TEXT_DIM));
+            Editor::check(ui, &mut changed.end_off, t!("화면 밖에서 끝"));
+            ui.label(RichText::new(t!("화면 밖에서 끝")).color(theme::text_dim()));
         });
         let fields: [(&str, RollField); 4] = [
-            ("프리롤", |r| &mut r.preroll),
-            ("천천히 들어가기", |r| &mut r.ease_in),
-            ("천천히 나오기", |r| &mut r.ease_out),
-            ("포스트롤", |r| &mut r.postroll),
+            (t!("프리롤"), |r| &mut r.preroll),
+            (t!("천천히 들어가기"), |r| &mut r.ease_in),
+            (t!("천천히 나오기"), |r| &mut r.ease_out),
+            (t!("포스트롤"), |r| &mut r.postroll),
         ];
         for (label, field) in fields {
             row(ui, label, |ui| {
@@ -424,18 +437,18 @@ enum Glyph {
 
 fn paint_glyph(painter: &egui::Painter, r: Rect, glyph: Glyph) {
     let c = r.center();
-    let stroke = Stroke::new(1.2, theme::TEXT);
+    let stroke = Stroke::new(1.2, theme::text());
     let bar = |x0: f32, y0: f32, x1: f32, y1: f32| {
         painter.rect_filled(
             Rect::from_min_max(pos2(c.x + x0, c.y + y0), pos2(c.x + x1, c.y + y1)),
             0.0,
-            theme::TEXT,
+            theme::text(),
         )
     };
     let line = |a: (f32, f32), b: (f32, f32)| painter.line_segment([c + vec2(a.0, a.1), c + vec2(b.0, b.1)], stroke);
     match glyph {
         Glyph::Text(t) => {
-            painter.text(c, egui::Align2::CENTER_CENTER, t, theme::semibold(12.0), theme::TEXT);
+            painter.text(c, egui::Align2::CENTER_CENTER, t, theme::semibold(12.0), theme::text());
         }
         // 가장자리 선과 그쪽에 붙은 막대 둘.
         Glyph::Align(edge) => match edge {
@@ -523,14 +536,26 @@ fn paint_glyph(painter: &egui::Painter, r: Rect, glyph: Glyph) {
             ));
         }
         Glyph::Italic => {
-            painter.text(c, egui::Align2::CENTER_CENTER, "T", theme::semibold(13.0), theme::TEXT);
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "T",
+                theme::semibold(13.0),
+                theme::text(),
+            );
             painter.line_segment(
                 [c + vec2(-3.0, 6.0), c + vec2(3.0, -6.0)],
-                Stroke::new(1.0, theme::TEXT_FAINT),
+                Stroke::new(1.0, theme::text_faint()),
             );
         }
         Glyph::Strike => {
-            painter.text(c, egui::Align2::CENTER_CENTER, "S", theme::semibold(12.0), theme::TEXT);
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                "S",
+                theme::semibold(12.0),
+                theme::text(),
+            );
             line((-5.0, 0.5), (5.0, 0.5));
         }
     }
@@ -544,7 +569,7 @@ fn tool_button(ui: &mut Ui, glyph: Glyph, tip: &str, active: bool, size: egui::V
     if active {
         ui.painter().rect_filled(r, 3.0, ACTIVE);
     } else if response.hovered() {
-        ui.painter().rect_filled(r, 3.0, theme::HOVER);
+        ui.painter().rect_filled(r, 3.0, theme::hover());
     }
     paint_glyph(ui.painter(), r, glyph);
     response.on_hover_text(tip)
@@ -559,7 +584,7 @@ fn layers(
     selected: &[usize],
     actions: &mut Vec<Action>,
 ) {
-    if !section(ui, "레이어", "레이어") {
+    if !section(ui, "layers", t!("레이어")) {
         return;
     }
     let centre = (graphic.width as f32 / 2.0, graphic.height as f32 / 2.0);
@@ -572,19 +597,20 @@ fn layers(
                 edit: false,
             }))
         };
-        if tool_button(ui, Glyph::Text("T"), "새 텍스트 레이어", false, vec2(26.0, 22.0)).clicked() {
-            add(graphics::new_text("새 텍스트", 100.0, centre));
+        if tool_button(ui, Glyph::Text("T"), t!("새 텍스트 레이어"), false, vec2(26.0, 22.0)).clicked() {
+            add(graphics::new_text(t!("새 텍스트"), 100.0, centre));
         }
-        if tool_button(ui, Glyph::Rect, "새 사각형", false, vec2(26.0, 22.0)).clicked() {
+        if tool_button(ui, Glyph::Rect, t!("새 사각형"), false, vec2(26.0, 22.0)).clicked() {
             add(graphics::new_shape(ShapeKind::Rectangle, (400.0, 200.0), centre));
         }
-        if tool_button(ui, Glyph::Ellipse, "새 타원", false, vec2(26.0, 22.0)).clicked() {
+        if tool_button(ui, Glyph::Ellipse, t!("새 타원"), false, vec2(26.0, 22.0)).clicked() {
             add(graphics::new_shape(ShapeKind::Ellipse, (200.0, 200.0), centre));
         }
         if let Some(&i) = selected.first() {
             ui.add_space(8.0);
             let n = graphic.layers.len();
-            if tool_button(ui, Glyph::Up, "앞으로 가져오기", false, vec2(26.0, 22.0)).clicked() && i + 1 < n {
+            if tool_button(ui, Glyph::Up, t!("앞으로 가져오기"), false, vec2(26.0, 22.0)).clicked() && i + 1 < n
+            {
                 app.graphics.layers = vec![i + 1];
                 actions.push(Action::Edit(Box::new(EditCommand::MoveGraphicLayer {
                     clip: clip.id,
@@ -592,7 +618,7 @@ fn layers(
                     to: i + 1,
                 })));
             }
-            if tool_button(ui, Glyph::Down, "뒤로 보내기", false, vec2(26.0, 22.0)).clicked() && i > 0 {
+            if tool_button(ui, Glyph::Down, t!("뒤로 보내기"), false, vec2(26.0, 22.0)).clicked() && i > 0 {
                 app.graphics.layers = vec![i - 1];
                 actions.push(Action::Edit(Box::new(EditCommand::MoveGraphicLayer {
                     clip: clip.id,
@@ -600,7 +626,7 @@ fn layers(
                     to: i - 1,
                 })));
             }
-            if tool_button(ui, Glyph::Trash, "레이어 삭제", false, vec2(24.0, 22.0)).clicked() {
+            if tool_button(ui, Glyph::Trash, t!("레이어 삭제"), false, vec2(24.0, 22.0)).clicked() {
                 app.graphics.layers.clear();
                 app.graphics.edit = None;
                 actions.push(Action::Edit(Box::new(EditCommand::RemoveGraphicLayer {
@@ -620,7 +646,7 @@ fn layers(
         if is_selected {
             ui.painter().rect_filled(r, 2.0, SELECTED_ROW);
         } else if response.hovered() {
-            ui.painter().rect_filled(r, 2.0, theme::HOVER);
+            ui.painter().rect_filled(r, 2.0, theme::hover());
         }
         let at = pos2(r.left() + 22.0, r.center().y);
         if layer.as_text().is_some() {
@@ -629,7 +655,7 @@ fn layers(
                 egui::Align2::CENTER_CENTER,
                 "T",
                 theme::semibold(12.0),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
         } else {
             ui.painter().add(egui::Shape::convex_polygon(
@@ -639,7 +665,7 @@ fn layers(
                     at + vec2(0.0, 5.0),
                     at + vec2(-5.0, 0.0),
                 ],
-                theme::TEXT_DIM,
+                theme::text_dim(),
                 Stroke::NONE,
             ));
         }
@@ -648,12 +674,16 @@ fn layers(
             egui::Align2::LEFT_CENTER,
             &name,
             theme::ui(12.0),
-            if layer.enabled { theme::TEXT } else { theme::TEXT_FAINT },
+            if layer.enabled {
+                theme::text()
+            } else {
+                theme::text_faint()
+            },
         );
         let eye_rect = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(16.0, 16.0));
         let eye = ui.interact(eye_rect, egui::Id::unique(("gfx-eye", clip.id, index)), Sense::click());
         eye.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, layer.enabled, format!("{name} 보이기"))
+            egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, layer.enabled, tf!("{name} 보이기", name))
         });
         crate::icons::paint(
             ui.painter(),
@@ -663,7 +693,7 @@ fn layers(
             } else {
                 crate::icons::Icon::EyeOff
             },
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         if eye.clicked() {
             let mut l = layer.clone();
@@ -797,10 +827,15 @@ impl<'a> Editor<'a> {
             );
             let enabled = ui.is_enabled();
             response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, enabled, animated, format!("{name} 애니메이션 전환"))
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    enabled,
+                    animated,
+                    tf!("{name} 애니메이션 전환", name),
+                )
             });
             super::effect_controls::stopwatch(ui, rect, animated, response.hovered());
-            if response.on_hover_text("애니메이션 전환").clicked() {
+            if response.on_hover_text(t!("애니메이션 전환")).clicked() {
                 let mut l = self.stored.clone();
                 l.toggle_animation(p, self.time, self.canvas);
                 self.push(l, GraphicEdit::Keyframe);
@@ -916,18 +951,18 @@ impl<'a> Editor<'a> {
     }
 
     fn align_and_transform(&mut self, app: &KatarinaApp, ui: &mut Ui) {
-        if !section(ui, &format!("{}-transform", self.key), "정렬 및 변형") {
+        if !section(ui, &format!("{}-transform", self.key), t!("정렬 및 변형")) {
             return;
         }
         ui.horizontal(|ui| {
             ui.add_space(14.0);
             for (edge, tip) in [
-                (Edge::Left, "왼쪽 정렬"),
-                (Edge::HCenter, "가로 가운데 정렬"),
-                (Edge::Right, "오른쪽 정렬"),
-                (Edge::Top, "위쪽 정렬"),
-                (Edge::VCenter, "세로 가운데 정렬"),
-                (Edge::Bottom, "아래쪽 정렬"),
+                (Edge::Left, t!("왼쪽 정렬")),
+                (Edge::HCenter, t!("가로 가운데 정렬")),
+                (Edge::Right, t!("오른쪽 정렬")),
+                (Edge::Top, t!("위쪽 정렬")),
+                (Edge::VCenter, t!("세로 가운데 정렬")),
+                (Edge::Bottom, t!("아래쪽 정렬")),
             ] {
                 if tool_button(ui, Glyph::Align(edge), tip, false, vec2(24.0, 22.0)).clicked()
                     && let Some(action) = graphics::align(app, edge, graphics::AlignTo::Frame)
@@ -936,7 +971,10 @@ impl<'a> Editor<'a> {
                 }
             }
             ui.add_space(6.0);
-            for (how, tip) in [(Spread::Horizontal, "가로 분포"), (Spread::Vertical, "세로 분포")] {
+            for (how, tip) in [
+                (Spread::Horizontal, t!("가로 분포")),
+                (Spread::Vertical, t!("세로 분포")),
+            ] {
                 if tool_button(ui, Glyph::Spread(how), tip, false, vec2(24.0, 22.0)).clicked()
                     && let Some(action) = graphics::distribute(app, how, true)
                 {
@@ -957,24 +995,30 @@ impl<'a> Editor<'a> {
             self.layer.transform.rotation,
             self.layer.transform.opacity,
         );
-        self.keyed(ui, "위치", "위치", Param::Position, |ed, ui| {
-            ed.number(ui, &mut pos.0, 1.0, (-100_000.0, 100_000.0), 1, " X", "위치 X");
+        self.keyed(
+            ui,
+            tc!("position", "위치"),
+            tc!("position", "위치"),
+            Param::Position,
+            |ed, ui| {
+                ed.number(ui, &mut pos.0, 1.0, (-100_000.0, 100_000.0), 1, " X", t!("위치 X"));
+                ui.add_space(10.0);
+                ed.number(ui, &mut pos.1, 1.0, (-100_000.0, 100_000.0), 1, " Y", t!("위치 Y"));
+            },
+        );
+        self.keyed(ui, t!("기준점"), t!("기준점"), Param::Anchor, |ed, ui| {
+            ed.number(ui, &mut anchor.0, 1.0, (-100_000.0, 100_000.0), 1, " X", t!("기준점 X"));
             ui.add_space(10.0);
-            ed.number(ui, &mut pos.1, 1.0, (-100_000.0, 100_000.0), 1, " Y", "위치 Y");
+            ed.number(ui, &mut anchor.1, 1.0, (-100_000.0, 100_000.0), 1, " Y", t!("기준점 Y"));
         });
-        self.keyed(ui, "기준점", "기준점", Param::Anchor, |ed, ui| {
-            ed.number(ui, &mut anchor.0, 1.0, (-100_000.0, 100_000.0), 1, " X", "기준점 X");
-            ui.add_space(10.0);
-            ed.number(ui, &mut anchor.1, 1.0, (-100_000.0, 100_000.0), 1, " Y", "기준점 Y");
+        self.keyed(ui, t!("배율"), t!("배율"), Param::Scale, |ed, ui| {
+            ed.number(ui, &mut scale, 0.5, (0.0, 100_000.0), 0, " %", t!("배율"))
         });
-        self.keyed(ui, "배율", "배율", Param::Scale, |ed, ui| {
-            ed.number(ui, &mut scale, 0.5, (0.0, 100_000.0), 0, " %", "배율")
+        self.keyed(ui, t!("회전"), t!("회전"), Param::Rotation, |ed, ui| {
+            ed.number(ui, &mut rotation, 0.5, (-36_000.0, 36_000.0), 1, " °", t!("회전"))
         });
-        self.keyed(ui, "회전", "회전", Param::Rotation, |ed, ui| {
-            ed.number(ui, &mut rotation, 0.5, (-36_000.0, 36_000.0), 1, " °", "회전")
-        });
-        self.keyed(ui, "불투명도", "불투명도", Param::Opacity, |ed, ui| {
-            ed.number(ui, &mut opacity, 0.5, (0.0, 100.0), 0, " %", "불투명도")
+        self.keyed(ui, t!("불투명도"), t!("불투명도"), Param::Opacity, |ed, ui| {
+            ed.number(ui, &mut opacity, 0.5, (0.0, 100.0), 0, " %", t!("불투명도"))
         });
         if pos != before {
             self.layer.transform.position = Some(pos);
@@ -993,7 +1037,7 @@ impl<'a> Editor<'a> {
     }
 
     fn text(&mut self, ui: &mut Ui) {
-        let (open, head) = section_head(ui, &format!("{}-text", self.key), "텍스트");
+        let (open, head) = section_head(ui, &format!("{}-text", self.key), t!("텍스트"));
         // 기본 그래픽(효과 컨트롤은 아니다): 머리 오른쪽의 렌치가 텍스트 속성을 연다.
         if self.nav.is_none() {
             let rect = Rect::from_center_size(pos2(head.right() - 16.0, head.center().y), vec2(22.0, 22.0));
@@ -1003,14 +1047,14 @@ impl<'a> Editor<'a> {
                 Sense::click(),
             );
             let enabled = ui.is_enabled();
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "텍스트 속성"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, t!("텍스트 속성")));
             let colour = if response.hovered() {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             };
             crate::icons::paint(ui.painter(), rect.shrink(4.0), crate::icons::Icon::Wrench, colour);
-            if response.on_hover_text("텍스트 속성").clicked() {
+            if response.on_hover_text(t!("텍스트 속성")).clicked() {
                 self.wants_text_properties = true;
             }
         }
@@ -1056,13 +1100,14 @@ impl<'a> Editor<'a> {
                     .desired_width(ui.available_width() - 6.0),
             );
             let enabled = ui.is_enabled();
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, enabled, "소스 텍스트"));
+            response
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, enabled, t!("소스 텍스트")));
             if response.changed() {
                 text.runs = adjust_runs(&text.text, &body, &text.runs);
                 text.text = body;
             }
         });
-        row(ui, "글꼴", |ui| {
+        row(ui, t!("글꼴"), |ui| {
             let response = egui::ComboBox::from_id_salt("gfx-font")
                 .width(170.0)
                 .height(400.0)
@@ -1079,9 +1124,9 @@ impl<'a> Editor<'a> {
             let enabled = ui.is_enabled();
             response
                 .response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, "글꼴"));
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, t!("글꼴")));
         });
-        row(ui, "글꼴 스타일", |ui| {
+        row(ui, t!("글꼴 스타일"), |ui| {
             let response = egui::ComboBox::from_id_salt("gfx-font-style")
                 .width(170.0)
                 .selected_text(&text.font_style)
@@ -1097,33 +1142,37 @@ impl<'a> Editor<'a> {
             let enabled = ui.is_enabled();
             response
                 .response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, "글꼴 스타일"));
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, t!("글꼴 스타일")));
         });
-        self.keyed(ui, "글꼴 크기", "글꼴 크기", Param::FontSize, |ed, ui| {
-            ed.number(ui, &mut text.size, 0.5, (1.0, 2000.0), 0, "", "글꼴 크기")
-        });
-        row(ui, "정렬", |ui| {
+        self.keyed(
+            ui,
+            t!("글꼴 크기"),
+            t!("글꼴 크기"),
+            Param::FontSize,
+            |ed, ui| ed.number(ui, &mut text.size, 0.5, (1.0, 2000.0), 0, "", t!("글꼴 크기")),
+        );
+        row(ui, tc!("align", "정렬"), |ui| {
             for (align, tip) in [
-                (TextAlign::Left, "텍스트 왼쪽 정렬"),
-                (TextAlign::Center, "텍스트 가운데 정렬"),
-                (TextAlign::Right, "텍스트 오른쪽 정렬"),
-                (TextAlign::Justify, "양쪽 정렬"),
+                (TextAlign::Left, t!("텍스트 왼쪽 정렬")),
+                (TextAlign::Center, t!("텍스트 가운데 정렬")),
+                (TextAlign::Right, t!("텍스트 오른쪽 정렬")),
+                (TextAlign::Justify, t!("양쪽 정렬")),
             ] {
                 if tool_button(ui, Glyph::TextAlign(align), tip, text.align == align, vec2(24.0, 22.0)).clicked() {
                     text.align = align;
                 }
             }
         });
-        self.keyed(ui, "자간", "자간", Param::Tracking, |ed, ui| {
-            ed.number(ui, &mut text.tracking, 1.0, (-1000.0, 10_000.0), 0, "", "자간")
+        self.keyed(ui, t!("자간"), t!("자간"), Param::Tracking, |ed, ui| {
+            ed.number(ui, &mut text.tracking, 1.0, (-1000.0, 10_000.0), 0, "", t!("자간"))
         });
-        self.keyed(ui, "행간", "행간", Param::Leading, |ed, ui| {
-            ed.number(ui, &mut text.leading, 0.5, (-5000.0, 5000.0), 0, "", "행간")
+        self.keyed(ui, t!("행간"), t!("행간"), Param::Leading, |ed, ui| {
+            ed.number(ui, &mut text.leading, 0.5, (-5000.0, 5000.0), 0, "", t!("행간"))
         });
         self.keyed(
             ui,
-            "기준선 이동",
-            "기준선 이동",
+            t!("기준선 이동"),
+            t!("기준선 이동"),
             Param::BaselineShift,
             |ed, ui| {
                 ed.number(
@@ -1133,17 +1182,17 @@ impl<'a> Editor<'a> {
                     (-5000.0, 5000.0),
                     0,
                     "",
-                    "기준선 이동",
+                    t!("기준선 이동"),
                 )
             },
         );
-        row(ui, "방향", |ui| {
-            ui.checkbox(&mut text.vertical, "세로 텍스트");
+        row(ui, tc!("graphics", "방향"), |ui| {
+            ui.checkbox(&mut text.vertical, t!("세로 텍스트"));
         });
         self.keyed(
             ui,
-            "텍스트 상자 너비",
-            "텍스트 상자 너비",
+            t!("텍스트 상자 너비"),
+            t!("텍스트 상자 너비"),
             Param::BoxWidth,
             |ed, ui| {
                 ed.number(
@@ -1153,14 +1202,14 @@ impl<'a> Editor<'a> {
                     (0.0, 100_000.0),
                     0,
                     "",
-                    "텍스트 상자 너비",
+                    t!("텍스트 상자 너비"),
                 )
             },
         );
         self.keyed(
             ui,
-            "텍스트 상자 높이",
-            "텍스트 상자 높이",
+            t!("텍스트 상자 높이"),
+            t!("텍스트 상자 높이"),
             Param::BoxHeight,
             |ed, ui| {
                 ed.number(
@@ -1170,32 +1219,43 @@ impl<'a> Editor<'a> {
                     (0.0, 100_000.0),
                     0,
                     "",
-                    "텍스트 상자 높이",
+                    t!("텍스트 상자 높이"),
                 )
             },
         );
-        row(ui, "스타일", |ui| {
-            if tool_button(ui, Glyph::Text("T"), "가짜 굵게", text.faux_bold, vec2(26.0, 22.0)).clicked() {
+        row(ui, t!("스타일"), |ui| {
+            if tool_button(ui, Glyph::Text("T"), t!("가짜 굵게"), text.faux_bold, vec2(26.0, 22.0)).clicked() {
                 text.faux_bold = !text.faux_bold;
             }
-            if tool_button(ui, Glyph::Italic, "가짜 기울임꼴", text.faux_italic, vec2(26.0, 22.0)).clicked() {
+            if tool_button(
+                ui,
+                Glyph::Italic,
+                t!("가짜 기울임꼴"),
+                text.faux_italic,
+                vec2(26.0, 22.0),
+            )
+            .clicked()
+            {
                 text.faux_italic = !text.faux_italic;
             }
-            for (caps, glyph, tip) in [(Caps::All, "TT", "모두 대문자"), (Caps::Small, "Tt", "작은 대문자")] {
+            for (caps, glyph, tip) in [
+                (Caps::All, "TT", t!("모두 대문자")),
+                (Caps::Small, "Tt", t!("작은 대문자")),
+            ] {
                 if tool_button(ui, Glyph::Text(glyph), tip, text.caps == caps, vec2(26.0, 22.0)).clicked() {
                     text.caps = if text.caps == caps { Caps::Normal } else { caps };
                 }
             }
-            if tool_button(ui, Glyph::Text("U"), "밑줄", text.underline, vec2(26.0, 22.0)).clicked() {
+            if tool_button(ui, Glyph::Text("U"), t!("밑줄"), text.underline, vec2(26.0, 22.0)).clicked() {
                 text.underline = !text.underline;
             }
-            if tool_button(ui, Glyph::Strike, "취소선", text.strikethrough, vec2(26.0, 22.0)).clicked() {
+            if tool_button(ui, Glyph::Strike, t!("취소선"), text.strikethrough, vec2(26.0, 22.0)).clicked() {
                 text.strikethrough = !text.strikethrough;
             }
         });
         row(ui, "OpenType", |ui| {
-            ui.checkbox(&mut text.kerning, "커닝");
-            ui.checkbox(&mut text.ligatures, "합자");
+            ui.checkbox(&mut text.kerning, t!("커닝"));
+            ui.checkbox(&mut text.ligatures, t!("합자"));
         });
         if picked.is_some() {
             // 바꾼 글자 스타일은 고른 글자로 보내고, 레이어에는 레이어 값을 둔다.
@@ -1245,48 +1305,62 @@ impl<'a> Editor<'a> {
     }
 
     fn shape(&mut self, ui: &mut Ui) {
-        if !section(ui, &format!("{}-shape", self.key), "모양") {
+        if !section(ui, &format!("{}-shape", self.key), tc!("shape", "모양")) {
             return;
         }
         let Content::Shape(mut shape) = self.layer.content.clone() else {
             return;
         };
-        row(ui, "모양", |ui| {
+        row(ui, tc!("shape", "모양"), |ui| {
             Self::choice(
                 ui,
                 &mut shape.shape,
                 &[
-                    (ShapeKind::Rectangle, "사각형"),
-                    (ShapeKind::Ellipse, "타원"),
-                    (ShapeKind::Polygon, "다각형"),
-                    (ShapeKind::Path, "패스"),
+                    (ShapeKind::Rectangle, t!("사각형")),
+                    (ShapeKind::Ellipse, t!("타원")),
+                    (ShapeKind::Polygon, t!("다각형")),
+                    (ShapeKind::Path, t!("패스")),
                 ],
                 120.0,
-                "모양 종류",
+                t!("모양 종류"),
             )
         });
-        self.keyed(ui, "크기", "크기", Param::ShapeSize, |ed, ui| {
-            ed.number(ui, &mut shape.size.0, 1.0, (0.0, 100_000.0), 1, " X", "크기 X");
+        self.keyed(ui, t!("크기"), t!("크기"), Param::ShapeSize, |ed, ui| {
+            ed.number(ui, &mut shape.size.0, 1.0, (0.0, 100_000.0), 1, " X", t!("크기 X"));
             ui.add_space(10.0);
-            ed.number(ui, &mut shape.size.1, 1.0, (0.0, 100_000.0), 1, " Y", "크기 Y");
+            ed.number(ui, &mut shape.size.1, 1.0, (0.0, 100_000.0), 1, " Y", t!("크기 Y"));
         });
         self.keyed(
             ui,
-            "모서리 반경",
-            "모서리 반경",
+            t!("모서리 반경"),
+            t!("모서리 반경"),
             Param::CornerRadius,
-            |ed, ui| ed.number(ui, &mut shape.corner_radius, 0.5, (0.0, 10_000.0), 1, "", "모서리 반경"),
+            |ed, ui| {
+                ed.number(
+                    ui,
+                    &mut shape.corner_radius,
+                    0.5,
+                    (0.0, 10_000.0),
+                    1,
+                    "",
+                    t!("모서리 반경"),
+                )
+            },
         );
-        self.keyed(ui, "다각형 변 수", "다각형 변 수", Param::Sides, |ed, ui| {
-            ed.number(ui, &mut shape.sides, 0.05, (3.0, 64.0), 0, "", "다각형 변 수")
-        });
+        self.keyed(
+            ui,
+            t!("다각형 변 수"),
+            t!("다각형 변 수"),
+            Param::Sides,
+            |ed, ui| ed.number(ui, &mut shape.sides, 0.05, (3.0, 64.0), 0, "", t!("다각형 변 수")),
+        );
         self.layer.content = Content::Shape(shape);
     }
 
     fn stroke_row(&mut self, ui: &mut Ui, label: &str, stroke: &mut StrokeStyle) {
         row(ui, label, |ui| {
             Self::check(ui, &mut stroke.on, label);
-            self.colour(ui, &mut stroke.color, false, &format!("{label} 색상"));
+            self.colour(ui, &mut stroke.color, false, &tf!("{label} 색상", label));
             self.number(
                 ui,
                 &mut stroke.width,
@@ -1294,24 +1368,24 @@ impl<'a> Editor<'a> {
                 (0.0, 1000.0),
                 1,
                 "",
-                &format!("{label} 너비"),
+                &tf!("{label} 너비", label),
             );
             Self::choice(
                 ui,
                 &mut stroke.kind,
                 &[
-                    (StrokeKind::Outer, "바깥쪽"),
-                    (StrokeKind::Center, "중앙"),
-                    (StrokeKind::Inner, "안쪽"),
+                    (StrokeKind::Outer, t!("바깥쪽")),
+                    (StrokeKind::Center, t!("중앙")),
+                    (StrokeKind::Inner, t!("안쪽")),
                 ],
                 70.0,
-                &format!("{label} 유형"),
+                &tf!("{label} 유형", label),
             );
         });
     }
 
     fn appearance(&mut self, ui: &mut Ui) {
-        if !section(ui, &format!("{}-look", self.key), "모양") {
+        if !section(ui, &format!("{}-look", self.key), t!("모양")) {
             return;
         }
         let mut look = self.layer.look.clone();
@@ -1331,31 +1405,31 @@ impl<'a> Editor<'a> {
             look.stroke2.kind = f.stroke2_kind.unwrap_or(look.stroke2.kind);
         }
         let shown = look.clone();
-        row(ui, "칠", |ui| {
-            Self::check(ui, &mut look.fill, "칠");
-            self.colour(ui, &mut look.fill_color, false, "채우기 색상");
+        row(ui, t!("칠"), |ui| {
+            Self::check(ui, &mut look.fill, t!("칠"));
+            self.colour(ui, &mut look.fill_color, false, t!("채우기 색상"));
             if look.fill {
                 Self::choice(
                     ui,
                     &mut look.fill_kind,
                     &[
-                        (FillKind::Solid, "단색"),
-                        (FillKind::LinearGradient, "선형 그레이디언트"),
+                        (FillKind::Solid, tc!("fill", "단색")),
+                        (FillKind::LinearGradient, t!("선형 그레이디언트")),
                     ],
                     130.0,
-                    "채우기 유형",
+                    t!("채우기 유형"),
                 );
             }
         });
         if look.fill && look.fill_kind == FillKind::LinearGradient {
-            row(ui, "그레이디언트", |ui| {
-                self.colour(ui, &mut look.gradient_start, true, "그레이디언트 시작");
-                self.colour(ui, &mut look.gradient_end, true, "그레이디언트 끝");
+            row(ui, t!("그레이디언트"), |ui| {
+                self.colour(ui, &mut look.gradient_start, true, t!("그레이디언트 시작"));
+                self.colour(ui, &mut look.gradient_end, true, t!("그레이디언트 끝"));
             });
             self.keyed(
                 ui,
-                "   각도",
-                "그레이디언트 각도",
+                t!("   각도"),
+                t!("그레이디언트 각도"),
                 Param::GradientAngle,
                 |ed, ui| {
                     ed.number(
@@ -1365,26 +1439,26 @@ impl<'a> Editor<'a> {
                         (-3600.0, 3600.0),
                         1,
                         " °",
-                        "그레이디언트 각도",
+                        t!("그레이디언트 각도"),
                     )
                 },
             );
         }
         let mut stroke = look.stroke;
-        self.stroke_row(ui, "선", &mut stroke);
+        self.stroke_row(ui, t!("선"), &mut stroke);
         look.stroke = stroke;
         let mut stroke2 = look.stroke2;
-        self.stroke_row(ui, "선 2", &mut stroke2);
+        self.stroke_row(ui, t!("선 2"), &mut stroke2);
         look.stroke2 = stroke2;
-        row(ui, "배경", |ui| {
-            Self::check(ui, &mut look.background, "배경");
-            self.colour(ui, &mut look.background_color, false, "배경 색상");
+        row(ui, t!("배경"), |ui| {
+            Self::check(ui, &mut look.background, t!("배경"));
+            self.colour(ui, &mut look.background_color, false, t!("배경 색상"));
         });
         if look.background {
             self.keyed(
                 ui,
-                "   불투명도",
-                "배경 불투명도",
+                t!("   불투명도"),
+                t!("배경 불투명도"),
                 Param::BackgroundOpacity,
                 |ed, ui| {
                     ed.number(
@@ -1394,17 +1468,31 @@ impl<'a> Editor<'a> {
                         (0.0, 100.0),
                         0,
                         " %",
-                        "배경 불투명도",
+                        t!("배경 불투명도"),
                     )
                 },
             );
-            self.keyed(ui, "   크기", "배경 크기", Param::BackgroundSize, |ed, ui| {
-                ed.number(ui, &mut look.background_size, 0.5, (0.0, 1000.0), 1, "", "배경 크기")
-            });
             self.keyed(
                 ui,
-                "   모서리 반경",
-                "배경 모서리 반경",
+                t!("   크기"),
+                t!("배경 크기"),
+                Param::BackgroundSize,
+                |ed, ui| {
+                    ed.number(
+                        ui,
+                        &mut look.background_size,
+                        0.5,
+                        (0.0, 1000.0),
+                        1,
+                        "",
+                        t!("배경 크기"),
+                    )
+                },
+            );
+            self.keyed(
+                ui,
+                t!("   모서리 반경"),
+                t!("배경 모서리 반경"),
                 Param::BackgroundRadius,
                 |ed, ui| {
                     ed.number(
@@ -1414,20 +1502,20 @@ impl<'a> Editor<'a> {
                         (0.0, 1000.0),
                         1,
                         "",
-                        "배경 모서리 반경",
+                        t!("배경 모서리 반경"),
                     )
                 },
             );
         }
-        row(ui, "그림자", |ui| {
-            Self::check(ui, &mut look.shadow, "그림자");
-            self.colour(ui, &mut look.shadow_color, false, "그림자 색상");
+        row(ui, t!("그림자"), |ui| {
+            Self::check(ui, &mut look.shadow, t!("그림자"));
+            self.colour(ui, &mut look.shadow_color, false, t!("그림자 색상"));
         });
         if look.shadow {
             self.keyed(
                 ui,
-                "   불투명도",
-                "그림자 불투명도",
+                t!("   불투명도"),
+                t!("그림자 불투명도"),
                 Param::ShadowOpacity,
                 |ed, ui| {
                     ed.number(
@@ -1437,30 +1525,58 @@ impl<'a> Editor<'a> {
                         (0.0, 100.0),
                         0,
                         " %",
-                        "그림자 불투명도",
+                        t!("그림자 불투명도"),
                     )
                 },
             );
-            self.keyed(ui, "   각도", "그림자 각도", Param::ShadowAngle, |ed, ui| {
-                ed.number(
-                    ui,
-                    &mut look.shadow_angle,
-                    0.5,
-                    (-36_000.0, 36_000.0),
-                    1,
-                    " °",
-                    "그림자 각도",
-                )
-            });
-            self.keyed(ui, "   거리", "그림자 거리", Param::ShadowDistance, |ed, ui| {
-                ed.number(ui, &mut look.shadow_distance, 0.5, (0.0, 1000.0), 1, "", "그림자 거리")
-            });
-            self.keyed(ui, "   크기", "그림자 크기", Param::ShadowSize, |ed, ui| {
-                ed.number(ui, &mut look.shadow_size, 0.5, (0.0, 1000.0), 1, "", "그림자 크기")
-            });
-            self.keyed(ui, "   흐림", "그림자 흐림", Param::ShadowBlur, |ed, ui| {
-                ed.number(ui, &mut look.shadow_blur, 0.5, (0.0, 1000.0), 1, "", "그림자 흐림")
-            });
+            self.keyed(
+                ui,
+                t!("   각도"),
+                t!("그림자 각도"),
+                Param::ShadowAngle,
+                |ed, ui| {
+                    ed.number(
+                        ui,
+                        &mut look.shadow_angle,
+                        0.5,
+                        (-36_000.0, 36_000.0),
+                        1,
+                        " °",
+                        t!("그림자 각도"),
+                    )
+                },
+            );
+            self.keyed(
+                ui,
+                t!("   거리"),
+                t!("그림자 거리"),
+                Param::ShadowDistance,
+                |ed, ui| {
+                    ed.number(
+                        ui,
+                        &mut look.shadow_distance,
+                        0.5,
+                        (0.0, 1000.0),
+                        1,
+                        "",
+                        t!("그림자 거리"),
+                    )
+                },
+            );
+            self.keyed(
+                ui,
+                t!("   크기"),
+                t!("그림자 크기"),
+                Param::ShadowSize,
+                |ed, ui| ed.number(ui, &mut look.shadow_size, 0.5, (0.0, 1000.0), 1, "", t!("그림자 크기")),
+            );
+            self.keyed(
+                ui,
+                t!("   흐림"),
+                t!("그림자 흐림"),
+                Param::ShadowBlur,
+                |ed, ui| ed.number(ui, &mut look.shadow_blur, 0.5, (0.0, 1000.0), 1, "", t!("그림자 흐림")),
+            );
         }
         if picked.is_some() {
             // 칠 색과 선은 고른 글자로(색은 불투명하게), 레이어에는 레이어 값을 둔다.
@@ -1550,25 +1666,30 @@ pub(super) fn effect_controls(
     let Some(graphic) = clip.graphic.clone() else { return };
     for (index, layer) in graphic.layers.iter().enumerate() {
         let name = if layer.as_text().is_some() {
-            "텍스트"
+            t!("텍스트")
         } else {
-            "모양"
+            tc!("shape", "모양")
         };
         let title = format!("{name} {}", layer.display_name(index));
         ui.add_space(6.0);
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 let label = RichText::new("fx").font(theme::semibold(11.0)).color(if layer.enabled {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::TEXT_FAINT
+                    theme::text_faint()
                 });
                 let toggle = ui
                     .add(egui::Button::new(label).frame(false))
-                    .on_hover_text("효과 켜기/끄기");
+                    .on_hover_text(t!("효과 켜기/끄기"));
                 let enabled = ui.is_enabled();
                 toggle.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, enabled, layer.enabled, format!("{title} 켜기/끄기"))
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        enabled,
+                        layer.enabled,
+                        tf!("{title} 켜기/끄기", title),
+                    )
                 });
                 if toggle.clicked() {
                     let mut l = layer.clone();
@@ -1581,13 +1702,15 @@ pub(super) fn effect_controls(
                         at: None,
                     }));
                 }
-                ui.label(RichText::new(name).font(theme::semibold(12.0)).color(theme::TEXT));
-                ui.label(RichText::new(layer.display_name(index)).color(theme::TEXT_DIM));
+                ui.label(RichText::new(name).font(theme::semibold(12.0)).color(theme::text()));
+                ui.label(RichText::new(layer.display_name(index)).color(theme::text_dim()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(14.0);
-                    let reset = ui.add(egui::Button::new("↺").frame(false)).on_hover_text("효과 재설정");
+                    let reset = ui
+                        .add(egui::Button::new("↺").frame(false))
+                        .on_hover_text(t!("효과 재설정"));
                     reset.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, format!("{title} 재설정"))
+                        egui::WidgetInfo::labeled(egui::Role::Button, enabled, tf!("{title} 재설정", title))
                     });
                     if reset.clicked() {
                         // 정의의 기본값으로(글도 비운다, FilmCraft와 같다). 키프레임이 있는 값은 키프레임을 두고

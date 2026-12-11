@@ -1,0 +1,13 @@
+# crates/katarina-app/src/export_presets.rs — 내보내기 사전 설정 모음. 형식: crates/katarina-i18n/src/table.rs
+‘{name}’은(는) 내장 사전 설정입니다. 다른 이름을 고르세요.	‘{name}’ is a built-in preset. Choose another name.
+{format} (사용자 정의)	{format} (custom)
+‘{name}’은(는) 내장 사전 설정이라 지울 수 없습니다.	‘{name}’ is a built-in preset and can't be deleted.
+‘{name}’ 사용자 사전 설정이 없습니다.	There is no user preset ‘{name}’.
+‘{name}’ 사전 설정이 없습니다.	There is no preset ‘{name}’.
+파일을 읽을 수 없습니다: {e}	Can't read the file: {e}
+{name} (가져옴)	{name} (imported)
+파일을 쓸 수 없습니다: {e}	Can't write the file: {e}
+내보내기 사전 설정 파일이 아닙니다: {e}	Not an export preset file: {e}
+내보내기 사전 설정 파일이 아닙니다(형식 ‘{format}’).	Not an export preset file (format ‘{format}’).
+이 Katarina보다 새 버전(버전 {version})의 사전 설정 파일입니다.	This preset file is from a newer version of Katarina (version {version}).
+이름 없는 사전 설정이 있습니다.	A preset has no name.

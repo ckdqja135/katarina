@@ -23,6 +23,7 @@ use katarina_core::template::{
     self as tpl, ControlKind, ControlValue, GraphicTemplate, TemplateControl, TemplateLink, kind_for, slug, soft_range,
 };
 use katarina_core::{Clip, EditCommand, FrameRate, GraphicLayer, SeqFrame, TrackId};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::graphics::{self, GraphicAction};
 use super::{Action, KatarinaApp, MessageKind};
@@ -154,7 +155,7 @@ impl KatarinaApp {
     pub(super) fn apply_template(&mut self, id: &str, at: Option<SeqFrame>, track: Option<TrackId>) {
         let folder = self.template_folder();
         let Some(entry) = self.templates.find(folder.as_deref(), id) else {
-            self.say(MessageKind::Error, format!("그래픽 템플릿 ‘{id}’이(가) 없습니다."));
+            self.say(MessageKind::Error, tf!("그래픽 템플릿 ‘{id}’이(가) 없습니다.", id));
             return;
         };
         let steps = self.project.history().len();
@@ -183,7 +184,7 @@ impl KatarinaApp {
         match self.install_template_file(&path) {
             Ok(name) => self.say(
                 MessageKind::Success,
-                format!("그래픽 템플릿 ‘{name}’을(를) 설치했습니다."),
+                tf!("그래픽 템플릿 ‘{name}’을(를) 설치했습니다.", name),
             ),
             Err(e) => self.say(MessageKind::Error, e),
         }
@@ -192,18 +193,18 @@ impl KatarinaApp {
     fn install_template_file(&mut self, path: &std::path::Path) -> Result<String, String> {
         let shown = path.display();
         if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("mogrt")) {
-            return Err(
+            return Err(t!(
                 "Katarina는 Adobe .mogrt 파일(다른 앱의 템플릿 패키지)을 열지 않습니다. 자기 그래픽 템플릿(.kgt)만 \
                         읽습니다."
-                    .into(),
-            );
+            )
+            .into());
         }
         let bytes = std::fs::read(path).map_err(|e| format!("{shown}: {e}"))?;
         let mut template = GraphicTemplate::from_bytes(&bytes).map_err(|e| format!("{shown}: {e}"))?;
         if !template.id.starts_with("user:") {
             template.id = format!("user:{}", slug(&template.name));
         }
-        let folder = self.template_folder().ok_or("템플릿 폴더가 없습니다.")?;
+        let folder = self.template_folder().ok_or(t!("템플릿 폴더가 없습니다."))?;
         let _ = std::fs::create_dir_all(&folder);
         let to = folder.join(format!("{}.{}", slug(&template.name), tpl::EXTENSION));
         std::fs::write(&to, template.to_bytes()).map_err(|e| format!("{}: {e}", to.display()))?;
@@ -218,7 +219,7 @@ impl KatarinaApp {
             return;
         };
         let Some(path) = entry.path else {
-            self.say(MessageKind::Error, "내장 템플릿은 제거할 수 없습니다.");
+            self.say(MessageKind::Error, t!("내장 템플릿은 제거할 수 없습니다."));
             return;
         };
         if let Err(e) = std::fs::remove_file(&path) {
@@ -231,7 +232,7 @@ impl KatarinaApp {
     /// 그래픽 ▸ 모션 그래픽 템플릿으로 내보내기…: 고른 그래픽 클립으로 대화상자를 연다.
     pub(super) fn open_template_export(&mut self) {
         let Some(clip) = graphics::target_graphic(self) else {
-            self.say(MessageKind::Error, "그래픽 클립을 고르세요.");
+            self.say(MessageKind::Error, t!("그래픽 클립을 고르세요."));
             return;
         };
         let Some(g) = clip.graphic.as_ref() else { return };
@@ -240,17 +241,17 @@ impl KatarinaApp {
             let n = l.display_name(i);
             if l.as_text().is_some() {
                 rows.push((true, n.clone(), l.uid, "text".to_string()));
-                rows.push((false, format!("{n} 글꼴"), l.uid, "font".into()));
-                rows.push((false, format!("{n} 크기"), l.uid, "size".into()));
+                rows.push((false, tf!("{n} 글꼴", n), l.uid, "font".into()));
+                rows.push((false, tf!("{n} 크기", n), l.uid, "size".into()));
             }
-            rows.push((false, format!("{n} 색상"), l.uid, "fill_color".into()));
-            rows.push((false, format!("{n} 위치"), l.uid, "position".into()));
-            rows.push((false, format!("{n} 표시"), l.uid, "enabled".into()));
+            rows.push((false, tf!("{n} 색상", n), l.uid, "fill_color".into()));
+            rows.push((false, tf!("{n} 위치", n), l.uid, "position".into()));
+            rows.push((false, tf!("{n} 표시", n), l.uid, "enabled".into()));
         }
         self.templates.export = Some(ExportDialog {
             clip: clip.id,
             name: g.clip_name(),
-            category: tpl::MY_TEMPLATES.into(),
+            category: t_dyn(tpl::MY_TEMPLATES).into(),
             description: String::new(),
             rows,
             error: None,
@@ -261,17 +262,17 @@ impl KatarinaApp {
     fn export_template(&mut self, d: &ExportDialog) -> Result<PathBuf, String> {
         let name = d.name.trim();
         if name.is_empty() {
-            return Err("이름을 쓰세요.".into());
+            return Err(t!("이름을 쓰세요.").into());
         }
-        let seq = self.project.sequence().ok_or("시퀀스가 없습니다.")?;
+        let seq = self.project.sequence().ok_or(t!("시퀀스가 없습니다."))?;
         let rate = seq.frame_rate();
         let clip = seq
             .clip(d.clip)
             .map(|(_, c)| c.clone())
-            .ok_or("그래픽 클립이 없습니다.")?;
-        let g = clip.graphic.as_ref().ok_or("그래픽 클립이 없습니다.")?;
+            .ok_or(t!("그래픽 클립이 없습니다."))?;
+        let g = clip.graphic.as_ref().ok_or(t!("그래픽 클립이 없습니다."))?;
         if g.layers.is_empty() {
-            return Err("그래픽에 레이어가 없습니다.".into());
+            return Err(t!("그래픽에 레이어가 없습니다.").into());
         }
         // 키프레임과 반응형 디자인 - 시간을 클립 시작 기준으로.
         let shift = clip.source_in.0;
@@ -329,7 +330,7 @@ impl KatarinaApp {
             ..GraphicTemplate::default()
         };
         template.validate()?;
-        let folder = self.template_folder().ok_or("템플릿 폴더가 없습니다.")?;
+        let folder = self.template_folder().ok_or(t!("템플릿 폴더가 없습니다."))?;
         let _ = std::fs::create_dir_all(&folder);
         let path = folder.join(format!("{}.{}", slug(name), tpl::EXTENSION));
         std::fs::write(&path, template.to_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -349,16 +350,16 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(
-                    RichText::new("모션 그래픽 템플릿으로 내보내기")
+                    RichText::new(t!("모션 그래픽 템플릿으로 내보내기"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 egui::Grid::new("template-export-fields").num_columns(2).show(ui, |ui| {
                     for (label, value) in [
-                        ("이름:", &mut d.name),
-                        ("범주:", &mut d.category),
-                        ("설명:", &mut d.description),
+                        (t!("이름:"), &mut d.name),
+                        (t!("범주:"), &mut d.category),
+                        (t!("설명:"), &mut d.description),
                     ] {
                         ui.label(label);
                         let r = ui.add(egui::TextEdit::singleline(value).desired_width(260.0));
@@ -367,7 +368,7 @@ impl KatarinaApp {
                     }
                 });
                 ui.separator();
-                ui.label("편집 가능 속성:");
+                ui.label(t!("편집 가능 속성:"));
                 egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                     for (on, name, _, param) in &mut d.rows {
                         ui.horizontal(|ui| {
@@ -376,14 +377,14 @@ impl KatarinaApp {
                             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, *on, &label));
                             let r = ui.add(egui::TextEdit::singleline(name).desired_width(220.0));
                             r.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("{label} 이름"))
+                                egui::WidgetInfo::labeled(egui::Role::TextInput, true, tf!("{label} 이름", label))
                             });
                             ui.label(RichText::new(param.replace('_', " ")).weak());
                         });
                     }
                 });
                 ui.label(
-                    RichText::new("템플릿 폴더에 Katarina 그래픽 템플릿(.kgt)으로 저장합니다.")
+                    RichText::new(t!("템플릿 폴더에 Katarina 그래픽 템플릿(.kgt)으로 저장합니다."))
                         .weak()
                         .size(11.0),
                 );
@@ -392,10 +393,10 @@ impl KatarinaApp {
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("내보내기").clicked() {
+                    if ui.button(t!("내보내기")).clicked() {
                         done = Some(true);
                     }
-                    if ui.button("취소").clicked() {
+                    if ui.button(t!("취소")).clicked() {
                         done = Some(false);
                     }
                 });
@@ -409,7 +410,7 @@ impl KatarinaApp {
                     self.templates.export = None;
                     self.say(
                         MessageKind::Success,
-                        format!("그래픽 템플릿을 {}에 내보냈습니다.", path.display()),
+                        tf!("그래픽 템플릿을 {path}에 내보냈습니다.", path = path.display()),
                     );
                 }
                 Err(e) => {
@@ -435,30 +436,35 @@ pub(super) fn browse(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Actio
         let width = (ui.available_width() - 230.0).max(110.0);
         let r = ui.add(
             egui::TextEdit::singleline(&mut app.templates.search)
-                .hint_text("템플릿 검색")
+                .hint_text(t!("템플릿 검색"))
                 .desired_width(width),
         );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "템플릿 검색"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, t!("템플릿 검색")));
         let mut categories: Vec<String> = entries.iter().map(|e| e.template.category.clone()).collect();
         categories.sort();
         categories.dedup();
-        let shown = app.templates.category.clone().unwrap_or_else(|| "모든 범주".into());
+        let shown = app
+            .templates
+            .category
+            .as_deref()
+            .map_or(t!("모든 범주"), t_dyn)
+            .to_string();
         let r = egui::ComboBox::from_id_salt("template-category")
             .width(130.0)
             .selected_text(shown)
             .show_ui(ui, |ui| {
                 theme::menu_style(ui.style_mut());
-                ui.selectable_value(&mut app.templates.category, None, "모든 범주");
+                ui.selectable_value(&mut app.templates.category, None, t!("모든 범주"));
                 for c in categories {
-                    let label = c.clone();
+                    let label = t_dyn(&c).to_string();
                     ui.selectable_value(&mut app.templates.category, Some(c), label);
                 }
             });
         r.response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "범주"));
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("범주")));
         if ui
-            .button("설치…")
-            .on_hover_text("모션 그래픽 템플릿 설치(.kgt)")
+            .button(t!("설치…"))
+            .on_hover_text(t!("모션 그래픽 템플릿 설치(.kgt)"))
             .clicked()
         {
             actions.push(Action::Command(crate::menu::Command::InstallTemplate));
@@ -489,7 +495,7 @@ pub(super) fn browse(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Actio
         .auto_shrink([false, true])
         .show(ui, |ui| {
             if shown.is_empty() {
-                ui.label(RichText::new("일치하는 템플릿 없음.").color(theme::TEXT_FAINT));
+                ui.label(RichText::new(t!("일치하는 템플릿 없음.")).color(theme::text_faint()));
                 return;
             }
             let columns = (((ui.available_width() + 8.0) / 168.0).floor() as usize).max(1);
@@ -511,19 +517,21 @@ pub(super) fn browse(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Actio
         .cloned();
     ui.horizontal(|ui| {
         let can_apply = selected.is_some() && app.project.sequence().is_some();
-        if ui.add_enabled(can_apply, egui::Button::new("적용")).clicked()
+        if ui.add_enabled(can_apply, egui::Button::new(t!("적용"))).clicked()
             && let Some(e) = &selected
         {
             actions.push(Action::ApplyTemplate(e.template.id.clone(), None, None));
         }
         let user = selected.as_ref().is_some_and(|e| e.path.is_some());
-        if ui.add_enabled(user, egui::Button::new("제거")).clicked()
+        if ui.add_enabled(user, egui::Button::new(t!("제거"))).clicked()
             && let Some(e) = &selected
         {
             actions.push(Action::RemoveTemplate(e.template.id.clone()));
         }
         if let Some(e) = &selected {
-            ui.label(RichText::new(format!("편집 가능 속성 {}개", e.template.controls.len())).color(theme::TEXT_FAINT));
+            ui.label(
+                RichText::new(tf!("편집 가능 속성 {n}개", n = e.template.controls.len())).color(theme::text_faint()),
+            );
         }
     });
 }
@@ -544,7 +552,7 @@ fn card(app: &mut KatarinaApp, ui: &mut Ui, entry: &Entry, actions: &mut Vec<Act
     let painter = ui.painter();
     painter.rect_filled(r, 4.0, fill);
     if chosen {
-        painter.rect_stroke(r, 4.0, Stroke::new(1.5, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(r, 4.0, Stroke::new(1.5, theme::accent()), egui::StrokeKind::Inside);
     }
     let thumb_box = Rect::from_min_size(r.min + vec2(5.0, 5.0), vec2(150.0, 84.0));
     painter.rect_filled(thumb_box, 2.0, Color32::from_rgb(0x2a, 0x30, 0x3a));
@@ -563,19 +571,19 @@ fn card(app: &mut KatarinaApp, ui: &mut Ui, entry: &Entry, actions: &mut Vec<Act
         egui::Align2::LEFT_TOP,
         &t.name,
         theme::ui(11.5),
-        theme::TEXT,
+        theme::text(),
     );
     let sub = if entry.path.is_some() {
-        format!("{} · 내 템플릿", t.category)
+        tf!("{category} · 내 템플릿", category = t_dyn(&t.category))
     } else {
-        t.category.clone()
+        t_dyn(&t.category).to_string()
     };
     ui.painter().text(
         r.min + vec2(6.0, 109.0),
         egui::Align2::LEFT_TOP,
         sub,
         theme::ui(10.0),
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
     let response = if t.description.is_empty() {
         response
@@ -615,23 +623,23 @@ pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
         egui::Order::Tooltip,
         egui::Id::unique("template-drag-ghost"),
     ));
-    let galley = painter.layout_no_wrap(name, theme::ui(12.0), theme::TEXT);
+    let galley = painter.layout_no_wrap(name, theme::ui(12.0), theme::text());
     let rect = Rect::from_min_size(p + vec2(14.0, 10.0), galley.size() + vec2(12.0, 6.0));
-    painter.rect_filled(rect, 3.0, theme::PANEL_BG);
-    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
-    painter.galley(rect.min + vec2(6.0, 3.0), galley, theme::TEXT);
+    painter.rect_filled(rect, 3.0, theme::panel_bg());
+    painter.rect_stroke(rect, 3.0, Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside);
+    painter.galley(rect.min + vec2(6.0, 3.0), galley, theme::text());
 }
 
 /// 템플릿 속성: 템플릿에서 놓은 그래픽 클립이면 레이어 목록 바로 아래(레이어를 고르지 않아도). 값은 재생 헤드
 /// 자리의 것이고, 바꾸면 그 자리에 쓴다(키프레임이 있는 값은 키프레임으로).
 pub(super) fn properties(app: &KatarinaApp, ui: &mut Ui, clip: &Clip, link: &TemplateLink, actions: &mut Vec<Action>) {
-    if !super::graphics_panel::section(ui, "template", "템플릿 속성") {
+    if !super::graphics_panel::section(ui, "template", t!("템플릿 속성")) {
         return;
     }
     ui.label(
-        RichText::new(format!("   템플릿: {}", link.name))
+        RichText::new(tf!("   템플릿: {name}", name = link.name))
             .size(11.0)
-            .color(theme::TEXT_FAINT),
+            .color(theme::text_faint()),
     );
     let Some(shown) = graphics::shown(app, clip) else {
         return;
@@ -650,7 +658,7 @@ pub(super) fn properties(app: &KatarinaApp, ui: &mut Ui, clip: &Clip, link: &Tem
             ui.label(
                 RichText::new(format!("    {}", c.name))
                     .size(12.0)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
             let ControlValue::Text(mut s) = value.clone() else {
                 unreachable!()

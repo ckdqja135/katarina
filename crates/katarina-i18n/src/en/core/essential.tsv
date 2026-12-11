@@ -1,0 +1,56 @@
+# core/essential.rs
+대화	Dialogue
+음악	Music
+효과음	SFX
+앰비언스	Ambience
+라우드니스	Loudness
+명료도	Clarity
+크리에이티브	Creative
+더킹	Ducking
+팬	Pan
+노이즈 감소	Reduce Noise
+럼블 감소	Reduce Rumble
+치찰음 제거	DeEss
+잔향 감소	Reduce Reverb
+다이내믹	Dynamics
+음성 향상	Enhance Speech
+잔향	Reverb
+스테레오 폭	Stereo Width
+(기본값)	(Default)
+균형 잡힌 음성	Balanced Voice
+프레즌스 리프트	Presence Lift
+따뜻한 음성	Warm Voice
+탁한 소리 제거	Clear Muddiness
+거친 소리 완화	Soften Harshness
+밝은 공간	Bright Air
+라디오 음성	Radio Voice
+전화	Telephone
+작은 방	Small Room
+따뜻한 방	Warm Room
+중형 룸	Medium Room
+밝은 스튜디오	Bright Studio
+대형 홀	Large Hall
+석조 교회	Stone Church
+야외	Open Air
+잡음 섞인 대화 정리	Clean Up Noisy Dialogue
+팟캐스트 음성	Podcast Voice
+울리는 목소리 건조하게	Dry Up a Roomy Voice
+전화 통화	Phone Call
+라디오 아나운서	Radio Announcer
+홀 속 음성	Voice in a Hall
+대화 아래로 더킹	Duck Under Dialogue
+대화 아래로 깊게 더킹	Duck Deep Under Dialogue
+음성 및 효과 아래로 더킹	Duck Under Voice and Effects
+왼쪽에서	From the Left
+오른쪽에서	From the Right
+방 안	In a Room
+먼 거리	Far Away
+넓은 야외	Wide Outdoor
+실내 룸톤	Interior Room Tone
+오디오 유형을 대화로 지정	Tag Audio Type as Dialogue
+오디오 유형을 음악으로 지정	Tag Audio Type as Music
+오디오 유형을 효과음으로 지정	Tag Audio Type as SFX
+오디오 유형을 앰비언스로 지정	Tag Audio Type as Ambience
+essential	복구	Repair
+essential	길이	Duration
+험 제거	DeHum

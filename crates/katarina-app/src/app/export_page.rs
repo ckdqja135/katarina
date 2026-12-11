@@ -16,6 +16,7 @@ use katarina_export::{
     Format, Mux, Overlay, Picture, PixelAspect, ProResProfile, Profile, SampleSize, Scaling, preset_key,
     transparent_plan, write_overlay,
 };
+use katarina_i18n::{t, t_dyn, tc, tf, tn};
 
 use super::{Action, KatarinaApp};
 use crate::export_presets::ExportPreset;
@@ -25,7 +26,7 @@ use crate::text::{self, smpte};
 use crate::theme;
 
 /// 이 FFmpeg로 만들 수 없는 형식의 까닭.
-const NO_ENCODER: &str = "이 FFmpeg에 인코더가 없습니다";
+const NO_ENCODER: &str = tn!("이 FFmpeg에 인코더가 없습니다");
 const LABEL_W: f32 = 132.0;
 const FRAME_RATES: [(u32, u32); 15] = [
     (10, 1),
@@ -64,9 +65,9 @@ pub enum CaptionExport {
 impl CaptionExport {
     fn name(self) -> &'static str {
         match self {
-            CaptionExport::None => "없음",
-            CaptionExport::Burn => "영상에 자막 새기기",
-            CaptionExport::Sidecar => "영상 + 자막 파일 따로",
+            CaptionExport::None => t!("없음"),
+            CaptionExport::Burn => t!("영상에 자막 새기기"),
+            CaptionExport::Sidecar => t!("영상 + 자막 파일 따로"),
         }
     }
 }
@@ -82,7 +83,7 @@ pub enum SidecarFormat {
 impl SidecarFormat {
     pub(super) fn name(self) -> &'static str {
         match self {
-            SidecarFormat::Srt => "SubRip 자막(.srt)",
+            SidecarFormat::Srt => t!("SubRip 자막(.srt)"),
             SidecarFormat::Vtt => "WebVTT(.vtt)",
         }
     }
@@ -116,9 +117,9 @@ impl CaptionJob {
     pub(super) fn write_sidecars(&self) -> Result<usize, String> {
         for (path, text) in &self.sidecar {
             if path.exists() || std::fs::write(path, text).is_err() {
-                return Err(format!(
-                    "자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {}",
-                    path.display()
+                return Err(tf!(
+                    "자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {path}",
+                    path = path.display()
                 ));
             }
         }
@@ -222,7 +223,11 @@ pub fn file_safe(name: &str) -> String {
         })
         .collect();
     let safe = safe.trim().trim_matches('.').to_string();
-    if safe.is_empty() { "시퀀스".to_string() } else { safe }
+    if safe.is_empty() {
+        t!("시퀀스").to_string()
+    } else {
+        safe
+    }
 }
 
 pub(super) fn bytes_text(bytes: u64) -> String {
@@ -406,10 +411,10 @@ impl KatarinaApp {
     /// 지금 입력으로 내보낼 것을 준비한다(번인할 자막은 여기서 그린다). 할 수 없으면 알릴 말.
     pub(super) fn prepare_export(&self) -> Result<Prepared, String> {
         if self.format_missing(self.export_form.settings.format) {
-            return Err(format!("{NO_ENCODER}."));
+            return Err(format!("{}.", t_dyn(NO_ENCODER)));
         }
         let (Some(plan), Some(sequence)) = (self.export_plan(), self.project.sequence()) else {
-            return Err("내보낼 범위가 비어 있습니다.".into());
+            return Err(t!("내보낼 범위가 비어 있습니다.").into());
         };
         let destination = self.export_destination();
         let mut settings = self.export_form.settings.clone();
@@ -423,7 +428,7 @@ impl KatarinaApp {
                     captions.burned = Some(dir);
                 }
                 Ok(None) => {}
-                Err(e) => return Err(format!("자막을 그리지 못했습니다: {e}")),
+                Err(e) => return Err(tf!("자막을 그리지 못했습니다: {e}", e)),
             },
             (CaptionExport::Sidecar, Some(span)) => captions.sidecar = self.sidecar_files(span, &destination),
             _ => {}
@@ -479,7 +484,7 @@ impl KatarinaApp {
     pub(super) fn export_page(&mut self, ui: &mut Ui, rect: Rect, actions: &mut Vec<Action>) {
         self.sync_export_form();
         let painter = ui.painter().clone();
-        painter.rect_filled(rect, 0.0, theme::APP_BG);
+        painter.rect_filled(rect, 0.0, theme::app_bg());
         let left = Rect::from_min_max(rect.min, pos2(rect.left() + 300.0, rect.bottom()));
         let right_w = (rect.width() * 0.4).clamp(360.0, 640.0);
         let right = Rect::from_min_max(pos2(rect.right() - right_w, rect.top()), rect.max);
@@ -488,15 +493,15 @@ impl KatarinaApp {
             pos2(right.left() - 4.0, rect.bottom()),
         );
         for r in [left, middle, right] {
-            painter.rect_filled(r, 0.0, theme::PANEL_BG);
+            painter.rect_filled(r, 0.0, theme::panel_bg());
         }
         if self.project.sequence().is_none() {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "내보낼 시퀀스를 여세요",
+                t!("내보낼 시퀀스를 여세요"),
                 theme::ui(13.0),
-                theme::TEXT_FAINT,
+                theme::text_faint(),
             );
             return;
         }
@@ -505,18 +510,18 @@ impl KatarinaApp {
         painter.text(
             left.min + vec2(16.0, 22.0),
             Align2::LEFT_CENTER,
-            "대상",
+            t!("대상"),
             theme::semibold(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         let row = Rect::from_min_size(left.min + vec2(8.0, 38.0), vec2(left.width() - 16.0, 26.0));
-        painter.rect_filled(row, 4.0, theme::ROW_SELECTED);
+        painter.rect_filled(row, 4.0, theme::row_selected());
         painter.text(
             pos2(row.left() + 12.0, row.center().y),
             Align2::LEFT_CENTER,
-            "미디어 파일",
+            tc!("export", "미디어 파일"),
             theme::ui(12.5),
-            theme::TEXT,
+            theme::text(),
         );
         self.queue_column(ui, Rect::from_min_max(pos2(left.left(), row.bottom() + 4.0), left.max));
 
@@ -543,29 +548,29 @@ impl KatarinaApp {
             .sequence()
             .is_some_and(|s| s.caption_tracks().iter().any(|t| !t.captions().is_empty()));
         let missing: Vec<Format> = Format::ALL.into_iter().filter(|f| self.format_missing(*f)).collect();
-        let unavailable = |f: Format| missing.contains(&f).then_some(NO_ENCODER);
+        let unavailable = |f: Format| missing.contains(&f).then_some(t_dyn(NO_ENCODER));
         let form = &mut self.export_form;
         let before = form.settings.clone();
         let mut chosen = false;
         ui.label(
-            RichText::new("미디어 파일")
+            RichText::new(tc!("export", "미디어 파일"))
                 .font(theme::semibold(14.0))
-                .color(theme::TEXT),
+                .color(theme::text()),
         );
         ui.add_space(8.0);
-        field(ui, "파일 이름", |ui| {
+        field(ui, t!("파일 이름"), |ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut form.file_name)
-                    .hint_text("파일 이름")
+                    .hint_text(t!("파일 이름"))
                     .desired_width(f32::INFINITY),
             );
         });
         let mut pick = false;
-        field(ui, "위치", |ui| {
-            pick = ui.button("…").on_hover_text("폴더 고르기").clicked();
+        field(ui, t!("위치"), |ui| {
+            pick = ui.button("…").on_hover_text(t!("폴더 고르기")).clicked();
             ui.add(
                 egui::TextEdit::singleline(&mut form.location)
-                    .hint_text("위치")
+                    .hint_text(t!("위치"))
                     .desired_width(f32::INFINITY),
             );
         });
@@ -577,23 +582,23 @@ impl KatarinaApp {
         let favorites: Vec<&ExportPreset> = all.iter().filter(|p| self.presets.is_favorite(&p.name)).collect();
         let mut more = false;
         let form = &mut self.export_form;
-        field(ui, "사전 설정", |ui| {
+        field(ui, t!("사전 설정"), |ui| {
             let shown = if form.custom {
-                "사용자 정의".to_string()
+                t!("사용자 정의").to_string()
             } else {
-                form.preset.clone()
+                t_dyn(&form.preset).to_string()
             };
             let width = ui.available_width();
-            combo(ui, "사전 설정", shown, Some(width), |ui| {
+            combo(ui, t!("사전 설정"), shown, Some(width), |ui| {
                 let mut pick = |ui: &mut Ui, preset: &ExportPreset| {
                     let selected = !form.custom && preset_key(&form.preset) == preset_key(&preset.name);
                     let response = ui.add_enabled(
                         unavailable(preset.settings.format).is_none(),
-                        egui::Button::selectable(selected, preset.name.as_str()),
+                        egui::Button::selectable(selected, t_dyn(&preset.name)),
                     );
                     let response = match unavailable(preset.settings.format) {
                         Some(why) => response.on_disabled_hover_text(why),
-                        None => response.on_hover_text(&preset.description),
+                        None => response.on_hover_text(t_dyn(&preset.description)),
                     };
                     if response.clicked() {
                         apply_preset(form, preset);
@@ -601,7 +606,7 @@ impl KatarinaApp {
                     }
                 };
                 if !favorites.is_empty() {
-                    heading(ui, "즐겨찾기");
+                    heading(ui, t!("즐겨찾기"));
                     for preset in &favorites {
                         pick(ui, preset);
                     }
@@ -611,25 +616,25 @@ impl KatarinaApp {
                 for preset in &all {
                     if preset.category != category {
                         category = &preset.category;
-                        heading(ui, category);
+                        heading(ui, t_dyn(category));
                     }
                     pick(ui, preset);
                 }
                 ui.separator();
-                more |= ui.button("사전 설정 더 보기…").clicked();
+                more |= ui.button(t!("사전 설정 더 보기…")).clicked();
             });
         });
         field(ui, "", |ui| {
-            more |= ui.link(RichText::new("사전 설정 더 보기…").size(11.5)).clicked();
+            more |= ui.link(RichText::new(t!("사전 설정 더 보기…")).size(11.5)).clicked();
         });
         if more {
             self.open_preset_manager();
         }
         let form = &mut self.export_form;
         let s = &mut form.settings;
-        field(ui, "형식", |ui| {
+        field(ui, t!("형식"), |ui| {
             let width = ui.available_width();
-            combo(ui, "형식", s.format.label(), Some(width), |ui| {
+            combo(ui, t!("형식"), s.format.label(), Some(width), |ui| {
                 for format in Format::ALL {
                     if option(ui, s.format == format, format.label(), unavailable(format)) && s.format != format {
                         s.switch_format(format);
@@ -645,47 +650,47 @@ impl KatarinaApp {
         ui.add_space(6.0);
 
         // 비디오.
-        if !s.format.is_audio_only() && section(ui, "비디오", &mut form.video_open) {
+        if !s.format.is_audio_only() && section(ui, t!("비디오"), &mut form.video_open) {
             video_fields(ui, s, plan.as_ref());
         }
 
         // 오디오(그림 시퀀스와 GIF는 소리가 없다).
-        if s.format.carries_audio() && section(ui, "오디오", &mut form.audio_open) {
+        if s.format.carries_audio() && section(ui, t!("오디오"), &mut form.audio_open) {
             audio_fields(ui, s, plan.as_ref().map_or(48_000, |p| p.sample_rate));
         }
 
-        if s.format == Format::H264 && section(ui, "멀티플렉서", &mut form.mux_open) {
-            field(ui, "멀티플렉서", |ui| {
+        if s.format == Format::H264 && section(ui, t!("멀티플렉서"), &mut form.mux_open) {
+            field(ui, t!("멀티플렉서"), |ui| {
                 let label = |m: Mux| match m {
                     Mux::Mp4 => "MP4",
                     Mux::QuickTime => "QuickTime",
                 };
-                combo(ui, "멀티플렉서", label(s.mux), None, |ui| {
+                combo(ui, t!("멀티플렉서"), label(s.mux), None, |ui| {
                     for m in [Mux::Mp4, Mux::QuickTime] {
                         ui.selectable_value(&mut s.mux, m, label(m));
                     }
                 });
             });
         }
-        if !s.format.is_audio_only() && section(ui, "자막", &mut form.captions_open) {
+        if !s.format.is_audio_only() && section(ui, t!("자막"), &mut form.captions_open) {
             if !has_captions {
                 ui.label(
-                    RichText::new("시퀀스에 자막 트랙이 없습니다.")
+                    RichText::new(t!("시퀀스에 자막 트랙이 없습니다."))
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             }
-            field(ui, "내보내기 옵션", |ui| {
+            field(ui, t!("내보내기 옵션"), |ui| {
                 let width = ui.available_width();
-                combo(ui, "내보내기 옵션", form.captions.name(), Some(width), |ui| {
+                combo(ui, t!("내보내기 옵션"), form.captions.name(), Some(width), |ui| {
                     for option in [CaptionExport::None, CaptionExport::Burn, CaptionExport::Sidecar] {
                         ui.selectable_value(&mut form.captions, option, option.name());
                     }
                 });
             });
             if form.captions == CaptionExport::Sidecar {
-                field(ui, "파일 형식", |ui| {
-                    combo(ui, "파일 형식", form.sidecar.name(), None, |ui| {
+                field(ui, t!("파일 형식"), |ui| {
+                    combo(ui, t!("파일 형식"), form.sidecar.name(), None, |ui| {
                         for format in [SidecarFormat::Srt, SidecarFormat::Vtt] {
                             ui.selectable_value(&mut form.sidecar, format, format.name());
                         }
@@ -693,14 +698,14 @@ impl KatarinaApp {
                 });
             }
         }
-        if s.format.has_metadata() && section(ui, "메타데이터", &mut form.metadata_open) {
+        if s.format.has_metadata() && section(ui, t!("메타데이터"), &mut form.metadata_open) {
             let m = &mut s.metadata;
             for (name, value) in [
-                ("제목", &mut m.title),
-                ("작성자", &mut m.creator),
-                ("저작권", &mut m.copyright),
-                ("설명", &mut m.description),
-                ("주석", &mut m.comment),
+                (t!("제목"), &mut m.title),
+                (t!("작성자"), &mut m.creator),
+                (t!("저작권"), &mut m.copyright),
+                (t!("설명"), &mut m.description),
+                (t!("주석"), &mut m.comment),
             ] {
                 field(ui, name, |ui| {
                     let response = ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
@@ -739,9 +744,9 @@ impl KatarinaApp {
             painter.text(
                 area.center(),
                 Align2::CENTER_CENTER,
-                "오디오만",
+                t!("오디오만"),
                 theme::ui(13.0),
-                theme::TEXT_FAINT,
+                theme::text_faint(),
             );
         } else if let Some(texture) = &self.texture {
             let image = texture.resolution_vec2();
@@ -766,16 +771,16 @@ impl KatarinaApp {
             Align2::LEFT_CENTER,
             format!("{} / {}", smpte(at, rate), smpte((total - 1).max(0), rate)),
             theme::ui(12.0),
-            theme::TIMECODE,
+            theme::timecode_color(),
         );
         y += 20.0;
         let bar = Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), 14.0));
-        painter.hline(bar.x_range(), bar.center().y, Stroke::new(2.0, theme::SEPARATOR));
+        painter.hline(bar.x_range(), bar.center().y, Stroke::new(2.0, theme::separator()));
         if total > 0 {
             let x = bar.left() + bar.width() * at as f32 / total as f32;
-            painter.circle_filled(pos2(x, bar.center().y), 5.0, theme::PLAYHEAD);
+            painter.circle_filled(pos2(x, bar.center().y), 5.0, theme::playhead());
             let response = ui.interact(bar, egui::Id::unique("export-scrub"), Sense::click_and_drag());
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "재생 헤드"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t!("재생 헤드")));
             if let Some(p) = response
                 .interact_pointer_pos()
                 .filter(|_| response.clicked() || response.dragged())
@@ -786,15 +791,15 @@ impl KatarinaApp {
         }
         y += 22.0;
         let buttons = [
-            (Icon::GoToIn, Command::GoToIn, "시작 표시로 이동"),
-            (Icon::StepBack, Command::StepBack, "1프레임 뒤로"),
+            (Icon::GoToIn, Command::GoToIn, t!("시작 표시로 이동")),
+            (Icon::StepBack, Command::StepBack, t!("1프레임 뒤로")),
             (
                 if self.playing() { Icon::Pause } else { Icon::Play },
                 Command::PlayStop,
-                "재생/정지",
+                t!("재생/정지"),
             ),
-            (Icon::StepForward, Command::StepForward, "1프레임 앞으로"),
-            (Icon::GoToOut, Command::GoToOut, "끝 표시로 이동"),
+            (Icon::StepForward, Command::StepForward, t!("1프레임 앞으로")),
+            (Icon::GoToOut, Command::GoToOut, t!("끝 표시로 이동")),
         ];
         let start = area.center().x - (5.0 * 28.0 + 4.0 * 4.0) / 2.0;
         for (k, (icon, command, tip)) in buttons.into_iter().enumerate() {
@@ -804,9 +809,9 @@ impl KatarinaApp {
                 .on_hover_text(tip);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
             if response.hovered() {
-                painter.rect_filled(r, 4.0, theme::HOVER);
+                painter.rect_filled(r, 4.0, theme::hover());
             }
-            icons::paint(&painter, r.shrink(5.0), icon, theme::TEXT_DIM);
+            icons::paint(&painter, r.shrink(5.0), icon, theme::text_dim());
             if response.clicked() {
                 actions.push(Action::Monitor(
                     crate::monitor::MonitorKind::Program,
@@ -830,13 +835,13 @@ impl KatarinaApp {
         let running = self.export.is_some() || self.queue.busy();
         rows.add_enabled_ui(!running, |ui| {
             let form = &mut self.export_form;
-            field(ui, "범위", |ui| {
+            field(ui, t!("범위"), |ui| {
                 let label = |r: ExportRange| match r {
-                    ExportRange::Entire => "전체 소스",
-                    ExportRange::InOut => "소스 시작/끝",
-                    ExportRange::Custom => "사용자 정의",
+                    ExportRange::Entire => t!("전체 소스"),
+                    ExportRange::InOut => t!("소스 시작/끝"),
+                    ExportRange::Custom => t!("사용자 정의"),
                 };
-                combo(ui, "범위", label(form.range), Some(140.0), |ui| {
+                combo(ui, t!("범위"), label(form.range), Some(140.0), |ui| {
                     ui.selectable_value(&mut form.range, ExportRange::Entire, label(ExportRange::Entire));
                     ui.add_enabled_ui(has_marks, |ui| {
                         ui.selectable_value(&mut form.range, ExportRange::InOut, label(ExportRange::InOut));
@@ -854,38 +859,43 @@ impl KatarinaApp {
                 if let Some(plan) = &plan {
                     let seconds = plan.total_frames as f64 / rate.as_f64();
                     ui.label(
-                        RichText::new(format!("{}프레임 ({seconds:.2}초)", plan.total_frames)).color(theme::TEXT_DIM),
+                        RichText::new(tf!(
+                            "{frames}프레임 ({seconds}초)",
+                            frames = plan.total_frames,
+                            seconds = format!("{seconds:.2}")
+                        ))
+                        .color(theme::text_dim()),
                     );
                 }
             });
             if form.range == ExportRange::Custom {
                 let length = total as f64 / rate.as_f64();
                 field(ui, "", |ui| {
-                    ui.label("시작");
+                    ui.label(tc!("range", "시작"));
                     ui.add(
                         DragValue::new(&mut form.custom_range.0)
                             .range(0.0..=length)
                             .speed(0.05)
-                            .suffix("초"),
+                            .suffix(tc!("suffix", "초")),
                     );
-                    ui.label("끝");
+                    ui.label(tc!("range", "끝"));
                     ui.add(
                         DragValue::new(&mut form.custom_range.1)
                             .range(0.0..=length)
                             .speed(0.05)
-                            .suffix("초"),
+                            .suffix(tc!("suffix", "초")),
                     );
                 });
             }
             if !audio_only {
-                field(ui, "비율 조정", |ui| {
+                field(ui, t!("비율 조정"), |ui| {
                     let label = |s: Scaling| match s {
-                        Scaling::Fit => "맞춤 비율",
-                        Scaling::Fill => "채우기 비율",
-                        Scaling::Stretch => "늘려서 채우기",
+                        Scaling::Fit => t!("맞춤 비율"),
+                        Scaling::Fill => t!("채우기 비율"),
+                        Scaling::Stretch => t!("늘려서 채우기"),
                     };
                     let s = &mut form.settings.scaling;
-                    combo(ui, "비율 조정", label(*s), None, |ui| {
+                    combo(ui, t!("비율 조정"), label(*s), None, |ui| {
                         for option in [Scaling::Fit, Scaling::Fill, Scaling::Stretch] {
                             ui.selectable_value(s, option, label(option));
                         }
@@ -900,53 +910,58 @@ impl KatarinaApp {
         let format_line = match s.format {
             Format::H264 => format!("H.264, {}", if s.quicktime() { "QuickTime" } else { "MP4" }),
             f if s.quicktime() => format!("{}, QuickTime", f.label()),
-            f if f.is_image_sequence() => format!("{}, 이미지 시퀀스", f.label()),
+            f if f.is_image_sequence() => tf!("{format}, 이미지 시퀀스", format = f.label()),
             f => f.label().to_string(),
         };
         let video_line = (!audio_only).then(|| summary_video(s, plan.as_ref(), (ow, oh), out_rate));
         let audio_line = if plan.as_ref().is_some_and(|p| s.has_audio(p)) {
             summary_audio(s, plan.as_ref().map_or(48_000, |p| s.audio_rate(p)))
         } else {
-            "오디오 없음".to_string()
+            t!("오디오 없음").to_string()
         };
-        let source_line = format!(
-            "시퀀스, {}×{}, {}, {} Hz",
-            sequence.output().width,
-            sequence.output().height,
-            rate_text(rate),
-            sequence.sample_rate()
+        let source_line = tf!(
+            "시퀀스, {w}×{h}, {rate}, {hz} Hz",
+            w = sequence.output().width,
+            h = sequence.output().height,
+            rate = rate_text(rate),
+            hz = sequence.sample_rate()
         );
         let range_line = plan.as_ref().map_or_else(
-            || "범위가 비어 있습니다".to_string(),
-            |p| format!("범위 ({:.2}초)", p.total_frames as f64 / rate.as_f64()),
+            || t!("범위가 비어 있습니다").to_string(),
+            |p| {
+                tf!(
+                    "범위 ({seconds}초)",
+                    seconds = format!("{:.2}", p.total_frames as f64 / rate.as_f64())
+                )
+            },
         );
         egui::Frame::new()
-            .fill(theme::FIELD_BG)
+            .fill(theme::field_bg())
             .corner_radius(CornerRadius::same(4))
             .inner_margin(10.0)
             .show(&mut rows, |ui| {
                 ui.set_width(ui.available_width());
                 let rows = [
-                    Some(("출력", destination.display().to_string())),
+                    Some((t!("출력"), destination.display().to_string())),
                     Some(("", format_line)),
                     video_line.map(|line| ("", line)),
                     Some(("", audio_line)),
-                    Some(("소스", source_line)),
+                    Some((t!("소스"), source_line)),
                     Some(("", range_line)),
                 ];
                 for (name, value) in rows.into_iter().flatten() {
                     ui.horizontal(|ui| {
-                        super::panels::cell(ui, 48.0, RichText::new(name).size(11.5).color(theme::TEXT_DIM));
-                        ui.add(egui::Label::new(RichText::new(value).size(11.5).color(theme::TEXT)).truncate());
+                        super::panels::cell(ui, 48.0, RichText::new(name).size(11.5).color(theme::text_dim()));
+                        ui.add(egui::Label::new(RichText::new(value).size(11.5).color(theme::text())).truncate());
                     });
                 }
             });
         if let Some(bytes) = plan.as_ref().and_then(|p| s.estimated_bytes(p)) {
             rows.add_space(4.0);
             rows.label(
-                RichText::new(format!("예상 파일 크기: {}", bytes_text(bytes)))
+                RichText::new(tf!("예상 파일 크기: {size}", size = bytes_text(bytes)))
                     .size(11.5)
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
             );
         }
 
@@ -956,16 +971,16 @@ impl KatarinaApp {
         let available = plan.is_some() && !self.format_missing(settings.format);
         let queue_enabled = self.can_queue() && available;
         let response = ui.interact(queue_button, egui::Id::unique("send-to-queue"), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, queue_enabled, "대기열로 보내기"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, queue_enabled, t!("대기열로 보내기")));
         painter.rect_stroke(
             queue_button,
             15.0,
             Stroke::new(
                 1.0,
                 if queue_enabled && response.hovered() {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 },
             ),
             egui::StrokeKind::Inside,
@@ -973,9 +988,13 @@ impl KatarinaApp {
         painter.text(
             queue_button.center(),
             Align2::CENTER_CENTER,
-            "대기열로 보내기",
+            t!("대기열로 보내기"),
             theme::semibold(12.5),
-            if queue_enabled { theme::TEXT } else { theme::TEXT_FAINT },
+            if queue_enabled {
+                theme::text()
+            } else {
+                theme::text_faint()
+            },
         );
         if response.clicked() && queue_enabled {
             actions.push(Action::SendToQueue);
@@ -987,17 +1006,17 @@ impl KatarinaApp {
         let queued = !running && self.queue.busy();
         let enabled = running || (self.can_export() && available);
         let label = match (running, queued) {
-            (true, _) => "취소",
-            (false, true) => "내보내는 중",
-            (false, false) => "내보내기",
+            (true, _) => t!("취소"),
+            (false, true) => t!("내보내는 중"),
+            (false, false) => t!("내보내기"),
         };
         let response = ui.interact(button, egui::Id::unique("export-button"), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
         let fill = match (running, enabled, response.hovered()) {
             (true, _, _) => theme::DANGER,
-            (false, false, _) => theme::PRESSED,
+            (false, false, _) => theme::pressed(),
             (false, true, true) => Color32::from_rgb(0x3f, 0x7c, 0xe8),
-            (false, true, false) => theme::ACCENT,
+            (false, true, false) => theme::accent(),
         };
         painter.rect_filled(button, 15.0, fill);
         painter.text(
@@ -1029,7 +1048,7 @@ pub(super) fn apply_preset(form: &mut ExportForm, preset: &ExportPreset) {
 
 /// 목록 안의 작은 머리글(즐겨찾기, 분류).
 fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(11.0).color(theme::TEXT_FAINT));
+    ui.label(RichText::new(text).size(11.0).color(theme::text_faint()));
 }
 
 /// 목록 단추. 화면 읽기에는 칸 이름으로 알린다.
@@ -1054,7 +1073,7 @@ fn combo(
 /// 이름 칸(132)과 값 칸 한 줄.
 fn field(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
-        super::panels::cell(ui, LABEL_W, RichText::new(name).size(12.0).color(theme::TEXT_DIM));
+        super::panels::cell(ui, LABEL_W, RichText::new(name).size(12.0).color(theme::text_dim()));
         add(ui);
     });
 }
@@ -1064,7 +1083,7 @@ fn section(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, *open, title));
     if response.hovered() {
-        ui.painter().rect_filled(rect, 4.0, theme::HOVER);
+        ui.painter().rect_filled(rect, 4.0, theme::hover());
     }
     let c = pos2(rect.left() + 10.0, rect.center().y);
     let points = if *open {
@@ -1081,13 +1100,13 @@ fn section(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
         ]
     };
     ui.painter()
-        .add(egui::Shape::convex_polygon(points, theme::TEXT_DIM, Stroke::NONE));
+        .add(egui::Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
     ui.painter().text(
         pos2(rect.left() + 20.0, rect.center().y),
         Align2::LEFT_CENTER,
         title,
         theme::semibold(12.0),
-        theme::TEXT,
+        theme::text(),
     );
     if response.clicked() {
         *open = !*open;
@@ -1117,15 +1136,15 @@ fn number(ui: &mut Ui, name: &str, drag: DragValue) {
 fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) {
     let (w, h) = plan.map_or((1920, 1080), |p| (p.output.width, p.output.height));
     let source_rate = plan.map_or(FrameRate::new(30, 1).expect("valid"), |p| p.output.frame_rate);
-    field(ui, "프레임 크기", |ui| {
+    field(ui, t!("프레임 크기"), |ui| {
         let mut matched = s.frame_size.is_none();
-        if ui.checkbox(&mut matched, "소스와 일치").changed() {
+        if ui.checkbox(&mut matched, t!("소스와 일치")).changed() {
             s.frame_size = if matched { None } else { Some((w, h)) };
         }
         if let Some((fw, fh)) = &mut s.frame_size {
-            number(ui, "프레임 크기 가로", DragValue::new(fw).range(16..=8192).speed(2));
+            number(ui, t!("프레임 크기 가로"), DragValue::new(fw).range(16..=8192).speed(2));
             ui.label("×");
-            number(ui, "프레임 크기 세로", DragValue::new(fh).range(16..=8192).speed(2));
+            number(ui, t!("프레임 크기 세로"), DragValue::new(fh).range(16..=8192).speed(2));
             // 영상 코덱은 짝수여야 한다(그림 시퀀스와 GIF는 홀수도 된다).
             if s.format.even_size() {
                 *fw &= !1;
@@ -1133,13 +1152,13 @@ fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) 
             }
         }
     });
-    field(ui, "프레임 속도", |ui| {
+    field(ui, t!("프레임 속도"), |ui| {
         let mut matched = s.frame_rate.is_none();
-        if ui.checkbox(&mut matched, "소스와 일치").changed() {
+        if ui.checkbox(&mut matched, t!("소스와 일치")).changed() {
             s.frame_rate = if matched { None } else { FrameRate::new(30_000, 1001) };
         }
         if let Some(rate) = &mut s.frame_rate {
-            combo(ui, "프레임 속도", rate_text(*rate), None, |ui| {
+            combo(ui, t!("프레임 속도"), rate_text(*rate), None, |ui| {
                 for (num, den) in FRAME_RATES {
                     let option = FrameRate::new(num, den).expect("valid");
                     if ui.selectable_label(*rate == option, rate_text(option)).clicked() {
@@ -1148,32 +1167,32 @@ fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) 
                 }
             });
         } else {
-            ui.label(RichText::new(rate_text(source_rate)).color(theme::TEXT_DIM));
+            ui.label(RichText::new(rate_text(source_rate)).color(theme::text_dim()));
         }
     });
-    field(ui, "필드 순서", |ui| {
-        ui.label(RichText::new("프로그레시브").color(theme::TEXT_DIM));
+    field(ui, t!("필드 순서"), |ui| {
+        ui.label(RichText::new(t!("프로그레시브")).color(theme::text_dim()));
     });
-    field(ui, "종횡비", |ui| {
-        combo(ui, "종횡비", s.pixel_aspect.label(), None, |ui| {
+    field(ui, t!("종횡비"), |ui| {
+        combo(ui, t!("종횡비"), s.pixel_aspect.label(), None, |ui| {
             for aspect in PixelAspect::ALL {
                 ui.selectable_value(&mut s.pixel_aspect, aspect, aspect.label());
             }
         });
     });
     if s.supports_alpha() {
-        field(ui, "알파", |ui| {
-            ui.checkbox(&mut s.alpha, "알파 채널 포함");
+        field(ui, t!("알파"), |ui| {
+            ui.checkbox(&mut s.alpha, t!("알파 채널 포함"));
         });
         if s.format == Format::Gif {
             field(ui, "", |ui| {
                 ui.add(
                     egui::Label::new(
-                        RichText::new(
-                            "켜면 GIF 투명도는 켜짐/꺼짐 두 가지입니다. 알파 128 미만은 투명, 128 이상은 불투명.",
-                        )
+                        RichText::new(t!(
+                            "켜면 GIF 투명도는 켜짐/꺼짐 두 가지입니다. 알파 128 미만은 투명, 128 이상은 불투명."
+                        ))
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                     )
                     .wrap(),
                 );
@@ -1182,29 +1201,29 @@ fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) 
     }
     match s.format {
         Format::H264 => h264_fields(ui, s),
-        Format::ProRes => field(ui, "프로필", |ui| {
-            combo(ui, "프로필", s.prores.label(), None, |ui| {
+        Format::ProRes => field(ui, t!("프로필"), |ui| {
+            combo(ui, t!("프로필"), s.prores.label(), None, |ui| {
                 for profile in ProResProfile::ALL {
                     ui.selectable_value(&mut s.prores, profile, profile.label());
                 }
             });
         }),
-        Format::DnxHr => field(ui, "프로필", |ui| {
-            combo(ui, "프로필", s.dnxhr.label(), None, |ui| {
+        Format::DnxHr => field(ui, t!("프로필"), |ui| {
+            combo(ui, t!("프로필"), s.dnxhr.label(), None, |ui| {
                 for profile in DnxhrProfile::ALL {
                     ui.selectable_value(&mut s.dnxhr, profile, profile.label());
                 }
             });
         }),
-        Format::OpenExr => field(ui, "압축", |ui| {
-            combo(ui, "압축", s.exr_compression.label(), None, |ui| {
+        Format::OpenExr => field(ui, t!("압축"), |ui| {
+            combo(ui, t!("압축"), s.exr_compression.label(), None, |ui| {
                 for compression in ExrCompression::ALL {
                     ui.selectable_value(&mut s.exr_compression, compression, compression.label());
                 }
             });
         }),
-        Format::Mjpeg | Format::Jpeg => field(ui, "품질", |ui| {
-            number(ui, "품질", DragValue::new(&mut s.quality).range(1..=100));
+        Format::Mjpeg | Format::Jpeg => field(ui, t!("품질"), |ui| {
+            number(ui, t!("품질"), DragValue::new(&mut s.quality).range(1..=100));
         }),
         _ => {}
     }
@@ -1212,64 +1231,66 @@ fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) 
 
 /// H.264의 칸들: 프로필, 올 인트라, 레벨, 비트 전송률, 키프레임 간격.
 fn h264_fields(ui: &mut Ui, s: &mut ExportSettings) {
-    field(ui, "프로필", |ui| {
+    field(ui, t!("프로필"), |ui| {
         let label = |p: Profile| match p {
             Profile::Baseline => "Baseline",
             Profile::Main => "Main",
             Profile::High => "High",
             Profile::High10 => "High 10",
         };
-        combo(ui, "프로필", label(s.profile), None, |ui| {
+        combo(ui, t!("프로필"), label(s.profile), None, |ui| {
             for p in [Profile::Baseline, Profile::Main, Profile::High, Profile::High10] {
                 let response = ui.selectable_value(&mut s.profile, p, label(p));
                 if p == Profile::High10 {
-                    response.on_hover_text("10비트 색상");
+                    response.on_hover_text(t!("10비트 색상"));
                 }
             }
         });
     });
-    field(ui, "올 인트라", |ui| {
+    field(ui, t!("올 인트라"), |ui| {
         ui.checkbox(
             &mut s.all_intra,
-            "모든 프레임을 키프레임으로(편집하기 쉬움, 파일 크기 증가)",
+            t!("모든 프레임을 키프레임으로(편집하기 쉬움, 파일 크기 증가)"),
         );
     });
-    field(ui, "레벨", |ui| {
+    field(ui, t!("레벨"), |ui| {
         combo(
             ui,
-            "레벨",
-            s.level.clone().unwrap_or_else(|| "자동".into()),
+            t!("레벨"),
+            s.level.clone().unwrap_or_else(|| t!("자동").into()),
             None,
             |ui| {
-                ui.selectable_value(&mut s.level, None, "자동");
+                ui.selectable_value(&mut s.level, None, t!("자동"));
                 for level in LEVELS {
                     ui.selectable_value(&mut s.level, Some(level.to_string()), level);
                 }
             },
         );
     });
-    field(ui, "비트 전송률 인코딩", |ui| {
+    field(ui, t!("비트 전송률 인코딩"), |ui| {
         let label = |b: BitrateMode| match b {
             BitrateMode::Cbr => "CBR",
-            BitrateMode::Vbr1 => "VBR, 1패스",
-            BitrateMode::Vbr2 => "VBR, 2패스",
-            BitrateMode::Crf => "CRF (고정 품질)",
+            BitrateMode::Vbr1 => t!("VBR, 1패스"),
+            BitrateMode::Vbr2 => t!("VBR, 2패스"),
+            BitrateMode::Crf => t!("CRF (고정 품질)"),
         };
-        combo(ui, "비트 전송률 인코딩", label(s.bitrate), None, |ui| {
+        combo(ui, t!("비트 전송률 인코딩"), label(s.bitrate), None, |ui| {
             for b in [BitrateMode::Cbr, BitrateMode::Vbr1, BitrateMode::Vbr2, BitrateMode::Crf] {
                 ui.selectable_value(&mut s.bitrate, b, label(b));
             }
         });
     });
     if s.bitrate == BitrateMode::Crf {
-        field(ui, "품질(CRF)", |ui| {
+        field(ui, t!("품질(CRF)"), |ui| {
             ui.add(DragValue::new(&mut s.crf).range(0..=51));
         });
     } else {
-        field(ui, "목표 비트 전송률", |ui| match &mut s.target_mbps {
+        field(ui, t!("목표 비트 전송률"), |ui| match &mut s.target_mbps {
             None => {
-                ui.label(RichText::new(format!("적응형(픽셀당 {}비트)", s.adaptive_bits)).color(theme::TEXT_DIM));
-                if ui.button("설정").clicked() {
+                ui.label(
+                    RichText::new(tf!("적응형(픽셀당 {bits}비트)", bits = s.adaptive_bits)).color(theme::text_dim()),
+                );
+                if ui.button(tc!("bitrate", "설정")).clicked() {
                     s.target_mbps = Some(10.0);
                 }
             }
@@ -1280,24 +1301,24 @@ fn h264_fields(ui: &mut Ui, s: &mut ExportSettings) {
         if s.bitrate != BitrateMode::Cbr
             && let Some(target) = s.target_mbps
         {
-            field(ui, "최대 비트 전송률", |ui| {
+            field(ui, t!("최대 비트 전송률"), |ui| {
                 let max = s.max_mbps.get_or_insert(target * 1.5);
                 ui.add(DragValue::new(max).range(target..=1000.0).speed(0.1).suffix(" Mbps"));
             });
         }
     }
-    field(ui, "키프레임 간격", |ui| {
+    field(ui, t!("키프레임 간격"), |ui| {
         // 올 인트라면 모든 프레임이 키프레임이다.
         ui.add_enabled_ui(!s.all_intra, |ui| {
             let mut on = s.keyframe_distance.is_some();
             let response = ui.checkbox(&mut on, "");
             let enabled = ui.is_enabled();
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, "키프레임 간격"));
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, t!("키프레임 간격")));
             if response.changed() {
                 s.keyframe_distance = on.then_some(48);
             }
             if let Some(distance) = &mut s.keyframe_distance {
-                ui.add(DragValue::new(distance).range(1..=600).suffix(" 프레임"));
+                ui.add(DragValue::new(distance).range(1..=600).suffix(t!(" 프레임")));
             }
         });
     });
@@ -1308,17 +1329,17 @@ fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
     let audio_only = s.format.is_audio_only();
     if !audio_only {
         field(ui, "", |ui| {
-            ui.checkbox(&mut s.export_audio, "오디오 내보내기");
+            ui.checkbox(&mut s.export_audio, t!("오디오 내보내기"));
         });
     }
     ui.add_enabled_ui(audio_only || s.export_audio, |ui| {
-        field(ui, "오디오 형식", |ui| {
+        field(ui, t!("오디오 형식"), |ui| {
             if audio_only {
-                ui.label(RichText::new(s.audio_codec().label()).color(theme::TEXT_DIM));
+                ui.label(RichText::new(s.audio_codec().label()).color(theme::text_dim()));
             } else {
                 // 담는 형식이 받지 않는 코덱은 흐리게 보인다.
                 let shown = s.audio_codec();
-                combo(ui, "오디오 형식", shown.label(), None, |ui| {
+                combo(ui, t!("오디오 형식"), shown.label(), None, |ui| {
                     for codec in AudioCodec::ALL {
                         if option(ui, shown == codec, codec.label(), s.audio_codec_unavailable(codec)) {
                             s.audio_codec = codec;
@@ -1327,30 +1348,30 @@ fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
                 });
             }
         });
-        field(ui, "샘플 레이트", |ui| {
+        field(ui, t!("샘플 레이트"), |ui| {
             let label = |r: Option<u32>| match r {
-                None => format!("소스와 일치({source_rate} Hz)"),
+                None => tf!("소스와 일치({hz} Hz)", hz = source_rate),
                 Some(r) => format!("{r} Hz"),
             };
-            combo(ui, "샘플 레이트", label(s.sample_rate), None, |ui| {
+            combo(ui, t!("샘플 레이트"), label(s.sample_rate), None, |ui| {
                 ui.selectable_value(&mut s.sample_rate, None, label(None));
                 for r in SAMPLE_RATES {
                     ui.selectable_value(&mut s.sample_rate, Some(r), label(Some(r)));
                 }
             });
         });
-        field(ui, "채널", |ui| {
-            combo(ui, "채널", channels_text(s.channel_count()), None, |ui| {
+        field(ui, t!("채널"), |ui| {
+            combo(ui, t!("채널"), channels_text(s.channel_count()), None, |ui| {
                 for channels in [1, 2, 6] {
                     ui.selectable_value(&mut s.channels, channels, channels_text(channels));
                 }
             });
         });
         if s.audio_codec() == AudioCodec::Aac {
-            field(ui, "오디오 비트 전송률", |ui| {
+            field(ui, t!("오디오 비트 전송률"), |ui| {
                 combo(
                     ui,
-                    "오디오 비트 전송률",
+                    t!("오디오 비트 전송률"),
                     format!("{} kbps", s.audio_bitrate_kbps),
                     None,
                     |ui| {
@@ -1363,8 +1384,8 @@ fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
         } else {
             // 코덱이 담지 못하는 크기는 흐리게 하고, 지금 크기를 담지 못하면 담을 수 있는 것으로 바꾼다.
             s.sample_size = s.sample_size();
-            field(ui, "샘플 크기", |ui| {
-                combo(ui, "샘플 크기", s.sample_size.label(), None, |ui| {
+            field(ui, t!("샘플 크기"), |ui| {
+                combo(ui, t!("샘플 크기"), s.sample_size.label(), None, |ui| {
                     for size in SampleSize::ALL {
                         if option(ui, s.sample_size == size, size.label(), s.sample_size_unavailable(size)) {
                             s.sample_size = size;
@@ -1374,12 +1395,12 @@ fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
             });
         }
         if s.audio_codec() == AudioCodec::Flac {
-            field(ui, "압축 수준", |ui| {
-                number(ui, "압축 수준", DragValue::new(&mut s.flac_level).range(0..=8));
+            field(ui, t!("압축 수준"), |ui| {
+                number(ui, t!("압축 수준"), DragValue::new(&mut s.flac_level).range(0..=8));
                 ui.label(
-                    RichText::new("0 가장 빠름, 8 가장 작음")
+                    RichText::new(t!("0 가장 빠름, 8 가장 작음"))
                         .size(11.5)
-                        .color(theme::TEXT_DIM),
+                        .color(theme::text_dim()),
                 );
             });
         }
@@ -1398,37 +1419,46 @@ fn summary_video(s: &ExportSettings, plan: Option<&RenderPlan>, (w, h): (u32, u3
         Format::H264 => {
             let bitrate = match (s.bitrate, plan.and_then(|p| s.video_bps(p))) {
                 (BitrateMode::Crf, _) | (_, None) => format!("CRF {}", s.crf),
-                (b, Some(bps)) => format!(
-                    "{}, 목표 {:.1} Mbps",
-                    match b {
+                (b, Some(bps)) => tf!(
+                    "{mode}, 목표 {mbps} Mbps",
+                    mode = match b {
                         BitrateMode::Cbr => "CBR",
-                        BitrateMode::Vbr2 => "VBR, 2패스",
-                        _ => "VBR, 1패스",
+                        BitrateMode::Vbr2 => t!("VBR, 2패스"),
+                        _ => t!("VBR, 1패스"),
                     },
-                    bps / 1e6
+                    mbps = format!("{:.1}", bps / 1e6)
                 ),
             };
             match (s.profile, s.all_intra) {
-                (Profile::High10, true) => format!("High 10 Intra (10비트), {bitrate}"),
-                (Profile::High10, false) => format!("High 10 (10비트), {bitrate}"),
-                (_, true) => format!("모든 프레임 키프레임, {bitrate}"),
+                (Profile::High10, true) => tf!("High 10 Intra (10비트), {bitrate}", bitrate),
+                (Profile::High10, false) => tf!("High 10 (10비트), {bitrate}", bitrate),
+                (_, true) => tf!("모든 프레임 키프레임, {bitrate}", bitrate),
                 _ => bitrate,
             }
         }
         Format::ProRes => s.prores.label().to_string(),
         Format::DnxHr => s.dnxhr.label().to_string(),
-        Format::Mjpeg | Format::Jpeg => format!("품질 {}", s.quality),
-        Format::Dpx => "10비트 RGB".to_string(),
-        Format::OpenExr => format!("16비트 half float, 선형, 압축 {}", s.exr_compression.label()),
+        Format::Mjpeg | Format::Jpeg => tf!("품질 {quality}", quality = s.quality),
+        Format::Dpx => t!("10비트 RGB").to_string(),
+        Format::OpenExr => tf!(
+            "16비트 half float, 선형, 압축 {compression}",
+            compression = s.exr_compression.label()
+        ),
         _ => String::new(),
     };
-    let mut line = format!("{w}×{h} ({par}), {}, 프로그레시브", rate_text(rate));
+    let mut line = tf!(
+        "{w}×{h} ({par}), {rate}, 프로그레시브",
+        w,
+        h,
+        par,
+        rate = rate_text(rate)
+    );
     if !detail.is_empty() {
         line.push_str(", ");
         line.push_str(&detail);
     }
     if s.keeps_alpha() {
-        line.push_str(", 알파 포함");
+        line.push_str(t!(", 알파 포함"));
     }
     line
 }
@@ -1437,16 +1467,20 @@ fn summary_video(s: &ExportSettings, plan: Option<&RenderPlan>, (w, h): (u32, u3
 fn summary_audio(s: &ExportSettings, rate: u32) -> String {
     let codec = match s.audio_codec() {
         AudioCodec::Aac => format!("AAC, {} kbps", s.audio_bitrate_kbps),
-        AudioCodec::Pcm => format!("비압축 {} PCM", s.sample_size().label()),
-        AudioCodec::Flac => format!("FLAC(무손실) {}, 수준 {}", s.sample_size().label(), s.flac_level),
+        AudioCodec::Pcm => tf!("비압축 {size} PCM", size = s.sample_size().label()),
+        AudioCodec::Flac => tf!(
+            "FLAC(무손실) {size}, 수준 {level}",
+            size = s.sample_size().label(),
+            level = s.flac_level
+        ),
     };
     format!("{codec}, {rate} Hz, {}", channels_text(s.channel_count()))
 }
 
 fn channels_text(channels: u32) -> &'static str {
     match channels {
-        1 => "모노",
+        1 => t!("모노"),
         6 => "5.1",
-        _ => "스테레오",
+        _ => t!("스테레오"),
     }
 }

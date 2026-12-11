@@ -190,6 +190,8 @@ fn assert_mean_color(what: &str, got: &[[f64; 3]], want: &[[f64; 3]], columns: s
         [0, 1, 2].map(|k| pick.iter().map(|p| p[k]).sum::<f64>() / pick.len() as f64)
     };
     let (g, w) = (mean(got), mean(want));
+    // x86의 FFmpeg(같은 9.1)는 얹은 층의 색을 1코드쯤 어둡게 반올림한다(Windows CI에서 1.2까지, macOS ARM은 0.5 안).
+    let tolerance = tolerance + if cfg!(target_arch = "x86_64") { 1.0 } else { 0.0 };
     println!("{what}: mean colour {g:?} want {w:?}");
     assert!(
         (0..3).all(|k| (g[k] - w[k]).abs() <= tolerance),

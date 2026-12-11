@@ -1,0 +1,346 @@
+# crates/katarina-app/src/menu.rs — 메뉴 막대, 명령 이름, 단축키 묶음. 형식: crates/katarina-i18n/src/table.rs
+# 파일
+파일	File
+새로 만들기	New
+프로젝트…	Project…
+시퀀스…	Sequence…
+클립으로 시퀀스 만들기	Sequence From Clip
+빈	Bin
+선택 항목으로 빈 만들기	Bin From Selection
+조정 레이어…	Adjustment Layer…
+컬러 바 및 톤…	Bars and Tone…
+블랙 비디오…	Black Video…
+색상 매트…	Color Matte…
+범용 카운트다운 리더…	Universal Counting Leader…
+투명 비디오…	Transparent Video…
+프로젝트 열기…	Open Project…
+최근 항목 열기	Open Recent
+최근 항목 {n}	Recent Item {n}
+최근 파일 목록 지우기	Clear Recent Files
+닫기	Close
+프로젝트 닫기	Close Project
+모든 프로젝트 닫기	Close All Projects
+다른 프로젝트 모두 닫기	Close All Other Projects
+저장	Save
+다른 이름으로 저장…	Save As…
+사본 저장…	Save a Copy…
+모두 저장	Save All
+되돌리기	Revert
+저장 안 된 변경 사항 복구…	Recover Unsaved Changes…
+미디어 연결…	Link Media…
+오프라인으로 만들기…	Make Offline…
+가져오기…	Import…
+이미지 시퀀스 가져오기…	Import Image Sequence…
+미디어 브라우저에서 가져오기	Import from Media Browser
+프로젝트 관리자…	Project Manager…
+내보내기	Export
+미디어…	Media…
+자막…	Captions…
+모션 그래픽 템플릿…	Motion Graphics Template…
+# 편집
+편집	Edit
+실행 취소	Undo
+다시 실행	Redo
+잘라내기	Cut
+복사	Copy
+붙여넣기	Paste
+삽입 붙여넣기	Paste Insert
+특성 붙여넣기…	Paste Attributes…
+특성 제거…	Remove Attributes…
+지우기	Clear
+리플 삭제	Ripple Delete
+앞 프레임 리플 삭제	Ripple Delete Head Frame
+복제	Duplicate
+모두 선택	Select All
+일치 항목 모두 선택	Select All Matching
+모두 선택 해제	Deselect All
+찾기…	Find…
+다음 찾기	Find Next
+레이블	Label
+레이블 그룹 선택	Select Label Group
+사용하지 않는 항목 제거	Remove Unused
+중복 항목 통합	Consolidate Duplicates
+원본 편집	Edit Original
+언어	Language
+키보드 단축키…	Keyboard Shortcuts…
+설정	Preferences
+# 설정 쪽
+일반	General
+모양	Appearance
+오디오	Audio
+오디오 하드웨어	Audio Hardware
+자동 저장	Auto Save
+색상	Color
+그래픽	Graphics
+preferences	레이블	Labels
+미디어	Media
+미디어 캐시	Media Cache
+메모리	Memory
+재생	Playback
+플러그인	Plugins
+타임라인	Timeline
+트림	Trim
+# 클립
+클립	Clip
+이름 바꾸기…	Rename…
+하위 클립 만들기…	Make Subclip…
+하위 클립 편집…	Edit Subclip…
+수정	Modify
+오디오 채널…	Audio Channels…
+타임코드…	Timecode…
+푸티지 해석…	Interpret Footage…
+프록시	Proxy
+프록시 만들기…	Create Proxies…
+프록시 연결…	Attach Proxies…
+프록시 분리	Detach Proxies
+비디오 옵션	Video Options
+프레임 고정 옵션…	Frame Hold Options…
+프레임 고정 추가	Add Frame Hold
+프레임 고정 세그먼트 삽입	Insert Frame Hold Segment
+필드 옵션…	Field Options…
+시간 보간	Time Interpolation
+프레임 크기로 비율 조정	Scale to Frame Size
+프레임에 맞춤	Fit to Frame
+프레임 채우기	Fill Frame
+오디오 옵션	Audio Options
+오디오 게인…	Audio Gain…
+모노로 분리	Breakout to Mono
+오디오 추출	Extract Audio
+리믹스	Remix
+리믹스 사용	Enable Remix
+리믹스 속성…	Remix Properties…
+리믹스 되돌리기	Revert Remix
+속도/지속 시간…	Speed/Duration…
+장면 편집 감지…	Scene Edit Detection…
+사용	Enable
+연결	Link
+그룹	Group
+그룹 해제	Ungroup
+동기화…	Synchronize…
+클립 병합…	Merge Clips…
+중첩…	Nest…
+멀티 카메라 소스 시퀀스 만들기…	Create Multi-Camera Source Sequence…
+멀티 카메라	Multi-Camera
+펼치기	Flatten
+카메라 편집…	Edit Cameras…
+카메라 {n}	Camera {n}
+클립으로 바꾸기	Replace With Clip
+소스 모니터에서	From Source Monitor
+소스 모니터에서, 프레임 일치	From Source Monitor, Match Frame
+빈에서	From Bin
+# 시퀀스
+시퀀스	Sequence
+시퀀스 설정…	Sequence Settings…
+시작~끝 효과 렌더	Render Effects In to Out
+시작~끝 렌더	Render In to Out
+선택 영역 렌더	Render Selection
+렌더 파일 삭제	Delete Render Files
+시작~끝 렌더 파일 삭제	Delete Render Files In to Out
+프레임 일치	Match Frame
+역방향 프레임 일치	Reverse Match Frame
+편집점 추가	Add Edit
+모든 트랙에 편집점 추가	Add Edit to All Tracks
+트림 편집	Trim Edit
+선택한 편집을 재생 헤드까지 확장	Extend Selected Edit to Playhead
+비디오 전환 적용	Apply Video Transition
+오디오 전환 적용	Apply Audio Transition
+선택 항목에 기본 전환 적용	Apply Default Transitions to Selection
+구간 삭제 (간격 유지)	Lift
+구간 삭제 (간격 닫기)	Extract
+빈 구간 제거	Close Gap
+빈 구간으로 이동	Go to Gap
+시퀀스의 다음 항목	Next in Sequence
+시퀀스의 이전 항목	Previous in Sequence
+트랙의 다음 항목	Next in Track
+트랙의 이전 항목	Previous in Track
+타임라인에 스냅	Snap in Timeline
+연결된 선택	Linked Selection
+재생 헤드 따라 선택	Selection Follows Playhead
+연속 편집점 표시	Show Through Edits
+통과 편집 결합	Join Through Edits
+중첩 시퀀스 표시	Reveal Nested Sequence
+하위 시퀀스 만들기	Make Subsequence
+시퀀스 단순화…	Simplify Sequence…
+시퀀스로 자동화…	Automate to Sequence…
+믹스 트랙 정규화…	Normalize Mix Track…
+트랙 추가…	Add Tracks…
+트랙 삭제…	Delete Tracks…
+오디오 서브믹스 트랙 추가	Add Audio Submix Track
+자막	Captions
+재생 헤드 위치에 자막 추가	Add Caption at Playhead
+새 자막 트랙 추가	Add New Caption Track
+모든 자막 트랙 표시	Show All Caption Tracks
+모든 자막 트랙 숨기기	Hide All Caption Tracks
+다음 자막 세그먼트로 이동	Go to Next Caption Segment
+이전 자막 세그먼트로 이동	Go to Previous Caption Segment
+받아쓰기	Transcribe
+대본으로 자막 만들기	Create Captions from Transcript
+추임새 제거	Remove Filler Words
+일시 정지 구간 제거	Remove Pauses
+AI 설정…	AI Settings…
+# 마커
+마커	Markers
+시작 표시	Mark In
+끝 표시	Mark Out
+클립 표시	Mark Clip
+선택 영역 표시	Mark Selection
+분할 표시	Mark Split
+비디오 입력	Video In
+비디오 출력	Video Out
+오디오 입력	Audio In
+오디오 출력	Audio Out
+시작 표시로 이동	Go to In
+끝 표시로 이동	Go to Out
+분할 지점으로 이동	Go to Split
+시작 표시 지우기	Clear In
+끝 표시 지우기	Clear Out
+시작/끝 지우기	Clear In and Out
+마커 추가	Add Marker
+범위 마커 추가	Add Range Marker
+시작/끝에 범위 마커 추가	Add Range Marker to In and Out
+다음 마커로 이동	Go to Next Marker
+이전 마커로 이동	Go to Previous Marker
+선택한 마커 지우기	Clear Selected Marker
+마커 지우기	Clear Markers
+마커를 CSV로 내보내기…	Export Markers as CSV…
+모든 마커 색상 표시	Show All Marker Colors
+챕터 마커 추가…	Add Chapter Marker…
+플래시 큐 마커 추가…	Add Flash Cue Marker…
+시퀀스 마커 리플	Ripple Sequence Markers
+복사/붙여넣기 시 시퀀스 마커 포함	Copy Paste Includes Sequence Markers
+# 그래픽
+새 레이어	New Layer
+텍스트	Text
+세로 텍스트	Vertical Text
+파일에서…	From File…
+사각형	Rectangle
+타원	Ellipse
+다각형	Polygon
+비디오 프레임에 정렬	Align to Video Frame
+그룹으로 비디오 프레임에 정렬	Align to Video Frame as Group
+선택 영역에 정렬	Align to Selection
+왼쪽	Left
+가로 중앙	Center Horizontally
+오른쪽	Right
+위쪽	Top
+세로 중앙	Center Vertically
+아래쪽	Bottom
+분포	Distribute
+세로 분포	Distribute Vertically
+세로 간격 분포	Distribute Space Vertically
+가로 분포	Distribute Horizontally
+가로 간격 분포	Distribute Space Horizontally
+배치	Arrange
+맨 앞으로 가져오기	Bring to Front
+앞으로 가져오기	Bring Forward
+뒤로 보내기	Send Backward
+맨 뒤로 보내기	Send to Back
+선택	Select
+다음 그래픽 선택	Select Next Graphic
+이전 그래픽 선택	Select Previous Graphic
+다음 레이어 선택	Select Next Layer
+이전 레이어 선택	Select Previous Layer
+모든 매개변수 재설정	Reset All Parameters
+지속 시간 재설정	Reset Duration
+자막을 그래픽으로 변환	Upgrade Caption to Graphic
+소스 그래픽으로 변환	Upgrade to Source Graphic
+프로젝트 글꼴 바꾸기…	Replace Fonts in Projects…
+모션 그래픽 템플릿으로 내보내기…	Export As Motion Graphics Template…
+모션 그래픽 템플릿 설치…	Install Motion Graphics Template…
+# 보기
+보기	View
+재생 해상도	Playback Resolution
+일시 정지 해상도	Paused Resolution
+전체	Full
+고품질 재생	High Quality Playback
+표시 모드	Display Mode
+확대/축소 비율	Magnification
+맞춤	Fit
+세이프 마진	Safe Margins
+눈금자 표시	Show Rulers
+안내선 표시	Show Guides
+안내선 잠금	Lock Guides
+안내선 추가…	Add Guide…
+안내선 지우기	Clear Guides
+안내선 템플릿	Guide Templates
+안내선을 템플릿으로 저장…	Save Guides as Template…
+안내선 관리…	Manage Guides…
+멀티 카메라 보기	Multi-Camera View
+프록시 전환	Toggle Proxies
+확대	Zoom In
+축소	Zoom Out
+시퀀스에 맞게 확대/축소	Zoom to Sequence
+# 창
+창	Window
+작업 영역	Workspaces
+workspace	편집	Editing
+어셈블리	Assembly
+효과	Effects
+자막 및 그래픽	Captions and Graphics
+세로	Vertical
+모든 패널	All Panels
+저장된 레이아웃으로 재설정	Reset to Saved Layout
+# 도움말
+도움말	Help
+문제 신고…	Report an Issue…
+로그 파일 표시…	Reveal Log Files…
+시스템 호환성 보고서…	System Compatibility Report…
+업데이트 확인…	Check for Updates…
+# 메뉴 밖 명령(편집 ▸ 키보드 단축키의 묶음)
+그 밖의 명령	Other Commands
+Katarina 종료	Quit Katarina
+재생/정지	Play/Stop
+오른쪽으로 셔틀	Shuttle Right
+왼쪽으로 셔틀	Shuttle Left
+셔틀 정지	Shuttle Stop
+오른쪽으로 느리게 셔틀	Shuttle Slow Right
+왼쪽으로 느리게 셔틀	Shuttle Slow Left
+1프레임 뒤로	Step Back 1 Frame
+1프레임 앞으로	Step Forward 1 Frame
+5프레임 뒤로	Step Back Five Frames
+5프레임 앞으로	Step Forward Five Frames
+이전 편집 지점으로 이동	Go to Previous Edit Point
+다음 편집 지점으로 이동	Go to Next Edit Point
+시퀀스 시작으로 이동	Go to Sequence Start
+시퀀스 끝으로 이동	Go to Sequence End
+클립 볼륨 높이기	Increase Clip Volume
+클립 볼륨 낮추기	Decrease Clip Volume
+클립 볼륨 크게 높이기	Increase Clip Volume Many
+클립 볼륨 크게 낮추기	Decrease Clip Volume Many
+활성 프레임 최대화/복원	Maximize or Restore Active Frame
+커서 아래 프레임 최대화/복원	Maximize or Restore Frame Under Cursor
+멀티 카메라 녹화 켜기/끄기	Multi-Camera Record On/Off Toggle
+보이스오버 녹음	Voice-Over Record
+보이스오버 녹음 설정…	Voice-Over Record Settings…
+프레임 내보내기	Export Frame
+트리밍	Trimming
+트림 유형 전환	Toggle Trim Type
+뒤로 트림	Trim Backward
+앞으로 트림	Trim Forward
+여러 프레임 뒤로 트림	Trim Backward Many
+여러 프레임 앞으로 트림	Trim Forward Many
+이전 편집점을 재생 헤드까지 리플 트림	Ripple Trim Previous Edit to Playhead
+다음 편집점을 재생 헤드까지 리플 트림	Ripple Trim Next Edit to Playhead
+이전 편집점을 재생 헤드까지 트림	Trim Previous Edit to Playhead
+다음 편집점을 재생 헤드까지 트림	Trim Next Edit to Playhead
+이전 편집을 재생 헤드까지 확장	Extend Previous Edit To Playhead
+다음 편집을 재생 헤드까지 확장	Extend Next Edit To Playhead
+카메라 {n} 선택	Select Camera {n}
+카메라 {n}으로 전환	Cut to Camera {n}
+카메라 {n}로 전환	Cut to Camera {n}
+도구	Tools
+# 클립·시퀀스의 나머지
+삽입	Insert
+덮어쓰기	Overwrite
+프로젝트에서 표시	Reveal in Project
+검색 빈…	Search Bin…
+일반…	General…
+스크래치 디스크…	Scratch Disks…
+템플릿으로 저장…	Save as Template…
+템플릿에서 프로젝트…	Project from Template…
+이 작업 영역에 변경 사항 저장	Save Changes to this Workspace
+새 작업 영역으로 저장…	Save as New Workspace…
+작업 영역 편집…	Edit Workspaces…
+작업 영역 {n}	Workspace {n}
+Katarina 정보	About Katarina
+비교 기준 설정	Set Comparison Reference

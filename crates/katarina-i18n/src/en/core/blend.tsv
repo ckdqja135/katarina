@@ -1,0 +1,27 @@
+# core/blend.rs
+디졸브	Dissolve
+어둡게 하기	Darken
+곱하기	Multiply
+선형 번	Linear Burn
+더 어두운 색상	Darker Color
+밝게 하기	Lighten
+스크린	Screen
+색상 닷지	Color Dodge
+선형 닷지(추가)	Linear Dodge (Add)
+밝은 색상	Lighter Color
+오버레이	Overlay
+소프트 라이트	Soft Light
+하드 라이트	Hard Light
+선명한 라이트	Vivid Light
+선형 라이트	Linear Light
+핀 라이트	Pin Light
+하드 혼합	Hard Mix
+차이	Difference
+빼기	Subtract
+나누기	Divide
+광도	Luminosity
+blend	표준	Normal
+색상 번	Color Burn
+blend	제외	Exclusion
+색조	Hue
+채도	Saturation

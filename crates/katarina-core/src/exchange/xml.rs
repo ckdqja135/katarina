@@ -3,6 +3,8 @@
 
 use std::fmt::Display;
 
+use katarina_i18n::{t, tf};
+
 /// 요소.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Element {
@@ -82,18 +84,18 @@ pub(crate) fn parse(text: &str) -> Result<Element, String> {
             if let Some(top) = stack.last_mut() {
                 top.text.push_str(&decode(raw)?);
             } else if !raw.trim().is_empty() {
-                return Err("XML 요소 밖에 글자가 있습니다.".into());
+                return Err(t!("XML 요소 밖에 글자가 있습니다.").into());
             }
             i = end;
             continue;
         }
         let rest = &text[i..];
         if rest.starts_with("<?") {
-            i += rest.find("?>").ok_or("XML 처리 지시가 닫히지 않았습니다.")? + 2;
+            i += rest.find("?>").ok_or(t!("XML 처리 지시가 닫히지 않았습니다."))? + 2;
         } else if rest.starts_with("<!--") {
-            i += rest.find("-->").ok_or("XML 주석이 닫히지 않았습니다.")? + 3;
+            i += rest.find("-->").ok_or(t!("XML 주석이 닫히지 않았습니다."))? + 3;
         } else if rest.starts_with("<![CDATA[") {
-            let end = rest.find("]]>").ok_or("CDATA가 닫히지 않았습니다.")?;
+            let end = rest.find("]]>").ok_or(t!("CDATA가 닫히지 않았습니다."))?;
             if let Some(top) = stack.last_mut() {
                 top.text.push_str(&rest[9..end]);
             }
@@ -113,17 +115,17 @@ pub(crate) fn parse(text: &str) -> Result<Element, String> {
                     _ => {}
                 }
             }
-            let end = end.ok_or("DOCTYPE이 닫히지 않았습니다.")?;
+            let end = end.ok_or(t!("DOCTYPE이 닫히지 않았습니다."))?;
             if rest[..end].contains("<!ENTITY") {
-                return Err("개체를 정의하는 DTD가 있는 XML은 읽지 않습니다.".into());
+                return Err(t!("개체를 정의하는 DTD가 있는 XML은 읽지 않습니다.").into());
             }
             i += end + 1;
         } else if let Some(close) = rest.strip_prefix("</") {
-            let end = close.find('>').ok_or("닫는 태그가 끝나지 않았습니다.")?;
+            let end = close.find('>').ok_or(t!("닫는 태그가 끝나지 않았습니다."))?;
             let name = close[..end].trim();
-            let done = stack.pop().ok_or("여는 태그 없이 닫는 태그가 있습니다.")?;
+            let done = stack.pop().ok_or(t!("여는 태그 없이 닫는 태그가 있습니다."))?;
             if done.name != name {
-                return Err(format!("<{}>이(가) </{name}>로 닫혔습니다.", done.name));
+                return Err(tf!("<{open}>이(가) </{name}>로 닫혔습니다.", open = done.name, name));
             }
             match stack.last_mut() {
                 Some(parent) => parent.children.push(done),
@@ -134,7 +136,7 @@ pub(crate) fn parse(text: &str) -> Result<Element, String> {
             let (element, empty, used) = open_tag(&rest[1..])?;
             i += used + 1;
             if root.is_some() {
-                return Err("XML 뿌리 요소가 둘 이상입니다.".into());
+                return Err(t!("XML 뿌리 요소가 둘 이상입니다.").into());
             }
             if empty {
                 match stack.last_mut() {
@@ -143,29 +145,29 @@ pub(crate) fn parse(text: &str) -> Result<Element, String> {
                 }
             } else {
                 if stack.len() >= MAX_DEPTH {
-                    return Err("XML이 너무 깊습니다.".into());
+                    return Err(t!("XML이 너무 깊습니다.").into());
                 }
                 stack.push(element);
             }
         }
     }
     if let Some(open) = stack.last() {
-        return Err(format!("<{}>이(가) 닫히지 않았습니다.", open.name));
+        return Err(tf!("<{name}>이(가) 닫히지 않았습니다.", name = open.name));
     }
-    root.ok_or_else(|| "XML 요소가 없습니다.".into())
+    root.ok_or_else(|| t!("XML 요소가 없습니다.").into())
 }
 
 /// `<` 뒤의 여는 태그: (요소, 빈 요소인지, 읽은 바이트 수).
 fn open_tag(text: &str) -> Result<(Element, bool, usize), String> {
     let name_end = text
         .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
-        .ok_or("태그가 끝나지 않았습니다.")?;
+        .ok_or(t!("태그가 끝나지 않았습니다."))?;
     let mut element = Element {
         name: text[..name_end].to_string(),
         ..Element::default()
     };
     if element.name.is_empty() {
-        return Err("이름 없는 태그가 있습니다.".into());
+        return Err(t!("이름 없는 태그가 있습니다.").into());
     }
     let mut i = name_end;
     loop {
@@ -179,7 +181,7 @@ fn open_tag(text: &str) -> Result<(Element, bool, usize), String> {
         if rest.starts_with('>') {
             return Ok((element, false, i + 1));
         }
-        let eq = rest.find('=').ok_or("속성에 값이 없습니다.")?;
+        let eq = rest.find('=').ok_or(t!("속성에 값이 없습니다."))?;
         let key = rest[..eq].trim().to_string();
         let value = rest[eq + 1..].trim_start();
         let offset = rest.len() - value.len();
@@ -187,8 +189,8 @@ fn open_tag(text: &str) -> Result<(Element, bool, usize), String> {
             .chars()
             .next()
             .filter(|c| *c == '"' || *c == '\'')
-            .ok_or("속성 값에 따옴표가 없습니다.")?;
-        let close = value[1..].find(quote).ok_or("속성 값이 닫히지 않았습니다.")?;
+            .ok_or(t!("속성 값에 따옴표가 없습니다."))?;
+        let close = value[1..].find(quote).ok_or(t!("속성 값이 닫히지 않았습니다."))?;
         let raw = &value[1..1 + close];
         let normalized: String = raw.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
         element.attrs.push((key, decode(&normalized)?));
@@ -205,7 +207,7 @@ fn decode(text: &str) -> Result<String, String> {
     let mut rest = text;
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
-        let end = rest[at..].find(';').ok_or("XML 개체 참조가 끝나지 않았습니다.")?;
+        let end = rest[at..].find(';').ok_or(t!("XML 개체 참조가 끝나지 않았습니다."))?;
         let entity = &rest[at + 1..at + end];
         let c = match entity {
             "amp" => '&',
@@ -222,7 +224,7 @@ fn decode(text: &str) -> Result<String, String> {
                     None
                 };
                 code.and_then(char::from_u32)
-                    .ok_or_else(|| format!("XML 개체 &{entity};을(를) 모릅니다."))?
+                    .ok_or_else(|| tf!("XML 개체 &{entity};을(를) 모릅니다.", entity))?
             }
         };
         out.push(c);

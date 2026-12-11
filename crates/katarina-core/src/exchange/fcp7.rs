@@ -9,6 +9,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use katarina_i18n::{t, tf};
+
 use super::xml::{Element, Writer, parse};
 use super::{
     Fade, Item, Lane, Mark, Media, Timeline, kind_of, path_to_url, ticks_of_frames, transition_kind, transition_name,
@@ -355,9 +357,9 @@ impl RawFade {
 pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Result<Timeline, String> {
     let doc = parse(text)?;
     if doc.name != "xmeml" {
-        return Err("Final Cut Pro XML(xmeml)이 아닙니다.".into());
+        return Err(t!("Final Cut Pro XML(xmeml)이 아닙니다.").into());
     }
-    let seq = find_sequence(&doc).ok_or("XML에 시퀀스가 없습니다.")?;
+    let seq = find_sequence(&doc).ok_or(t!("XML에 시퀀스가 없습니다."))?;
     let rate = read_rate(seq).unwrap_or_else(|| FrameRate::new(30, 1).expect("valid"));
     let chars = |kind: &str| seq.at(&format!("media/{kind}/format/samplecharacteristics"));
     let mut out = Timeline {
@@ -525,15 +527,16 @@ pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Resul
         });
     }
     if unsupported > 0 {
-        warnings.push(format!(
-            "파일이 아닌 클립(생성기, 중첩 시퀀스) {unsupported}개는 가져오지 않았습니다."
+        warnings.push(tf!(
+            "파일이 아닌 클립(생성기, 중첩 시퀀스) {unsupported}개는 가져오지 않았습니다.",
+            unsupported
         ));
     }
     if effects {
-        warnings.push("Time Remap 말고 다른 필터는 가져오지 않았습니다.".into());
+        warnings.push(t!("Time Remap 말고 다른 필터는 가져오지 않았습니다.").into());
     }
     if ramps {
-        warnings.push("가변 속도(Time Remap 키프레임)는 고른 속도로 가져왔습니다.".into());
+        warnings.push(t!("가변 속도(Time Remap 키프레임)는 고른 속도로 가져왔습니다.").into());
     }
     Ok(out)
 }

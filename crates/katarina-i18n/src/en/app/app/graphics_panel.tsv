@@ -1,0 +1,118 @@
+# crates/katarina-app/src/app/graphics_panel.rs — 기본 그래픽 패널의 편집. 형식: crates/katarina-i18n/src/table.rs
+찾아보기	Browse
+그래픽 클립을 선택하거나 프로그램 모니터에서 문자 도구(T) 사용	Select a graphic clip, or use the Type tool (T) on the Program monitor
+새 그래픽 만들기	Create new graphic
+속성을 편집할 레이어를 선택하세요.	Select a layer to edit its properties.
+반응형 디자인 - 위치	Responsive Design - Position
+비디오 프레임	Video Frame
+고정 대상	Pin To
+고정된 가장자리	Pinned Edges
+왼쪽 고정	Pin Left
+위쪽 고정	Pin Top
+오른쪽 고정	Pin Right
+아래쪽 고정	Pin Bottom
+반응형 디자인 - 시간	Responsive Design - Time
+인트로 길이	Intro Duration
+아웃트로 길이	Outro Duration
+롤	Roll
+왼쪽으로 크롤	Crawl Left
+오른쪽으로 크롤	Crawl Right
+화면 밖에서 시작	Start Off Screen
+화면 밖에서 끝	End Off Screen
+천천히 들어가기	Ease In
+천천히 나오기	Ease Out
+레이어	Layers
+새 텍스트 레이어	New Text Layer
+새 텍스트	New Text
+새 사각형	New Rectangle
+새 타원	New Ellipse
+레이어 삭제	Delete Layer
+{name} 보이기	Show {name}
+{name} 애니메이션 전환	Toggle animation: {name}
+애니메이션 전환	Toggle animation
+정렬 및 변형	Align and Transform
+왼쪽 정렬	Align Left
+가로 가운데 정렬	Align Center Horizontally
+오른쪽 정렬	Align Right
+위쪽 정렬	Align Top
+세로 가운데 정렬	Align Center Vertically
+아래쪽 정렬	Align Bottom
+position	위치	Position
+위치 X	Position X
+위치 Y	Position Y
+기준점	Anchor Point
+기준점 X	Anchor Point X
+기준점 Y	Anchor Point Y
+배율	Scale
+회전	Rotation
+불투명도	Opacity
+텍스트 속성	Text Properties
+소스 텍스트	Source Text
+글꼴	Font
+글꼴 스타일	Font Style
+글꼴 크기	Font Size
+align	정렬	Alignment
+텍스트 왼쪽 정렬	Left Align Text
+텍스트 가운데 정렬	Center Align Text
+텍스트 오른쪽 정렬	Right Align Text
+양쪽 정렬	Justify
+자간	Tracking
+행간	Leading
+기준선 이동	Baseline Shift
+graphics	방향	Orientation
+텍스트 상자 너비	Text Box Width
+텍스트 상자 높이	Text Box Height
+스타일	Style
+가짜 굵게	Faux Bold
+가짜 기울임꼴	Faux Italic
+모두 대문자	All Caps
+작은 대문자	Small Caps
+밑줄	Underline
+취소선	Strikethrough
+커닝	Kerning
+shape	모양	Shape
+패스	Path
+모양 종류	Shape Type
+크기	Size
+크기 X	Size X
+크기 Y	Size Y
+모서리 반경	Corner Radius
+다각형 변 수	Polygon Sides
+{label} 너비	{label} Width
+바깥쪽	Outer
+중앙	Center
+안쪽	Inner
+{label} 유형	{label} Type
+칠	Fill
+채우기 색상	Fill Color
+fill	단색	Solid
+선형 그레이디언트	Linear Gradient
+채우기 유형	Fill Type
+그레이디언트	Gradient
+그레이디언트 시작	Gradient Start
+그레이디언트 끝	Gradient End
+   각도	   Angle
+그레이디언트 각도	Gradient Angle
+선	Stroke
+선 2	Stroke 2
+배경	Background
+배경 색상	Background Color
+   불투명도	   Opacity
+배경 불투명도	Background Opacity
+   크기	   Size
+배경 크기	Background Size
+   모서리 반경	   Corner Radius
+배경 모서리 반경	Background Corner Radius
+그림자	Shadow
+그림자 색상	Shadow Color
+그림자 불투명도	Shadow Opacity
+그림자 각도	Shadow Angle
+   거리	   Distance
+그림자 거리	Shadow Distance
+그림자 크기	Shadow Size
+   흐림	   Blur
+그림자 흐림	Shadow Blur
+효과 켜기/끄기	Toggle Effect
+{title} 켜기/끄기	{title} On/Off
+효과 재설정	Reset Effect
+{title} 재설정	Reset {title}

@@ -1,0 +1,6 @@
+# crates/katarina-app/src/timeline/automation.rs — 트랙 키프레임 줄과 믹스 줄. 형식: crates/katarina-i18n/src/table.rs
+{track} {lane} 트랙 키프레임	{track} {lane} Track Keyframes
+{track} {lane} 키프레임 {n}	{track} {lane} Keyframe {n}
+삭제	Delete
+믹스	Mix
+타임라인 믹스 볼륨	Timeline Mix Volume

@@ -12,6 +12,7 @@
 //! | 벡터스코프 HLS | 빨강이 BT.709의 빨강 각도, 색조가 각, HLS 채도 × 0.5가 반지름 |
 
 use eframe::egui::{Rect, vec2};
+use katarina_i18n::{t, tn};
 
 /// 신호의 최대 크기.
 const SIGNAL_MAX: (usize, usize) = (480, 270);
@@ -41,11 +42,11 @@ impl ScopeKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            ScopeKind::VectorscopeYuv => "벡터스코프 YUV",
-            ScopeKind::VectorscopeHls => "벡터스코프 HLS",
-            ScopeKind::Histogram => "히스토그램",
-            ScopeKind::Parade => "퍼레이드",
-            ScopeKind::Waveform => "파형",
+            ScopeKind::VectorscopeYuv => t!("벡터스코프 YUV"),
+            ScopeKind::VectorscopeHls => t!("벡터스코프 HLS"),
+            ScopeKind::Histogram => t!("히스토그램"),
+            ScopeKind::Parade => t!("퍼레이드"),
+            ScopeKind::Waveform => t!("파형"),
         }
     }
 }
@@ -69,9 +70,9 @@ impl WaveformType {
     pub fn label(self) -> &'static str {
         match self {
             WaveformType::Rgb => "RGB",
-            WaveformType::Luma => "루마",
+            WaveformType::Luma => t!("루마"),
             WaveformType::Yc => "YC",
-            WaveformType::YcNoChroma => "YC(크로마 없음)",
+            WaveformType::YcNoChroma => t!("YC(크로마 없음)"),
         }
     }
 }
@@ -90,7 +91,7 @@ impl ParadeType {
         match self {
             ParadeType::Rgb => "RGB",
             ParadeType::Yuv => "YUV",
-            ParadeType::RgbWhite => "RGB-흰색",
+            ParadeType::RgbWhite => t!("RGB-흰색"),
         }
     }
 }
@@ -108,7 +109,7 @@ impl ColorSpace {
 
     pub fn label(self) -> &'static str {
         match self {
-            ColorSpace::Auto => "자동",
+            ColorSpace::Auto => t!("자동"),
             ColorSpace::Rec601 => "Rec. 601",
             ColorSpace::Rec709 => "Rec. 709",
         }
@@ -135,9 +136,9 @@ impl Brightness {
 
     pub fn label(self) -> &'static str {
         match self {
-            Brightness::Dimmed => "흐리게",
-            Brightness::Normal => "표준",
-            Brightness::Bright => "밝음",
+            Brightness::Dimmed => t!("흐리게"),
+            Brightness::Normal => t!("표준"),
+            Brightness::Bright => t!("밝음"),
         }
     }
 
@@ -162,8 +163,8 @@ impl Scale {
 
     pub fn label(self) -> &'static str {
         match self {
-            Scale::Bits8 => "8비트",
-            Scale::Float => "부동",
+            Scale::Bits8 => t!("8비트"),
+            Scale::Float => t!("부동"),
         }
     }
 }
@@ -233,7 +234,7 @@ pub const PRESETS: [Preset; 8] = {
     use ScopeKind::*;
     [
         (
-            "파형(RGB)",
+            tn!("파형(RGB)"),
             &[Waveform],
             WaveformType::Rgb,
             ParadeType::Rgb,
@@ -241,7 +242,7 @@ pub const PRESETS: [Preset; 8] = {
             true,
         ),
         (
-            "파형(루마)",
+            tn!("파형(루마)"),
             &[Waveform],
             WaveformType::Luma,
             ParadeType::Rgb,
@@ -249,7 +250,7 @@ pub const PRESETS: [Preset; 8] = {
             true,
         ),
         (
-            "퍼레이드(RGB)",
+            tn!("퍼레이드(RGB)"),
             &[Parade],
             WaveformType::Rgb,
             ParadeType::Rgb,
@@ -257,7 +258,7 @@ pub const PRESETS: [Preset; 8] = {
             true,
         ),
         (
-            "벡터스코프(YUV)",
+            tn!("벡터스코프(YUV)"),
             &[VectorscopeYuv],
             WaveformType::Rgb,
             ParadeType::Rgb,
@@ -265,7 +266,7 @@ pub const PRESETS: [Preset; 8] = {
             true,
         ),
         (
-            "벡터스코프 + 파형 YC",
+            tn!("벡터스코프 + 파형 YC"),
             &[VectorscopeYuv, Waveform],
             WaveformType::Yc,
             ParadeType::Rgb,
@@ -273,7 +274,7 @@ pub const PRESETS: [Preset; 8] = {
             true,
         ),
         (
-            "4개 스코프(YUV, 부동, 클램프 없음)",
+            tn!("4개 스코프(YUV, 부동, 클램프 없음)"),
             &[VectorscopeYuv, Histogram, Parade, Waveform],
             WaveformType::Yc,
             ParadeType::Yuv,
@@ -281,7 +282,7 @@ pub const PRESETS: [Preset; 8] = {
             false,
         ),
         (
-            "4개 스코프(RGB, 8비트)",
+            tn!("4개 스코프(RGB, 8비트)"),
             &[VectorscopeYuv, Histogram, Parade, Waveform],
             WaveformType::Rgb,
             ParadeType::Rgb,
@@ -289,7 +290,7 @@ pub const PRESETS: [Preset; 8] = {
             true,
         ),
         (
-            "HLS 벡터스코프 + 히스토그램",
+            tn!("HLS 벡터스코프 + 히스토그램"),
             &[VectorscopeHls, Histogram],
             WaveformType::Rgb,
             ParadeType::Rgb,

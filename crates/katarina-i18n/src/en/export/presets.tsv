@@ -1,0 +1,62 @@
+# export/presets.rs
+소스와 일치 – 적응형 높은 비트 전송률	Match Source – Adaptive High Bitrate
+소스와 일치	Match Source
+웹 및 소셜	Web & Social
+방송	Broadcast
+이미지 시퀀스	Image Sequence
+H.264, 시퀀스 프레임 크기·속도, 비트 전송률은 프레임 크기에 맞춤(픽셀당 0.2비트)	H.264 at the sequence's frame size and rate; bitrate adapts to the frame size (0.2 bits per pixel)
+소스와 일치 – 적응형 중간 비트 전송률	Match Source – Adaptive Medium Bitrate
+H.264, 시퀀스 프레임 크기·속도, 픽셀당 0.1비트	H.264 at the sequence's frame size and rate; 0.1 bits per pixel
+소스와 일치 – 적응형 낮은 비트 전송률	Match Source – Adaptive Low Bitrate
+H.264, 시퀀스 프레임 크기·속도, 픽셀당 0.05비트	H.264 at the sequence's frame size and rate; 0.05 bits per pixel
+고품질 1080p HD	High Quality 1080p HD
+H.264 1920×1080, VBR 1패스, 목표 20 Mbps, AAC 320 kbps	H.264 1920×1080, VBR 1 pass, 20 Mbps target, AAC 320 kbps
+고품질 2160p 4K	High Quality 2160p 4K
+H.264 3840×2160, VBR 1패스, 목표 60 Mbps, AAC 320 kbps	H.264 3840×2160, VBR 1 pass, 60 Mbps target, AAC 320 kbps
+H.264 1920×1080 동영상 공유 사이트용, VBR 1패스, 16 Mbps	H.264 1920×1080 for video sharing sites, VBR 1 pass, 16 Mbps
+H.264 3840×2160 동영상 공유 사이트용, VBR 1패스, 45 Mbps	H.264 3840×2160 for video sharing sites, VBR 1 pass, 45 Mbps
+H.264 1920×1080, VBR 2패스, 18 Mbps	H.264 1920×1080, VBR 2 pass, 18 Mbps
+H.264 3840×2160, VBR 2패스, 50 Mbps	H.264 3840×2160, VBR 2 pass, 50 Mbps
+소셜 세로 1080×1920	Social Vertical 1080×1920
+H.264 9:16 세로, 숏폼 소셜 비디오용, 채우기 비율, 12 Mbps	H.264 9:16 portrait for short-form social video, scaled to fill, 12 Mbps
+QuickTime, ProRes 422 HQ, 24비트 48 kHz PCM	QuickTime, ProRes 422 HQ, 24-bit 48 kHz PCM
+QuickTime, ProRes 422, 24비트 48 kHz PCM	QuickTime, ProRes 422, 24-bit 48 kHz PCM
+QuickTime, ProRes 422 LT, 24비트 48 kHz PCM	QuickTime, ProRes 422 LT, 24-bit 48 kHz PCM
+QuickTime, ProRes 422 Proxy, 24비트 48 kHz PCM	QuickTime, ProRes 422 Proxy, 24-bit 48 kHz PCM
+QuickTime, ProRes 4444 (4:4:4), 24비트 48 kHz PCM	QuickTime, ProRes 4444 (4:4:4), 24-bit 48 kHz PCM
+Apple ProRes 4444(알파 포함)	Apple ProRes 4444 with Alpha
+QuickTime, ProRes 4444 (4:4:4) 알파 채널 포함, 24비트 48 kHz PCM	QuickTime, ProRes 4444 (4:4:4) with alpha channel, 24-bit 48 kHz PCM
+QuickTime, ProRes 4444 XQ (4:4:4), 24비트 48 kHz PCM	QuickTime, ProRes 4444 XQ (4:4:4), 24-bit 48 kHz PCM
+QuickTime, DNxHR HQ (8비트 4:2:2), 24비트 48 kHz PCM	QuickTime, DNxHR HQ (8-bit 4:2:2), 24-bit 48 kHz PCM
+QuickTime, DNxHR SQ (8비트 4:2:2), 24비트 48 kHz PCM	QuickTime, DNxHR SQ (8-bit 4:2:2), 24-bit 48 kHz PCM
+QuickTime, DNxHR LB (8비트 4:2:2), 24비트 48 kHz PCM	QuickTime, DNxHR LB (8-bit 4:2:2), 24-bit 48 kHz PCM
+H.264 High 10 마스터	H.264 High 10 Master
+H.264 High 10 (10비트 4:2:0), 시퀀스 크기, 고정 품질 CRF 16, AAC 320 kbps, 10비트 마스터	H.264 High 10 (10-bit 4:2:0) at the sequence's size, constant quality CRF 16, AAC 320 kbps; a 10-bit master
+H.264 High 10 Intra (10비트 4:2:0, 모든 프레임이 키프레임), CRF 12, AAC 320 kbps, 편집하기 쉬운 중간 파일	H.264 High 10 Intra (10-bit 4:2:0, every frame a keyframe), CRF 12, AAC 320 kbps; an edit-friendly intermediate
+PNG 시퀀스	PNG Sequence
+시퀀스 프레임 크기의 번호 매긴 PNG 스틸	Numbered PNG stills at the sequence's frame size
+TIFF 시퀀스	TIFF Sequence
+번호 매긴 TIFF 스틸 (RGB, 8비트)	Numbered TIFF stills (RGB, 8-bit)
+BMP 시퀀스	BMP Sequence
+번호 매긴 BMP 스틸 (24비트)	Numbered BMP stills (24-bit)
+JPEG 시퀀스	JPEG Sequence
+번호 매긴 JPEG 스틸 (품질 90)	Numbered JPEG stills (quality 90)
+Targa 시퀀스	Targa Sequence
+번호 매긴 Targa 스틸 (24비트, 무압축)	Numbered Targa stills (24-bit, uncompressed)
+DPX 시퀀스	DPX Sequence
+번호 매긴 DPX 스틸 (10비트 RGB)	Numbered DPX stills (10-bit RGB)
+OpenEXR 시퀀스	OpenEXR Sequence
+번호 매긴 OpenEXR 스틸 (half float, 선형, 무압축)	Numbered OpenEXR stills (half float, linear, uncompressed)
+애니메이션 GIF 640×360	Animated GIF 640×360
+반복 GIF, 640×360, 15 fps	Looping GIF, 640×360 at 15 fps
+파형 오디오 48 kHz 16비트	Waveform Audio 48 kHz 16-bit
+WAV, 스테레오 48 kHz 16비트 PCM	WAV, stereo 48 kHz 16-bit PCM
+파형 오디오 48 kHz 24비트	Waveform Audio 48 kHz 24-bit
+WAV, 스테레오 48 kHz 24비트 PCM	WAV, stereo 48 kHz 24-bit PCM
+AIFF 48 kHz 16비트	AIFF 48 kHz 16-bit
+AIFF, 스테레오 48 kHz 16비트 PCM	AIFF, stereo 48 kHz 16-bit PCM
+AAC 오디오 48 kHz 320 kbps	AAC Audio 48 kHz 320 kbps
+MPEG-4 오디오(.m4a), 스테레오 48 kHz AAC-LC 320 kbps	MPEG-4 audio (.m4a), stereo 48 kHz AAC-LC at 320 kbps
+FLAC 48 kHz 24비트	FLAC 48 kHz 24-bit
+FLAC, 스테레오 48 kHz 24비트, 무손실	FLAC, stereo 48 kHz 24-bit, lossless
+오디오만	Audio Only

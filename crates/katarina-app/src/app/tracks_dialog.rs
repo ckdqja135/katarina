@@ -7,6 +7,7 @@
 
 use eframe::egui::{self, Color32, ComboBox, DragValue, Key, RichText, Ui};
 use katarina_core::{EditCommand, Sequence, Track, TrackChannels, TrackId, TrackKind};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -148,11 +149,11 @@ pub(super) fn buttons(ui: &mut Ui, ok_enabled: bool) -> Option<bool> {
     let mut done = None;
     ui.add_space(10.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        let ok = egui::Button::new(RichText::new("확인").color(Color32::WHITE)).fill(theme::ACCENT);
+        let ok = egui::Button::new(RichText::new(t!("확인")).color(Color32::WHITE)).fill(theme::accent());
         if ui.add_enabled(ok_enabled, ok).clicked() {
             done = Some(true);
         }
-        if ui.button("취소").clicked() {
+        if ui.button(t!("취소")).clicked() {
             done = Some(false);
         }
     });
@@ -166,10 +167,10 @@ fn add_form(
     groups: [(&mut u32, &mut usize); 2],
     audio_type: &mut TrackChannels,
 ) -> Option<bool> {
-    ui.label(RichText::new("트랙 추가").font(theme::semibold(15.0)));
+    ui.label(RichText::new(t!("트랙 추가")).font(theme::semibold(15.0)));
     for ((amount, after), (kind, title)) in groups.into_iter().zip([
-        (TrackKind::Video, "비디오 트랙 추가"),
-        (TrackKind::Audio, "오디오 트랙 추가"),
+        (TrackKind::Video, t!("비디오 트랙 추가")),
+        (TrackKind::Audio, t!("오디오 트랙 추가")),
     ]) {
         let tracks = match kind {
             TrackKind::Video => seq.video_tracks(),
@@ -183,16 +184,16 @@ fn add_form(
                 .num_columns(2)
                 .spacing([10.0, 6.0])
                 .show(ui, |ui| {
-                    ui.label("수량");
+                    ui.label(t!("수량"));
                     ui.add(DragValue::new(amount).range(0..=MAX_ADDED).speed(0.1));
                     ui.end_row();
-                    ui.label("배치");
+                    ui.label(t!("배치"));
                     *after = (*after).min(tracks.len());
                     let place = |n: usize| match n.checked_sub(1).and_then(|i| tracks.get(i)) {
-                        Some(t) => format!("{} 뒤", t.name),
-                        None => "첫 트랙 앞".to_string(),
+                        Some(t) => tf!("{name} 뒤", name = t.name),
+                        None => t!("첫 트랙 앞").to_string(),
                     };
-                    let name = format!("{title} 배치");
+                    let name = tf!("{title} 배치", title);
                     let response = ComboBox::from_id_salt(("add-tracks-placement", title))
                         .selected_text(place(*after))
                         .width(180.0)
@@ -205,17 +206,17 @@ fn add_form(
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
                     ui.end_row();
                     if kind == TrackKind::Audio {
-                        ui.label("트랙 유형");
+                        ui.label(t!("트랙 유형"));
                         let response = ComboBox::from_id_salt("add-tracks-type")
-                            .selected_text(audio_type.name())
+                            .selected_text(t_dyn(audio_type.name()))
                             .width(180.0)
                             .show_ui(ui, |ui| {
                                 for t in TrackChannels::ALL {
-                                    ui.selectable_value(audio_type, t, t.name());
+                                    ui.selectable_value(audio_type, t, t_dyn(t.name()));
                                 }
                             })
                             .response;
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "트랙 유형"));
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("트랙 유형")));
                         ui.end_row();
                     }
                 });
@@ -226,11 +227,11 @@ fn add_form(
 
 /// 트랙 삭제: 종류마다 지울지와 지울 트랙(모든 빈 트랙이나 한 트랙).
 fn delete_form(ui: &mut Ui, seq: &Sequence, groups: [(&mut bool, &mut Option<TrackId>); 2]) -> Option<bool> {
-    ui.label(RichText::new("트랙 삭제").font(theme::semibold(15.0)));
+    ui.label(RichText::new(t!("트랙 삭제")).font(theme::semibold(15.0)));
     let mut any = false;
     for ((on, target), (tracks, title, check)) in groups.into_iter().zip([
-        (seq.video_tracks(), "비디오 트랙", "비디오 트랙 삭제"),
-        (seq.audio_tracks(), "오디오 트랙", "오디오 트랙 삭제"),
+        (seq.video_tracks(), t!("비디오 트랙"), t!("비디오 트랙 삭제")),
+        (seq.audio_tracks(), t!("오디오 트랙"), t!("오디오 트랙 삭제")),
     ]) {
         ui.add_space(8.0);
         ui.label(RichText::new(title).strong());
@@ -241,17 +242,17 @@ fn delete_form(ui: &mut Ui, seq: &Sequence, groups: [(&mut bool, &mut Option<Tra
         }
         let shown = |target: Option<TrackId>| match target.and_then(|id| tracks.iter().find(|t| t.id == id)) {
             Some(t) => t.name.clone(),
-            None => "모든 빈 트랙".to_string(),
+            None => t!("모든 빈 트랙").to_string(),
         };
         ui.horizontal(|ui| {
             ui.add_space(22.0);
             ui.add_enabled_ui(*on, |ui| {
-                let name = format!("{check} 대상");
+                let name = tf!("{check} 대상", check);
                 let response = ComboBox::from_id_salt(("delete-tracks", title))
                     .selected_text(shown(*target))
                     .width(170.0)
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(target, None, "모든 빈 트랙");
+                        ui.selectable_value(target, None, t!("모든 빈 트랙"));
                         for t in tracks {
                             ui.selectable_value(target, Some(t.id), &t.name);
                         }

@@ -610,3 +610,57 @@ fn make_subclip_turns_the_source_marks_into_an_item_that_shows_and_places_only_i
     e.press(Key::End);
     e.wait_source(89);
 }
+
+/// 보기 ▸ 표시 모드 ▸ 비교 보기(FilmCraft와 같다): 프로그램 모니터 왼쪽 반에 기준 프레임(켤 때의 재생 헤드), 오른쪽
+/// 반에 지금 프레임. 기준 막대의 단추로 기준을 한 프레임씩 옮기거나 재생 헤드로 설정한다.
+#[test]
+fn comparison_view_shows_a_reference_frame_beside_the_program() {
+    use egui_kittest::kittest::Queryable;
+    let mut e = editor();
+    e.seek_sequence(20);
+    e.menu(&["보기", "표시 모드", "비교 보기"]);
+    let wait_reference = |e: &mut Editor, frame: i64| {
+        let started = Instant::now();
+        while e.app().comparison_frame() != Some(frame) {
+            e.harness.step();
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "reference at {:?}",
+                e.app().comparison_frame()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        e.steps(1);
+    };
+    wait_reference(&mut e, 20);
+    e.harness.get_by_label("기준 프레임");
+    if std::env::var_os("KATARINA_UI_SCREENSHOTS").is_some() {
+        let shots = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+        std::fs::create_dir_all(&shots).unwrap();
+        e.harness.render().unwrap().save(shots.join("comparison.png")).unwrap();
+    }
+
+    // 재생 헤드를 옮겨도 기준은 그대로다. 단추로 한 프레임씩 옮기고 재생 헤드로 설정한다.
+    e.seek_sequence(75);
+    assert_eq!(e.app().comparison_frame(), Some(20));
+    e.harness.get_by_label("기준: 다음 프레임").click();
+    e.steps(2);
+    wait_reference(&mut e, 21);
+    e.harness.get_by_label("기준: 이전 프레임").click();
+    e.steps(1);
+    e.harness.get_by_label("기준: 이전 프레임").click();
+    e.steps(2);
+    wait_reference(&mut e, 19);
+    e.harness.get_by_label("기준을 재생 헤드로 설정").click();
+    e.steps(2);
+    wait_reference(&mut e, 75);
+    common::check_names(&e.harness);
+
+    // 다른 표시 모드로 바꾸면 기준 프레임을 읽지 않는다. 다시 켜면 그 기준이다.
+    e.menu(&["보기", "표시 모드", "합성 비디오"]);
+    e.steps(1);
+    assert_eq!(e.app().comparison_frame(), None);
+    assert!(e.harness.query_by_label("기준 프레임").is_none());
+    e.menu(&["보기", "표시 모드", "비교 보기"]);
+    wait_reference(&mut e, 75);
+}

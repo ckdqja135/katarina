@@ -1,0 +1,66 @@
+# core/template.rs
+내 템플릿	My Templates
+하단 자막	Lower Thirds
+엔딩 크레딧	End Credits
+콜아웃	Callouts
+이름	Name
+직함	Role
+하단 자막 – 판	Lower Third – Slab
+이름에 따라 넓어지는 색상 판 위의 이름과 직함.	Name and role on a coloured slab that widens with the name.
+판 색상	Slab Color
+강조 색상	Accent Color
+이름 색상	Name Color
+직함 표시	Show Role
+글꼴	Font
+하단 자막 – 선	Lower Third – Rule
+이름 너비에 항상 맞는 가는 선 위의 이름.	Name over a thin rule that always matches the name's width.
+이름 크기	Name Size
+부제	Subtitle
+제목 – 가운데	Title – Centered
+큰 가운데 제목, 강조선, 부제목.	Large centred title, accent rule and subtitle.
+제목 크기	Title Size
+제목 색상	Title Color
+제목 – 상자	Title – Boxed
+부드러운 그림자가 있는 둥근 카드 위 제목.	A title on a rounded card with a soft shadow.
+텍스트 색상	Text Color
+상자 색상	Box Color
+상자 불투명도	Box Opacity
+머리글	Heading
+크레딧	Credits
+엔딩 크레딧 – 롤	End Credits – Roll
+프레임 아래에서 올라와 위로 사라지는 가운데 크레딧.	Centred credits that roll up from below the frame and leave at the top.
+콜아웃 – 포인터	Callout – Pointer
+둥근 포인터가 있는 상자 레이블. 레이블을 옮기면 포인터가 따라갑니다.	A boxed label with a round pointer; move the label and the pointer follows.
+포인터 색상	Pointer Color
+콜아웃 – 태그	Callout – Tag
+텍스트에 맞는 둥근 태그와 상태 점.	A rounded tag that fits its text, with a status dot.
+태그 색상	Tag Color
+점 색상	Dot Color
+점 표시	Show Dot
+티커 – 크롤	Ticker – Crawl
+오른쪽에서 흘러 들어와 왼쪽으로 사라지는 뉴스형 자막.	A news-style line that crawls in from the right and leaves at the left.
+막대 색상	Bar Color
+Katarina 그래픽 템플릿이 아닙니다: {why}	Not a Katarina graphics template: {why}
+잘못된 그래픽 템플릿: {why}	Invalid graphics template: {why}
+이 파일은 ZIP 압축 파일입니다(Adobe .mogrt 같은 다른 앱의 패키지?). Katarina는 다른 앱의 모션 그래픽 템플릿은 읽지 않고 자기 그래픽 템플릿(.kgt)만 읽습니다.	This file is a ZIP archive (another app's package, such as Adobe .mogrt?). Katarina reads only its own graphics templates (.kgt), not motion graphics templates from other apps.
+UTF-8 글이 아닙니다	Not UTF-8 text
+format이 "{format}"가 아닙니다	format is not "{format}"
+version이 없습니다	No version
+더 새로운 Katarina가 만든 그래픽 템플릿입니다(형식 버전 {v}, 이 판은 {version}까지 읽습니다)	This graphics template was made by a newer Katarina (format version {v}; this version reads up to {version})
+이름이 없습니다	No name
+레이어가 없습니다	No layers
+화면 크기가 잘못되었습니다 [{w}, {h}]	Invalid frame size [{w}, {h}]
+레이어 {i}의 번호(uid)가 하나뿐이 아닙니다	Layer {i}'s number (uid) is not unique
+속성 `{name}`의 이름표가 하나뿐이 아닙니다	The label of property `{name}` is not unique
+속성 `{name}`의 레이어가 없습니다	Property `{name}` has no layer
+속성 `{name}`: 레이어에 `{param}` 매개변수가 없습니다	Property `{name}`: the layer has no `{param}` parameter
+category	제목	Titles
+template	판	Slab
+template	강조	Accent
+template	선	Rule
+template	선 색상	Rule Color
+제목	Title
+포인터	Pointer
+태그	Tag
+template	점	Dot
+티커	Ticker

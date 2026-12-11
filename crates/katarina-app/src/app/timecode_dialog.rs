@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{AssetId, EditCommand, MediaKind};
+use katarina_i18n::t;
 
 use super::KatarinaApp;
 use crate::dock::Panel;
@@ -60,25 +61,25 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(300.0);
                 ui.label(
-                    RichText::new("클립 수정: 타임코드")
+                    RichText::new(t!("클립 수정: 타임코드"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+                let dim = |text: &str| RichText::new(text).color(theme::text_dim());
                 ui.add_enabled_ui(!draft.file, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(dim("타임코드 설정:"));
+                        ui.label(dim(t!("타임코드 설정:")));
                         let r = ui.add(egui::TextEdit::singleline(&mut draft.timecode).desired_width(120.0));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "타임코드 설정:"));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("타임코드 설정:")));
                     });
                 });
                 ui.horizontal(|ui| {
-                    ui.label(dim("테이프 이름:"));
+                    ui.label(dim(t!("테이프 이름:")));
                     let r = ui.add(egui::TextEdit::singleline(&mut draft.tape_name).desired_width(200.0));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "테이프 이름:"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("테이프 이름:")));
                 });
-                ui.checkbox(&mut draft.file, "파일 타임코드 사용");
+                ui.checkbox(&mut draft.file, t!("파일 타임코드 사용"));
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, valid) {
                     done = Some(pressed);
                 }

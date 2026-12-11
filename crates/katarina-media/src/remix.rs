@@ -24,6 +24,7 @@
 use std::sync::atomic::AtomicBool;
 
 use katarina_core::{FrameRate, MediaAsset, RemixPiece, RenderPlan, SeqFrame, Tick, sample_tick, tick_samples};
+use katarina_i18n::t;
 
 use crate::FfmpegTools;
 
@@ -156,12 +157,12 @@ pub enum RemixError {
 impl std::fmt::Display for RemixError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            RemixError::InvalidSampleRate => "리믹스할 수 없는 샘플 레이트입니다.",
-            RemixError::TooLong => "음악이 너무 길어 리믹스할 수 없습니다(10분까지).",
-            RemixError::TooComplex => "박자가 너무 많아 리믹스할 수 없습니다.",
-            RemixError::NoBeat => "소리에서 박자를 찾지 못했습니다.",
-            RemixError::TooShort => "음악이 너무 짧아 리믹스할 수 없습니다.",
-            RemixError::TargetTooShort => "목표 길이가 이 음악에는 너무 짧습니다.",
+            RemixError::InvalidSampleRate => t!("리믹스할 수 없는 샘플 레이트입니다."),
+            RemixError::TooLong => t!("음악이 너무 길어 리믹스할 수 없습니다(10분까지)."),
+            RemixError::TooComplex => t!("박자가 너무 많아 리믹스할 수 없습니다."),
+            RemixError::NoBeat => t!("소리에서 박자를 찾지 못했습니다."),
+            RemixError::TooShort => t!("음악이 너무 짧아 리믹스할 수 없습니다."),
+            RemixError::TargetTooShort => t!("목표 길이가 이 음악에는 너무 짧습니다."),
         })
     }
 }

@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use katarina_core::{FrameRate, Label, MediaAsset, MediaKind, Sequence, TransitionKind};
+use katarina_i18n::{t, tc};
 
 /// `frame`을 `HH:MM:SS:FF`로 쓴다. `drop`이면 29.97·59.94의 드롭 프레임 번호(`;`)다.
 pub fn timecode(frame: i64, rate: FrameRate, drop: bool) -> String {
@@ -172,7 +173,7 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
     let mut warned_remap = false;
     let audio = sequence.audio_tracks();
     if audio.len() > 4 && audio[4..].iter().any(|t| !t.clips().is_empty()) {
-        warnings.push("A5 이후의 오디오 트랙은 EDL에 쓰지 않았습니다.".to_string());
+        warnings.push(t!("A5 이후의 오디오 트랙은 EDL에 쓰지 않았습니다.").to_string());
     }
     let tracks: Vec<(usize, &katarina_core::Track)> = sequence
         .video_tracks()
@@ -219,7 +220,7 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
                 // 시간 다시 매기기는 EDL에 없어, 같은 원본 구간을 보이는 고른 속도로 쓴다.
                 if !warned_remap {
                     warned_remap = true;
-                    warnings.push("시간 다시 매기기는 EDL에 고른 속도로 썼습니다.".to_string());
+                    warnings.push(t!("시간 다시 매기기는 EDL에 고른 속도로 썼습니다.").to_string());
                 }
                 let span = clip.source_span(rate).0 as f64 / rate.frame_to_tick(clip.frames).0 as f64;
                 (span != 1.0).then_some(span)
@@ -230,7 +231,7 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
             cuts.push(Cut {
                 track: *track,
                 reel,
-                name: asset.map_or_else(|| "그래픽".to_string(), |a| a.name()),
+                name: asset.map_or_else(|| tc!("clip_name", "그래픽").to_string(), |a| a.name()),
                 path: path.unwrap_or_default(),
                 src_in: rate.tick_to_frame(clip.pace.hold.unwrap_or(clip.source_in)),
                 rec_in: clip.start.0,
@@ -245,7 +246,7 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
     if let Some(video) = sequence.video_tracks().first() {
         for t in video.transitions() {
             let (Some(from), Some(to), Some((start, _, cut))) = (t.from, t.to, video.transition_span(t)) else {
-                warnings.push("검정에서·검정으로의 페이드는 EDL에 컷으로 썼습니다.".to_string());
+                warnings.push(t!("검정에서·검정으로의 페이드는 EDL에 컷으로 썼습니다.").to_string());
                 continue;
             };
             let (Some(from), Some(to)) = (video.clip(from), video.clip(to)) else {
@@ -266,7 +267,7 @@ pub fn write_edl(sequence: &Sequence, assets: &[MediaAsset], folder: &Path) -> (
             cuts[b].rec_in = i64::MIN;
             dissolves.push((outgoing, incoming, t.frames));
             if t.kind != TransitionKind::CrossDissolve {
-                warnings.push("검정으로 물들이기 전환은 디졸브로 썼습니다.".to_string());
+                warnings.push(t!("검정으로 물들이기 전환은 디졸브로 썼습니다.").to_string());
             }
         }
     }
@@ -447,7 +448,7 @@ const CSV_BYTES_MAX: usize = 16 * 1024 * 1024;
 /// 같다). 사용자가 쓴 글 칸이 `=`, `+`, `-`, `@`로 시작하면 수식이 되지 않게 앞에 `'`를 붙인다. 너무 크면 그 까닭.
 pub fn write_marker_csv(sequence: &Sequence) -> Result<String, String> {
     if sequence.markers().len() > CSV_MARKERS_MAX {
-        return Err("마커가 너무 많습니다(최대 100000개).".into());
+        return Err(t!("마커가 너무 많습니다(최대 100000개).").into());
     }
     let rate = sequence.frame_rate();
     let drop = is_drop_frame(rate);
@@ -496,7 +497,7 @@ pub fn write_marker_csv(sequence: &Sequence) -> Result<String, String> {
         }
         csv.push_str("\r\n");
         if csv.len() > CSV_BYTES_MAX {
-            return Err("마커 보고서가 16MiB를 넘습니다.".into());
+            return Err(t!("마커 보고서가 16MiB를 넘습니다.").into());
         }
     }
     Ok(csv)

@@ -1,0 +1,97 @@
+# crates/katarina-app/src/app/export_page.rs — 내보내기 화면. 형식: crates/katarina-i18n/src/table.rs
+이 FFmpeg에 인코더가 없습니다	This FFmpeg build has no encoder for this format
+영상에 자막 새기기	Burn Captions into Video
+영상 + 자막 파일 따로	Create Sidecar File
+SubRip 자막(.srt)	SubRip Subtitle (.srt)
+자막 파일을 만들지 못했습니다(이미 있거나 쓸 수 없음): {path}	Couldn't create the caption file (it already exists or can't be written): {path}
+내보낼 범위가 비어 있습니다.	The range to export is empty.
+자막을 그리지 못했습니다: {e}	Couldn't render the captions: {e}
+내보낼 시퀀스를 여세요	Open a sequence to export
+대상	Destinations
+export	미디어 파일	Media File
+파일 이름	File Name
+폴더 고르기	Choose Folder
+사전 설정	Preset
+사용자 정의	Custom
+즐겨찾기	Favorites
+사전 설정 더 보기…	More presets…
+형식	Format
+멀티플렉서	Multiplexer
+시퀀스에 자막 트랙이 없습니다.	The sequence has no caption track.
+내보내기 옵션	Export Options
+파일 형식	File Format
+메타데이터	Metadata
+제목	Title
+작성자	Creator
+저작권	Copyright
+설명	Description
+주석	Comment
+오디오만	Audio Only
+재생 헤드	Playhead
+범위	Range
+전체 소스	Entire Source
+소스 시작/끝	Source In/Out
+{frames}프레임 ({seconds}초)	{frames} frames ({seconds} s)
+range	시작	Start
+range	끝	End
+suffix	초	 s
+비율 조정	Scaling
+맞춤 비율	Scale To Fit
+채우기 비율	Scale To Fill
+늘려서 채우기	Stretch To Fill
+{format}, 이미지 시퀀스	{format}, image sequence
+오디오 없음	No audio
+시퀀스, {w}×{h}, {rate}, {hz} Hz	Sequence, {w}×{h}, {rate}, {hz} Hz
+범위가 비어 있습니다	The range is empty
+범위 ({seconds}초)	Range ({seconds} s)
+출력	Output
+예상 파일 크기: {size}	Estimated file size: {size}
+대기열로 보내기	Send to Queue
+내보내는 중	Exporting
+프레임 크기	Frame Size
+소스와 일치	Match Source
+프레임 크기 가로	Frame Width
+프레임 크기 세로	Frame Height
+프레임 속도	Frame Rate
+필드 순서	Field Order
+프로그레시브	Progressive
+종횡비	Aspect
+알파 채널 포함	Include Alpha Channel
+켜면 GIF 투명도는 켜짐/꺼짐 두 가지입니다. 알파 128 미만은 투명, 128 이상은 불투명.	GIF transparency is either on or off: alpha below 128 is transparent, 128 and above is opaque.
+프로필	Profile
+압축	Compression
+품질	Quality
+10비트 색상	10-bit color
+올 인트라	All Intra
+모든 프레임을 키프레임으로(편집하기 쉬움, 파일 크기 증가)	Every frame a keyframe (edit-friendly, larger files)
+레벨	Level
+비트 전송률 인코딩	Bitrate Encoding
+VBR, 1패스	VBR, 1 pass
+VBR, 2패스	VBR, 2 pass
+CRF (고정 품질)	CRF (constant quality)
+품질(CRF)	Quality (CRF)
+목표 비트 전송률	Target Bitrate
+적응형(픽셀당 {bits}비트)	Adaptive ({bits} bits per pixel)
+bitrate	설정	Set
+최대 비트 전송률	Maximum Bitrate
+키프레임 간격	Key Frame Distance
+ 프레임	 frames
+오디오 내보내기	Export Audio
+오디오 형식	Audio Format
+소스와 일치({hz} Hz)	Match Source ({hz} Hz)
+채널	Channels
+오디오 비트 전송률	Audio Bitrate
+샘플 크기	Sample Size
+압축 수준	Compression Level
+0 가장 빠름, 8 가장 작음	0 fastest, 8 smallest
+{mode}, 목표 {mbps} Mbps	{mode}, target {mbps} Mbps
+High 10 Intra (10비트), {bitrate}	High 10 Intra (10-bit), {bitrate}
+High 10 (10비트), {bitrate}	High 10 (10-bit), {bitrate}
+모든 프레임 키프레임, {bitrate}	All keyframes, {bitrate}
+품질 {quality}	Quality {quality}
+10비트 RGB	10-bit RGB
+16비트 half float, 선형, 압축 {compression}	16-bit half float, linear, compression {compression}
+{w}×{h} ({par}), {rate}, 프로그레시브	{w}×{h} ({par}), {rate}, Progressive
+, 알파 포함	, with alpha
+비압축 {size} PCM	Uncompressed {size} PCM
+FLAC(무손실) {size}, 수준 {level}	FLAC (lossless) {size}, level {level}

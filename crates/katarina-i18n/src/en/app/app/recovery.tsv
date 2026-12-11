@@ -1,0 +1,20 @@
+# crates/katarina-app/src/app/recovery.rs — 저장 안 된 변경 사항 복구
+복구 사본을 읽지 못했습니다. {error}	Couldn't read the recovery copy. {error}
+저장하지 않은 변경이 없습니다.	There are no unsaved changes.
+복구한 프로젝트를 열었지만 새 복구 사본을 확인하지 못해 원래 복구 사본은 남겨 두었습니다({reason}). 프로젝트를 저장하거나 다른 이름으로 저장하세요.	The recovered project is open, but the new recovery copy couldn't be checked, so the original recovery copy was kept ({reason}). Save the project or save it under another name.
+복구한 프로젝트를 열었지만 이전 복구 폴더를 모두 지우지 못했습니다: {e}. 프로젝트를 저장하거나 다른 이름으로 저장하세요.	The recovered project is open, but the old recovery folders couldn't all be removed: {e}. Save the project or save it under another name.
+{when}의 “{name}” 저장 안 된 변경 사항을 복구했습니다.	Recovered the unsaved changes to “{name}” from {when}.
+복구 세션을 버리지 못했습니다: {e}	Couldn't discard the recovery session: {e}
+저장 안 된 변경 사항 복구	Recover Unsaved Changes
+“{name}”의 변경 사항을 저장하지 않은 채 Katarina가 닫혔습니다.	Katarina closed without saving the changes to “{name}”.
+“{name}”의 변경 사항을 저장하지 않은 채 Katarina가 비정상 종료되었습니다.	Katarina quit unexpectedly without saving the changes to “{name}”.
+{when}의 저장 안 된 변경 사항을 복구할까요?	Recover the unsaved changes from {when}?
+프로젝트가 아직 저장되지 않았습니다.	The project hasn't been saved yet.
+세션 {n}개에 저장 안 된 변경 사항이 있습니다:	{n} sessions have unsaved changes:
+버리기	Discard
+복구	Recover
+자동 저장 위치: {path}	Auto save location: {path}
+복구 사본: {path}	Recovery copy: {path}
+마지막 자동 저장 {a} · 마지막 복구 사본 {j}	Last auto save {a} · last recovery copy {j}
+마지막 자동 저장 {a}	Last auto save {a}
+마지막 복구 사본 {j}	Last recovery copy {j}

@@ -8,10 +8,11 @@
 //! 다음 찾기는 마지막 찾기의 다음 결과로 간다(끝에서 처음으로).
 
 use eframe::egui::{self, Color32, Key, RichText};
-use katarina_core::{AssetId, ClipId, SeqFrame};
+use katarina_core::{AssetId, ClipId, EditCommand, FindOp, FindQuery, FindRow, SeqFrame};
+use katarina_i18n::{t, t_dyn, tc, tf};
 
 use super::KatarinaApp;
-use super::project_panel::COLUMNS;
+use super::project_panel::{COLUMNS, column_key, row_cells};
 use crate::dock::Panel;
 use crate::theme;
 
@@ -29,43 +30,14 @@ enum Within {
     Markers,
 }
 
-/// 줄의 조건.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Op {
-    Contains,
-    Matches,
-    BeginsWith,
-    EndsWith,
-    DoesNotContain,
-}
-
-impl Op {
-    const ALL: [Op; 5] = [
-        Op::Contains,
-        Op::Matches,
-        Op::BeginsWith,
-        Op::EndsWith,
-        Op::DoesNotContain,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Op::Contains => "포함",
-            Op::Matches => "일치",
-            Op::BeginsWith => "다음으로 시작",
-            Op::EndsWith => "다음으로 끝남",
-            Op::DoesNotContain => "포함 안 함",
-        }
-    }
-
-    fn test(self, hay: &str, needle: &str) -> bool {
-        match self {
-            Op::Contains => hay.contains(needle),
-            Op::Matches => hay == needle,
-            Op::BeginsWith => hay.starts_with(needle),
-            Op::EndsWith => hay.ends_with(needle),
-            Op::DoesNotContain => !hay.contains(needle),
-        }
+/// 줄의 조건 이름.
+fn op_label(op: FindOp) -> &'static str {
+    match op {
+        FindOp::Contains => tc!("find_op", "포함"),
+        FindOp::Matches => t!("일치"),
+        FindOp::BeginsWith => t!("다음으로 시작"),
+        FindOp::EndsWith => t!("다음으로 끝남"),
+        FindOp::DoesNotContain => t!("포함 안 함"),
     }
 }
 
@@ -73,7 +45,7 @@ impl Op {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Row {
     column: usize,
-    op: Op,
+    op: FindOp,
     text: String,
 }
 
@@ -81,10 +53,54 @@ impl Default for Row {
     fn default() -> Self {
         Self {
             column: 1,
-            op: Op::Contains,
+            op: FindOp::Contains,
             text: String::new(),
         }
     }
+}
+
+impl Row {
+    fn to_core(&self) -> FindRow {
+        FindRow {
+            column: column_key(self.column).to_string(),
+            op: self.op,
+            text: self.text.clone(),
+        }
+    }
+}
+
+/// 열 칸과 조건 칸(찾기 창과 검색 빈 만들기 창).
+fn column_and_op(ui: &mut egui::Ui, salt: usize, row: &mut Row) {
+    let column = match row.column {
+        0 => t!("모두"),
+        c => t_dyn(COLUMNS[c - 1].0),
+    };
+    egui::ComboBox::from_id_salt(("find-column", salt))
+        .selected_text(column)
+        .width(130.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut row.column, 0, t!("모두"));
+            for (c, (name, ..)) in COLUMNS.iter().enumerate() {
+                ui.selectable_value(&mut row.column, c + 1, t_dyn(name));
+            }
+        });
+    egui::ComboBox::from_id_salt(("find-op", salt))
+        .selected_text(op_label(row.op))
+        .width(110.0)
+        .show_ui(ui, |ui| {
+            for op in FindOp::ALL {
+                ui.selectable_value(&mut row.op, op, op_label(op));
+            }
+        });
+}
+
+/// 검색 빈 만들기 창의 입력.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SearchBinDraft {
+    name: String,
+    row: Row,
+    /// 글자 칸에 포커스를 줬는지.
+    focused: bool,
 }
 
 /// 찾기 창의 입력.
@@ -129,30 +145,12 @@ impl FindDraft {
         self.rows().iter().all(|r| r.text.is_empty())
     }
 
-    /// 글자가 있는 줄들을 모두(하나 이상) 맞추는지. `cell`은 줄의 열에서 볼 글자들.
-    fn test<'a>(&self, cells: impl Fn(&Row) -> Vec<&'a str>) -> bool {
-        let fold = |s: &str| {
-            if self.case_sensitive {
-                s.to_string()
-            } else {
-                s.to_lowercase()
-            }
-        };
-        let row_ok = |r: &Row| {
-            let needle = fold(&r.text);
-            let hays: Vec<String> = cells(r).into_iter().map(fold).collect();
-            // 모두 열: "포함 안 함"은 어느 열에도 없을 때, 나머지는 어느 한 열이 맞을 때.
-            if r.op == Op::DoesNotContain {
-                hays.iter().all(|h| r.op.test(h, &needle))
-            } else {
-                hays.iter().any(|h| r.op.test(h, &needle))
-            }
-        };
-        let rows = self.rows().iter().filter(|r| !r.text.is_empty());
-        if self.match_all {
-            rows.into_iter().all(row_ok)
-        } else {
-            rows.into_iter().any(row_ok)
+    /// 찾기 조건(검색 빈과 같은 것).
+    fn query(&self) -> FindQuery {
+        FindQuery {
+            rows: self.rows().iter().map(Row::to_core).collect(),
+            match_all: self.match_all,
+            case_sensitive: self.case_sensitive,
         }
     }
 }
@@ -198,34 +196,32 @@ impl KatarinaApp {
             return Vec::new();
         }
         match draft.scope {
-            Scope::Project => self
-                .every_item_cells()
-                .into_iter()
-                .filter(|(_, cells)| {
-                    draft.test(|r| match r.column {
-                        0 => cells.iter().map(String::as_str).collect(),
-                        n => vec![cells[n - 1].as_str()],
-                    })
-                })
-                .map(|(id, _)| Hit::Item(id))
-                .collect(),
+            Scope::Project => {
+                let query = draft.query();
+                self.every_item_cells()
+                    .into_iter()
+                    .filter(|(_, cells)| query.matches(|r| row_cells(cells, r)))
+                    .map(|(id, _)| Hit::Item(id))
+                    .collect()
+            }
             Scope::Timeline => {
                 let Some(seq) = self.project.sequence() else {
                     return Vec::new();
                 };
+                let query = draft.query();
                 let mut hits: Vec<(SeqFrame, Hit)> = Vec::new();
                 if draft.within != Within::Markers {
                     for clip in seq.clips() {
                         let name = clip.label(self.project.asset(clip.asset));
-                        if draft.test(|_| vec![name.as_str()]) {
+                        if query.matches(|_| vec![name.as_str()]) {
                             hits.push((clip.start, Hit::Clip(clip.id, clip.start)));
                         }
                     }
                 }
                 if draft.within != Within::Clips {
                     for m in seq.markers() {
-                        let found = draft.test(|_| vec![m.name.as_str()])
-                            || !m.comment.is_empty() && draft.test(|_| vec![m.comment.as_str()]);
+                        let found = query.matches(|_| vec![m.name.as_str()])
+                            || !m.comment.is_empty() && query.matches(|_| vec![m.comment.as_str()]);
                         if found {
                             hits.push((m.at, Hit::Marker(m.at)));
                         }
@@ -263,13 +259,13 @@ impl KatarinaApp {
     /// 찾기 창의 찾기 단추: 첫 결과로 가고 알림을 단다.
     fn run_find(&mut self, draft: &mut FindDraft) {
         if draft.is_empty() {
-            draft.result = Some("찾을 글자를 넣으세요.".into());
+            draft.result = Some(t!("찾을 글자를 넣으세요.").into());
             return;
         }
         let shown = self.show_hit(draft, 0);
         draft.result = Some(match shown {
-            Some((index, total)) => format!("{total}개 중 {}번째 일치", index + 1),
-            None => "일치하는 항목이 없습니다.".into(),
+            Some((index, total)) => tf!("{total}개 중 {n}번째 일치", total, n = index + 1),
+            None => t!("일치하는 항목이 없습니다.").into(),
         });
         self.last_find = Some(LastFind {
             draft: draft.clone(),
@@ -287,13 +283,17 @@ impl KatarinaApp {
             .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18)))
             .show(ctx, |ui| {
                 ui.set_width(460.0);
-                ui.label(RichText::new("찾기").font(theme::semibold(14.0)).color(theme::TEXT));
+                ui.label(
+                    RichText::new(t!("찾기"))
+                        .font(theme::semibold(14.0))
+                        .color(theme::text()),
+                );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("찾을 위치:").color(theme::TEXT_DIM));
-                    ui.radio_value(&mut draft.scope, Scope::Project, "프로젝트");
+                    ui.label(RichText::new(t!("찾을 위치:")).color(theme::text_dim()));
+                    ui.radio_value(&mut draft.scope, Scope::Project, t!("프로젝트"));
                     ui.add_enabled_ui(has_sequence, |ui| {
-                        ui.radio_value(&mut draft.scope, Scope::Timeline, "타임라인");
+                        ui.radio_value(&mut draft.scope, Scope::Timeline, t!("타임라인"));
                     });
                 });
                 ui.separator();
@@ -309,45 +309,25 @@ impl KatarinaApp {
                 match draft.scope {
                     Scope::Timeline => {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("찾기:").color(theme::TEXT_DIM));
-                            find |= text_edit(ui, &mut draft.rows[0].text, 260.0, &mut draft.focused, "찾을 글자");
+                            ui.label(RichText::new(t!("찾기:")).color(theme::text_dim()));
+                            find |= text_edit(ui, &mut draft.rows[0].text, 260.0, &mut draft.focused, t!("찾을 글자"));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("검색:").color(theme::TEXT_DIM));
-                            ui.radio_value(&mut draft.within, Within::All, "클립 이름 및 마커");
-                            ui.radio_value(&mut draft.within, Within::Clips, "클립 이름");
-                            ui.radio_value(&mut draft.within, Within::Markers, "마커");
+                            ui.label(RichText::new(t!("검색:")).color(theme::text_dim()));
+                            ui.radio_value(&mut draft.within, Within::All, t!("클립 이름 및 마커"));
+                            ui.radio_value(&mut draft.within, Within::Clips, t!("클립 이름"));
+                            ui.radio_value(&mut draft.within, Within::Markers, t!("마커"));
                         });
                     }
                     Scope::Project => {
                         for (n, row) in draft.rows.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                let column = match row.column {
-                                    0 => "모두",
-                                    c => COLUMNS[c - 1].0,
-                                };
-                                egui::ComboBox::from_id_salt(("find-column", n))
-                                    .selected_text(column)
-                                    .width(130.0)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut row.column, 0, "모두");
-                                        for (c, (name, ..)) in COLUMNS.iter().enumerate() {
-                                            ui.selectable_value(&mut row.column, c + 1, *name);
-                                        }
-                                    });
-                                egui::ComboBox::from_id_salt(("find-op", n))
-                                    .selected_text(row.op.label())
-                                    .width(110.0)
-                                    .show_ui(ui, |ui| {
-                                        for op in Op::ALL {
-                                            ui.selectable_value(&mut row.op, op, op.label());
-                                        }
-                                    });
+                                column_and_op(ui, n, row);
                                 let mut focused = n > 0 || draft.focused;
                                 let name = if n == 0 {
-                                    "찾을 글자"
+                                    t!("찾을 글자")
                                 } else {
-                                    "두 번째 찾을 글자"
+                                    t!("두 번째 찾을 글자")
                                 };
                                 find |= text_edit(ui, &mut row.text, f32::INFINITY, &mut focused, name);
                                 if n == 0 {
@@ -356,28 +336,108 @@ impl KatarinaApp {
                             });
                         }
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("일치:").color(theme::TEXT_DIM));
-                            ui.radio_value(&mut draft.match_all, true, "모두");
-                            ui.radio_value(&mut draft.match_all, false, "하나 이상");
+                            ui.label(RichText::new(t!("일치:")).color(theme::text_dim()));
+                            ui.radio_value(&mut draft.match_all, true, t!("모두"));
+                            ui.radio_value(&mut draft.match_all, false, t!("하나 이상"));
                             ui.add_space(12.0);
-                            ui.checkbox(&mut draft.case_sensitive, "대소문자 구분");
+                            ui.checkbox(&mut draft.case_sensitive, t!("대소문자 구분"));
                         });
                     }
                 }
                 if let Some(result) = &draft.result {
                     ui.add_space(4.0);
-                    ui.label(RichText::new(result).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(result).color(theme::text_dim()));
                 }
                 ui.add_space(10.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let button = egui::Button::new(RichText::new("찾기").color(Color32::WHITE)).fill(theme::ACCENT);
+                    let button =
+                        egui::Button::new(RichText::new(t!("찾기")).color(Color32::WHITE)).fill(theme::accent());
                     find |= ui.add(button).clicked();
-                    done |= ui.button("완료").clicked();
+                    done |= ui.button(t!("완료")).clicked();
                 });
             });
         if find {
             self.run_find(&mut draft);
         }
         self.find = (!done && !modal.should_close()).then_some(draft);
+    }
+}
+
+impl KatarinaApp {
+    /// 파일 ▸ 새로 만들기 ▸ 검색 빈…: 찾을 글자는 프로젝트 패널의 검색 글자로 시작한다(FilmCraft와 같다).
+    pub(super) fn open_search_bin_dialog(&mut self) {
+        self.search_bin_dialog = Some(SearchBinDraft {
+            name: String::new(),
+            row: Row {
+                column: 0,
+                op: FindOp::Contains,
+                text: self.project_view.search.trim().to_string(),
+            },
+            focused: false,
+        });
+    }
+
+    /// 검색 빈 만들기 창: 이름(비면 찾을 글자), 열과 조건, 찾을 글자. 확인하면 프로젝트 패널 맨 위에 검색 빈이 생긴다.
+    pub(super) fn search_bin_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.search_bin_dialog.clone() else {
+            return;
+        };
+        let mut done = None;
+        let modal = egui::Modal::new(egui::Id::unique("search-bin"))
+            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18)))
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(
+                    RichText::new(t!("검색 빈 만들기"))
+                        .font(theme::semibold(14.0))
+                        .color(theme::text()),
+                );
+                ui.add_space(8.0);
+                egui::Grid::new("search-bin-grid")
+                    .num_columns(2)
+                    .spacing([8.0, 8.0])
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(t!("이름:")).color(theme::text_dim()));
+                        let name = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(260.0));
+                        name.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("검색 빈 이름")));
+                        ui.end_row();
+                        ui.label(RichText::new(t!("검색:")).color(theme::text_dim()));
+                        ui.horizontal(|ui| column_and_op(ui, 0, &mut draft.row));
+                        ui.end_row();
+                        ui.label(RichText::new(t!("찾기:")).color(theme::text_dim()));
+                        let text = ui.add(egui::TextEdit::singleline(&mut draft.row.text).desired_width(260.0));
+                        text.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("찾을 글자")));
+                        if !draft.focused {
+                            text.request_focus();
+                            draft.focused = true;
+                        }
+                        if text.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                            done = Some(true);
+                        }
+                        ui.end_row();
+                    });
+                if let Some(pressed) = super::tracks_dialog::buttons(ui, !draft.row.text.trim().is_empty()) {
+                    done = Some(pressed);
+                }
+            });
+        match done {
+            Some(true) if draft.row.text.trim().is_empty() => {
+                self.say(super::MessageKind::Error, t!("찾을 글자를 입력하세요."));
+                self.search_bin_dialog = Some(draft);
+            }
+            Some(true) => {
+                self.search_bin_dialog = None;
+                self.edit(EditCommand::NewSearchBin {
+                    name: draft.name.trim().to_string(),
+                    query: FindQuery {
+                        rows: vec![draft.row.to_core()],
+                        match_all: true,
+                        case_sensitive: false,
+                    },
+                });
+            }
+            Some(false) => self.search_bin_dialog = None,
+            None => self.search_bin_dialog = (!modal.should_close()).then_some(draft),
+        }
     }
 }

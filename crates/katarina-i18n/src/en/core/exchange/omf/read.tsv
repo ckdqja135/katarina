@@ -1,0 +1,9 @@
+# core/exchange/omf/read.rs
+OMF 시퀀스가 너무 커서 일부만 가져왔습니다(나머지는 버렸습니다).	The OMF sequence was too large, so only part of it was imported (the rest was dropped).
+OMF 머리 객체가 없습니다	No OMF header object
+OMF의 비디오 트랙은 가져오지 않았습니다(소리만 가져옵니다).	OMF video tracks were not imported (only sound is imported).
+OMF의 오디오 게인이 아닌 효과는 가져오지 않았습니다(입력만 썼습니다).	OMF effects other than audio gain were not imported (only the input was used).
+읽지 못하는 OMF 조각은 빈 곳으로 가져왔습니다.	Unreadable OMF pieces were imported as gaps.
+원본 클립을 찾기에 너무 큰 마스터 몹은 빈 곳으로 가져왔습니다.	Master mobs too large to trace to a source clip were imported as gaps.
+읽지 못하는 형식의 OMF 안 소리는 건너뛰었습니다.	Sound inside the OMF in an unreadable format was skipped.
+OMF의 중첩 시퀀스는 빈 곳으로 가져왔습니다.	OMF nested sequences were imported as gaps.

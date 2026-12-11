@@ -13,7 +13,7 @@
 //!    │[ 0.0 ]   ││[ 0.0 ]   ││[ 0.0 ]   │ ← 볼륨 값
 //!    │A1        ││A2        ││   믹스   │
 //!    └──────────┘└──────────┘└──────────┘
-//!   00:00:01:12      [⇤][⇥][▶]      00:00:12:00
+//!   00:00:01:12     [⇤][⇥][▶][●]    00:00:12:00
 //! ```
 //!
 //! - 스트립은 오디오 트랙(A1…), 서브믹스, 믹스. 서브믹스는 M·S만 있고, 이름을 오른쪽 단추로 누르면 지울 수 있다. 너비 98, 간격 100이고, 넘치면 가로로(⇧ 휠도), 높이가 모자라면 세로로 스크롤한다.
@@ -21,13 +21,14 @@
 //!   단계). 재생 중이면 멈추지 않고 지금 자리부터 새 소리로 이어 간다(끄는 동안에는 들리지 않는다). 값을 입력하면 바로
 //!   바꾼다. 줄에 트랙 키프레임이 있고 자동화를 읽으면 재생 헤드 자리의 키프레임이 바뀐다.
 //! - 페이더: 끌면 눈금을 따라(⌘는 열 배 곱게), 두 번 누르면 0 dB. 팬 노브: 오른쪽·위로 끌면 오른쪽, 두 번 누르면 가운데.
-//! - M·S는 타임라인 헤더의 음소거·솔로와 같다. R은 녹음 활성화(보이스오버 녹음은 아직 없다).
+//! - M·S는 타임라인 헤더의 음소거·솔로와 같다. R은 녹음 활성화: 아래 줄의 녹음 단추가 그 트랙에 보이스오버를 녹음한다.
 //! - 자동화 모드는 저장만 한다(끔이면 트랙 키프레임을 읽지 않는다). 래치·터치·쓰기의 기록은 아직 없다.
 //! - ☰ 메뉴 ▸ 트랙 표시/숨기기…로 스트립을 숨긴다(믹스는 숨기지 않는다, 저장하지 않는다).
-//! - 아래 줄은 재생 헤드 타임코드, 시작·끝 표시로 이동, 재생/정지, 시퀀스 길이.
+//! - 아래 줄은 재생 헤드 타임코드, 시작·끝 표시로 이동, 재생/정지, 녹음(보이스오버, 녹음 중이면 빨간 점), 시퀀스 길이.
 
 use eframe::egui::{self, Align2, Color32, DragValue, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use katarina_core::{AutomationMode, EditCommand, Lane, Sequence, Strip, TrackChange, TrackId};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::{Action, KatarinaApp};
 use crate::fader::{RANGE, db_to_pos, pos_to_db};
@@ -64,7 +65,7 @@ pub(super) struct MixerUi {
 fn label(seq: &Sequence, strip: Strip) -> String {
     match strip {
         Strip::Track(id) => seq.track(id).map(|t| t.name.clone()).unwrap_or_default(),
-        Strip::Mix => "믹스".to_string(),
+        Strip::Mix => t!("믹스").to_string(),
     }
 }
 
@@ -82,11 +83,11 @@ fn dropdown(ui: &mut Ui, rect: Rect, text: &str, name: &str, id: egui::Id) -> eg
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, name));
     let p = ui.painter();
-    p.rect_filled(rect, 4.0, theme::FIELD_BG);
+    p.rect_filled(rect, 4.0, theme::field_bg());
     let border = if response.hovered() {
-        theme::PRESSED
+        theme::pressed()
     } else {
-        theme::FIELD_BORDER
+        theme::field_border()
     };
     p.rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
     p.with_clip_rect(rect.shrink(1.0)).text(
@@ -94,13 +95,13 @@ fn dropdown(ui: &mut Ui, rect: Rect, text: &str, name: &str, id: egui::Id) -> eg
         Align2::LEFT_CENTER,
         text,
         theme::ui(12.0),
-        theme::TEXT,
+        theme::text(),
     );
     icons::paint(
         p,
         Rect::from_center_size(pos2(rect.right() - 11.0, rect.center().y), vec2(9.0, 9.0)),
         Icon::ChevronDown,
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     response
 }
@@ -114,16 +115,16 @@ fn letter(ui: &mut Ui, rect: Rect, text: &str, on: bool, color: Color32, name: &
         p.rect_filled(rect, 2.0, color);
     } else {
         if response.hovered() {
-            p.rect_filled(rect, 2.0, theme::HOVER);
+            p.rect_filled(rect, 2.0, theme::hover());
         }
-        p.rect_stroke(rect, 2.0, Stroke::new(1.0, theme::SEPARATOR), StrokeKind::Inside);
+        p.rect_stroke(rect, 2.0, Stroke::new(1.0, theme::separator()), StrokeKind::Inside);
     }
     p.text(
         rect.center(),
         Align2::CENTER_CENTER,
         text,
         theme::semibold(10.5),
-        if on { Color32::BLACK } else { theme::TEXT_DIM },
+        if on { Color32::BLACK } else { theme::text_dim() },
     );
     response
 }
@@ -196,7 +197,7 @@ impl KatarinaApp {
         let mut open = true;
         let mut close = false;
         let hidden = &mut self.mixer.hidden;
-        egui::Window::new("트랙 표시/숨기기")
+        egui::Window::new(t!("트랙 표시/숨기기"))
             .id(egui::Id::unique("mixer-show-hide"))
             .collapsible(false)
             .resizable(false)
@@ -214,10 +215,10 @@ impl KatarinaApp {
                     }
                 }
                 ui.horizontal(|ui| {
-                    if ui.button("모두 표시").clicked() {
+                    if ui.button(t!("모두 표시")).clicked() {
                         hidden.clear();
                     }
-                    if ui.button("확인").clicked() {
+                    if ui.button(t!("확인")).clicked() {
                         close = true;
                     }
                 });
@@ -229,14 +230,14 @@ impl KatarinaApp {
 /// 오디오 트랙 믹서 패널.
 pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0.0, theme::PANEL_BG);
+    ui.painter().rect_filled(rect, 0.0, theme::panel_bg());
     let Some(seq) = app.project.sequence().cloned() else {
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "(시퀀스 없음)",
+            t!("(시퀀스 없음)"),
             theme::ui(12.0),
-            theme::TEXT_FAINT,
+            theme::text_faint(),
         );
         return;
     };
@@ -249,17 +250,17 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     let menu = Rect::from_min_size(pos2(body.left() + 2.0, body.top() + 26.0), vec2(14.0, 18.0));
     let response = ui
         .interact(menu, egui::Id::unique("mixer-menu"), Sense::click())
-        .on_hover_text("오디오 트랙 믹서 메뉴");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "오디오 트랙 믹서 메뉴"));
+        .on_hover_text(t!("오디오 트랙 믹서 메뉴"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("오디오 트랙 믹서 메뉴")));
     let color = if response.hovered() {
-        theme::TAB_TEXT_ACTIVE
+        theme::tab_text_active()
     } else {
-        theme::TEXT_DIM
+        theme::text_dim()
     };
     icons::paint(ui.painter(), menu.shrink(2.0), Icon::Hamburger, color);
     egui::Popup::menu(&response).show(|ui| {
         theme::menu_style(ui.style_mut());
-        if ui.button("트랙 표시/숨기기…").clicked() {
+        if ui.button(t!("트랙 표시/숨기기…")).clicked() {
             app.mixer.show_hide = true;
             ui.close();
         }
@@ -292,14 +293,21 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
             pos2(x0, body.bottom() - 10.0),
             pos2(body.right() - 4.0, body.bottom() - 2.0),
         );
-        ui.painter().rect_filled(bar, 4.0, theme::FIELD_BG);
+        ui.painter().rect_filled(bar, 4.0, theme::field_bg());
         let kw = (bar.width() * avail / total).max(20.0);
         let kx = bar.left() + (bar.width() - kw) * app.mixer.hscroll / max_h;
         let knob = Rect::from_min_size(pos2(kx, bar.top()), vec2(kw, bar.height()));
         let r = ui.interact(knob, egui::Id::unique("mixer-hscroll"), Sense::drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, "스트립 가로 스크롤"));
-        ui.painter()
-            .rect_filled(knob, 4.0, if r.dragged() { theme::ACCENT } else { theme::FADER_KNOB });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, t!("스트립 가로 스크롤")));
+        ui.painter().rect_filled(
+            knob,
+            4.0,
+            if r.dragged() {
+                theme::accent()
+            } else {
+                theme::fader_knob()
+            },
+        );
         if r.dragged() {
             app.mixer.hscroll = (app.mixer.hscroll + r.drag_delta().x * total / bar.width()).clamp(0.0, max_h);
         }
@@ -316,14 +324,21 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
             pos2(body.right() - 7.0, clip.top() + 2.0),
             pos2(body.right() - 2.0, clip.bottom() - 2.0),
         );
-        ui.painter().rect_filled(bar, 3.0, theme::FIELD_BG);
+        ui.painter().rect_filled(bar, 3.0, theme::field_bg());
         let kh = (bar.height() * clip.height() / (NEED + 4.0)).max(20.0);
         let ky = bar.top() + (bar.height() - kh) * app.mixer.vscroll / max_v;
         let knob = Rect::from_min_size(pos2(bar.left(), ky), vec2(bar.width(), kh));
         let r = ui.interact(knob, egui::Id::unique("mixer-vscroll"), Sense::drag());
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, "스트립 세로 스크롤"));
-        ui.painter()
-            .rect_filled(knob, 3.0, if r.dragged() { theme::ACCENT } else { theme::FADER_KNOB });
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ScrollBar, true, t!("스트립 세로 스크롤")));
+        ui.painter().rect_filled(
+            knob,
+            3.0,
+            if r.dragged() {
+                theme::accent()
+            } else {
+                theme::fader_knob()
+            },
+        );
         if r.dragged() {
             app.mixer.vscroll = (app.mixer.vscroll + r.drag_delta().y * (NEED + 4.0) / bar.height()).clamp(0.0, max_v);
         }
@@ -352,10 +367,10 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
     };
     let name = label(seq, strip);
     let id = |what: &str| egui::Id::unique(("mixer", format!("{strip:?}"), what));
-    ui.painter().rect_filled(sr, 3.0, theme::CONTROL_SURFACE);
+    ui.painter().rect_filled(sr, 3.0, theme::control_surface());
     ui.painter().line_segment(
         [pos2(sr.right() + 1.0, sr.top()), pos2(sr.right() + 1.0, sr.bottom())],
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0, theme::separator()),
     );
     let (x, w) = (sr.left(), sr.width());
     let mut y = sr.top() + 4.0;
@@ -367,13 +382,13 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
     if let Some(t) = &track {
         let output = t.output.and_then(|o| seq.track(o));
         let or = Rect::from_min_size(pos2(x + 4.0, y), vec2(w - 8.0, 20.0));
-        let shown = output.map_or("믹스", |o| o.name.as_str());
-        let response = dropdown(ui, or, shown, &format!("{name} 출력 지정"), id("output"));
+        let shown = output.map_or(t!("믹스"), |o| o.name.as_str());
+        let response = dropdown(ui, or, shown, &tf!("{name} 출력 지정", name), id("output"));
         let me = seq.submix_tracks().iter().position(|s| s.id == t.id);
         egui::Popup::menu(&response).show(|ui| {
             theme::menu_style(ui.style_mut());
             let pick = |output: Option<TrackId>| Action::Edit(Box::new(EditCommand::SetOutput { track: t.id, output }));
-            if ui.selectable_label(t.output.is_none(), "믹스").clicked() {
+            if ui.selectable_label(t.output.is_none(), t!("믹스")).clicked() {
                 actions.push(pick(None));
             }
             for (i, target) in seq.submix_tracks().iter().enumerate() {
@@ -400,11 +415,11 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
         None => seq.mix().automation,
     };
     let mr = Rect::from_min_size(pos2(x + 4.0, y), vec2(w - 8.0, 20.0));
-    let response = dropdown(ui, mr, mode.name(), &format!("{name} 자동화 모드"), id("mode"));
+    let response = dropdown(ui, mr, t_dyn(mode.name()), &tf!("{name} 자동화 모드", name), id("mode"));
     egui::Popup::menu(&response).show(|ui| {
         theme::menu_style(ui.style_mut());
         for m in AutomationMode::ALL {
-            if ui.selectable_label(m == mode, m.name()).clicked() {
+            if ui.selectable_label(m == mode, t_dyn(m.name())).clicked() {
                 actions.push(Action::Edit(Box::new(EditCommand::SetAutomation { strip, mode: m })));
             }
         }
@@ -427,7 +442,7 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
             "M",
             muted,
             theme::MUTE_ON,
-            &format!("{name} 트랙 음소거"),
+            &tf!("{name} 트랙 음소거", name),
             id("M"),
         )
         .clicked()
@@ -440,7 +455,7 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
             "S",
             t.solo,
             theme::SOLO_ON,
-            &format!("{name} 트랙 솔로"),
+            &tf!("{name} 트랙 솔로", name),
             id("S"),
         )
         .clicked()
@@ -454,10 +469,10 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
                 "R",
                 t.record_arm,
                 theme::RECORD,
-                &format!("{name} 녹음 활성화"),
+                &tf!("{name} 녹음 활성화", name),
                 id("R"),
             )
-            .on_hover_text("트랙 녹음 활성화")
+            .on_hover_text(t!("트랙 녹음 활성화"))
             .clicked()
         {
             actions.push(change(TrackChange::RecordArm(!t.record_arm)));
@@ -473,7 +488,7 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
         // 볼륨 값(−∞는 −96.0으로 보인다, FilmCraft와 같다).
         let vol = app.mixer_value(seq, strip, Lane::Volume).max(RANGE.0);
         let vr = Rect::from_min_size(pos2(x + 4.0, sr.bottom() - name_h - value_h), vec2(56.0, value_h));
-        let (changed, dragging, stopped) = hot_number(ui, vr, vol, 0.1, RANGE, &format!("{name} 볼륨"));
+        let (changed, dragging, stopped) = hot_number(ui, vr, vol, 0.1, RANGE, &tf!("{name} 볼륨", name));
         match changed {
             Some(v) if dragging => app.hold(strip, Lane::Volume, v, false, actions),
             Some(v) => app.hold(strip, Lane::Volume, v, true, actions),
@@ -488,12 +503,18 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
     let nr = Rect::from_min_max(pos2(x, sr.bottom() - name_h), sr.max);
     ui.painter().line_segment(
         [pos2(nr.left() + 4.0, nr.top()), pos2(nr.right() - 4.0, nr.top())],
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0, theme::separator()),
     );
     let p = ui.painter().with_clip_rect(nr.intersect(ui.clip_rect()));
     match strip {
         Strip::Mix => {
-            p.text(nr.center(), Align2::CENTER_CENTER, "믹스", theme::ui(12.0), theme::TEXT);
+            p.text(
+                nr.center(),
+                Align2::CENTER_CENTER,
+                t!("믹스"),
+                theme::ui(12.0),
+                theme::text(),
+            );
         }
         Strip::Track(_) => {
             p.text(
@@ -501,17 +522,17 @@ fn strip_ui(app: &mut KatarinaApp, ui: &mut Ui, seq: &Sequence, strip: Strip, sr
                 Align2::LEFT_CENTER,
                 &name,
                 theme::ui(12.0),
-                theme::TEXT,
+                theme::text(),
             );
         }
     }
     // 서브믹스 이름을 오른쪽 단추로 누르면 지운다.
     if let Some(t) = submix {
         let response = ui.interact(nr, id("name"), Sense::click());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{name} 서브믹스")));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tf!("{name} 서브믹스", name)));
         response.context_menu(|ui| {
             theme::menu_style(ui.style_mut());
-            if ui.button("서브믹스 트랙 삭제").clicked() {
+            if ui.button(t!("서브믹스 트랙 삭제")).clicked() {
                 actions.push(Action::Edit(Box::new(EditCommand::DeleteSubmix { track: t.id })));
                 ui.close();
             }
@@ -539,7 +560,7 @@ fn fader(
         Align2::RIGHT_CENTER,
         "dB",
         theme::ui(9.0),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     for d in SCALE
         .iter()
@@ -557,15 +578,20 @@ fn fader(
             Align2::RIGHT_CENTER,
             text,
             theme::ui(9.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         p.line_segment(
             [pos2(x + 28.0, yy), pos2(x + 31.0, yy)],
-            Stroke::new(1.0, theme::TEXT_FAINT),
+            Stroke::new(1.0, theme::text_faint()),
         );
     }
-    p.rect_filled(track, 2.0, theme::CONTROL_WELL);
-    p.rect_stroke(track, 2.0, Stroke::new(1.0, theme::CONTROL_BORDER), StrokeKind::Inside);
+    p.rect_filled(track, 2.0, theme::control_well());
+    p.rect_stroke(
+        track,
+        2.0,
+        Stroke::new(1.0, theme::control_border()),
+        StrokeKind::Inside,
+    );
     let vol = app.mixer_value(seq, strip, Lane::Volume);
     let cy = ypos(vol);
     let cap = Rect::from_center_size(pos2(track.center().x, cy), vec2(18.0, 26.0));
@@ -575,16 +601,16 @@ fn fader(
             egui::Id::unique(("mixer-fader", format!("{strip:?}"))),
             Sense::click_and_drag(),
         )
-        .on_hover_text("볼륨(드래그, 더블클릭: 0 dB)");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("{name} 볼륨 페이더")));
+        .on_hover_text(t!("볼륨(드래그, 더블클릭: 0 dB)"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, tf!("{name} 볼륨 페이더", name)));
     let held = app.mixer.held.is_some_and(|(s, l, _)| s == strip && l == Lane::Volume);
     let color = if response.dragged() || held {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::CONTROL_HANDLE
+        theme::control_handle()
     };
     let p = ui.painter();
-    p.rect_filled(cap, 3.0, theme::CONTROL_HANDLE_BG);
+    p.rect_filled(cap, 3.0, theme::control_handle_bg());
     p.rect_stroke(cap, 3.0, Stroke::new(2.0, color), StrokeKind::Inside);
     p.line_segment(
         [pos2(cap.left() + 5.0, cy), pos2(cap.right() - 5.0, cy)],
@@ -626,12 +652,12 @@ fn pan_knob(
             egui::Id::unique(("mixer-pan", format!("{strip:?}"))),
             Sense::click_and_drag(),
         )
-        .on_hover_text("팬/밸런스(드래그, 더블클릭: 중앙)");
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, format!("{name} 팬 노브")));
+        .on_hover_text(t!("팬/밸런스(드래그, 더블클릭: 중앙)"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, tf!("{name} 팬 노브", name)));
     let ring = if response.hovered() || response.dragged() {
-        theme::TAB_TEXT_ACTIVE
+        theme::tab_text_active()
     } else {
-        theme::CONTROL_HANDLE_DIM
+        theme::control_handle_dim()
     };
     let p = ui.painter();
     p.circle_stroke(kc, 16.0, Stroke::new(2.0, ring));
@@ -646,7 +672,7 @@ fn pan_knob(
             Align2::CENTER_CENTER,
             text,
             theme::ui(11.0),
-            theme::TIMECODE,
+            theme::timecode_color(),
         );
     }
     if response.dragged() {
@@ -663,7 +689,7 @@ fn pan_knob(
         app.hold(strip, Lane::Pan, 0.0, true, actions);
     }
     let vr = Rect::from_center_size(pos2(kc.x, y + 48.0), vec2(56.0, 16.0));
-    let (changed, dragging, stopped) = hot_number(ui, vr, pan, 1.0, (-100.0, 100.0), &format!("{name} 팬"));
+    let (changed, dragging, stopped) = hot_number(ui, vr, pan, 1.0, (-100.0, 100.0), &tf!("{name} 팬", name));
     match changed {
         Some(v) if dragging => app.hold(strip, Lane::Pan, v, false, actions),
         Some(v) => app.hold(strip, Lane::Pan, v, true, actions),
@@ -672,12 +698,12 @@ fn pan_knob(
     }
 }
 
-/// 아래 재생 줄: 타임코드, 시작·끝 표시로 이동, 재생/정지, 시퀀스 길이.
+/// 아래 재생 줄: 타임코드, 시작·끝 표시로 이동, 재생/정지, 녹음, 시퀀스 길이.
 fn transport(app: &KatarinaApp, ui: &mut Ui, seq: &Sequence, row: Rect, actions: &mut Vec<Action>) {
     let p = ui.painter();
     p.line_segment(
         [pos2(row.left(), row.top() + 0.5), pos2(row.right(), row.top() + 0.5)],
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0, theme::separator()),
     );
     let rate = seq.frame_rate();
     p.text(
@@ -685,23 +711,28 @@ fn transport(app: &KatarinaApp, ui: &mut Ui, seq: &Sequence, row: Rect, actions:
         Align2::LEFT_CENTER,
         smpte(app.project.playhead().0, rate),
         theme::mono(13.0),
-        theme::TIMECODE,
+        theme::timecode_color(),
     );
     p.text(
         pos2(row.right() - 12.0, row.center().y),
         Align2::RIGHT_CENTER,
         smpte(seq.duration(), rate),
         theme::mono(12.0),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     let playing = app.playing();
     let buttons = [
-        (Icon::GoToIn, Command::GoToIn, "시작 표시(In)로 이동"),
-        (Icon::GoToOut, Command::GoToOut, "끝 표시(Out)로 이동"),
+        (Icon::GoToIn, Command::GoToIn, t!("시작 표시(In)로 이동")),
+        (Icon::GoToOut, Command::GoToOut, t!("끝 표시(Out)로 이동")),
         (
             if playing { Icon::Pause } else { Icon::Play },
             Command::PlayStop,
-            "재생/정지 전환(Space)",
+            t!("재생/정지 전환(Space)"),
+        ),
+        (
+            Icon::Mic,
+            Command::VoiceOverRecord,
+            t!("녹음(녹음 활성 트랙에 내레이션)"),
         ),
     ];
     let bw = 30.0;
@@ -713,19 +744,33 @@ fn transport(app: &KatarinaApp, ui: &mut Ui, seq: &Sequence, row: Rect, actions:
             .on_hover_text(tip);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
         if response.hovered() {
-            ui.painter().rect_filled(r, 4.0, theme::HOVER);
+            ui.painter().rect_filled(r, 4.0, theme::hover());
         }
         let color = if response.hovered() {
-            theme::TAB_TEXT_ACTIVE
+            theme::tab_text_active()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         };
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(r.center(), vec2(14.0, 14.0)),
-            icon,
-            color,
-        );
+        if command == Command::VoiceOverRecord {
+            // 녹음 단추는 빨간 점(녹음 중이면 밝게, FilmCraft와 같다).
+            let on = app.voice_over_track().is_some();
+            ui.painter().circle_filled(
+                r.center(),
+                6.0,
+                if on {
+                    theme::RECORD
+                } else {
+                    theme::RECORD.gamma_multiply(0.55)
+                },
+            );
+        } else {
+            icons::paint(
+                ui.painter(),
+                Rect::from_center_size(r.center(), vec2(14.0, 14.0)),
+                icon,
+                color,
+            );
+        }
         if response.clicked() {
             actions.push(Action::Command(command));
         }

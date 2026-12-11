@@ -32,7 +32,7 @@ pub(super) fn draw(app: &KatarinaApp, painter: &Painter, picture: Rect) {
             picture.top() + y as f32 / 10.0 * picture.height() / h,
         )
     };
-    let accent = theme::ACCENT;
+    let accent = theme::accent();
     for id in app.project.selection() {
         let Some((track, clip)) = sequence.clip(*id) else {
             continue;

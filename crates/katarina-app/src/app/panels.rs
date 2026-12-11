@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use katarina_core::{EditCommand, Marks, MediaAsset, MediaKind};
+use katarina_i18n::{t, t_dyn, tc, tf};
 
 use super::{Action, KatarinaApp};
 use crate::dock::{Panel, PanelBody};
@@ -65,6 +66,10 @@ impl PanelBody for Body<'_> {
             Panel::MediaBrowser => super::media_browser::show(self.app, ui),
         }
     }
+
+    fn window_keys(&mut self, ui: &mut Ui) {
+        self.app.shortcuts(ui, self.actions);
+    }
 }
 
 /// 타임라인 위 시퀀스 탭 줄의 높이.
@@ -86,7 +91,7 @@ fn sequence_tabs(
     let mut x = strip.left() + 6.0;
     for (id, name) in tabs {
         let shown = active == Some(*id);
-        let color = if shown { theme::TEXT } else { theme::TEXT_DIM };
+        let color = if shown { theme::text() } else { theme::text_dim() };
         let galley = painter.layout_no_wrap(name.clone(), theme::ui(11.5), color);
         let close_w = if shown { 16.0 } else { 0.0 };
         let tab = Rect::from_min_size(
@@ -96,14 +101,21 @@ fn sequence_tabs(
         let response = ui.interact(tab, egui::Id::unique(("sequence-tab", *id)), Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, shown, name));
         if shown {
-            painter.rect_filled(tab, 3.0, theme::ROW_SELECTED);
-            painter.hline(tab.x_range(), tab.bottom() - 1.0, Stroke::new(2.0, theme::ACCENT));
+            painter.rect_filled(tab, 3.0, theme::row_selected());
+            painter.hline(tab.x_range(), tab.bottom() - 1.0, Stroke::new(2.0, theme::accent()));
             let cross = Rect::from_center_size(pos2(tab.left() + 12.0, tab.center().y), vec2(14.0, 14.0));
             let close = ui
                 .interact(cross, egui::Id::unique(("sequence-tab-close", *id)), Sense::click())
-                .on_hover_text("시퀀스 닫기");
-            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "시퀀스 닫기"));
-            let stroke = Stroke::new(1.2, if close.hovered() { theme::TEXT } else { theme::TEXT_DIM });
+                .on_hover_text(t!("시퀀스 닫기"));
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("시퀀스 닫기")));
+            let stroke = Stroke::new(
+                1.2,
+                if close.hovered() {
+                    theme::text()
+                } else {
+                    theme::text_dim()
+                },
+            );
             let (c, d) = (cross.center(), 3.5);
             painter.line_segment([c + vec2(-d, -d), c + vec2(d, d)], stroke);
             painter.line_segment([c + vec2(-d, d), c + vec2(d, -d)], stroke);
@@ -111,7 +123,7 @@ fn sequence_tabs(
                 actions.push(Action::CloseSequence(*id));
             }
         } else if response.hovered() {
-            painter.rect_filled(tab, 3.0, theme::HOVER);
+            painter.rect_filled(tab, 3.0, theme::hover());
         }
         let at = pos2(tab.left() + close_w + 9.0, tab.center().y - galley.size().y / 2.0);
         painter.galley(at, galley, color);
@@ -126,7 +138,7 @@ fn sequence_tabs(
     painter.hline(
         strip.x_range(),
         strip.bottom() - 0.5,
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0, theme::separator()),
     );
 }
 
@@ -138,7 +150,7 @@ pub(super) fn empty(ui: &mut Ui, message: &str) {
         Align2::CENTER_CENTER,
         message,
         theme::ui(12.0),
-        theme::TEXT_FAINT,
+        theme::text_faint(),
     );
 }
 
@@ -157,14 +169,14 @@ pub(super) fn cell(ui: &mut Ui, width: f32, text: RichText) {
 /// 이름과 값 한 줄. 값은 파란 글자.
 fn row(ui: &mut Ui, name: &str, value: impl Into<String>) {
     ui.horizontal(|ui| {
-        cell(ui, 110.0, RichText::new(name).color(theme::TEXT_DIM));
-        ui.label(RichText::new(value.into()).color(theme::TIMECODE));
+        cell(ui, 110.0, RichText::new(name).color(theme::text_dim()));
+        ui.label(RichText::new(value.into()).color(theme::timecode_color()));
     });
 }
 
 fn section(ui: &mut Ui, title: &str) {
     ui.add_space(6.0);
-    ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::TEXT));
+    ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::text()));
 }
 
 /// 패널 안쪽 여백을 둔 세로 배치.
@@ -231,7 +243,7 @@ impl Body<'_> {
             },
             playing: app.playing(),
             error: error.as_deref(),
-            empty: "(시퀀스 없음)",
+            empty: t!("(시퀀스 없음)"),
             // 프로그램 모니터의 마커 추가 단추는 포커스와 상관없이 시퀀스 마커를 더한다.
             enabled: &|command| match command {
                 Command::AddMarker => app.project.duration() > 0,
@@ -246,6 +258,7 @@ impl Body<'_> {
                 .map(|id| app.ruler_markers(katarina_core::MarkerOwner::Sequence(id)))
                 .unwrap_or_default(),
             cameras: app.camera_grid_input(),
+            reference: app.comparison_input(),
         };
         let mut events = view.show(ui, &input);
         let picture = view.picture_rect();
@@ -281,7 +294,7 @@ impl Body<'_> {
             marks,
             playing: source.is_some_and(|s| s.playing()),
             error: error.as_deref(),
-            empty: "(클립 없음)",
+            empty: t!("(클립 없음)"),
             enabled: &|command| match command {
                 Command::Insert | Command::Overwrite => app.project.sequence().is_some(),
                 // 그림이 없는 원본(소리만)은 내보낼 프레임이 없다.
@@ -304,6 +317,7 @@ impl Body<'_> {
                 .map(|s| app.ruler_markers(katarina_core::MarkerOwner::Source(s.asset)))
                 .unwrap_or_default(),
             cameras: None,
+            reference: None,
         };
         let events = view.show(ui, &input);
         self.app.source_view = view;
@@ -342,6 +356,8 @@ impl Body<'_> {
         let ui = &mut inner;
 
         let playing = self.app.playing();
+        let recording = self.app.voice_over_track();
+        let behaviour = self.app.timeline_behaviour();
         let dropping = self.app.asset_drag.and_then(|drag| self.app.dropping(drag));
         // 고른 것 가운데 하나를 끌어 놓으면 고른 것 모두를 이어서 놓는다.
         let dragged = self
@@ -364,6 +380,8 @@ impl Body<'_> {
                 source_open: self.app.source.is_some(),
                 edit_points: &self.app.edit_points,
                 render_bar: &self.app.render_files.bar,
+                recording,
+                behaviour,
             },
         );
         self.actions.extend(events.into_iter().filter_map(|event| {
@@ -385,6 +403,8 @@ impl Body<'_> {
                 TimelineEvent::EditDrag(command, first) => Action::EditDrag(command, first),
                 TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
                 TimelineEvent::DropTemplate(at, track) => Action::DropTemplate(at, track),
+                TimelineEvent::RecordVoiceOver(track) => Action::RecordVoiceOver(Some(track)),
+                TimelineEvent::Remix(clip, frames) => Action::RemixTo(clip, frames),
             })
         }));
     }
@@ -404,22 +424,23 @@ impl Body<'_> {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(&mut inner, |ui| {
-                let rows = std::iter::once(("처음 상태", true)).chain(entries.iter().map(|e| (e.label, e.applied)));
+                let rows =
+                    std::iter::once((t!("처음 상태"), true)).chain(entries.iter().map(|e| (t_dyn(e.label), e.applied)));
                 for (index, (label, done)) in rows.enumerate() {
                     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     let current = index == applied;
                     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, current, label));
                     if current {
-                        ui.painter().rect_filled(row, 0.0, theme::ACCENT.gamma_multiply(0.45));
+                        ui.painter().rect_filled(row, 0.0, theme::accent().gamma_multiply(0.45));
                     } else if response.hovered() {
-                        ui.painter().rect_filled(row, 0.0, theme::ROW_SELECTED);
+                        ui.painter().rect_filled(row, 0.0, theme::row_selected());
                     }
                     ui.painter().text(
                         pos2(row.left() + 8.0, row.center().y),
                         Align2::LEFT_CENTER,
                         label,
                         theme::ui(12.0),
-                        if done { theme::TEXT } else { theme::TEXT_FAINT },
+                        if done { theme::text() } else { theme::text_faint() },
                     );
                     if response.clicked() {
                         self.actions.push(Action::HistoryTo(index));
@@ -453,23 +474,29 @@ impl Body<'_> {
             let active = current == tool;
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, active, &tip));
             if active {
-                ui.painter()
-                    .rect_filled(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), 4.0, theme::ACCENT);
+                ui.painter().rect_filled(
+                    Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
+                    4.0,
+                    theme::accent(),
+                );
             } else if response.hovered() {
-                ui.painter()
-                    .rect_filled(Rect::from_center_size(r.center(), vec2(26.0, 26.0)), 4.0, theme::HOVER);
+                ui.painter().rect_filled(
+                    Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
+                    4.0,
+                    theme::hover(),
+                );
             }
             icons::paint(
                 ui.painter(),
                 Rect::from_center_size(r.center(), vec2(17.0, 17.0)),
                 tool.icon(),
-                if active { Color32::WHITE } else { theme::TEXT_DIM },
+                if active { Color32::WHITE } else { theme::text_dim() },
             );
             if group.len() > 1 {
                 let corner = pos2(r.right() - 4.0, r.bottom() - 4.0);
                 ui.painter().add(egui::Shape::convex_polygon(
                     vec![corner, pos2(corner.x - 5.0, corner.y), pos2(corner.x, corner.y - 5.0)],
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                     Stroke::NONE,
                 ));
                 let long_press = response.is_pointer_button_down_on()
@@ -509,7 +536,7 @@ impl Body<'_> {
             return;
         }
         let Some(asset) = self.asset() else {
-            empty(ui, "선택한 항목이 없습니다.");
+            empty(ui, t!("선택한 항목이 없습니다."));
             return;
         };
         let info = asset.info.clone();
@@ -520,64 +547,64 @@ impl Body<'_> {
             None => info.path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         };
         padded(ui, |ui| {
-            ui.label(RichText::new(title).font(theme::semibold(13.0)).color(theme::TEXT));
+            ui.label(RichText::new(title).font(theme::semibold(13.0)).color(theme::text()));
             if let Some(folder) = info.path.parent().filter(|_| info.synthetic.is_none()) {
                 ui.add(
                     egui::Label::new(
                         RichText::new(folder.display().to_string())
                             .size(11.0)
-                            .color(theme::TEXT_FAINT),
+                            .color(theme::text_faint()),
                     )
                     .truncate(),
                 );
             }
             let sequence_rate = self.app.project.sequence().map(|s| s.frame_rate());
             let (rate, frames) = super::project_panel::media_length(&info, sequence_rate);
-            section(ui, "비디오");
+            section(ui, t!("비디오"));
             match &info.video {
                 Some(video) => {
-                    row(ui, "해상도", format!("{} × {}", video.width, video.height));
+                    row(ui, t!("해상도"), format!("{} × {}", video.width, video.height));
                     if info.kind == MediaKind::Still {
-                        row(ui, "종류", "사진".to_string());
+                        row(ui, t!("종류"), t!("사진").to_string());
                     } else if info.image_sequence.is_some() {
-                        row(ui, "종류", "이미지 시퀀스".to_string());
-                        row(ui, "프레임 속도", text::frame_rate(info.frame_rate));
+                        row(ui, t!("종류"), t!("이미지 시퀀스").to_string());
+                        row(ui, t!("프레임 속도"), text::frame_rate(info.frame_rate));
                     } else {
-                        row(ui, "프레임 속도", text::frame_rate(info.frame_rate));
+                        row(ui, t!("프레임 속도"), text::frame_rate(info.frame_rate));
                     }
                     match info.synthetic {
-                        Some(kind) => row(ui, "종류", kind.default_name().to_string()),
+                        Some(kind) => row(ui, t!("종류"), t_dyn(kind.default_name()).to_string()),
                         None => row(
                             ui,
-                            "코덱",
+                            t!("코덱"),
                             format!("{} · {}", video.codec.to_uppercase(), video.pix_fmt),
                         ),
                     }
                 }
                 None => {
-                    ui.label(RichText::new("비디오 없음").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("비디오 없음")).color(theme::text_dim()));
                 }
             }
-            row(ui, "미디어 지속 시간", smpte(frames, rate));
+            row(ui, t!("미디어 지속 시간"), smpte(frames, rate));
             // 클립 수정 ▸ 타임코드로 정한 값(없으면 파일의 것)과 테이프 이름.
             if let Some(start) = start {
-                row(ui, "시작 타임코드", start);
+                row(ui, t!("시작 타임코드"), start);
             }
             if let Some(tape) = tape {
-                row(ui, "테이프 이름", tape);
+                row(ui, t!("테이프 이름"), tape);
             }
-            section(ui, "오디오");
+            section(ui, t!("오디오"));
             match &info.audio {
                 Some(audio) => {
-                    row(ui, "샘플 속도", format!("{} Hz", audio.sample_rate));
-                    row(ui, "채널", format!("{}채널", audio.channels));
+                    row(ui, t!("샘플 속도"), format!("{} Hz", audio.sample_rate));
+                    row(ui, t!("채널"), tf!("{channels}채널", channels = audio.channels));
                     // 합성 항목의 소리는 파일이 아니라 코덱이 없다.
                     if info.synthetic.is_none() {
-                        row(ui, "코덱", audio.codec.to_uppercase());
+                        row(ui, t!("코덱"), audio.codec.to_uppercase());
                     }
                 }
                 None => {
-                    ui.label(RichText::new("오디오 없음").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("오디오 없음")).color(theme::text_dim()));
                 }
             }
             for notice in &info.notices {
@@ -590,7 +617,7 @@ impl Body<'_> {
     /// 효과 컨트롤: 선택한 클립의 소스·시퀀스 이름과 시간 정보.
     fn effect_controls(&mut self, ui: &mut Ui) {
         let (Some(sequence), Some((clip, name))) = (self.app.project.sequence(), self.selected_clip()) else {
-            empty(ui, "선택한 클립이 없습니다.");
+            empty(ui, t!("선택한 클립이 없습니다."));
             return;
         };
         let rate = sequence.frame_rate();
@@ -622,7 +649,7 @@ impl Body<'_> {
                 ui.painter().rect_stroke(
                     area.shrink(1.0),
                     2.0,
-                    Stroke::new(2.0, theme::ACCENT),
+                    Stroke::new(2.0, theme::accent()),
                     egui::StrokeKind::Inside,
                 );
                 if ui.input(|i| i.pointer.any_released()) {
@@ -637,29 +664,29 @@ impl Body<'_> {
         let (app, actions) = (&*self.app, &mut *self.actions);
         padded(ui, |ui| {
             ui.horizontal(|ui| {
-                for label in [format!("소스 · {name}"), format!("시퀀스 · {name}")] {
-                    let galley = ui.painter().layout_no_wrap(label, theme::ui(11.0), theme::TEXT);
+                for label in [tf!("소스 · {name}", name), tf!("시퀀스 · {name}", name)] {
+                    let galley = ui.painter().layout_no_wrap(label, theme::ui(11.0), theme::text());
                     let (rect, _) = ui.allocate_exact_size(galley.size() + vec2(16.0, 8.0), Sense::hover());
                     ui.painter()
                         .rect_filled(rect, 10.0, Color32::from_rgb(0x3a, 0x3a, 0x3a));
                     ui.painter()
-                        .galley(rect.center() - galley.size() / 2.0, galley, theme::TEXT);
+                        .galley(rect.center() - galley.size() / 2.0, galley, theme::text());
                 }
             });
             super::effect_controls::show(ui, app, actions);
-            section(ui, "클립");
-            row(ui, "시퀀스 시작", smpte(start.0, rate));
-            row(ui, "시퀀스 끝", smpte(clip.end().0, rate));
-            row(ui, "지속 시간", smpte(clip.frames, rate));
-            row(ui, "소스 시작", smpte(source_in, source_rate));
-            row(ui, "소스 끝", smpte(source_out, source_rate));
+            section(ui, t!("클립"));
+            row(ui, t!("시퀀스 시작"), smpte(start.0, rate));
+            row(ui, t!("시퀀스 끝"), smpte(clip.end().0, rate));
+            row(ui, t!("지속 시간"), smpte(clip.frames, rate));
+            row(ui, t!("소스 시작"), smpte(source_in, source_rate));
+            row(ui, t!("소스 끝"), smpte(source_out, source_rate));
         });
     }
 
     /// 정보: 시퀀스와 선택한 클립의 요약.
     fn info(&mut self, ui: &mut Ui) {
         let Some(sequence) = self.app.project.sequence() else {
-            empty(ui, "시퀀스가 없습니다.");
+            empty(ui, t!("시퀀스가 없습니다."));
             return;
         };
         let rate = sequence.frame_rate();
@@ -672,14 +699,14 @@ impl Body<'_> {
         let selected = self.selected_clip();
         padded(ui, |ui| {
             section(ui, &name);
-            row(ui, "재생 헤드", smpte(playhead, rate));
-            row(ui, "지속 시간", smpte(duration, rate));
-            row(ui, "클립", format!("{clips}개"));
+            row(ui, t!("재생 헤드"), smpte(playhead, rate));
+            row(ui, t!("지속 시간"), smpte(duration, rate));
+            row(ui, tc!("count", "클립"), tf!("{clips}개", clips));
             if let Some((clip, name)) = selected {
                 section(ui, &name);
-                row(ui, "시작", smpte(clip.start.0, rate));
-                row(ui, "끝", smpte(clip.end().0, rate));
-                row(ui, "지속 시간", smpte(clip.frames, rate));
+                row(ui, t!("시작"), smpte(clip.start.0, rate));
+                row(ui, t!("끝"), smpte(clip.end().0, rate));
+                row(ui, t!("지속 시간"), smpte(clip.frames, rate));
             }
         });
     }

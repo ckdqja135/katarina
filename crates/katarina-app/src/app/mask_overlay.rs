@@ -20,6 +20,7 @@
 use eframe::egui::{self, Color32, CursorIcon, Event, Id, Key, Pos2, Rect, Sense, Shape, Stroke, Ui, vec2};
 use katarina_core::mask::{Mask, MaskChange, MaskEdit, MaskOwner, MaskParam, MaskPath, MaskVertex};
 use katarina_core::{ClipId, EditCommand, TrackKind};
+use katarina_i18n::t;
 
 use super::{Action, KatarinaApp, MessageKind};
 use crate::dock::Panel;
@@ -143,7 +144,7 @@ pub(super) fn apply(app: &mut KatarinaApp, action: MaskAction) {
                 });
                 app.say(
                     MessageKind::Info,
-                    "프로그램 모니터를 클릭해 마스크 점 배치(드래그 시 곡선), 첫 점 클릭 또는 Enter로 닫기",
+                    t!("프로그램 모니터를 클릭해 마스크 점 배치(드래그 시 곡선), 첫 점 클릭 또는 Enter로 닫기"),
                 );
             }
         }
@@ -500,7 +501,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
     }
     draw(app, &painter, &s);
     let response = ui.interact(area, Id::unique("mask-overlay"), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "마스크 편집"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, t!("마스크 편집")));
     let modifiers = ui.input(|i| i.modifiers);
     let outline: Vec<Pos2> = s.outline().iter().map(|p| s.screen(*p)).collect();
     let vertices = s.vertex_points();
@@ -531,9 +532,9 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
         ui.ctx().set_cursor_icon(icon);
         if hit_vertex(p).is_some() {
             let tip = if cfg!(target_os = "macos") {
-                "드래그: 이동 · Alt-클릭: 부드럽게/모서리 · Cmd-클릭: 삭제"
+                t!("드래그: 이동 · Alt-클릭: 부드럽게/모서리 · Cmd-클릭: 삭제")
             } else {
-                "드래그: 이동 · Alt-클릭: 부드럽게/모서리 · Ctrl-클릭: 삭제"
+                t!("드래그: 이동 · Alt-클릭: 부드럽게/모서리 · Ctrl-클릭: 삭제")
             };
             response.clone().on_hover_text_at_pointer(tip);
         }
@@ -833,7 +834,7 @@ fn pen(
     let screen = |p: (f64, f64)| transform_box::to_screen(&target, picture, p);
     let to_clip = |p: Pos2| transform_box::from_screen(&target, picture, p);
     let response = ui.interact(area, Id::unique("mask-pen"), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "마스크 펜"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, t!("마스크 펜")));
     if hover.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
     }

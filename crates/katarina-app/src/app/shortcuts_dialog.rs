@@ -7,6 +7,8 @@ use eframe::egui::{
     self, Align, Align2, Event, Key, KeyboardShortcut, Layout, Rect, RichText, Sense, Stroke, Ui, vec2,
 };
 
+use katarina_i18n::{t, tf};
+
 use super::KatarinaApp;
 use super::preferences::title_bar;
 use super::recovery::{modal_frame, pill};
@@ -100,10 +102,10 @@ impl KatarinaApp {
             return;
         }
         if let Some(other) = editor.draft.assign(command, slot, (modifiers, key)) {
-            editor.message = format!(
-                "'{}'에서 {} 단축키를 뺐습니다.",
-                name_of(other),
-                shortcut_text(ctx, (modifiers, key))
+            editor.message = tf!(
+                "'{command}'에서 {keys} 단축키를 뺐습니다.",
+                command = name_of(other),
+                keys = shortcut_text(ctx, (modifiers, key))
             );
         }
     }
@@ -119,17 +121,18 @@ impl KatarinaApp {
             .frame(modal_frame())
             .show(ctx, |ui| {
                 ui.set_width(W);
-                title_bar(ui, W, "키보드 단축키");
+                title_bar(ui, W, t!("키보드 단축키"));
                 ui.add_space(14.0);
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
                     let search = ui.add(
                         egui::TextEdit::singleline(&mut editor.search)
-                            .hint_text("명령이나 단축키 찾기")
+                            .hint_text(t!("명령이나 단축키 찾기"))
                             .desired_width(320.0),
                     );
-                    search
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "명령이나 단축키 찾기"));
+                    search.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("명령이나 단축키 찾기"))
+                    });
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
@@ -145,11 +148,12 @@ impl KatarinaApp {
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
                     let (text, color) = if editor.recording.is_some() {
-                        ("누를 키를 기다립니다. Esc는 취소합니다.".to_string(), theme::TEXT)
+                        (t!("누를 키를 기다립니다. Esc는 취소합니다.").to_string(), theme::text())
                     } else if editor.message.is_empty() {
                         (
-                            "단축키를 누른 뒤 새 키를 누르면 바뀝니다. +는 단축키를 더하고, ×는 뺍니다.".to_string(),
-                            theme::TEXT_DIM,
+                            t!("단축키를 누른 뒤 새 키를 누르면 바뀝니다. +는 단축키를 더하고, ×는 뺍니다.")
+                                .to_string(),
+                            theme::text_dim(),
                         )
                     } else {
                         (editor.message.clone(), theme::WARNING)
@@ -160,17 +164,17 @@ impl KatarinaApp {
                 ui.horizontal(|ui| {
                     ui.add_space(20.0);
                     // 모두 기본값으로(확인을 눌러야 남는다).
-                    if pill(ui, "모두 기본값으로", false) {
+                    if pill(ui, t!("모두 기본값으로"), false) {
                         editor.draft = Keymap::default();
                         editor.recording = None;
                         editor.message.clear();
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(20.0);
-                        if pill(ui, "확인", true) {
+                        if pill(ui, t!("확인"), true) {
                             done = Some(Done::Ok);
                         }
-                        if pill(ui, "취소", false) {
+                        if pill(ui, t!("취소"), false) {
                             done = Some(Done::Cancel);
                         }
                     });
@@ -203,13 +207,13 @@ impl KatarinaApp {
 fn list(ui: &mut Ui, editor: &mut Editor, height: f32) {
     let w = ui.available_width();
     let (head, _) = ui.allocate_exact_size(vec2(w, 22.0), Sense::hover());
-    for (text, x) in [("명령", head.min.x + 8.0), ("단축키", head.min.x + w * KEYS_AT)] {
+    for (text, x) in [(t!("명령"), head.min.x + 8.0), (t!("단축키"), head.min.x + w * KEYS_AT)] {
         ui.painter().text(
             egui::pos2(x, head.center().y),
             Align2::LEFT_CENTER,
             text,
             theme::semibold(12.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
     }
     let query = editor.search.trim().to_lowercase();
@@ -242,7 +246,7 @@ fn list(ui: &mut Ui, editor: &mut Editor, height: f32) {
                     Align2::LEFT_CENTER,
                     title,
                     theme::semibold(12.5),
-                    theme::TEXT,
+                    theme::text(),
                 );
                 for (command, name) in shown {
                     row(ui, editor, command, &name, stripe % 2 == 1);
@@ -250,7 +254,11 @@ fn list(ui: &mut Ui, editor: &mut Editor, height: f32) {
                 }
             }
             if stripe == 0 {
-                ui.label(RichText::new("찾는 명령이 없습니다.").size(12.0).color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new(t!("찾는 명령이 없습니다."))
+                        .size(12.0)
+                        .color(theme::text_dim()),
+                );
             }
         });
 }
@@ -260,30 +268,30 @@ fn row(ui: &mut Ui, editor: &mut Editor, command: Command, label: &str, alt: boo
     let w = ui.available_width();
     let (r, _) = ui.allocate_exact_size(vec2(w, ROW_H), Sense::hover());
     if alt {
-        ui.painter().rect_filled(r, 0.0, theme::ROW_ALT);
+        ui.painter().rect_filled(r, 0.0, theme::row_alt());
     }
     ui.painter().text(
         r.left_center() + vec2(22.0, 0.0),
         Align2::LEFT_CENTER,
         label,
         theme::ui(12.5),
-        theme::TEXT,
+        theme::text(),
     );
     let painter = ui.painter().with_clip_rect(r);
     let mut x = r.min.x + w * KEYS_AT;
     let mut chip = |text: &str, recording: bool| {
-        let galley = painter.layout_no_wrap(text.to_string(), theme::ui(12.0), theme::TEXT);
+        let galley = painter.layout_no_wrap(text.to_string(), theme::ui(12.0), theme::text());
         let rect = Rect::from_min_size(egui::pos2(x, r.min.y + 3.0), vec2(galley.size().x + 30.0, ROW_H - 6.0));
         let stroke = if recording {
-            Stroke::new(1.5, theme::ACCENT)
+            Stroke::new(1.5, theme::accent())
         } else {
-            Stroke::new(1.0, theme::FIELD_BORDER)
+            Stroke::new(1.0, theme::field_border())
         };
-        painter.rect(rect, 3.0, theme::FIELD_BG, stroke, egui::StrokeKind::Inside);
+        painter.rect(rect, 3.0, theme::field_bg(), stroke, egui::StrokeKind::Inside);
         painter.galley(
             rect.left_center() + vec2(8.0, -galley.size().y / 2.0),
             galley,
-            if recording { theme::FOCUS } else { theme::TEXT },
+            if recording { theme::focus() } else { theme::text() },
         );
         x = rect.max.x + 6.0;
         rect
@@ -293,49 +301,63 @@ fn row(ui: &mut Ui, editor: &mut Editor, command: Command, label: &str, alt: boo
     for (i, k) in keys.iter().enumerate() {
         let recording = editor.recording == Some((command, Some(i)));
         let text = if recording {
-            "키를 누르세요…".to_string()
+            t!("키를 누르세요…").to_string()
         } else {
             shortcut_text(ui.ctx(), *k)
         };
         let rect = chip(&text, recording);
         let (body, cross) = (rect.with_max_x(rect.max.x - 18.0), rect.with_min_x(rect.max.x - 18.0));
         let pick = ui.interact(body, egui::Id::unique(("shortcut-key", command, i)), Sense::click());
-        pick.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} 단축키 {}", i + 1)));
+        pick.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, tf!("{label} 단축키 {n}", label, n = i + 1))
+        });
         if pick.clicked() {
             editor.recording = Some((command, Some(i)));
             editor.message.clear();
         }
         let out = ui
             .interact(cross, egui::Id::unique(("shortcut-remove", command, i)), Sense::click())
-            .on_hover_text("단축키 빼기");
+            .on_hover_text(t!("단축키 빼기"));
         out.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} 단축키 {} 빼기", i + 1))
+            egui::WidgetInfo::labeled(
+                egui::Role::Button,
+                true,
+                tf!("{label} 단축키 {n} 빼기", label, n = i + 1),
+            )
         });
         painter.text(
             cross.center(),
             Align2::CENTER_CENTER,
             "×",
             theme::ui(12.0),
-            if out.hovered() { theme::TEXT } else { theme::TEXT_FAINT },
+            if out.hovered() {
+                theme::text()
+            } else {
+                theme::text_faint()
+            },
         );
         if out.clicked() {
             remove = Some(i);
         }
     }
     if editor.recording == Some((command, None)) {
-        chip("키를 누르세요…", true);
+        chip(t!("키를 누르세요…"), true);
     }
     let plus = Rect::from_min_size(egui::pos2(x, r.min.y + 3.0), vec2(20.0, ROW_H - 6.0));
     let add = ui
         .interact(plus, egui::Id::unique(("shortcut-add", command)), Sense::click())
-        .on_hover_text("단축키 더하기");
-    add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{label} 단축키 더하기")));
+        .on_hover_text(t!("단축키 더하기"));
+    add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tf!("{label} 단축키 더하기", label)));
     painter.text(
         plus.center(),
         Align2::CENTER_CENTER,
         "+",
         theme::semibold(14.0),
-        if add.hovered() { theme::TEXT } else { theme::TEXT_FAINT },
+        if add.hovered() {
+            theme::text()
+        } else {
+            theme::text_faint()
+        },
     );
     if add.clicked() {
         editor.recording = Some((command, None));

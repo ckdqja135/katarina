@@ -1,0 +1,8 @@
+# crates/katarina-app/src/app/guide_dialog.rs — 안내선 추가·저장·관리 창
+안내선	Guides
+안내선 추가	Add Guide
+안내선을 템플릿으로 저장	Save Guides as Template
+안내선 관리	Manage Guides
+방향:	Orientation:
+위치:	Position:
+저장된 안내선 템플릿 없음.	No saved guide templates.

@@ -8,6 +8,8 @@
 
 use eframe::egui::{self, Color32, CornerRadius, Frame, Margin, RichText, Stroke, Ui, vec2};
 
+use katarina_i18n::{t, tf};
+
 use super::{KatarinaApp, MessageKind, Prompt, Then};
 use crate::autosave::{self, WorkerEvent, names};
 use crate::{text, theme};
@@ -16,15 +18,15 @@ use crate::{text, theme};
 pub(super) fn pill(ui: &mut Ui, label: &str, primary: bool) -> bool {
     let text = RichText::new(label)
         .size(13.0)
-        .color(if primary { Color32::WHITE } else { theme::TEXT });
+        .color(if primary { Color32::WHITE } else { theme::text() });
     let button = egui::Button::new(text)
         .min_size(vec2(88.0, 30.0))
         .corner_radius(CornerRadius::same(15))
-        .fill(if primary { theme::ACCENT } else { Color32::TRANSPARENT })
+        .fill(if primary { theme::accent() } else { Color32::TRANSPARENT })
         .stroke(if primary {
             Stroke::NONE
         } else {
-            Stroke::new(1.5, theme::TEXT_FAINT)
+            Stroke::new(1.5, theme::text_faint())
         });
     ui.add(button).clicked()
 }
@@ -32,8 +34,8 @@ pub(super) fn pill(ui: &mut Ui, label: &str, primary: bool) -> bool {
 /// FilmCraft 대화상자의 바깥 틀.
 pub(super) fn modal_frame() -> Frame {
     Frame::new()
-        .fill(theme::PANEL_BG)
-        .stroke(Stroke::new(1.0, theme::SEPARATOR))
+        .fill(theme::panel_bg())
+        .stroke(Stroke::new(1.0, theme::separator()))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::same(0))
 }
@@ -49,7 +51,17 @@ impl KatarinaApp {
     /// 종료하기로 했으면(저장 안 함) 남길 변경이 없다.
     pub(super) fn sync_persistence(&mut self) {
         let unsaved = self.project.is_dirty() && !self.closing;
+        // 정하지 않았으면 폴더를 확인하지 않는다(프레임마다 부른다).
+        let auto_save_dir = self
+            .project
+            .settings()
+            .scratch
+            .auto_save
+            .is_some()
+            .then(|| self.auto_save_folder())
+            .flatten();
         if let Some(p) = &mut self.persistence {
+            p.set_auto_save_dir(auto_save_dir);
             p.sync(&self.project, self.project_path.as_deref(), unsaved);
         }
     }
@@ -100,7 +112,10 @@ impl KatarinaApp {
             Err(e) => {
                 self.say(
                     MessageKind::Error,
-                    format!("복구 사본을 읽지 못했습니다. {}", text::project_read_error(&e)),
+                    tf!(
+                        "복구 사본을 읽지 못했습니다. {error}",
+                        error = text::project_read_error(&e)
+                    ),
                 );
                 return;
             }
@@ -115,16 +130,16 @@ impl KatarinaApp {
         if let Err(reason) = p.flush().and_then(|written| {
             written
                 .then_some(())
-                .ok_or_else(|| "저장하지 않은 변경이 없습니다.".to_string())
+                .ok_or_else(|| t!("저장하지 않은 변경이 없습니다.").to_string())
         }) {
             // 작업 스레드도 같은 실패를 알려 온다. 이 알림이 할 일까지 말하므로 그것으로 덮지 않는다.
             p.drain_events();
             self.say(
                 MessageKind::Error,
-                format!(
-                    "복구한 프로젝트를 열었지만 새 복구 사본을 확인하지 못해 원래 복구 사본은 남겨 두었습니다({}). \
+                tf!(
+                    "복구한 프로젝트를 열었지만 새 복구 사본을 확인하지 못해 원래 복구 사본은 남겨 두었습니다({reason}). \
                      프로젝트를 저장하거나 다른 이름으로 저장하세요.",
-                    reason.trim_end_matches('.')
+                    reason = reason.trim_end_matches('.')
                 ),
             );
             return;
@@ -132,9 +147,10 @@ impl KatarinaApp {
         if let Err(e) = autosave::discard_candidate(&candidate) {
             self.say(
                 MessageKind::Error,
-                format!(
+                tf!(
                     "복구한 프로젝트를 열었지만 이전 복구 폴더를 모두 지우지 못했습니다: {e}. 프로젝트를 저장하거나 \
-                     다른 이름으로 저장하세요."
+                     다른 이름으로 저장하세요.",
+                    e
                 ),
             );
             return;
@@ -144,7 +160,7 @@ impl KatarinaApp {
         let name = candidate_name(&candidate.meta.project_name);
         self.say(
             MessageKind::Success,
-            format!("{when}의 “{name}” 저장 안 된 변경 사항을 복구했습니다."),
+            tf!("{when}의 “{name}” 저장 안 된 변경 사항을 복구했습니다.", when, name),
         );
     }
 
@@ -157,7 +173,7 @@ impl KatarinaApp {
             Ok(()) => {
                 p.candidates.remove(index);
             }
-            Err(e) => self.say(MessageKind::Error, format!("복구 세션을 버리지 못했습니다: {e}")),
+            Err(e) => self.say(MessageKind::Error, tf!("복구 세션을 버리지 못했습니다: {e}", e)),
         }
     }
 
@@ -201,34 +217,37 @@ impl KatarinaApp {
                     })
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("저장 안 된 변경 사항 복구")
+                            RichText::new(t!("저장 안 된 변경 사항 복구"))
                                 .font(theme::semibold(18.0))
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
                         ui.add_space(6.0);
                         ui.separator();
                         ui.add_space(6.0);
                         let (_, name, when, clean_exit, path) = &items[choice];
                         let why = if *clean_exit {
-                            format!("“{name}”의 변경 사항을 저장하지 않은 채 Katarina가 닫혔습니다.")
+                            tf!("“{name}”의 변경 사항을 저장하지 않은 채 Katarina가 닫혔습니다.", name)
                         } else {
-                            format!("“{name}”의 변경 사항을 저장하지 않은 채 Katarina가 비정상 종료되었습니다.")
+                            tf!(
+                                "“{name}”의 변경 사항을 저장하지 않은 채 Katarina가 비정상 종료되었습니다.",
+                                name
+                            )
                         };
-                        ui.label(RichText::new(why).size(13.5).color(theme::TEXT));
+                        ui.label(RichText::new(why).size(13.5).color(theme::text()));
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!("{when}의 저장 안 된 변경 사항을 복구할까요?"))
+                            RichText::new(tf!("{when}의 저장 안 된 변경 사항을 복구할까요?", when))
                                 .size(13.5)
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         );
-                        let place = path.as_deref().unwrap_or("프로젝트가 아직 저장되지 않았습니다.");
-                        ui.label(RichText::new(place).size(11.5).color(theme::TEXT_DIM));
+                        let place = path.as_deref().unwrap_or(t!("프로젝트가 아직 저장되지 않았습니다."));
+                        ui.label(RichText::new(place).size(11.5).color(theme::text_dim()));
                         if items.len() > 1 {
                             ui.add_space(8.0);
                             ui.label(
-                                RichText::new(format!("세션 {}개에 저장 안 된 변경 사항이 있습니다:", items.len()))
+                                RichText::new(tf!("세션 {n}개에 저장 안 된 변경 사항이 있습니다:", n = items.len()))
                                     .size(12.0)
-                                    .color(theme::TEXT_DIM),
+                                    .color(theme::text_dim()),
                             );
                             for (i, (_, name, when, ..)) in items.iter().enumerate() {
                                 let label = format!("{name} — {when}");
@@ -239,14 +258,14 @@ impl KatarinaApp {
                         }
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
-                            if pill(ui, "버리기", false) {
+                            if pill(ui, t!("버리기"), false) {
                                 answer = Some(Choice::Discard(choice));
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if pill(ui, "복구", true) {
+                                if pill(ui, t!("복구"), true) {
                                     answer = Some(Choice::Recover(choice));
                                 }
-                                if pill(ui, "나중에", false) {
+                                if pill(ui, t!("나중에"), false) {
                                     answer = Some(Choice::Later);
                                 }
                             });
@@ -279,20 +298,21 @@ impl KatarinaApp {
         let Some(p) = &self.persistence else {
             return Vec::new();
         };
-        let auto_save_dir = match &self.project_path {
-            Some(path) => names::auto_save_dir(path),
-            None => p.data_dir.join(names::AUTO_SAVE_DIR),
+        let auto_save_dir = match (self.auto_save_folder(), &self.project_path) {
+            (Some(dir), _) => dir,
+            (None, Some(path)) => names::auto_save_dir(path),
+            (None, None) => p.data_dir.join(names::AUTO_SAVE_DIR),
         };
         let mut lines = vec![
-            format!("자동 저장 위치: {}", auto_save_dir.display()),
-            format!("복구 사본: {}", p.session_dir.display()),
+            tf!("자동 저장 위치: {path}", path = auto_save_dir.display()),
+            tf!("복구 사본: {path}", path = p.session_dir.display()),
         ];
         let saved = p.status.last_auto_save_unix.map(|u| p.local_time(u));
         let journaled = p.status.last_journal_unix.map(|u| p.local_time(u));
         match (saved, journaled) {
-            (Some(a), Some(j)) => lines.push(format!("마지막 자동 저장 {a} · 마지막 복구 사본 {j}")),
-            (Some(a), None) => lines.push(format!("마지막 자동 저장 {a}")),
-            (None, Some(j)) => lines.push(format!("마지막 복구 사본 {j}")),
+            (Some(a), Some(j)) => lines.push(tf!("마지막 자동 저장 {a} · 마지막 복구 사본 {j}", a, j)),
+            (Some(a), None) => lines.push(tf!("마지막 자동 저장 {a}", a)),
+            (None, Some(j)) => lines.push(tf!("마지막 복구 사본 {j}", j)),
             (None, None) => {}
         }
         lines

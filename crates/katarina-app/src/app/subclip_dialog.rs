@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{AssetId, EditCommand, FrameRate, MediaAsset, MediaKind, Subclip, Tick};
+use katarina_i18n::{t, tf};
 
 use super::KatarinaApp;
 use crate::theme;
@@ -136,29 +137,29 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 let title = if draft.edit {
-                    "하위 클립 편집"
+                    t!("하위 클립 편집")
                 } else {
-                    "하위 클립 만들기"
+                    t!("하위 클립 만들기")
                 };
-                ui.label(RichText::new(title).font(theme::semibold(14.0)).color(theme::TEXT));
+                ui.label(RichText::new(title).font(theme::semibold(14.0)).color(theme::text()));
                 ui.add_space(8.0);
                 if draft.edit {
-                    ui.label(format!("하위 클립: {}", draft.name));
+                    ui.label(tf!("하위 클립: {name}", name = draft.name));
                 } else {
                     ui.horizontal(|ui| {
-                        ui.label("이름:");
+                        ui.label(t!("이름:"));
                         let r = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(240.0));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "이름"));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("이름")));
                     });
                 }
                 ui.add_enabled_ui(!draft.master, |ui| {
                     let (rate, total) = (draft.rate, draft.total);
-                    frames(ui, "시작:", &mut draft.start, rate, total - 1);
-                    frames(ui, "끝:", &mut draft.end, rate, total);
-                    ui.checkbox(&mut draft.restrict, "트림을 하위 클립 경계로 제한");
+                    frames(ui, t!("시작:"), &mut draft.start, rate, total - 1);
+                    frames(ui, t!("끝:"), &mut draft.end, rate, total);
+                    ui.checkbox(&mut draft.restrict, t!("트림을 하위 클립 경계로 제한"));
                 });
                 if draft.edit {
-                    ui.checkbox(&mut draft.master, "마스터 클립으로 변환");
+                    ui.checkbox(&mut draft.master, t!("마스터 클립으로 변환"));
                 }
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, ok) {
                     done = Some(pressed);
@@ -217,7 +218,7 @@ fn frames(ui: &mut egui::Ui, label: &str, value: &mut i64, rate: FrameRate, max:
         ui.label(
             RichText::new(crate::interchange::timecode(*value, rate, false))
                 .monospace()
-                .color(theme::TEXT_DIM),
+                .color(theme::text_dim()),
         );
     });
 }

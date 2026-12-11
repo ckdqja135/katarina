@@ -1,0 +1,70 @@
+# crates/katarina-app/src/app/ai_menu.rs — 받아쓰기, 대본으로 자막 만들기, 추임새·일시 정지 구간 제거, AI 설정 창.
+# 형식: crates/katarina-i18n/src/table.rs
+# 알림
+받아쓰기가 이미 진행 중입니다.	Transcription is already in progress.
+FFmpeg를 찾지 못해 받아쓰기를 할 수 없습니다.	FFmpeg wasn't found, so transcription isn't possible.
+받아쓸 소리가 있는 항목이 없습니다.	There are no items with audio to transcribe.
+받아쓰기를 하려면 AI 설정에서 OpenAI나 OpenRouter의 API 키를 넣으세요.	To transcribe, enter an OpenAI or OpenRouter API key in AI Settings.
+대본으로 자막 {n}개를 만들었습니다.	Captions created from the transcript: {n}.
+지울 일시 정지 구간이 없습니다(1초 이상 쉬는 곳이 없습니다).	There are no pauses to remove (no silences of 1 second or longer).
+일시 정지 구간 {n}개({seconds}초)를 지웠습니다.	Pauses removed: {n} ({seconds} seconds).
+추임새 판단에 쓸 곳의 키가 없습니다. AI 설정에서 키를 넣거나 추임새 판단을 끄세요.	There's no key for the filler word check service. Enter a key in AI Settings or turn off filler word checks.
+ {why}: 뜻이 갈리는 낱말은 남기고 정해진 목록의 추임새만 지웠습니다.	 {why}, so ambiguous words were kept and only filler words from the fixed list were removed.
+지울 추임새를 찾지 못했습니다.{note}	No filler words were found to remove.{note}
+추임새 {n}개를 지웠습니다.{note}	Filler words removed: {n}.{note}
+추임새 제거를 취소했습니다. 아무것도 바뀌지 않았습니다.	Filler word removal was canceled. Nothing was changed.
+{m} 추임새를 지우지 않았습니다.	{m} No filler words were removed.
+판단하는 동안 시퀀스가 바뀌어 추임새를 지우지 않았습니다. 다시 하세요.	The sequence changed during the check, so no filler words were removed. Try again.
+받아쓰기를 취소했습니다. 남은 자동 받아쓰기도 하지 않습니다.	Transcription was canceled. The remaining auto-transcriptions won't run either.
+받아쓰기를 취소했습니다. 아무것도 바뀌지 않았습니다.	Transcription was canceled. Nothing was changed.
+‘{name}’을(를) 자동으로 받아쓰지 못했습니다. {m}	Couldn't auto-transcribe ‘{name}’. {m}
+ 서비스가 낱말마다의 시각을 주지 않아 문장 시각을 낱말에 나눠 맞췄습니다.	 The service gave no per-word timings, so sentence timings were spread across the words.
+받아쓰기를 마쳤지만 알아들은 말이 없습니다.	Transcription finished, but no speech was recognized.
+받아쓰기를 마쳤습니다: 낱말 {n}개.{note}	Transcription finished. Words: {n}.{note}
+‘{name}’을(를) 자동으로 받아썼지만 알아들은 말이 없습니다.	‘{name}’ was auto-transcribed, but no speech was recognized.
+‘{name}’을(를) 자동으로 받아썼습니다: 낱말 {n}개.{note}	‘{name}’ was auto-transcribed. Words: {n}.{note}
+# 상태 표시줄({title}은 아래 두 작업 이름)
+job	받아쓰기	Transcription
+자동 받아쓰기	Auto-transcription
+{title} 준비 중…	{title}: preparing…
+{title}: 소리를 읽는 중…{of}	{title}: reading audio…{of}
+{title} 중… {done}/{total}{of}	{title}… {done}/{total}{of}
+추임새 판단 중…	Checking filler words…
+추임새 판단 중… {done}/{total}	Checking filler words… {done}/{total}
+받아쓰기 취소	Cancel Transcription
+추임새 제거 취소	Cancel Filler Word Removal
+받아쓸 소리를 둘 임시 폴더를 만들지 못했습니다.	Couldn't create a temporary folder for the audio to transcribe.
+‘{name}’의 소리를 읽지 못해 받아쓰지 못했습니다.	Couldn't read the audio of ‘{name}’, so it wasn't transcribed.
+{name}의 받아쓰기 응답을 읽지 못했습니다.	Couldn't read the transcription response from {name}.
+# 키 안내 창
+API 키가 필요합니다	API Key Required
+AI 설정 열기	Open AI Settings
+닫기	Close
+# AI 설정 창
+AI 설정	AI Settings
+{name} 키 ••••{tail}	{name} key ••••{tail}
+지우기	Clear
+{name} 키 지우기	Clear {name} key
+API 키	API key
+{name} 키	{name} key
+저장	Save
+{name} 키 저장	Save {name} key
+받아쓰기에 쓸 곳	Transcription service
+키를 먼저 넣으세요	Enter a key first
+추임새 판단에 쓸 곳	Filler word check service
+없음	None
+받아쓰기 언어	Transcription language
+화자 구분	Recognize when different speakers are talking
+OpenAI는 화자 구분 모델로 받아써 낱말 시각을 문장에서 나눠 맞춥니다. OpenRouter는 화자 구분을 지원하는 받아쓰기 모델이어야 합니다. 요금이 더 들 수 있습니다.	OpenAI transcribes with the speaker recognition model and spreads sentence timings across the words. With OpenRouter, the transcription model must support speaker recognition. This may cost more.
+가져올 때 자동 받아쓰기	Auto-transcribe on import
+켜면 소리가 있는 항목을 가져올 때마다 그 소리를 받아쓰기에 쓸 곳으로 보내며, 그 요금은 그 서비스가 매깁니다.	When on, the audio of every imported item with sound is sent to the transcription service, which charges for it.
+모델	Models
+OpenAI 받아쓰기 모델	OpenAI transcription model
+OpenAI 화자 구분 모델	OpenAI speaker recognition model
+OpenAI 추임새 판단 모델	OpenAI filler word check model
+OpenRouter 받아쓰기 모델	OpenRouter transcription model
+OpenRouter 추임새 판단 모델	OpenRouter filler word check model
+Claude 추임새 판단 모델	Claude filler word check model
+받아쓰기는 클립의 소리를 고른 서비스로 보내며, 그 요금은 그 서비스가 매깁니다.	Transcription sends the clips' audio to the chosen service, which charges for it.
+추임새 판단은 대본의 낱말만 고른 서비스로 보냅니다.	Filler word checks send only the transcript's words to the chosen service.
+키는 이 컴퓨터의 키체인에만 저장됩니다.	Keys are stored only in this computer's keychain.

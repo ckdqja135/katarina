@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicBool;
 
 use katarina_core::exchange::{Format, Timeline, aaf, comp, omf};
 use katarina_core::{EditCommand, MediaInfo};
+use katarina_i18n::tf;
 use katarina_media::{FfmpegTools, ProbeError, probe_cancellable};
 
 use super::{KatarinaApp, MessageKind};
@@ -87,7 +88,13 @@ pub(super) fn read_timeline(
     let base = path.parent().unwrap_or(Path::new(""));
     let (timeline, warnings) = match format.read(&text, base) {
         Ok(read) => read,
-        Err(error) => return Some(Err(format!("{} 파일을 읽지 못했습니다: {error}", format.name()))),
+        Err(error) => {
+            return Some(Err(tf!(
+                "{kind} 파일을 읽지 못했습니다: {error}",
+                kind = format.name(),
+                error
+            )));
+        }
     };
     probe_media(tools, path, timeline, warnings, known, cancel)
 }
@@ -97,9 +104,9 @@ fn read_capped(path: &Path, limit: u64, kind: &str, shown: &str) -> Result<Vec<u
     let mut bytes = Vec::new();
     std::fs::File::open(path)
         .and_then(|f| f.take(limit + 1).read_to_end(&mut bytes))
-        .map_err(|e| format!("파일을 읽을 수 없습니다: {e}"))?;
+        .map_err(|e| tf!("파일을 읽을 수 없습니다: {error}", error = e))?;
     if bytes.len() as u64 > limit {
-        return Err(format!("{kind} 파일이 너무 큽니다({shown}까지)."));
+        return Err(tf!("{kind} 파일이 너무 큽니다({shown}까지).", kind, shown));
     }
     Ok(bytes)
 }
@@ -126,19 +133,25 @@ pub(super) fn read_document(
     drop(bytes);
     let doc = match doc {
         Ok(doc) => doc,
-        Err(error) => return Some(Err(format!("{} 파일을 읽지 못했습니다: {error}", kind.name()))),
+        Err(error) => {
+            return Some(Err(tf!(
+                "{kind} 파일을 읽지 못했습니다: {error}",
+                kind = kind.name(),
+                error
+            )));
+        }
     };
     // 꺼낸 소리는 문서 옆의 새 폴더에.
     let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let folder = (1..)
         .map(|n| match n {
-            1 => base.join(format!("{stem} 오디오")),
-            n => base.join(format!("{stem} 오디오 {n}")),
+            1 => base.join(tf!("{stem} 오디오", stem)),
+            n => base.join(tf!("{stem} 오디오 {n}", stem, n)),
         })
         .find(|p| std::fs::symlink_metadata(p).is_err())
         .expect("some name is free");
     let Some((timeline, extracted)) = comp::timeline(&doc, &folder, &mut warnings) else {
-        return Some(Err(format!("{} 파일에 시퀀스가 없습니다.", kind.name())));
+        return Some(Err(tf!("{kind} 파일에 시퀀스가 없습니다.", kind = kind.name())));
     };
     drop(doc);
     let mut written: Vec<PathBuf> = Vec::new();
@@ -196,8 +209,9 @@ fn probe_media(
         }
     }
     if unreadable > 0 {
-        warnings.push(format!(
-            "검사하지 못한 파일 {unreadable}개는 문서의 정보로 가져왔습니다."
+        warnings.push(tf!(
+            "검사하지 못한 파일 {unreadable}개는 문서의 정보로 가져왔습니다.",
+            unreadable
         ));
     }
     Some(Ok(TimelineFile {
@@ -228,7 +242,7 @@ impl KatarinaApp {
             media,
         };
         if !self.applied(command, false) {
-            self.say(MessageKind::Error, format!("{name}을(를) 가져오지 못했습니다."));
+            self.say(MessageKind::Error, tf!("{name}을(를) 가져오지 못했습니다.", name));
             return;
         }
         let placed = self
@@ -236,16 +250,20 @@ impl KatarinaApp {
             .sequence()
             .map_or(0, |s| s.tracks().map(|t| t.clips().len()).sum::<usize>());
         if placed < clips {
-            warnings.push(format!(
-                "파일에 그림이나 소리가 없어 클립 {}개는 넣지 않았습니다.",
-                clips - placed
+            warnings.push(tf!(
+                "파일에 그림이나 소리가 없어 클립 {n}개는 넣지 않았습니다.",
+                n = clips - placed
             ));
         }
         self.choose(self.project.sequences().last().map(|s| s.id()));
         self.timeline.fit();
-        let mut text = format!("‘{name}’을(를) 새 시퀀스로 가져왔습니다.");
+        let mut text = tf!("‘{name}’을(를) 새 시퀀스로 가져왔습니다.", name);
         if !warnings.is_empty() {
-            text.push_str(&format!(" · 경고 {}개: {}", warnings.len(), warnings.join(" ")));
+            text.push_str(&tf!(
+                " · 경고 {n}개: {list}",
+                n = warnings.len(),
+                list = warnings.join(" ")
+            ));
         }
         self.say(
             if warnings.is_empty() {

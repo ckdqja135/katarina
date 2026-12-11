@@ -9,14 +9,12 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, Rect, Stroke, StrokeKind, TextureHandle, pos2, vec2};
 use katarina_core::{Edge, EditCommand, EditPoint, MediaAsset, MediaKind, RenderPlan, SeqFrame, TrimBy, TrimKind};
+use katarina_i18n::{t, tf};
 use katarina_media::{AudioBackend, Player, VideoFrame};
 
 use super::KatarinaApp;
 use crate::monitor::DisplayMode;
 use crate::theme;
-
-/// 여러 프레임 트림의 프레임 수(FilmCraft 환경 설정 ▸ 트림 ▸ 큰 트림 오프셋의 기본값).
-pub(super) const LARGE_TRIM_OFFSET: i64 = 5;
 
 /// 트림 모니터의 한쪽 그림: 그 클립의 원본을 읽는 재생기.
 struct Side {
@@ -99,6 +97,11 @@ impl KatarinaApp {
             }
             point.kind = kind;
         }
+    }
+
+    /// 여러 프레임 트림의 프레임 수(설정 ▸ 트림 ▸ 큰 트림 오프셋).
+    pub(super) fn large_trim_offset(&self) -> i64 {
+        i64::from(self.prefs.settings.trim.large_trim_offset)
     }
 
     /// 고른 편집점들을 옮기고 트림 모니터의 움직인 프레임 수를 더한다.
@@ -276,7 +279,7 @@ impl KatarinaApp {
         let output = seq.output();
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
-        painter.rect_filled(rect, 0.0, theme::PANEL_BG);
+        painter.rect_filled(rect, 0.0, theme::panel_bg());
         let (header_h, controls_h, gap) = (22.0, 66.0, 14.0);
         let area = Rect::from_min_max(
             rect.min + vec2(6.0, 4.0 + header_h),
@@ -301,15 +304,16 @@ impl KatarinaApp {
         let mut pictures = halves;
         for (i, (half, side)) in halves.iter().zip(&shown).enumerate() {
             let header = match side {
-                Some(s) => format!("{}: {} ({})", if i == 0 { "끝" } else { "시작" }, s.name, s.track),
-                None => "(간격)".to_string(),
+                Some(s) if i == 0 => tf!("끝: {name} ({track})", name = s.name, track = s.track),
+                Some(s) => tf!("시작: {name} ({track})", name = s.name, track = s.track),
+                None => t!("(간격)").to_string(),
             };
             painter.text(
                 pos2(half.min.x + 2.0, rect.min.y + 4.0 + header_h / 2.0),
                 Align2::LEFT_CENTER,
                 &header,
                 theme::ui(11.5),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             let picture = fit(*half, output.width.max(1) as f32, output.height.max(1) as f32);
             painter.rect_filled(picture, 0.0, Color32::BLACK);
@@ -325,13 +329,13 @@ impl KatarinaApp {
                     );
                 }
                 _ => {
-                    let text = side.as_ref().map_or("(간격)", |s| s.name.as_str());
+                    let text = side.as_ref().map_or(t!("(간격)"), |s| s.name.as_str());
                     painter.text(
                         picture.center(),
                         Align2::CENTER_CENTER,
                         text,
                         theme::ui(12.0),
-                        theme::TEXT_FAINT,
+                        theme::text_faint(),
                     );
                 }
             }
@@ -350,14 +354,14 @@ impl KatarinaApp {
         };
         let shift = |n: i64| if n > 0 { format!("+{n}") } else { n.to_string() };
         let [left, right] = pictures;
-        let dim = |on: bool| if on { color } else { theme::TEXT_DIM };
+        let dim = |on: bool| if on { color } else { theme::text_dim() };
         let font = theme::semibold(14.0);
         painter.text(
             pos2(left.min.x, row_y),
             Align2::LEFT_CENTER,
             timecode(&shown[0]),
             font.clone(),
-            theme::TEXT,
+            theme::text(),
         );
         painter.text(
             pos2(left.max.x, row_y),
@@ -378,17 +382,21 @@ impl KatarinaApp {
             Align2::RIGHT_CENTER,
             timecode(&shown[1]),
             font,
-            theme::TEXT,
+            theme::text(),
         );
 
         // 트림 단추.
-        let n = LARGE_TRIM_OFFSET;
+        let n = self.large_trim_offset();
         let buttons: [(String, f32, &str); 5] = [
-            (format!("−{n}"), 40.0, "여러 프레임 뒤로 트림"),
-            ("−1".to_string(), 40.0, "뒤로 트림"),
-            ("기본 전환 적용".to_string(), 120.0, "선택 항목에 기본 전환 적용"),
-            ("+1".to_string(), 40.0, "앞으로 트림"),
-            (format!("+{n}"), 40.0, "여러 프레임 앞으로 트림"),
+            (format!("−{n}"), 40.0, t!("여러 프레임 뒤로 트림")),
+            ("−1".to_string(), 40.0, t!("뒤로 트림")),
+            (
+                t!("기본 전환 적용").to_string(),
+                120.0,
+                t!("선택 항목에 기본 전환 적용"),
+            ),
+            ("+1".to_string(), 40.0, t!("앞으로 트림")),
+            (format!("+{n}"), 40.0, t!("여러 프레임 앞으로 트림")),
         ];
         let total: f32 = buttons.iter().map(|b| b.1 + 4.0).sum();
         let bar_y = row_y + 14.0;
@@ -408,8 +416,8 @@ impl KatarinaApp {
         let exit = Rect::from_min_size(pos2(rect.max.x - 32.0, bar_y + 2.0), vec2(22.0, 22.0));
         let response = ui
             .put(exit, egui::Button::new("×").frame(false))
-            .on_hover_text("트림 모드 종료");
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "트림 모드 종료"));
+            .on_hover_text(t!("트림 모드 종료"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("트림 모드 종료")));
         if response.clicked() {
             self.edit_points.clear();
             self.trim_view = TrimView::default();

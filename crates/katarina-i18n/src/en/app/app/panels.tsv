@@ -1,0 +1,32 @@
+# crates/katarina-app/src/app/panels.rs — 시퀀스 탭, 작업 내역, 속성·정보 패널. 형식: crates/katarina-i18n/src/table.rs
+시퀀스 닫기	Close Sequence
+(시퀀스 없음)	(no sequence)
+(클립 없음)	(no clips)
+처음 상태	Initial State
+# 속성
+선택한 항목이 없습니다.	No item selected.
+해상도	Resolution
+종류	Type
+사진	Still Image
+이미지 시퀀스	Image Sequence
+코덱	Codec
+비디오 없음	No video
+시작 타임코드	Start Timecode
+샘플 속도	Sample Rate
+채널	Channels
+{channels}채널	{channels}
+오디오 없음	No audio
+선택한 클립이 없습니다.	No clip selected.
+소스 · {name}	Source · {name}
+시퀀스 · {name}	Sequence · {name}
+시퀀스 시작	Sequence Start
+시퀀스 끝	Sequence End
+지속 시간	Duration
+소스 시작	Source Start
+소스 끝	Source End
+# 정보
+시퀀스가 없습니다.	No sequence.
+count	클립	Clips
+{clips}개	{clips}
+시작	Start
+끝	End

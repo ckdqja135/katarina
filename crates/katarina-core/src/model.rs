@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use katarina_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::time::{FrameRate, Tick};
@@ -126,8 +127,8 @@ impl HlgSdr {
 
     pub fn label(self) -> &'static str {
         match self {
-            HlgSdr::Ootf => "HLG OOTF(Apple, 휴대폰)",
-            HlgSdr::Bt2446 => "BT.2446-1 A(방송)",
+            HlgSdr::Ootf => t!("HLG OOTF(Apple, 휴대폰)"),
+            HlgSdr::Bt2446 => t!("BT.2446-1 A(방송)"),
         }
     }
 }
@@ -231,7 +232,7 @@ impl ColorSpace {
             ColorSpace::FLogFGamut => "Fujifilm F-Log / F-Gamut",
             ColorSpace::FLog2FGamut => "Fujifilm F-Log2 / F-Gamut",
             ColorSpace::FLog2CFGamutC => "Fujifilm F-Log2 C / F-Gamut C",
-            ColorSpace::Linear709 => "선형(Rec. 709 원색)",
+            ColorSpace::Linear709 => t!("선형(Rec. 709 원색)"),
         }
     }
 
@@ -307,7 +308,8 @@ pub enum MediaKind {
     Synthetic,
 }
 
-/// 사진을 처음 놓을 때의 길이(초). FilmCraft의 Still Image Default Duration 기본값.
+/// 사진을 처음 놓을 때의 길이(초). FilmCraft의 Still Image Default Duration 기본값(설정 ▸ 타임라인에서 바꾼다:
+/// [`crate::defaults`]).
 pub const STILL_DEFAULT_SECONDS: i64 = 5;
 /// 사진의 길이. 정해져 있지 않지만 계산을 위해 하루로 둔다.
 const STILL_LENGTH_SECONDS: i64 = 24 * 60 * 60;
@@ -352,8 +354,8 @@ impl MediaInfo {
         }
     }
 
-    /// 프레임 레이트가 `rate`인 시퀀스에 통째로 놓을 때의 길이(프레임). 사진은 기본 길이(5초), 합성 항목은 만들 때
-    /// 정한 길이.
+    /// 프레임 레이트가 `rate`인 시퀀스에 통째로 놓을 때의 길이(프레임). 사진은 기본 길이(설정 ▸ 타임라인 ▸ 스틸
+    /// 이미지 기본 길이, [`crate::defaults`]), 합성 항목은 만들 때 정한 길이.
     /// 소스 모니터에서 이 원본을 세는 프레임 격자: 영상과 사진은 원본의 프레임 레이트이고,
     /// 소리만 있는 원본은 `fallback`(시퀀스의 프레임 레이트)이다.
     pub fn monitor_rate(&self, fallback: FrameRate) -> FrameRate {
@@ -365,11 +367,8 @@ impl MediaInfo {
 
     pub fn placement_frames(&self, rate: FrameRate) -> i64 {
         match self.kind {
-            // 5초를 가장 가까운 프레임 수로(최소 한 프레임).
-            MediaKind::Still | MediaKind::Graphic => {
-                let (n, d) = (STILL_DEFAULT_SECONDS * i64::from(rate.num()), i64::from(rate.den()));
-                ((2 * n + d) / (2 * d)).max(1)
-            }
+            // 가장 가까운 프레임 수로(최소 한 프레임).
+            MediaKind::Still | MediaKind::Graphic => crate::defaults::get().still.frames(rate),
             MediaKind::Synthetic => rate
                 .tick_to_frame(self.frame_rate.frame_to_tick(self.frame_count))
                 .max(1),
@@ -399,10 +398,10 @@ impl AudioChannels {
     /// 이름(FilmCraft 한국어 용어, 5.1은 번역이 없다).
     pub fn name(self) -> &'static str {
         match self {
-            AudioChannels::Mono => "모노",
-            AudioChannels::Stereo => "스테레오",
+            AudioChannels::Mono => t!("모노"),
+            AudioChannels::Stereo => t!("스테레오"),
             AudioChannels::Surround51 => "5.1",
-            AudioChannels::Adaptive => "적응형",
+            AudioChannels::Adaptive => t!("적응형"),
         }
     }
 }

@@ -1,0 +1,27 @@
+# crates/katarina-app/src/app/mixer.rs — 오디오 트랙 믹서. 형식: crates/katarina-i18n/src/table.rs
+믹스	Mix
+트랙 표시/숨기기	Show/Hide Tracks
+트랙 표시/숨기기…	Show/Hide Tracks…
+모두 표시	Show All
+오디오 트랙 믹서 메뉴	Audio Track Mixer menu
+스트립 가로 스크롤	Strip Horizontal Scroll
+스트립 세로 스크롤	Strip Vertical Scroll
+# 채널 스트립(접근성 이름)
+{name} 출력 지정	{name} Output Assignment
+{name} 자동화 모드	{name} Automation Mode
+{name} 트랙 음소거	Mute Track {name}
+{name} 트랙 솔로	Solo Track {name}
+{name} 녹음 활성화	Enable {name} for Recording
+트랙 녹음 활성화	Enable track for recording
+{name} 볼륨	{name} Volume
+{name} 서브믹스	{name} Submix
+서브믹스 트랙 삭제	Delete Submix Track
+볼륨(드래그, 더블클릭: 0 dB)	Volume (drag; double-click: 0 dB)
+{name} 볼륨 페이더	{name} Volume Fader
+팬/밸런스(드래그, 더블클릭: 중앙)	Pan / balance (drag; double-click: center)
+{name} 팬 노브	{name} Pan Knob
+{name} 팬	{name} Pan
+# 재생 단추
+시작 표시(In)로 이동	Go to In Point
+끝 표시(Out)로 이동	Go to Out Point
+녹음(녹음 활성 트랙에 내레이션)	Record (voice-over on the record-enabled track)

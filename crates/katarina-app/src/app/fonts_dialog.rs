@@ -15,6 +15,7 @@
 
 use eframe::egui::{self, Color32, RichText};
 use katarina_core::EditCommand;
+use katarina_i18n::{t, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::theme;
@@ -52,19 +53,19 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(
-                    RichText::new("프로젝트의 글꼴 바꾸기")
+                    RichText::new(t!("프로젝트의 글꼴 바꾸기"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new("프로젝트에 사용된 글꼴:").color(theme::TEXT_DIM));
+                ui.label(RichText::new(t!("프로젝트에 사용된 글꼴:")).color(theme::text_dim()));
                 egui::Grid::new("fonts-used")
                     .striped(true)
                     .num_columns(3)
                     .show(ui, |ui| {
                         for u in &used {
                             if katarina_text::fonts::resolve(&u.family, &u.style).missing {
-                                ui.label(RichText::new(format!("{}(누락)", u.family)).color(MISSING));
+                                ui.label(RichText::new(tf!("{family}(누락)", family = u.family)).color(MISSING));
                             } else {
                                 ui.label(&u.family);
                             }
@@ -75,7 +76,7 @@ impl KatarinaApp {
                     });
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("바꾸기:");
+                    ui.label(t!("바꾸기:"));
                     let mut families: Vec<&str> = used.iter().map(|u| u.family.as_str()).collect();
                     families.dedup();
                     let r = egui::ComboBox::from_id_salt("replace-font-from")
@@ -88,8 +89,8 @@ impl KatarinaApp {
                             }
                         });
                     r.response
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "바꿀 글꼴"));
-                    ui.label("사용:");
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("바꿀 글꼴")));
+                    ui.label(t!("사용:"));
                     let r = egui::ComboBox::from_id_salt("replace-font-to")
                         .width(160.0)
                         .height(360.0)
@@ -102,7 +103,7 @@ impl KatarinaApp {
                             }
                         });
                     r.response
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "새 글꼴"));
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("새 글꼴")));
                 });
                 if let Some(error) = &dialog.error {
                     ui.label(RichText::new(error).color(ERROR));
@@ -125,7 +126,7 @@ impl KatarinaApp {
                     Ok(()) => {
                         self.sync_player();
                         self.fonts_dialog = None;
-                        self.say(MessageKind::Info, format!("글꼴 사용 {n}곳 바꿈"));
+                        self.say(MessageKind::Info, tf!("글꼴 사용 {n}곳 바꿈", n));
                     }
                     Err(e) => {
                         dialog.error = Some(crate::text::edit_error(&e).unwrap_or_else(|| format!("{e:?}")));

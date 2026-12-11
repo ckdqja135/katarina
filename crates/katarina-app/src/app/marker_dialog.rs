@@ -13,6 +13,7 @@ use katarina_core::{
     EditCommand, EditError, FrameRate, Label, MARKER_URL_MAX, Marker, MarkerChange, MarkerColor, MarkerId, MarkerKind,
     MarkerOwner, MediaKind, Tick, web_url,
 };
+use katarina_i18n::{t, tf};
 
 use super::{Action, KatarinaApp, MessageKind};
 use crate::icons::{self, Icon};
@@ -137,7 +138,7 @@ impl MarkerDraft {
 
     /// 완료할 때 쓸 편집. 바뀐 것이 없으면 `None`. 잘못된 값이면 알릴 말.
     fn command(&self, rate: FrameRate) -> Result<Option<EditCommand>, String> {
-        let invalid = || "올바른 HH:MM:SS:FF 타임코드를 입력하세요".to_string();
+        let invalid = || t!("올바른 HH:MM:SS:FF 타임코드를 입력하세요").to_string();
         let original = &self.original;
         let original_color = original
             .custom_color
@@ -169,7 +170,7 @@ impl MarkerDraft {
         } else if self.range && (self.duration != self.initial_duration || original.len == 0) {
             let frames = parse_timecode(&self.duration, rate).ok_or_else(invalid)?;
             if frames == 0 {
-                return Err("범위 마커에는 양수 길이가 필요합니다".into());
+                return Err(t!("범위 마커에는 양수 길이가 필요합니다").into());
             }
             Some(unit(frames))
         } else {
@@ -200,7 +201,7 @@ impl KatarinaApp {
         let (title, rate) = match owner {
             MarkerOwner::Sequence(id) => {
                 let seq = self.project.sequence_by_id(id)?;
-                (format!("시퀀스: {}", seq.name), seq.frame_rate())
+                (tf!("시퀀스: {name}", name = seq.name), seq.frame_rate())
             }
             MarkerOwner::Source(id) => {
                 let asset = self.project.asset(id)?;
@@ -213,7 +214,7 @@ impl KatarinaApp {
                     (_, MediaKind::Sequence) => self.project.sequence_by_id(id)?.frame_rate(),
                     _ => asset.info.monitor_rate(fallback),
                 };
-                (format!("소스: {}", asset.name()), rate)
+                (tf!("소스: {name}", name = asset.name()), rate)
             }
         };
         Some(OwnerMarkers { title, rate, markers })
@@ -234,7 +235,7 @@ impl KatarinaApp {
                     at,
                     len,
                     name: m.name.clone(),
-                    color: crate::markers::color32(m.rgb()),
+                    color: crate::markers::color32(theme::marker_rgb(m)),
                     label: m.custom_color.is_none().then_some(m.color),
                 }
             })
@@ -271,7 +272,7 @@ impl KatarinaApp {
     /// 마커 편집을 실행한다(재생은 멈추지 않는다). 실패하면 그 까닭.
     fn apply_marker_edit(&mut self, command: EditCommand) -> Result<(), String> {
         self.project.apply(command).map_err(|error| match error {
-            EditError::NoMarker => "마커가 변경되거나 제거되었습니다. 계속하려면 다시 여세요.".into(),
+            EditError::NoMarker => t!("마커가 변경되거나 제거되었습니다. 계속하려면 다시 여세요.").into(),
             _ => crate::text::edit_error(&error).unwrap_or_else(|| format!("{error:?}")),
         })
     }
@@ -281,7 +282,7 @@ impl KatarinaApp {
             return;
         };
         let Some(shown) = self.owner_markers(draft.owner) else {
-            self.say(MessageKind::Error, "마커가 속한 항목을 사용할 수 없습니다");
+            self.say(MessageKind::Error, t!("마커가 속한 항목을 사용할 수 없습니다"));
             return;
         };
         let rate = shown.rate;
@@ -292,7 +293,7 @@ impl KatarinaApp {
         if index.and_then(|i| markers.get(i)) != Some(&draft.original) {
             self.say(
                 MessageKind::Info,
-                "마커가 변경되거나 제거되었습니다. 계속하려면 다시 여세요.",
+                t!("마커가 변경되거나 제거되었습니다. 계속하려면 다시 여세요."),
             );
             return;
         }
@@ -307,11 +308,11 @@ impl KatarinaApp {
                 let max_height = (ctx.content_rect().height() - 110.0).max(100.0);
                 ui.set_width(width);
                 ui.label(
-                    RichText::new(format!("마커 편집 @ {}", draft.time))
+                    RichText::new(tf!("마커 편집 @ {time}", time = draft.time))
                         .font(theme::semibold(15.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
-                ui.label(RichText::new(&shown.title).color(theme::TEXT_DIM));
+                ui.label(RichText::new(&shown.title).color(theme::text_dim()));
                 ui.add_space(6.0);
                 let valid = draft.valid_times(rate);
                 if width >= 560.0 {
@@ -383,14 +384,17 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.label(
-                    RichText::new("Flash 큐 마커")
+                    RichText::new(t!("Flash 큐 마커"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                for (label, value, name) in [("이름:", &mut name, "이름"), ("설명:", &mut comment, "설명")] {
+                for (label, value, name) in [
+                    (t!("이름:"), &mut name, t!("이름")),
+                    (t!("설명:"), &mut comment, t!("설명")),
+                ] {
                     ui.horizontal(|ui| {
-                        super::panels::cell(ui, 50.0, RichText::new(label).color(theme::TEXT_DIM));
+                        super::panels::cell(ui, 50.0, RichText::new(label).color(theme::text_dim()));
                         let r = ui.add(egui::TextEdit::singleline(value).desired_width(220.0));
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
                     });
@@ -427,7 +431,7 @@ fn row(ui: &mut Ui, label: &str, contents: impl FnOnce(&mut Ui)) {
         ui.allocate_ui_with_layout(
             vec2(76.0, height),
             egui::Layout::right_to_left(egui::Align::Center),
-            |ui| ui.label(RichText::new(label).color(theme::TEXT_DIM)),
+            |ui| ui.label(RichText::new(label).color(theme::text_dim())),
         );
         ui.vertical(contents);
     });
@@ -442,7 +446,7 @@ fn timecode_field(ui: &mut Ui, value: &mut String, rate: FrameRate, name: &str) 
     let margin = egui::Margin::symmetric(4, 3);
     let width = ui
         .painter()
-        .layout_no_wrap(sample.into(), font.clone(), theme::TEXT)
+        .layout_no_wrap(sample.into(), font.clone(), theme::text())
         .size()
         .x
         + margin.sum().x
@@ -466,9 +470,9 @@ fn fields(ui: &mut Ui, draft: &mut MarkerDraft, width: f32, height: f32, rate: F
         .max_height(height)
         .show(ui, |ui| {
             ui.set_width(width - 12.0);
-            row(ui, "이름", |ui| {
+            row(ui, t!("이름"), |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(f32::INFINITY));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "이름"));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("이름")));
                 if draft.focus_name {
                     r.request_focus();
                     draft.focus_name = false;
@@ -476,28 +480,30 @@ fn fields(ui: &mut Ui, draft: &mut MarkerDraft, width: f32, height: f32, rate: F
             });
             ui.add_space(6.0);
             // 작성자는 마커의 것이다(운영체제 사용자로 채우지 않는다).
-            row(ui, "작성자", |ui| {
+            row(ui, t!("작성자"), |ui| {
                 let r = ui.add(egui::TextEdit::singleline(&mut draft.author).desired_width(f32::INFINITY));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "작성자"));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("작성자")));
             });
             ui.add_space(10.0);
-            row(ui, "시간", |ui| {
+            row(ui, t!("시간"), |ui| {
                 ui.horizontal_wrapped(|ui| {
-                    timecode_field(ui, &mut draft.time, rate, "시간");
+                    timecode_field(ui, &mut draft.time, rate, t!("시간"));
                     ui.add_space(16.0);
-                    let r = ui.checkbox(&mut draft.range, "길이").on_hover_text("범위 마커");
+                    let r = ui.checkbox(&mut draft.range, t!("길이")).on_hover_text(t!("범위 마커"));
                     let range = draft.range;
-                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, range, "범위 마커"));
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, range, t!("범위 마커")));
                     // 점 마커에 길이를 켜면 1프레임에서 시작한다.
                     if r.changed() && draft.range && draft.original.len == 0 && draft.duration == draft.initial_duration
                     {
                         draft.duration = field_timecode(1, rate);
                     }
-                    ui.add_enabled_ui(draft.range, |ui| timecode_field(ui, &mut draft.duration, rate, "길이"));
+                    ui.add_enabled_ui(draft.range, |ui| {
+                        timecode_field(ui, &mut draft.duration, rate, t!("길이"))
+                    });
                 });
             });
             ui.add_space(10.0);
-            row(ui, "메모", |ui| {
+            row(ui, t!("메모"), |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("marker-notes")
                     .max_height(120.0)
@@ -508,19 +514,19 @@ fn fields(ui: &mut Ui, draft: &mut MarkerDraft, width: f32, height: f32, rate: F
                                 .desired_width(f32::INFINITY)
                                 .desired_rows(8),
                         );
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "메모"));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, t!("메모")));
                     });
             });
             ui.add_space(14.0);
             ui.group(|ui| {
                 ui.set_width(ui.available_width().max(100.0));
-                ui.label(RichText::new("옵션").color(theme::TEXT));
-                ui.label(RichText::new("색상").color(theme::TEXT_DIM));
+                ui.label(RichText::new(t!("옵션")).color(theme::text()));
+                ui.label(RichText::new(t!("색상")).color(theme::text_dim()));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     for label in Label::ALL {
                         let selected = draft.color == MarkerColor::Preset(label);
-                        if swatch(ui, label.rgb(), selected, label.title()).clicked() {
+                        if swatch(ui, theme::label_rgb(label), selected, &theme::label_name(label)).clicked() {
                             draft.color = MarkerColor::Preset(label);
                         }
                     }
@@ -538,10 +544,10 @@ fn fields(ui: &mut Ui, draft: &mut MarkerDraft, width: f32, height: f32, rate: F
 /// 종류: 주석, 챕터, 세그먼트, 웹 링크(플래시 큐는 고를 수 없다). 웹 링크면 주소 칸과 링크 열기 단추.
 fn kinds(ui: &mut Ui, draft: &mut MarkerDraft) {
     for (kind, label) in [
-        (MarkerKind::Comment, "주석 마커"),
-        (MarkerKind::Chapter, "챕터 마커"),
-        (MarkerKind::Segmentation, "세그먼트 마커"),
-        (MarkerKind::WebLink, "웹 링크"),
+        (MarkerKind::Comment, t!("주석 마커")),
+        (MarkerKind::Chapter, t!("챕터 마커")),
+        (MarkerKind::Segmentation, t!("세그먼트 마커")),
+        (MarkerKind::WebLink, t!("웹 링크")),
     ] {
         ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut draft.kind, kind, label);
@@ -561,22 +567,22 @@ fn kinds(ui: &mut Ui, draft: &mut MarkerDraft) {
                 .add_enabled_ui(address.is_some(), |ui| {
                     let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
                     let enabled = ui.is_enabled();
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "링크 열기"));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, t!("링크 열기")));
                     let color = if !enabled {
-                        theme::TEXT_FAINT
+                        theme::text_faint()
                     } else if response.hovered() {
-                        theme::TEXT
+                        theme::text()
                     } else {
-                        theme::TEXT_DIM
+                        theme::text_dim()
                     };
                     if response.hovered() && enabled {
-                        ui.painter().rect_filled(rect, 4.0, theme::HOVER);
+                        ui.painter().rect_filled(rect, 4.0, theme::hover());
                     }
                     icons::paint(ui.painter(), rect.shrink(4.0), Icon::ExternalLink, color);
                     response
                 })
                 .inner
-                .on_hover_text("이 주소를 웹 브라우저에서 엽니다");
+                .on_hover_text(t!("이 주소를 웹 브라우저에서 엽니다"));
             if open.clicked()
                 && let Some(address) = address
             {
@@ -590,7 +596,7 @@ fn kinds(ui: &mut Ui, draft: &mut MarkerDraft) {
         {
             ui.colored_label(
                 theme::DANGER,
-                "인증 정보가 없는 올바른 HTTP 또는 HTTPS URL을 입력하세요",
+                t!("인증 정보가 없는 올바른 HTTP 또는 HTTPS URL을 입력하세요"),
             );
         }
     }
@@ -606,14 +612,14 @@ fn swatch(ui: &mut Ui, rgb: [u8; 3], selected: bool, name: &str) -> egui::Respon
     painter.rect_stroke(
         chip,
         3.0,
-        Stroke::new(1.0, theme::TEXT.gamma_multiply(0.5)),
+        Stroke::new(1.0, theme::text().gamma_multiply(0.5)),
         egui::StrokeKind::Outside,
     );
     if selected {
         painter.rect_stroke(
             chip.expand(3.0),
             5.0,
-            Stroke::new(2.0, theme::TEXT),
+            Stroke::new(2.0, theme::text()),
             egui::StrokeKind::Outside,
         );
     }
@@ -639,12 +645,12 @@ fn buttons(
             };
             let mut button = egui::Button::new(text).corner_radius(14.0);
             if primary {
-                button = button.fill(theme::ACCENT);
+                button = button.fill(theme::accent());
             }
             ui.add_enabled(enabled, |ui: &mut Ui| ui.add_sized(vec2(width, 28.0), button))
         };
-        if button(ui, "완료", can_save, true)
-            .on_disabled_hover_text("올바른 HH:MM:SS:FF 타임코드를 입력하세요")
+        if button(ui, t!("완료"), can_save, true)
+            .on_disabled_hover_text(t!("올바른 HH:MM:SS:FF 타임코드를 입력하세요"))
             .clicked()
         {
             choice = Some(Choice::Done);
@@ -652,13 +658,13 @@ fn buttons(
         if vertical {
             ui.add_space(4.0);
         }
-        if button(ui, "취소", true, false).clicked() {
+        if button(ui, t!("취소"), true, false).clicked() {
             choice = Some(Choice::Cancel);
         }
         if vertical {
             ui.add_space(16.0);
         }
-        for (label, marker) in [("이전", previous), ("다음", next)] {
+        for (label, marker) in [(t!("이전"), previous), (t!("다음"), next)] {
             if button(ui, label, marker.is_some(), false).clicked()
                 && let Some(marker) = marker
             {
@@ -668,7 +674,7 @@ fn buttons(
                 ui.add_space(4.0);
             }
         }
-        if button(ui, "삭제", true, false).clicked() {
+        if button(ui, t!("삭제"), true, false).clicked() {
             choice = Some(Choice::Delete);
         }
     };

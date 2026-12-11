@@ -10,6 +10,7 @@ use std::path::PathBuf;
 
 use katarina_core::MediaAsset;
 use katarina_core::relink::file_name;
+use katarina_i18n::t;
 use katarina_text::draw::{self, Canvas, LayerSpec, Look};
 use katarina_text::layout::TextStyle;
 use katarina_text::raster::Affine;
@@ -26,15 +27,15 @@ pub enum Reason {
 impl Reason {
     fn headline(self) -> &'static str {
         match self {
-            Reason::Missing => "미디어를 찾을 수 없음",
-            Reason::MadeOffline => "미디어 오프라인",
+            Reason::Missing => t!("미디어를 찾을 수 없음"),
+            Reason::MadeOffline => t!("미디어 오프라인"),
         }
     }
 
     fn hint(self) -> &'static str {
         match self {
-            Reason::Missing => "파일 ▸ 미디어 연결…로 다시 연결합니다",
-            Reason::MadeOffline => "미디어 연결…로 되돌립니다",
+            Reason::Missing => t!("파일 ▸ 미디어 연결…로 다시 연결합니다"),
+            Reason::MadeOffline => t!("미디어 연결…로 되돌립니다"),
         }
     }
 }
@@ -54,6 +55,9 @@ pub(crate) fn write_slate(asset: &MediaAsset, size: (u32, u32), reason: Reason) 
     let name = file_name(&asset.info.path);
     let mut h = std::collections::hash_map::DefaultHasher::new();
     name.hash(&mut h);
+    // 글자는 지금 언어라 언어가 바뀌면 다시 그린다.
+    reason.headline().hash(&mut h);
+    reason.hint().hash(&mut h);
     let (w, hgt) = (size.0.max(1), size.1.max(1));
     let tag = match reason {
         Reason::Missing => "m",

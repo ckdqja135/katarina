@@ -6,6 +6,7 @@
 
 use eframe::egui::{self, Key, KeyboardShortcut, Modifiers};
 use katarina_core::exchange::Format;
+use katarina_i18n::{Language, t, t_dyn, tc, tf, tn};
 
 use crate::dock::Panel;
 use crate::timeline::Tool;
@@ -49,6 +50,14 @@ pub enum Command {
     NewBin,
     /// 파일 ▸ 새로 만들기 ▸ 선택 항목으로 빈 만들기(⇧B)·클립으로 시퀀스 만들기.
     NewBinFromSelection,
+    /// 파일 ▸ 새로 만들기 ▸ 검색 빈…: 찾기 조건을 저장한 빈을 만드는 창.
+    NewSearchBin,
+    /// 파일 ▸ 템플릿으로 저장…·새로 만들기 ▸ 템플릿에서 프로젝트….
+    SaveAsTemplate,
+    NewFromTemplate,
+    /// 파일 ▸ 프로젝트 설정 ▸ 일반…·스크래치 디스크….
+    ProjectSettingsGeneral,
+    ProjectSettingsScratch,
     SequenceFromClip,
     /// 파일 ▸ 새로 만들기의 합성 항목: 조정 레이어·블랙 비디오·투명 비디오는 바로 만들고, 색상 매트는 창을 연다.
     NewAdjustmentLayer,
@@ -85,6 +94,8 @@ pub enum Command {
     Preferences(PrefsPage),
     /// 편집 ▸ 키보드 단축키…(FilmCraft와 같다).
     KeyboardShortcuts,
+    /// 편집 ▸ 언어 ▸ 그 언어(FilmCraft와 같다): 화면 언어를 바꾸고 설정 ▸ 일반 ▸ 인터페이스 언어에 남긴다.
+    Language(Language),
     Import,
     /// 파일 ▸ 이미지 시퀀스 가져오기…: 고른 번호 붙은 사진부터의 사진들을 한 영상으로 가져온다(FilmCraft와 같다).
     ImportImageSequence,
@@ -193,6 +204,10 @@ pub enum Command {
     ManageGuides,
     /// 멀티 카메라 녹화 켜기/끄기(0).
     MulticamRecord,
+    /// 보이스오버 녹음: 녹음 활성 트랙(없으면 대상 트랙, 그것도 없으면 A1)에 녹음을 시작하거나 녹음 중인 것을 멈춘다.
+    VoiceOverRecord,
+    /// 보이스오버 녹음 설정….
+    VoiceOverSettings,
     AddFrameHold,
     InsertFrameHoldSegment,
     /// 클립 ▸ 비디오 옵션 ▸ 필드 옵션….
@@ -293,6 +308,16 @@ pub enum Command {
     WorkspaceVertical,
     WorkspaceAllPanels,
     ResetWorkspace,
+    /// 창 ▸ 작업 영역의 사용자 작업 영역(이름 순 번호, [`MenuState::workspaces`]).
+    UserWorkspace(usize),
+    /// 도움말 ▸ Katarina 정보.
+    About,
+    /// 비교 보기의 기준을 재생 헤드로(메뉴에는 없고 단축키로 쓴다, FilmCraft와 같다).
+    SetComparisonReference,
+    /// 창 ▸ 작업 영역 ▸ 이 작업 영역에 변경 사항 저장·새 작업 영역으로 저장…·작업 영역 편집….
+    SaveWorkspace,
+    SaveWorkspaceAs,
+    EditWorkspaces,
     ShowPanel(Panel),
     ReportIssue,
     RevealLogFiles,
@@ -379,227 +404,248 @@ pub enum Command {
     Find,
     /// 편집 ▸ 다음 찾기.
     FindNext,
+    /// AI ▸ 받아쓰기.
+    Transcribe,
+    /// AI ▸ 대본으로 자막 만들기.
+    CaptionsFromTranscript,
+    /// AI ▸ 추임새 제거.
+    RemoveFillers,
+    /// AI ▸ 일시 정지 구간 제거.
+    RemovePauses,
+    /// AI ▸ AI 설정….
+    AiSettings,
 }
 
 impl Command {
     /// 메뉴 항목 이름.
     pub fn label(self) -> String {
         match self {
-            Command::NewProject => "프로젝트…".into(),
-            Command::NewSequence => "시퀀스…".into(),
-            Command::NewBin => "빈".into(),
-            Command::NewBinFromSelection => "선택 항목으로 빈 만들기".into(),
-            Command::SequenceFromClip => "클립으로 시퀀스 만들기".into(),
-            Command::NewAdjustmentLayer => "조정 레이어…".into(),
-            Command::NewBarsAndTone => "컬러 바 및 톤…".into(),
-            Command::NewBlackVideo => "블랙 비디오…".into(),
-            Command::NewColorMatte => "색상 매트…".into(),
-            Command::NewCountingLeader => "범용 카운트다운 리더…".into(),
-            Command::NewTransparentVideo => "투명 비디오…".into(),
-            Command::OpenProject => "프로젝트 열기…".into(),
-            Command::Close => "닫기".into(),
-            Command::CloseProject => "프로젝트 닫기".into(),
-            Command::CloseAllProjects => "모든 프로젝트 닫기".into(),
-            Command::CloseAllOtherProjects => "다른 프로젝트 모두 닫기".into(),
-            Command::OpenRecent(n) => format!("최근 항목 {}", n + 1),
-            Command::ClearRecent => "최근 파일 목록 지우기".into(),
-            Command::Save => "저장".into(),
-            Command::SaveAs => "다른 이름으로 저장…".into(),
-            Command::SaveCopy => "사본 저장…".into(),
-            Command::SaveAll => "모두 저장".into(),
-            Command::Revert => "되돌리기".into(),
-            Command::RecoverUnsaved => "저장 안 된 변경 사항 복구…".into(),
-            Command::LinkMedia => "미디어 연결…".into(),
-            Command::MakeOffline => "오프라인으로 만들기…".into(),
+            Command::NewProject => t!("프로젝트…").into(),
+            Command::NewSequence => t!("시퀀스…").into(),
+            Command::NewBin => t!("빈").into(),
+            Command::NewBinFromSelection => t!("선택 항목으로 빈 만들기").into(),
+            Command::NewSearchBin => t!("검색 빈…").into(),
+            Command::ProjectSettingsGeneral => t!("일반…").into(),
+            Command::SaveAsTemplate => t!("템플릿으로 저장…").into(),
+            Command::NewFromTemplate => t!("템플릿에서 프로젝트…").into(),
+            Command::ProjectSettingsScratch => t!("스크래치 디스크…").into(),
+            Command::SequenceFromClip => t!("클립으로 시퀀스 만들기").into(),
+            Command::NewAdjustmentLayer => t!("조정 레이어…").into(),
+            Command::NewBarsAndTone => t!("컬러 바 및 톤…").into(),
+            Command::NewBlackVideo => t!("블랙 비디오…").into(),
+            Command::NewColorMatte => t!("색상 매트…").into(),
+            Command::NewCountingLeader => t!("범용 카운트다운 리더…").into(),
+            Command::NewTransparentVideo => t!("투명 비디오…").into(),
+            Command::OpenProject => t!("프로젝트 열기…").into(),
+            Command::Close => t!("닫기").into(),
+            Command::CloseProject => t!("프로젝트 닫기").into(),
+            Command::CloseAllProjects => t!("모든 프로젝트 닫기").into(),
+            Command::CloseAllOtherProjects => t!("다른 프로젝트 모두 닫기").into(),
+            Command::OpenRecent(n) => tf!("최근 항목 {n}", n = n + 1),
+            Command::ClearRecent => t!("최근 파일 목록 지우기").into(),
+            Command::Save => t!("저장").into(),
+            Command::SaveAs => t!("다른 이름으로 저장…").into(),
+            Command::SaveCopy => t!("사본 저장…").into(),
+            Command::SaveAll => t!("모두 저장").into(),
+            Command::Revert => t!("되돌리기").into(),
+            Command::RecoverUnsaved => t!("저장 안 된 변경 사항 복구…").into(),
+            Command::LinkMedia => t!("미디어 연결…").into(),
+            Command::MakeOffline => t!("오프라인으로 만들기…").into(),
             Command::Preferences(page) => format!("{}…", page.title()),
-            Command::KeyboardShortcuts => "키보드 단축키…".into(),
-            Command::Import => "가져오기…".into(),
-            Command::ImportImageSequence => "이미지 시퀀스 가져오기…".into(),
-            Command::ImportFromMediaBrowser => "미디어 브라우저에서 가져오기".into(),
-            Command::ExportMedia => "미디어…".into(),
+            Command::KeyboardShortcuts => t!("키보드 단축키…").into(),
+            Command::Language(language) => language.name().into(),
+            Command::Import => t!("가져오기…").into(),
+            Command::ImportImageSequence => t!("이미지 시퀀스 가져오기…").into(),
+            Command::ImportFromMediaBrowser => t!("미디어 브라우저에서 가져오기").into(),
+            Command::ExportMedia => t!("미디어…").into(),
             Command::ExportEdl => "EDL…".into(),
-            Command::RenderEffectsInToOut => "시작~끝 효과 렌더".into(),
-            Command::RenderInToOut => "시작~끝 렌더".into(),
-            Command::RenderSelection => "선택 영역 렌더".into(),
-            Command::DeleteRenderFiles => "렌더 파일 삭제".into(),
-            Command::DeleteRenderFilesInToOut => "시작~끝 렌더 파일 삭제".into(),
-            Command::CreateProxies => "프록시 만들기…".into(),
-            Command::ProjectManager => "프로젝트 관리자…".into(),
-            Command::AttachProxy => "프록시 연결…".into(),
-            Command::DetachProxies => "프록시 분리".into(),
-            Command::ToggleProxies => "프록시 전환".into(),
+            Command::RenderEffectsInToOut => t!("시작~끝 효과 렌더").into(),
+            Command::RenderInToOut => t!("시작~끝 렌더").into(),
+            Command::RenderSelection => t!("선택 영역 렌더").into(),
+            Command::DeleteRenderFiles => t!("렌더 파일 삭제").into(),
+            Command::DeleteRenderFilesInToOut => t!("시작~끝 렌더 파일 삭제").into(),
+            Command::CreateProxies => t!("프록시 만들기…").into(),
+            Command::ProjectManager => t!("프로젝트 관리자…").into(),
+            Command::AttachProxy => t!("프록시 연결…").into(),
+            Command::DetachProxies => t!("프록시 분리").into(),
+            Command::ToggleProxies => t!("프록시 전환").into(),
             Command::ExportTimeline(format) => format!("{}…", format.name()),
             Command::ExportAle => "Avid Log Exchange…".into(),
             Command::ExportAaf => "AAF…".into(),
             Command::ExportOmf => "OMF…".into(),
-            Command::ExportCaptions => "자막…".into(),
-            Command::Undo => "실행 취소".into(),
-            Command::Redo => "다시 실행".into(),
-            Command::Cut => "잘라내기".into(),
-            Command::Copy => "복사".into(),
-            Command::Paste => "붙여넣기".into(),
-            Command::PasteInsert => "삽입 붙여넣기".into(),
-            Command::SelectAll => "모두 선택".into(),
-            Command::DeselectAll => "모두 선택 해제".into(),
-            Command::Enable => "사용".into(),
-            Command::AddMarker => "마커 추가".into(),
-            Command::AddRangeMarker => "범위 마커 추가".into(),
-            Command::AddRangeMarkerInOut => "시작/끝에 범위 마커 추가".into(),
-            Command::GoToNextMarker => "다음 마커로 이동".into(),
-            Command::GoToPreviousMarker => "이전 마커로 이동".into(),
-            Command::ClearMarker => "선택한 마커 지우기".into(),
-            Command::ExportMarkersCsv => "마커를 CSV로 내보내기…".into(),
-            Command::ClearMarkers => "마커 지우기".into(),
-            Command::ShowAllMarkerColors => "모든 마커 색상 표시".into(),
-            Command::AddChapterMarker => "챕터 마커 추가…".into(),
-            Command::AddFlashCueMarker => "플래시 큐 마커 추가…".into(),
-            Command::RippleSequenceMarkers => "시퀀스 마커 리플".into(),
-            Command::CopyPasteMarkers => "복사/붙여넣기 시 시퀀스 마커 포함".into(),
-            Command::Link => "연결".into(),
-            Command::MatchFrame => "프레임 일치".into(),
-            Command::SpeedDuration => "속도/지속 시간…".into(),
-            Command::EnableRemix => "리믹스 사용".into(),
-            Command::RemixProperties => "리믹스 속성…".into(),
-            Command::RevertRemix => "리믹스 되돌리기".into(),
-            Command::SceneEditDetection => "장면 편집 감지…".into(),
-            Command::AudioGain => "오디오 게인…".into(),
-            Command::ExtractAudio => "오디오 추출".into(),
-            Command::RenameClip => "이름 바꾸기…".into(),
-            Command::AudioChannels => "오디오 채널…".into(),
-            Command::ModifyTimecode => "타임코드…".into(),
-            Command::InterpretFootage => "푸티지 해석…".into(),
-            Command::MakeSubclip => "하위 클립 만들기…".into(),
-            Command::EditSubclip => "하위 클립 편집…".into(),
-            Command::BreakoutToMono => "모노로 분리".into(),
-            Command::Nest => "중첩…".into(),
-            Command::RevealNested => "중첩 시퀀스 표시".into(),
-            Command::MergeClips => "클립 병합…".into(),
-            Command::CreateMulticam => "멀티 카메라 소스 시퀀스 만들기…".into(),
-            Command::EnableMulticam => "사용".into(),
-            Command::FlattenMulticam => "펼치기".into(),
-            Command::EditCameras => "카메라 편집…".into(),
-            Command::Synchronize => "동기화…".into(),
-            Command::Camera(n) => format!("카메라 {}", n + 1),
-            Command::SelectCamera(n) => format!("카메라 {} 선택", n + 1),
+            Command::ExportCaptions => t!("자막…").into(),
+            Command::Undo => t!("실행 취소").into(),
+            Command::Redo => t!("다시 실행").into(),
+            Command::Cut => t!("잘라내기").into(),
+            Command::Copy => t!("복사").into(),
+            Command::Paste => t!("붙여넣기").into(),
+            Command::PasteInsert => t!("삽입 붙여넣기").into(),
+            Command::SelectAll => t!("모두 선택").into(),
+            Command::DeselectAll => t!("모두 선택 해제").into(),
+            Command::Enable => t!("사용").into(),
+            Command::AddMarker => t!("마커 추가").into(),
+            Command::AddRangeMarker => t!("범위 마커 추가").into(),
+            Command::AddRangeMarkerInOut => t!("시작/끝에 범위 마커 추가").into(),
+            Command::GoToNextMarker => t!("다음 마커로 이동").into(),
+            Command::GoToPreviousMarker => t!("이전 마커로 이동").into(),
+            Command::ClearMarker => t!("선택한 마커 지우기").into(),
+            Command::ExportMarkersCsv => t!("마커를 CSV로 내보내기…").into(),
+            Command::ClearMarkers => t!("마커 지우기").into(),
+            Command::ShowAllMarkerColors => t!("모든 마커 색상 표시").into(),
+            Command::AddChapterMarker => t!("챕터 마커 추가…").into(),
+            Command::AddFlashCueMarker => t!("플래시 큐 마커 추가…").into(),
+            Command::RippleSequenceMarkers => t!("시퀀스 마커 리플").into(),
+            Command::CopyPasteMarkers => t!("복사/붙여넣기 시 시퀀스 마커 포함").into(),
+            Command::Link => t!("연결").into(),
+            Command::MatchFrame => t!("프레임 일치").into(),
+            Command::SpeedDuration => t!("속도/지속 시간…").into(),
+            Command::EnableRemix => t!("리믹스 사용").into(),
+            Command::RemixProperties => t!("리믹스 속성…").into(),
+            Command::RevertRemix => t!("리믹스 되돌리기").into(),
+            Command::SceneEditDetection => t!("장면 편집 감지…").into(),
+            Command::AudioGain => t!("오디오 게인…").into(),
+            Command::ExtractAudio => t!("오디오 추출").into(),
+            Command::RenameClip => t!("이름 바꾸기…").into(),
+            Command::AudioChannels => t!("오디오 채널…").into(),
+            Command::ModifyTimecode => t!("타임코드…").into(),
+            Command::InterpretFootage => t!("푸티지 해석…").into(),
+            Command::MakeSubclip => t!("하위 클립 만들기…").into(),
+            Command::EditSubclip => t!("하위 클립 편집…").into(),
+            Command::BreakoutToMono => t!("모노로 분리").into(),
+            Command::Nest => t!("중첩…").into(),
+            Command::RevealNested => t!("중첩 시퀀스 표시").into(),
+            Command::MergeClips => t!("클립 병합…").into(),
+            Command::CreateMulticam => t!("멀티 카메라 소스 시퀀스 만들기…").into(),
+            Command::EnableMulticam => t!("사용").into(),
+            Command::FlattenMulticam => t!("펼치기").into(),
+            Command::EditCameras => t!("카메라 편집…").into(),
+            Command::Synchronize => t!("동기화…").into(),
+            Command::Camera(n) => tf!("카메라 {n}", n = n + 1),
+            Command::SelectCamera(n) => tf!("카메라 {n} 선택", n = n + 1),
             // 3(삼)·6(육)은 받침이 있다.
-            Command::CutToCamera(n) => format!(
-                "카메라 {}{} 전환",
-                n + 1,
-                if matches!(n, 2 | 5) { "으로" } else { "로" }
-            ),
-            Command::MulticamView => "멀티 카메라 보기".into(),
-            Command::PlaybackResolution(1) | Command::PausedResolution(1) => "전체".into(),
+            Command::CutToCamera(n) if matches!(n, 2 | 5) => tf!("카메라 {n}으로 전환", n = n + 1),
+            Command::CutToCamera(n) => tf!("카메라 {n}로 전환", n = n + 1),
+            Command::MulticamView => t!("멀티 카메라 보기").into(),
+            Command::PlaybackResolution(1) | Command::PausedResolution(1) => t!("전체").into(),
             Command::PlaybackResolution(d) | Command::PausedResolution(d) => format!("1/{d}"),
-            Command::HighQualityPlayback => "고품질 재생".into(),
+            Command::HighQualityPlayback => t!("고품질 재생").into(),
             Command::DisplayMode(mode) => mode.label().into(),
             Command::TimeInterpolation(mode) => mode.label().into(),
-            Command::Magnification(None) => "맞춤".into(),
+            Command::Magnification(None) => t!("맞춤").into(),
             Command::Magnification(Some(p)) => format!("{p}%"),
-            Command::SafeMargins => "세이프 마진".into(),
-            Command::ShowRulers => "눈금자 표시".into(),
-            Command::ShowGuides => "안내선 표시".into(),
-            Command::LockGuides => "안내선 잠금".into(),
-            Command::AddGuide => "안내선 추가…".into(),
-            Command::ClearGuides => "안내선 지우기".into(),
-            Command::SaveGuidesAsTemplate => "안내선을 템플릿으로 저장…".into(),
-            Command::ManageGuides => "안내선 관리…".into(),
-            Command::MulticamRecord => "멀티 카메라 녹화 켜기/끄기".into(),
-            Command::AddFrameHold => "프레임 고정 추가".into(),
-            Command::InsertFrameHoldSegment => "프레임 고정 세그먼트 삽입".into(),
-            Command::FieldOptions => "필드 옵션…".into(),
-            Command::ScaleToFrameSize => "프레임 크기로 비율 조정".into(),
-            Command::FitToFrame => "프레임에 맞춤".into(),
-            Command::FillFrame => "프레임 채우기".into(),
-            Command::Clear => "지우기".into(),
-            Command::RippleDelete => "리플 삭제".into(),
-            Command::Insert => "삽입".into(),
-            Command::Overwrite => "덮어쓰기".into(),
-            Command::AddEdit => "편집점 추가".into(),
-            Command::AddEditAllTracks => "모든 트랙에 편집점 추가".into(),
-            Command::Lift => "구간 삭제 (간격 유지)".into(),
-            Command::Extract => "구간 삭제 (간격 닫기)".into(),
-            Command::ApplyVideoTransition => "비디오 전환 적용".into(),
-            Command::ApplyAudioTransition => "오디오 전환 적용".into(),
-            Command::CloseGap => "빈 구간 제거".into(),
-            Command::GoToNextGap => "시퀀스의 다음 항목".into(),
-            Command::GoToPreviousGap => "시퀀스의 이전 항목".into(),
-            Command::GoToNextGapInTrack => "트랙의 다음 항목".into(),
-            Command::GoToPreviousGapInTrack => "트랙의 이전 항목".into(),
-            Command::MarkIn => "시작 표시".into(),
-            Command::MarkOut => "끝 표시".into(),
-            Command::MarkClip => "클립 표시".into(),
-            Command::MarkSelection => "선택 영역 표시".into(),
+            Command::SafeMargins => t!("세이프 마진").into(),
+            Command::ShowRulers => t!("눈금자 표시").into(),
+            Command::ShowGuides => t!("안내선 표시").into(),
+            Command::LockGuides => t!("안내선 잠금").into(),
+            Command::AddGuide => t!("안내선 추가…").into(),
+            Command::ClearGuides => t!("안내선 지우기").into(),
+            Command::SaveGuidesAsTemplate => t!("안내선을 템플릿으로 저장…").into(),
+            Command::ManageGuides => t!("안내선 관리…").into(),
+            Command::MulticamRecord => t!("멀티 카메라 녹화 켜기/끄기").into(),
+            Command::VoiceOverRecord => t!("보이스오버 녹음").into(),
+            Command::VoiceOverSettings => t!("보이스오버 녹음 설정…").into(),
+            Command::AddFrameHold => t!("프레임 고정 추가").into(),
+            Command::InsertFrameHoldSegment => t!("프레임 고정 세그먼트 삽입").into(),
+            Command::FieldOptions => t!("필드 옵션…").into(),
+            Command::ScaleToFrameSize => t!("프레임 크기로 비율 조정").into(),
+            Command::FitToFrame => t!("프레임에 맞춤").into(),
+            Command::FillFrame => t!("프레임 채우기").into(),
+            Command::Clear => t!("지우기").into(),
+            Command::RippleDelete => t!("리플 삭제").into(),
+            Command::Insert => t!("삽입").into(),
+            Command::Overwrite => t!("덮어쓰기").into(),
+            Command::AddEdit => t!("편집점 추가").into(),
+            Command::AddEditAllTracks => t!("모든 트랙에 편집점 추가").into(),
+            Command::Lift => t!("구간 삭제 (간격 유지)").into(),
+            Command::Extract => t!("구간 삭제 (간격 닫기)").into(),
+            Command::ApplyVideoTransition => t!("비디오 전환 적용").into(),
+            Command::ApplyAudioTransition => t!("오디오 전환 적용").into(),
+            Command::CloseGap => t!("빈 구간 제거").into(),
+            Command::GoToNextGap => t!("시퀀스의 다음 항목").into(),
+            Command::GoToPreviousGap => t!("시퀀스의 이전 항목").into(),
+            Command::GoToNextGapInTrack => t!("트랙의 다음 항목").into(),
+            Command::GoToPreviousGapInTrack => t!("트랙의 이전 항목").into(),
+            Command::MarkIn => t!("시작 표시").into(),
+            Command::MarkOut => t!("끝 표시").into(),
+            Command::MarkClip => t!("클립 표시").into(),
+            Command::MarkSelection => t!("선택 영역 표시").into(),
             Command::MarkSplit(side) | Command::GoToSplit(side) => side.label().into(),
-            Command::GoToIn => "시작 표시로 이동".into(),
-            Command::GoToOut => "끝 표시로 이동".into(),
-            Command::ClearIn => "시작 표시 지우기".into(),
-            Command::ClearOut => "끝 표시 지우기".into(),
-            Command::ClearInOut => "시작/끝 지우기".into(),
-            Command::ToggleSnap => "타임라인에 스냅".into(),
-            Command::ToggleLinkedSelection => "연결된 선택".into(),
-            Command::AddCaption => "재생 헤드 위치에 자막 추가".into(),
-            Command::AddCaptionTrack => "새 자막 트랙 추가".into(),
-            Command::ShowAllCaptionTracks => "모든 자막 트랙 표시".into(),
-            Command::HideAllCaptionTracks => "모든 자막 트랙 숨기기".into(),
-            Command::NextCaption => "다음 자막 세그먼트로 이동".into(),
-            Command::PreviousCaption => "이전 자막 세그먼트로 이동".into(),
-            Command::MakeSubsequence => "하위 시퀀스 만들기".into(),
-            Command::TrimEdit => "트림 편집".into(),
-            Command::ToggleTrimType => "트림 유형 전환".into(),
-            Command::TrimBackward => "뒤로 트림".into(),
-            Command::TrimForward => "앞으로 트림".into(),
-            Command::TrimBackwardMany => "여러 프레임 뒤로 트림".into(),
-            Command::TrimForwardMany => "여러 프레임 앞으로 트림".into(),
-            Command::ExtendSelectedEdit => "선택한 편집을 재생 헤드까지 확장".into(),
-            Command::TrimToPlayhead(false, true) => "이전 편집점을 재생 헤드까지 리플 트림".into(),
-            Command::TrimToPlayhead(true, true) => "다음 편집점을 재생 헤드까지 리플 트림".into(),
-            Command::TrimToPlayhead(false, false) => "이전 편집점을 재생 헤드까지 트림".into(),
-            Command::TrimToPlayhead(true, false) => "다음 편집점을 재생 헤드까지 트림".into(),
-            Command::ExtendEdit(false) => "이전 편집을 재생 헤드까지 확장".into(),
-            Command::ExtendEdit(true) => "다음 편집을 재생 헤드까지 확장".into(),
-            Command::AddTracks => "트랙 추가…".into(),
-            Command::SequenceSettings => "시퀀스 설정…".into(),
-            Command::DeleteTracks => "트랙 삭제…".into(),
-            Command::ZoomIn => "확대".into(),
-            Command::ZoomOut => "축소".into(),
-            Command::ZoomToSequence => "시퀀스에 맞게 확대/축소".into(),
-            Command::WorkspaceEditing => "편집".into(),
-            Command::WorkspaceColor => "색상".into(),
-            Command::WorkspaceCaptions => "자막 및 그래픽".into(),
-            Command::WorkspaceAssembly => "어셈블리".into(),
-            Command::WorkspaceEffects => "효과".into(),
-            Command::WorkspaceAudio => "오디오".into(),
-            Command::WorkspaceVertical => "세로".into(),
-            Command::WorkspaceAllPanels => "모든 패널".into(),
-            Command::ResetWorkspace => "저장된 레이아웃으로 재설정".into(),
+            Command::GoToIn => t!("시작 표시로 이동").into(),
+            Command::GoToOut => t!("끝 표시로 이동").into(),
+            Command::ClearIn => t!("시작 표시 지우기").into(),
+            Command::ClearOut => t!("끝 표시 지우기").into(),
+            Command::ClearInOut => t!("시작/끝 지우기").into(),
+            Command::ToggleSnap => t!("타임라인에 스냅").into(),
+            Command::ToggleLinkedSelection => t!("연결된 선택").into(),
+            Command::AddCaption => t!("재생 헤드 위치에 자막 추가").into(),
+            Command::AddCaptionTrack => t!("새 자막 트랙 추가").into(),
+            Command::ShowAllCaptionTracks => t!("모든 자막 트랙 표시").into(),
+            Command::HideAllCaptionTracks => t!("모든 자막 트랙 숨기기").into(),
+            Command::NextCaption => t!("다음 자막 세그먼트로 이동").into(),
+            Command::PreviousCaption => t!("이전 자막 세그먼트로 이동").into(),
+            Command::MakeSubsequence => t!("하위 시퀀스 만들기").into(),
+            Command::TrimEdit => t!("트림 편집").into(),
+            Command::ToggleTrimType => t!("트림 유형 전환").into(),
+            Command::TrimBackward => t!("뒤로 트림").into(),
+            Command::TrimForward => t!("앞으로 트림").into(),
+            Command::TrimBackwardMany => t!("여러 프레임 뒤로 트림").into(),
+            Command::TrimForwardMany => t!("여러 프레임 앞으로 트림").into(),
+            Command::ExtendSelectedEdit => t!("선택한 편집을 재생 헤드까지 확장").into(),
+            Command::TrimToPlayhead(false, true) => t!("이전 편집점을 재생 헤드까지 리플 트림").into(),
+            Command::TrimToPlayhead(true, true) => t!("다음 편집점을 재생 헤드까지 리플 트림").into(),
+            Command::TrimToPlayhead(false, false) => t!("이전 편집점을 재생 헤드까지 트림").into(),
+            Command::TrimToPlayhead(true, false) => t!("다음 편집점을 재생 헤드까지 트림").into(),
+            Command::ExtendEdit(false) => t!("이전 편집을 재생 헤드까지 확장").into(),
+            Command::ExtendEdit(true) => t!("다음 편집을 재생 헤드까지 확장").into(),
+            Command::AddTracks => t!("트랙 추가…").into(),
+            Command::SequenceSettings => t!("시퀀스 설정…").into(),
+            Command::DeleteTracks => t!("트랙 삭제…").into(),
+            Command::ZoomIn => t!("확대").into(),
+            Command::ZoomOut => t!("축소").into(),
+            Command::ZoomToSequence => t!("시퀀스에 맞게 확대/축소").into(),
+            Command::WorkspaceEditing => tc!("workspace", "편집").into(),
+            Command::WorkspaceColor => t!("색상").into(),
+            Command::WorkspaceCaptions => t!("자막 및 그래픽").into(),
+            Command::WorkspaceAssembly => t!("어셈블리").into(),
+            Command::WorkspaceEffects => t!("효과").into(),
+            Command::WorkspaceAudio => t!("오디오").into(),
+            Command::WorkspaceVertical => t!("세로").into(),
+            Command::WorkspaceAllPanels => t!("모든 패널").into(),
+            Command::ResetWorkspace => t!("저장된 레이아웃으로 재설정").into(),
+            Command::UserWorkspace(n) => tf!("작업 영역 {n}", n = n + 1),
+            Command::SaveWorkspace => t!("이 작업 영역에 변경 사항 저장").into(),
+            Command::SaveWorkspaceAs => t!("새 작업 영역으로 저장…").into(),
+            Command::EditWorkspaces => t!("작업 영역 편집…").into(),
             Command::ShowPanel(panel) => panel.title().into(),
-            Command::ReportIssue => "문제 신고…".into(),
-            Command::RevealLogFiles => "로그 파일 표시…".into(),
-            Command::SystemReport => "시스템 호환성 보고서…".into(),
-            Command::CheckForUpdates => "업데이트 확인…".into(),
-            Command::Quit => "Katarina 종료".into(),
-            Command::PlayStop => "재생/정지".into(),
-            Command::ShuttleForward => "오른쪽으로 셔틀".into(),
-            Command::ShuttleReverse => "왼쪽으로 셔틀".into(),
-            Command::ShuttleStop => "셔틀 정지".into(),
-            Command::SlowForward => "오른쪽으로 느리게 셔틀".into(),
-            Command::SlowReverse => "왼쪽으로 느리게 셔틀".into(),
-            Command::StepBack => "1프레임 뒤로".into(),
-            Command::StepForward => "1프레임 앞으로".into(),
-            Command::StepBack5 => "5프레임 뒤로".into(),
-            Command::StepForward5 => "5프레임 앞으로".into(),
-            Command::PreviousEdit => "이전 편집 지점으로 이동".into(),
-            Command::NextEdit => "다음 편집 지점으로 이동".into(),
-            Command::GoToStart => "시퀀스 시작으로 이동".into(),
-            Command::GoToEnd => "시퀀스 끝으로 이동".into(),
+            Command::ReportIssue => t!("문제 신고…").into(),
+            Command::RevealLogFiles => t!("로그 파일 표시…").into(),
+            Command::SystemReport => t!("시스템 호환성 보고서…").into(),
+            Command::About => t!("Katarina 정보").into(),
+            Command::SetComparisonReference => t!("비교 기준 설정").into(),
+            Command::CheckForUpdates => t!("업데이트 확인…").into(),
+            Command::Quit => t!("Katarina 종료").into(),
+            Command::PlayStop => t!("재생/정지").into(),
+            Command::ShuttleForward => t!("오른쪽으로 셔틀").into(),
+            Command::ShuttleReverse => t!("왼쪽으로 셔틀").into(),
+            Command::ShuttleStop => t!("셔틀 정지").into(),
+            Command::SlowForward => t!("오른쪽으로 느리게 셔틀").into(),
+            Command::SlowReverse => t!("왼쪽으로 느리게 셔틀").into(),
+            Command::StepBack => t!("1프레임 뒤로").into(),
+            Command::StepForward => t!("1프레임 앞으로").into(),
+            Command::StepBack5 => t!("5프레임 뒤로").into(),
+            Command::StepForward5 => t!("5프레임 앞으로").into(),
+            Command::PreviousEdit => t!("이전 편집 지점으로 이동").into(),
+            Command::NextEdit => t!("다음 편집 지점으로 이동").into(),
+            Command::GoToStart => t!("시퀀스 시작으로 이동").into(),
+            Command::GoToEnd => t!("시퀀스 끝으로 이동").into(),
             Command::Tool(tool) => tool.name().into(),
             Command::NewLayer(what) => match what {
-                NewLayer::Text => "텍스트",
-                NewLayer::VerticalText => "세로 텍스트",
-                NewLayer::FromFile => "파일에서…",
-                NewLayer::Rectangle => "사각형",
-                NewLayer::Ellipse => "타원",
-                NewLayer::Polygon => "다각형",
+                NewLayer::Text => t!("텍스트"),
+                NewLayer::VerticalText => t!("세로 텍스트"),
+                NewLayer::FromFile => t!("파일에서…"),
+                NewLayer::Rectangle => t!("사각형"),
+                NewLayer::Ellipse => t!("타원"),
+                NewLayer::Polygon => t!("다각형"),
             }
             .into(),
             Command::AlignFrame(edge) | Command::AlignSelection(edge) | Command::AlignGroup(edge) => {
@@ -608,64 +654,69 @@ impl Command {
             Command::Distribute(how) => how.label().into(),
             Command::Arrange(how) => how.label().into(),
             Command::SelectGraphic(next) => if next {
-                "다음 그래픽 선택"
+                t!("다음 그래픽 선택")
             } else {
-                "이전 그래픽 선택"
+                t!("이전 그래픽 선택")
             }
             .into(),
             Command::SelectLayer(next) => if next {
-                "다음 레이어 선택"
+                t!("다음 레이어 선택")
             } else {
-                "이전 레이어 선택"
+                t!("이전 레이어 선택")
             }
             .into(),
-            Command::ResetGraphic => "모든 매개변수 재설정".into(),
-            Command::ResetGraphicDuration => "지속 시간 재설정".into(),
-            Command::UpgradeCaptions => "자막을 그래픽으로 변환".into(),
+            Command::ResetGraphic => t!("모든 매개변수 재설정").into(),
+            Command::ResetGraphicDuration => t!("지속 시간 재설정").into(),
+            Command::UpgradeCaptions => t!("자막을 그래픽으로 변환").into(),
             Command::ClipVolume(up, many) => match (up, many) {
-                (true, false) => "클립 볼륨 높이기",
-                (false, false) => "클립 볼륨 낮추기",
-                (true, true) => "클립 볼륨 크게 높이기",
-                (false, true) => "클립 볼륨 크게 낮추기",
+                (true, false) => t!("클립 볼륨 높이기"),
+                (false, false) => t!("클립 볼륨 낮추기"),
+                (true, true) => t!("클립 볼륨 크게 높이기"),
+                (false, true) => t!("클립 볼륨 크게 낮추기"),
             }
             .into(),
-            Command::UpgradeToSourceGraphic => "소스 그래픽으로 변환".into(),
-            Command::ReplaceFonts => "프로젝트 글꼴 바꾸기…".into(),
-            Command::ExportTemplate(false) => "모션 그래픽 템플릿으로 내보내기…".into(),
-            Command::ExportTemplate(true) => "모션 그래픽 템플릿…".into(),
-            Command::InstallTemplate => "모션 그래픽 템플릿 설치…".into(),
-            Command::Deselect => "모두 선택 해제".into(),
-            Command::MaximizeFrame => "활성 프레임 최대화/복원".into(),
-            Command::MaximizeFrameUnderCursor => "커서 아래 프레임 최대화/복원".into(),
-            Command::EditOriginal => "원본 편집".into(),
-            Command::ExportFrame => "프레임 내보내기".into(),
-            Command::RippleDeleteHead => "앞 프레임 리플 삭제".into(),
-            Command::SelectAllMatching => "일치 항목 모두 선택".into(),
-            Command::Duplicate => "복제".into(),
-            Command::Label(label) => label.title().into(),
-            Command::SelectLabelGroup => "레이블 그룹 선택".into(),
-            Command::RemoveUnused => "사용하지 않는 항목 제거".into(),
-            Command::ConsolidateDuplicates => "중복 항목 통합".into(),
-            Command::PasteAttributes => "특성 붙여넣기…".into(),
-            Command::RemoveAttributes => "특성 제거…".into(),
-            Command::Find => "찾기…".into(),
-            Command::Group => "그룹".into(),
-            Command::ShowThroughEdits => "연속 편집점 표시".into(),
-            Command::NormalizeMix => "믹스 트랙 정규화…".into(),
-            Command::AddSubmix => "오디오 서브믹스 트랙 추가".into(),
-            Command::JoinThroughEdits => "통과 편집 결합".into(),
-            Command::RevealInProject => "프로젝트에서 표시".into(),
-            Command::ReverseMatchFrame => "역방향 프레임 일치".into(),
-            Command::ApplyDefaultTransitions => "선택 항목에 기본 전환 적용".into(),
-            Command::SelectionFollowsPlayhead => "재생 헤드 따라 선택".into(),
-            Command::SimplifySequence => "시퀀스 단순화…".into(),
-            Command::FrameHoldOptions => "프레임 고정 옵션…".into(),
-            Command::AutomateToSequence => "시퀀스로 자동화…".into(),
-            Command::ReplaceFromSource => "소스 모니터에서".into(),
-            Command::ReplaceFromSourceMatchFrame => "소스 모니터에서, 프레임 일치".into(),
-            Command::ReplaceFromBin => "빈에서".into(),
-            Command::Ungroup => "그룹 해제".into(),
-            Command::FindNext => "다음 찾기".into(),
+            Command::UpgradeToSourceGraphic => t!("소스 그래픽으로 변환").into(),
+            Command::ReplaceFonts => t!("프로젝트 글꼴 바꾸기…").into(),
+            Command::ExportTemplate(false) => t!("모션 그래픽 템플릿으로 내보내기…").into(),
+            Command::ExportTemplate(true) => t!("모션 그래픽 템플릿…").into(),
+            Command::InstallTemplate => t!("모션 그래픽 템플릿 설치…").into(),
+            Command::Deselect => t!("모두 선택 해제").into(),
+            Command::MaximizeFrame => t!("활성 프레임 최대화/복원").into(),
+            Command::MaximizeFrameUnderCursor => t!("커서 아래 프레임 최대화/복원").into(),
+            Command::EditOriginal => t!("원본 편집").into(),
+            Command::ExportFrame => t!("프레임 내보내기").into(),
+            Command::RippleDeleteHead => t!("앞 프레임 리플 삭제").into(),
+            Command::SelectAllMatching => t!("일치 항목 모두 선택").into(),
+            Command::Duplicate => t!("복제").into(),
+            Command::Label(label) => crate::theme::label_name(label),
+            Command::SelectLabelGroup => t!("레이블 그룹 선택").into(),
+            Command::RemoveUnused => t!("사용하지 않는 항목 제거").into(),
+            Command::ConsolidateDuplicates => t!("중복 항목 통합").into(),
+            Command::PasteAttributes => t!("특성 붙여넣기…").into(),
+            Command::RemoveAttributes => t!("특성 제거…").into(),
+            Command::Find => t!("찾기…").into(),
+            Command::Group => t!("그룹").into(),
+            Command::ShowThroughEdits => t!("연속 편집점 표시").into(),
+            Command::NormalizeMix => t!("믹스 트랙 정규화…").into(),
+            Command::AddSubmix => t!("오디오 서브믹스 트랙 추가").into(),
+            Command::JoinThroughEdits => t!("통과 편집 결합").into(),
+            Command::RevealInProject => t!("프로젝트에서 표시").into(),
+            Command::ReverseMatchFrame => t!("역방향 프레임 일치").into(),
+            Command::ApplyDefaultTransitions => t!("선택 항목에 기본 전환 적용").into(),
+            Command::SelectionFollowsPlayhead => t!("재생 헤드 따라 선택").into(),
+            Command::SimplifySequence => t!("시퀀스 단순화…").into(),
+            Command::FrameHoldOptions => t!("프레임 고정 옵션…").into(),
+            Command::AutomateToSequence => t!("시퀀스로 자동화…").into(),
+            Command::ReplaceFromSource => t!("소스 모니터에서").into(),
+            Command::ReplaceFromSourceMatchFrame => t!("소스 모니터에서, 프레임 일치").into(),
+            Command::ReplaceFromBin => t!("빈에서").into(),
+            Command::Ungroup => t!("그룹 해제").into(),
+            Command::FindNext => t!("다음 찾기").into(),
+            Command::Transcribe => t!("받아쓰기").into(),
+            Command::CaptionsFromTranscript => t!("대본으로 자막 만들기").into(),
+            Command::RemoveFillers => t!("추임새 제거").into(),
+            Command::RemovePauses => t!("일시 정지 구간 제거").into(),
+            Command::AiSettings => t!("AI 설정…").into(),
         }
     }
 
@@ -679,7 +730,15 @@ impl Command {
             Command::NewBin => key(Modifiers::COMMAND, Key::B),
             Command::NewBinFromSelection => key(Modifiers::SHIFT, Key::B),
             Command::SaveCopy => key(Modifiers::COMMAND | Modifiers::ALT, Key::S),
-            Command::SequenceFromClip | Command::SaveAll | Command::Revert | Command::SceneEditDetection => None,
+            Command::SequenceFromClip
+            | Command::SaveAll
+            | Command::Revert
+            | Command::SceneEditDetection
+            | Command::NewSearchBin
+            | Command::ProjectSettingsGeneral
+            | Command::ProjectSettingsScratch
+            | Command::SaveAsTemplate
+            | Command::NewFromTemplate => None,
             Command::NewAdjustmentLayer
             | Command::NewBarsAndTone
             | Command::NewBlackVideo
@@ -695,7 +754,8 @@ impl Command {
             Command::SaveAs => key(Modifiers::COMMAND | Modifiers::SHIFT, Key::S),
             Command::RecoverUnsaved | Command::LinkMedia | Command::MakeOffline => None,
             // ⌘,는 설정의 첫 쪽(FilmCraft는 일반).
-            Command::Preferences(PrefsPage::AutoSave) => key(Modifiers::COMMAND, Key::Comma),
+            Command::Preferences(PrefsPage::General) => key(Modifiers::COMMAND, Key::Comma),
+            Command::Preferences(_) => None,
             Command::KeyboardShortcuts => key(Modifiers::COMMAND | Modifiers::ALT, Key::K),
             Command::Import => key(Modifiers::COMMAND, Key::I),
             Command::ImportImageSequence => None,
@@ -760,6 +820,7 @@ impl Command {
             | Command::PausedResolution(_)
             | Command::HighQualityPlayback
             | Command::DisplayMode(_)
+            | Command::SetComparisonReference
             | Command::TimeInterpolation(_)
             | Command::Magnification(_)
             | Command::SafeMargins
@@ -778,6 +839,7 @@ impl Command {
             Command::CutToCamera(n) => key(Modifiers::COMMAND, digit(n + 1)?),
             Command::MulticamView => key(Modifiers::SHIFT, Key::Num0),
             Command::MulticamRecord => key(Modifiers::NONE, Key::Num0),
+            Command::VoiceOverRecord | Command::VoiceOverSettings => None,
             Command::AddFrameHold
             | Command::InsertFrameHoldSegment
             | Command::FieldOptions
@@ -827,9 +889,16 @@ impl Command {
             Command::WorkspaceEffects => key(alt_shift, Key::Num4),
             Command::WorkspaceAudio => key(alt_shift, Key::Num5),
             Command::WorkspaceVertical | Command::WorkspaceAllPanels => None,
+            Command::UserWorkspace(_) | Command::SaveWorkspace | Command::SaveWorkspaceAs | Command::EditWorkspaces => {
+                None
+            }
             Command::ResetWorkspace => key(alt_shift, Key::Num0),
             Command::ShowPanel(panel) => panel.shortcut_digit().and_then(|digit| key(Modifiers::SHIFT, digit)),
-            Command::ReportIssue | Command::RevealLogFiles | Command::SystemReport | Command::CheckForUpdates => None,
+            Command::ReportIssue
+            | Command::RevealLogFiles
+            | Command::SystemReport
+            | Command::CheckForUpdates
+            | Command::About => None,
             Command::Quit => key(Modifiers::COMMAND, Key::Q),
             Command::PlayStop => key(Modifiers::NONE, Key::Space),
             Command::ShuttleForward => key(Modifiers::NONE, Key::L),
@@ -877,6 +946,7 @@ impl Command {
                 Tool::TrackSelectBackward => key(Modifiers::SHIFT, Key::A),
                 Tool::Ripple => key(Modifiers::NONE, Key::B),
                 Tool::Rolling => key(Modifiers::NONE, Key::N),
+                Tool::RateStretch => key(Modifiers::NONE, Key::R),
                 Tool::Razor => key(Modifiers::NONE, Key::C),
                 Tool::Slip => key(Modifiers::NONE, Key::Y),
                 Tool::Slide => key(Modifiers::NONE, Key::U),
@@ -884,7 +954,7 @@ impl Command {
                 Tool::Zoom => key(Modifiers::NONE, Key::Z),
                 Tool::Pen => key(Modifiers::NONE, Key::P),
                 Tool::Type => key(Modifiers::NONE, Key::T),
-                Tool::Rectangle | Tool::Ellipse | Tool::VerticalType => None,
+                Tool::Rectangle | Tool::Ellipse | Tool::VerticalType | Tool::Remix => None,
             },
             Command::Deselect => key(Modifiers::NONE, Key::Escape),
             Command::MaximizeFrame => key(Modifiers::SHIFT, Key::Backtick),
@@ -929,6 +999,12 @@ impl Command {
             | Command::SelectLabelGroup
             | Command::RemoveUnused
             | Command::ConsolidateDuplicates => None,
+            Command::Transcribe
+            | Command::CaptionsFromTranscript
+            | Command::RemoveFillers
+            | Command::RemovePauses
+            | Command::AiSettings => None,
+            Command::Language(_) => None,
         }
     }
 
@@ -978,24 +1054,84 @@ pub enum NewLayer {
     Polygon,
 }
 
-/// 설정 창의 쪽(FilmCraft 설정의 범주). 쪽을 더하면 [`SETTINGS`]에도 넣는다.
+/// 설정 창의 쪽(FilmCraft 설정의 범주, 같은 순서). 쪽을 더하면 [`SETTINGS`]에도 넣는다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrefsPage {
+    General,
+    Appearance,
+    Audio,
+    AudioHardware,
     AutoSave,
+    Color,
+    Graphics,
+    Labels,
+    Media,
+    MediaCache,
+    Memory,
+    Playback,
+    Plugins,
+    Timeline,
+    Trim,
 }
 
 impl PrefsPage {
-    pub const ALL: [PrefsPage; 1] = [PrefsPage::AutoSave];
+    pub const ALL: [PrefsPage; 15] = [
+        PrefsPage::General,
+        PrefsPage::Appearance,
+        PrefsPage::Audio,
+        PrefsPage::AudioHardware,
+        PrefsPage::AutoSave,
+        PrefsPage::Color,
+        PrefsPage::Graphics,
+        PrefsPage::Labels,
+        PrefsPage::Media,
+        PrefsPage::MediaCache,
+        PrefsPage::Memory,
+        PrefsPage::Playback,
+        PrefsPage::Plugins,
+        PrefsPage::Timeline,
+        PrefsPage::Trim,
+    ];
 
     pub fn title(self) -> &'static str {
         match self {
-            PrefsPage::AutoSave => "자동 저장",
+            PrefsPage::General => t!("일반"),
+            PrefsPage::Appearance => t!("모양"),
+            PrefsPage::Audio => t!("오디오"),
+            PrefsPage::AudioHardware => t!("오디오 하드웨어"),
+            PrefsPage::AutoSave => t!("자동 저장"),
+            PrefsPage::Color => t!("색상"),
+            PrefsPage::Graphics => t!("그래픽"),
+            PrefsPage::Labels => tc!("preferences", "레이블"),
+            PrefsPage::Media => t!("미디어"),
+            PrefsPage::MediaCache => t!("미디어 캐시"),
+            PrefsPage::Memory => t!("메모리"),
+            PrefsPage::Playback => t!("재생"),
+            PrefsPage::Plugins => t!("플러그인"),
+            PrefsPage::Timeline => t!("타임라인"),
+            PrefsPage::Trim => t!("트림"),
         }
     }
 }
 
-/// 설정 하위 메뉴의 항목.
-pub const SETTINGS: &[Item] = &[Item::Command(Command::Preferences(PrefsPage::AutoSave))];
+/// 설정 하위 메뉴의 항목(쪽마다 하나, 같은 순서).
+pub const SETTINGS: &[Item] = &[
+    Item::Command(Command::Preferences(PrefsPage::General)),
+    Item::Command(Command::Preferences(PrefsPage::Appearance)),
+    Item::Command(Command::Preferences(PrefsPage::Audio)),
+    Item::Command(Command::Preferences(PrefsPage::AudioHardware)),
+    Item::Command(Command::Preferences(PrefsPage::AutoSave)),
+    Item::Command(Command::Preferences(PrefsPage::Color)),
+    Item::Command(Command::Preferences(PrefsPage::Graphics)),
+    Item::Command(Command::Preferences(PrefsPage::Labels)),
+    Item::Command(Command::Preferences(PrefsPage::Media)),
+    Item::Command(Command::Preferences(PrefsPage::MediaCache)),
+    Item::Command(Command::Preferences(PrefsPage::Memory)),
+    Item::Command(Command::Preferences(PrefsPage::Playback)),
+    Item::Command(Command::Preferences(PrefsPage::Plugins)),
+    Item::Command(Command::Preferences(PrefsPage::Timeline)),
+    Item::Command(Command::Preferences(PrefsPage::Trim)),
+];
 
 /// 정렬할 가장자리.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1020,12 +1156,12 @@ impl Edge {
 
     pub fn label(self) -> &'static str {
         match self {
-            Edge::Left => "왼쪽",
-            Edge::HCenter => "가로 중앙",
-            Edge::Right => "오른쪽",
-            Edge::Top => "위쪽",
-            Edge::VCenter => "세로 중앙",
-            Edge::Bottom => "아래쪽",
+            Edge::Left => t!("왼쪽"),
+            Edge::HCenter => t!("가로 중앙"),
+            Edge::Right => t!("오른쪽"),
+            Edge::Top => t!("위쪽"),
+            Edge::VCenter => t!("세로 중앙"),
+            Edge::Bottom => t!("아래쪽"),
         }
     }
 }
@@ -1049,10 +1185,10 @@ impl Spread {
 
     pub fn label(self) -> &'static str {
         match self {
-            Spread::Vertical => "세로 분포",
-            Spread::VerticalSpace => "세로 간격 분포",
-            Spread::Horizontal => "가로 분포",
-            Spread::HorizontalSpace => "가로 간격 분포",
+            Spread::Vertical => t!("세로 분포"),
+            Spread::VerticalSpace => t!("세로 간격 분포"),
+            Spread::Horizontal => t!("가로 분포"),
+            Spread::HorizontalSpace => t!("가로 간격 분포"),
         }
     }
 }
@@ -1069,10 +1205,10 @@ pub enum Arrange {
 impl Arrange {
     pub fn label(self) -> &'static str {
         match self {
-            Arrange::Front => "맨 앞으로 가져오기",
-            Arrange::Forward => "앞으로 가져오기",
-            Arrange::Backward => "뒤로 보내기",
-            Arrange::Back => "맨 뒤로 보내기",
+            Arrange::Front => t!("맨 앞으로 가져오기"),
+            Arrange::Forward => t!("앞으로 가져오기"),
+            Arrange::Backward => t!("뒤로 보내기"),
+            Arrange::Back => t!("맨 뒤로 보내기"),
         }
     }
 }
@@ -1089,6 +1225,8 @@ pub enum Item {
     Check(Command),
     /// 최근 프로젝트 목록(파일 이름).
     Recent,
+    /// 사용자 작업 영역 목록(이름 순, 지금 작업 영역이면 ✓).
+    UserWorkspaces,
     Submenu(&'static str, &'static [Item]),
     Separator,
     /// 구분선과 설정 하위 메뉴([`SETTINGS`]). macOS에서는 여기 대신 Katarina 메뉴에 둔다(FilmCraft와 같다).
@@ -1117,17 +1255,24 @@ const LABEL_ITEMS: &[Item] = &[
     Item::Command(Command::Label(katarina_core::Label::Yellow)),
 ];
 
+/// 편집 ▸ 언어: 화면 언어마다 하나, 그 언어로 쓴 이름(FilmCraft와 같다). 지금 언어에 ✓.
+const LANGUAGE_ITEMS: &[Item] = &[
+    Item::Check(Command::Language(Language::Ko)),
+    Item::Check(Command::Language(Language::En)),
+];
+
 /// 레이블 색 하나의 메뉴 항목: 이름 앞에 색 견본을 그린다(FilmCraft와 같다).
 pub fn label_button(ui: &mut egui::Ui, label: katarina_core::Label, enabled: bool) -> egui::Response {
-    let response = ui.add_enabled(enabled, egui::Button::new(format!("     {}", label.title())));
+    let name = crate::theme::label_name(label);
+    let response = ui.add_enabled(enabled, egui::Button::new(format!("     {name}")));
     // 읽어 주는 이름에는 견본 자리의 빈칸을 넣지 않는다.
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.title()));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &name));
     let rect = response.rect;
     let swatch = egui::Rect::from_center_size(
         egui::pos2(rect.left() + ui.spacing().button_padding.x + 6.0, rect.center().y),
         egui::vec2(10.0, 10.0),
     );
-    let [r, g, b] = label.rgb();
+    let [r, g, b] = crate::theme::label_rgb(label);
     let colour = egui::Color32::from_rgb(r, g, b);
     ui.painter()
         .rect_filled(swatch, 1.0, if enabled { colour } else { colour.gamma_multiply(0.4) });
@@ -1138,7 +1283,7 @@ pub fn label_button(ui: &mut egui::Ui, label: katarina_core::Label, enabled: boo
 pub fn label_menu(ui: &mut egui::Ui, enabled: bool) -> Option<katarina_core::Label> {
     let mut chosen = None;
     ui.add_enabled_ui(enabled, |ui| {
-        ui.menu_button("레이블", |ui| {
+        ui.menu_button(t!("레이블"), |ui| {
             crate::theme::menu_style(ui.style_mut());
             ui.set_min_width(160.0);
             for label in katarina_core::Label::ALL {
@@ -1155,16 +1300,18 @@ pub fn label_menu(ui: &mut egui::Ui, enabled: bool) -> Option<katarina_core::Lab
 /// 메뉴 막대. 순서는 FilmCraft와 같고, 항목이 없는 메뉴(그래픽)는 아직 넣지 않는다.
 pub const MENUS: &[Menu] = &[
     Menu {
-        title: "파일",
+        title: tn!("파일"),
         items: &[
             Item::Submenu(
-                "새로 만들기",
+                tn!("새로 만들기"),
                 &[
                     Item::Command(Command::NewProject),
+                    Item::Command(Command::NewFromTemplate),
                     Item::Command(Command::NewSequence),
                     Item::Command(Command::SequenceFromClip),
                     Item::Command(Command::NewBin),
                     Item::Command(Command::NewBinFromSelection),
+                    Item::Command(Command::NewSearchBin),
                     Item::Separator,
                     Item::Command(Command::NewAdjustmentLayer),
                     Item::Command(Command::NewBarsAndTone),
@@ -1176,7 +1323,7 @@ pub const MENUS: &[Menu] = &[
             ),
             Item::Command(Command::OpenProject),
             Item::Submenu(
-                "최근 항목 열기",
+                tn!("최근 항목 열기"),
                 &[Item::Recent, Item::Separator, Item::Command(Command::ClearRecent)],
             ),
             Item::Separator,
@@ -1188,6 +1335,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::Save),
             Item::Command(Command::SaveAs),
             Item::Command(Command::SaveCopy),
+            Item::Command(Command::SaveAsTemplate),
             Item::Command(Command::SaveAll),
             Item::Command(Command::Revert),
             Item::Command(Command::RecoverUnsaved),
@@ -1200,7 +1348,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ImportImageSequence),
             Item::Separator,
             Item::Submenu(
-                "내보내기",
+                tn!("내보내기"),
                 &[
                     Item::Command(Command::ExportEdl),
                     Item::Command(Command::ExportOmf),
@@ -1215,11 +1363,18 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Separator,
+            Item::Submenu(
+                tn!("프로젝트 설정"),
+                &[
+                    Item::Command(Command::ProjectSettingsGeneral),
+                    Item::Command(Command::ProjectSettingsScratch),
+                ],
+            ),
             Item::Command(Command::ProjectManager),
         ],
     },
     Menu {
-        title: "편집",
+        title: tn!("편집"),
         items: &[
             Item::Command(Command::Undo),
             Item::Command(Command::Redo),
@@ -1243,25 +1398,26 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::FindNext),
             Item::Separator,
             Item::Command(Command::Duplicate),
-            Item::Submenu("레이블", LABEL_ITEMS),
+            Item::Submenu(tn!("레이블"), LABEL_ITEMS),
             Item::Separator,
             Item::Command(Command::RemoveUnused),
             Item::Command(Command::ConsolidateDuplicates),
             Item::Separator,
             Item::Command(Command::EditOriginal),
             Item::Separator,
+            Item::Submenu(tn!("언어"), LANGUAGE_ITEMS),
             Item::Command(Command::KeyboardShortcuts),
             Item::Settings,
         ],
     },
     Menu {
-        title: "클립",
+        title: tn!("클립"),
         items: &[
             Item::Command(Command::RenameClip),
             Item::Command(Command::MakeSubclip),
             Item::Command(Command::EditSubclip),
             Item::Submenu(
-                "수정",
+                tn!("수정"),
                 &[
                     Item::Command(Command::AudioChannels),
                     Item::Command(Command::InterpretFootage),
@@ -1269,7 +1425,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "프록시",
+                tn!("프록시"),
                 &[
                     Item::Command(Command::CreateProxies),
                     Item::Command(Command::AttachProxy),
@@ -1278,14 +1434,14 @@ pub const MENUS: &[Menu] = &[
             ),
             Item::Separator,
             Item::Submenu(
-                "비디오 옵션",
+                tn!("비디오 옵션"),
                 &[
                     Item::Command(Command::FrameHoldOptions),
                     Item::Command(Command::AddFrameHold),
                     Item::Command(Command::InsertFrameHoldSegment),
                     Item::Command(Command::FieldOptions),
                     Item::Submenu(
-                        "시간 보간",
+                        tn!("시간 보간"),
                         &[
                             Item::Check(Command::TimeInterpolation(
                                 katarina_core::TimeInterpolation::FrameSampling,
@@ -1305,7 +1461,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "오디오 옵션",
+                tn!("오디오 옵션"),
                 &[
                     Item::Command(Command::AudioGain),
                     Item::Command(Command::BreakoutToMono),
@@ -1315,7 +1471,7 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::SpeedDuration),
             Item::Submenu(
-                "리믹스",
+                tn!("리믹스"),
                 &[
                     Item::Command(Command::EnableRemix),
                     Item::Command(Command::RemixProperties),
@@ -1330,7 +1486,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::RevealNested),
             Item::Command(Command::CreateMulticam),
             Item::Submenu(
-                "멀티 카메라",
+                tn!("멀티 카메라"),
                 &[
                     Item::Check(Command::EnableMulticam),
                     Item::Command(Command::FlattenMulticam),
@@ -1352,7 +1508,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::Overwrite),
             Item::Command(Command::AutomateToSequence),
             Item::Submenu(
-                "클립으로 바꾸기",
+                tn!("클립으로 바꾸기"),
                 &[
                     Item::Command(Command::ReplaceFromSource),
                     Item::Command(Command::ReplaceFromSourceMatchFrame),
@@ -1367,7 +1523,7 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "시퀀스",
+        title: tn!("시퀀스"),
         items: &[
             Item::Command(Command::SequenceSettings),
             Item::Separator,
@@ -1390,7 +1546,7 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::CloseGap),
             Item::Submenu(
-                "빈 구간으로 이동",
+                tn!("빈 구간으로 이동"),
                 &[
                     Item::Command(Command::GoToNextGap),
                     Item::Command(Command::GoToPreviousGap),
@@ -1413,7 +1569,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::AddSubmix),
             Item::Separator,
             Item::Submenu(
-                "자막",
+                tn!("자막"),
                 &[
                     Item::Command(Command::AddCaptionTrack),
                     Item::Command(Command::AddCaption),
@@ -1431,14 +1587,14 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "마커",
+        title: tn!("마커"),
         items: &[
             Item::Command(Command::MarkIn),
             Item::Command(Command::MarkOut),
             Item::Command(Command::MarkClip),
             Item::Command(Command::MarkSelection),
             Item::Submenu(
-                "분할 표시",
+                tn!("분할 표시"),
                 &[
                     Item::Command(Command::MarkSplit(SplitSide::VideoIn)),
                     Item::Command(Command::MarkSplit(SplitSide::VideoOut)),
@@ -1450,7 +1606,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::GoToIn),
             Item::Command(Command::GoToOut),
             Item::Submenu(
-                "분할 지점으로 이동",
+                tn!("분할 지점으로 이동"),
                 &[
                     Item::Command(Command::GoToSplit(SplitSide::VideoIn)),
                     Item::Command(Command::GoToSplit(SplitSide::VideoOut)),
@@ -1480,10 +1636,10 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "그래픽",
+        title: tn!("그래픽"),
         items: &[
             Item::Submenu(
-                "새 레이어",
+                tn!("새 레이어"),
                 &[
                     Item::Command(Command::NewLayer(NewLayer::Text)),
                     Item::Command(Command::NewLayer(NewLayer::VerticalText)),
@@ -1494,7 +1650,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "비디오 프레임에 정렬",
+                tn!("비디오 프레임에 정렬"),
                 &[
                     Item::Command(Command::AlignFrame(Edge::Left)),
                     Item::Command(Command::AlignFrame(Edge::HCenter)),
@@ -1505,7 +1661,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "그룹으로 비디오 프레임에 정렬",
+                tn!("그룹으로 비디오 프레임에 정렬"),
                 &[
                     Item::Command(Command::AlignGroup(Edge::Left)),
                     Item::Command(Command::AlignGroup(Edge::HCenter)),
@@ -1516,7 +1672,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "선택 영역에 정렬",
+                tn!("선택 영역에 정렬"),
                 &[
                     Item::Command(Command::AlignSelection(Edge::Left)),
                     Item::Command(Command::AlignSelection(Edge::HCenter)),
@@ -1527,7 +1683,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "분포",
+                tn!("분포"),
                 &[
                     Item::Command(Command::Distribute(Spread::Vertical)),
                     Item::Command(Command::Distribute(Spread::VerticalSpace)),
@@ -1536,7 +1692,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "배치",
+                tn!("배치"),
                 &[
                     Item::Command(Command::Arrange(Arrange::Front)),
                     Item::Command(Command::Arrange(Arrange::Forward)),
@@ -1545,7 +1701,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "선택",
+                tn!("선택"),
                 &[
                     Item::Command(Command::SelectGraphic(true)),
                     Item::Command(Command::SelectGraphic(false)),
@@ -1563,14 +1719,14 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "보기",
+        title: tn!("보기"),
         items: &[
             Item::Command(Command::ZoomIn),
             Item::Command(Command::ZoomOut),
             Item::Command(Command::ZoomToSequence),
             Item::Separator,
             Item::Submenu(
-                "재생 해상도",
+                tn!("재생 해상도"),
                 &[
                     Item::Check(Command::PlaybackResolution(1)),
                     Item::Check(Command::PlaybackResolution(2)),
@@ -1580,7 +1736,7 @@ pub const MENUS: &[Menu] = &[
                 ],
             ),
             Item::Submenu(
-                "일시 정지 해상도",
+                tn!("일시 정지 해상도"),
                 &[
                     Item::Check(Command::PausedResolution(1)),
                     Item::Check(Command::PausedResolution(2)),
@@ -1592,17 +1748,18 @@ pub const MENUS: &[Menu] = &[
             Item::Check(Command::HighQualityPlayback),
             Item::Check(Command::ToggleProxies),
             Item::Submenu(
-                "표시 모드",
+                tn!("표시 모드"),
                 &[
                     Item::Check(Command::DisplayMode(crate::monitor::DisplayMode::Composite)),
                     Item::Check(Command::DisplayMode(crate::monitor::DisplayMode::Alpha)),
                     Item::Check(Command::DisplayMode(crate::monitor::DisplayMode::Red)),
                     Item::Check(Command::DisplayMode(crate::monitor::DisplayMode::Green)),
                     Item::Check(Command::DisplayMode(crate::monitor::DisplayMode::Blue)),
+                    Item::Check(Command::DisplayMode(crate::monitor::DisplayMode::Comparison)),
                 ],
             ),
             Item::Submenu(
-                "확대/축소 비율",
+                tn!("확대/축소 비율"),
                 &[
                     Item::Check(Command::Magnification(None)),
                     Item::Separator,
@@ -1628,7 +1785,7 @@ pub const MENUS: &[Menu] = &[
             Item::Check(Command::MulticamView),
             Item::Separator,
             Item::Submenu(
-                "안내선 템플릿",
+                tn!("안내선 템플릿"),
                 &[
                     Item::Check(Command::SafeMargins),
                     Item::Separator,
@@ -1639,10 +1796,21 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "창",
+        title: "AI",
+        items: &[
+            Item::Command(Command::Transcribe),
+            Item::Command(Command::CaptionsFromTranscript),
+            Item::Command(Command::RemoveFillers),
+            Item::Command(Command::RemovePauses),
+            Item::Separator,
+            Item::Command(Command::AiSettings),
+        ],
+    },
+    Menu {
+        title: tn!("창"),
         items: &[
             Item::Submenu(
-                "작업 영역",
+                tn!("작업 영역"),
                 &[
                     Item::Check(Command::WorkspaceEditing),
                     Item::Check(Command::WorkspaceAssembly),
@@ -1652,8 +1820,12 @@ pub const MENUS: &[Menu] = &[
                     Item::Check(Command::WorkspaceCaptions),
                     Item::Check(Command::WorkspaceVertical),
                     Item::Check(Command::WorkspaceAllPanels),
+                    Item::UserWorkspaces,
                     Item::Separator,
                     Item::Command(Command::ResetWorkspace),
+                    Item::Command(Command::SaveWorkspace),
+                    Item::Command(Command::SaveWorkspaceAs),
+                    Item::Command(Command::EditWorkspaces),
                 ],
             ),
             Item::Separator,
@@ -1679,12 +1851,13 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
-        title: "도움말",
+        title: tn!("도움말"),
         items: &[
             Item::Command(Command::ReportIssue),
             Item::Command(Command::RevealLogFiles),
             Item::Command(Command::SystemReport),
             Item::Command(Command::CheckForUpdates),
+            Item::Command(Command::About),
         ],
     },
 ];
@@ -1694,9 +1867,9 @@ fn walk(items: &[Item], path: &str, out: &mut Vec<(Command, String)>) {
     for item in items {
         match item {
             Item::Command(command) | Item::Check(command) => out.push((*command, format!("{path}{}", command.label()))),
-            Item::Submenu(title, items) => walk(items, &format!("{path}{title} ▸ "), out),
-            Item::Settings => walk(SETTINGS, &format!("{path}설정 ▸ "), out),
-            Item::Separator | Item::Recent => {}
+            Item::Submenu(title, items) => walk(items, &format!("{path}{} ▸ ", t_dyn(title)), out),
+            Item::Settings => walk(SETTINGS, &format!("{path}{} ▸ ", t!("설정")), out),
+            Item::Separator | Item::Recent | Item::UserWorkspaces => {}
         }
     }
 }
@@ -1713,10 +1886,10 @@ pub enum SplitSide {
 impl SplitSide {
     pub fn label(self) -> &'static str {
         match self {
-            SplitSide::VideoIn => "비디오 입력",
-            SplitSide::VideoOut => "비디오 출력",
-            SplitSide::AudioIn => "오디오 입력",
-            SplitSide::AudioOut => "오디오 출력",
+            SplitSide::VideoIn => t!("비디오 입력"),
+            SplitSide::VideoOut => t!("비디오 출력"),
+            SplitSide::AudioIn => t!("오디오 입력"),
+            SplitSide::AudioOut => t!("오디오 출력"),
         }
     }
 
@@ -1778,12 +1951,12 @@ pub fn shortcut_groups() -> Vec<(&'static str, Vec<(Command, String)>)> {
         .map(|menu| {
             let mut commands = Vec::new();
             walk(menu.items, "", &mut commands);
-            (menu.title, commands)
+            (t_dyn(menu.title), commands)
         })
         .collect();
     let named = |commands: &[Command]| commands.iter().map(|c| (*c, c.label())).collect::<Vec<_>>();
     groups.push((
-        "그 밖의 명령",
+        t!("그 밖의 명령"),
         named(&[
             Command::Quit,
             Command::PlayStop,
@@ -1806,12 +1979,15 @@ pub fn shortcut_groups() -> Vec<(&'static str, Vec<(Command, String)>)> {
             Command::ClipVolume(true, true),
             Command::ClipVolume(false, true),
             Command::MaximizeFrame,
+            Command::SetComparisonReference,
             Command::MaximizeFrameUnderCursor,
             Command::MulticamRecord,
+            Command::VoiceOverRecord,
+            Command::VoiceOverSettings,
         ]),
     ));
     groups.push((
-        "트리밍",
+        t!("트리밍"),
         named(&[
             Command::ToggleTrimType,
             Command::TrimBackward,
@@ -1831,13 +2007,13 @@ pub fn shortcut_groups() -> Vec<(&'static str, Vec<(Command, String)>)> {
         .map(Command::SelectCamera)
         .chain((0..9).map(Command::CutToCamera))
         .collect();
-    groups.push(("멀티 카메라", named(&cameras)));
+    groups.push((t!("멀티 카메라"), named(&cameras)));
     let tools: Vec<Command> = Tool::GROUPS
         .iter()
         .flat_map(|g| g.iter())
         .map(|t| Command::Tool(*t))
         .collect();
-    groups.push(("도구", named(&tools)));
+    groups.push((t!("도구"), named(&tools)));
     let mut seen = std::collections::HashSet::new();
     for (_, commands) in &mut groups {
         commands.retain(|(c, _)| seen.insert(*c));
@@ -1853,13 +2029,18 @@ pub struct MenuState<'a> {
     pub shortcut: &'a dyn Fn(Command) -> Option<KeyboardShortcut>,
     /// 최근 프로젝트의 파일 이름(새것부터).
     pub recent: &'a [String],
+    /// 사용자 작업 영역의 이름(이름 순).
+    pub workspaces: &'a [String],
 }
+
+/// 메뉴에 보이는 사용자 작업 영역의 수(macOS 메뉴 막대는 항목을 미리 만들어 둔다).
+pub const USER_WORKSPACE_LIMIT: usize = 40;
 
 /// 메뉴 막대를 창 안에 그린다(macOS가 아닌 운영체제). 고른 명령을 돌려준다.
 pub fn menu_bar(ui: &mut egui::Ui, state: &MenuState<'_>) -> Option<Command> {
     let mut chosen = None;
     for menu in MENUS {
-        ui.menu_button(menu.title, |ui| {
+        ui.menu_button(t_dyn(menu.title), |ui| {
             theme_menu(ui);
             if let Some(command) = items(ui, menu.items, state) {
                 chosen = Some(command);
@@ -1898,7 +2079,7 @@ fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Com
                 }
             }
             Item::Submenu(title, sub) => {
-                ui.menu_button(*title, |ui| {
+                ui.menu_button(t_dyn(title), |ui| {
                     theme_menu(ui);
                     if let Some(command) = self::items(ui, sub, state) {
                         chosen = Some(command);
@@ -1911,7 +2092,7 @@ fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Com
             }
             Item::Settings => {
                 ui.separator();
-                ui.menu_button("설정", |ui| {
+                ui.menu_button(t!("설정"), |ui| {
                     theme_menu(ui);
                     if let Some(command) = self::items(ui, SETTINGS, state) {
                         chosen = Some(command);
@@ -1923,6 +2104,19 @@ fn items(ui: &mut egui::Ui, items: &[Item], state: &MenuState<'_>) -> Option<Com
                 for (n, name) in state.recent.iter().enumerate() {
                     if ui.button(name).clicked() {
                         chosen = Some(Command::OpenRecent(n));
+                    }
+                }
+            }
+            Item::UserWorkspaces => {
+                for (n, name) in state.workspaces.iter().enumerate().take(USER_WORKSPACE_LIMIT) {
+                    let command = Command::UserWorkspace(n);
+                    let label = if (state.checked)(command) {
+                        format!("✓ {name}")
+                    } else {
+                        name.clone()
+                    };
+                    if ui.button(label).clicked() {
+                        chosen = Some(command);
                     }
                 }
             }

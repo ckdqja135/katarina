@@ -23,6 +23,7 @@ use eframe::egui::{
 use katarina_core::{
     EditCommand, Lane, SeqFrame, Sequence, Strip, TICKS_PER_SECOND, Tick, Track, TrackId, TrackKind, lane_value_at,
 };
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::layout::Layout;
 use super::{HEADER_W, TimelineEvent, TimelineView, Tool};
@@ -148,7 +149,7 @@ pub(super) fn show(
         p.text(
             pos2(vis.right() - 4.0, b.top() + 1.0),
             Align2::RIGHT_TOP,
-            lane.name(),
+            t_dyn(lane.name()),
             theme::ui(9.5),
             COLOR.gamma_multiply(0.85),
         );
@@ -159,7 +160,11 @@ pub(super) fn show(
                 egui::WidgetInfo::labeled(
                     egui::Role::Button,
                     true,
-                    format!("{} {} 트랙 키프레임", track.name, lane.name()),
+                    tf!(
+                        "{track} {lane} 트랙 키프레임",
+                        track = track.name,
+                        lane = t_dyn(lane.name())
+                    ),
                 )
             });
             if response.hovered() {
@@ -197,7 +202,12 @@ pub(super) fn show(
                 egui::Id::unique(("lane-key", track.id, i)),
                 Sense::click_and_drag(),
             );
-            let name = format!("{} {} 키프레임 {}", track.name, lane.name(), i + 1);
+            let name = tf!(
+                "{track} {lane} 키프레임 {n}",
+                track = track.name,
+                lane = t_dyn(lane.name()),
+                n = i + 1
+            );
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
             let hot = response.hovered() || dragging.is_some();
             let r = 4.5;
@@ -237,7 +247,7 @@ pub(super) fn show(
             let at = key.at;
             response.context_menu(|ui| {
                 theme::menu_style(ui.style_mut());
-                if ui.button("삭제").clicked() {
+                if ui.button(t!("삭제")).clicked() {
                     edit(EditCommand::DeleteTrackKeyframe { strip, lane, at }, events);
                     ui.close();
                 }
@@ -264,17 +274,17 @@ pub(super) fn mix_row(
         pos2(layout.content.right(), layout.audio_area.bottom() + MIX_H),
     );
     let painter = ui.painter().with_clip_rect(row);
-    painter.rect_filled(row, 0.0, theme::PANEL_BG);
+    painter.rect_filled(row, 0.0, theme::panel_bg());
     painter.line_segment(
         [pos2(row.left(), row.top() + 0.5), pos2(row.right(), row.top() + 0.5)],
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0, theme::separator()),
     );
     painter.text(
         pos2(row.left() + 44.0, row.center().y),
         Align2::LEFT_CENTER,
-        "믹스",
+        t!("믹스"),
         theme::ui(11.5),
-        theme::TEXT,
+        theme::text(),
     );
     let at = sequence.frame_rate().frame_to_tick(playhead.0);
     let mut db = view
@@ -300,7 +310,7 @@ pub(super) fn mix_row(
             // 입력은 Enter나 칸을 나올 때 한 번 바꾼다(작업 내역 한 단계).
             .update_while_editing(false),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "타임라인 믹스 볼륨"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("타임라인 믹스 볼륨")));
     let set = |db: f64| {
         TimelineEvent::Edit(Box::new(EditCommand::SetStripValue {
             strip: Strip::Mix,

@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use katarina_i18n::{t, t_dyn, tc, tf};
 use serde::{Deserialize, Serialize};
 
 use crate::captions::{Cue, NEW_CAPTION_TEXT};
@@ -26,7 +27,7 @@ use crate::model::{
     TransitionId,
 };
 use crate::render::{RenderError, RenderPlan};
-use crate::synthetic::{SYNTHETIC_DEFAULT_SECONDS, Synthetic, SyntheticItem};
+use crate::synthetic::{Synthetic, SyntheticItem};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{
     AutomationMode, Ids, Lane, Marks, OutputSettings, Sequence, Strip, TrackChannels, TrackKind, TransitionKind,
@@ -80,6 +81,15 @@ pub struct Document {
     /// 편집 ▸ 레이블로 항목(빈 포함)에 붙인 색. 없는 항목은 종류의 기본 레이블이다([`Project::item_label`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     labels: BTreeMap<AssetId, crate::label::Label>,
+    /// AI ▸ 받아쓰기로 만든 원본별 대본([`crate::transcript`], 원본 시각).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    transcripts: crate::transcript::Transcripts,
+    /// 프로젝트 패널 맨 위의 검색 빈([`crate::search_bin`], 만든 순서).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    search_bins: Vec<crate::search_bin::SearchBin>,
+    /// 파일 ▸ 프로젝트 설정([`crate::project_settings`]).
+    #[serde(default)]
+    settings: crate::project_settings::ProjectSettings,
 }
 
 impl Document {
@@ -298,6 +308,29 @@ pub enum EditCommand {
     ImportCaptions {
         cues: Vec<Cue>,
     },
+    /// AI ▸ 받아쓰기: 원본들의 대본을 넣는다(있던 대본은 바꾼다).
+    SetTranscripts {
+        transcripts: Vec<(AssetId, Arc<crate::transcript::Transcript>)>,
+    },
+    /// 대본 탭: 원본 `asset`의 대본(없으면 같은 파일 항목의 대본, [`Project::transcript`])에서 화자 `speaker`의
+    /// 이름을 바꾼다. 그 화자의 모든 낱말이 새 이름으로 보인다.
+    RenameSpeaker {
+        asset: AssetId,
+        speaker: u32,
+        name: String,
+    },
+    /// AI ▸ 대본으로 자막 만들기: 대본에서 나눈 자막으로 새 자막 트랙을 만든다.
+    CaptionsFromTranscript {
+        cues: Vec<Cue>,
+    },
+    /// AI ▸ 추임새 제거: 시퀀스 구간들(`[start, end)`)을 잠기지 않은 모든 트랙에서 뒤 구간부터 리플 삭제한다.
+    RemoveFillers {
+        ranges: Vec<(SeqFrame, SeqFrame)>,
+    },
+    /// AI ▸ 일시 정지 구간 제거: [`EditCommand::RemoveFillers`]와 같이 지운다.
+    RemovePauses {
+        ranges: Vec<(SeqFrame, SeqFrame)>,
+    },
     /// 클립의 모션·불투명도·볼륨을 재생 헤드 `at`의 값으로 바꾼다(효과 컨트롤). 시계가 켜진 속성은 `at`의
     /// 키프레임이 된다. `edit`은 무엇을 바꿨는지다.
     SetEffects {
@@ -327,6 +360,14 @@ pub enum EditCommand {
         maintain_pitch: bool,
         ripple: bool,
         duration: Option<i64>,
+    },
+    /// 속도 조정 도구: 클립의 `edge`를 `delta`프레임 끌어 같은 원본 구간을 새 길이에 보이도록 속도를 바꾼다.
+    /// `linked`면 연결 클립도 함께.
+    RateStretch {
+        clip: ClipId,
+        edge: Edge,
+        delta: i64,
+        linked: bool,
     },
     /// 클립 ▸ 리믹스: 오디오 클립을 `remix`로 리믹스하거나(`None`이면) 리믹스하기 전으로 되돌린다.
     Remix {
@@ -471,6 +512,13 @@ pub enum EditCommand {
         video: Option<PlaceTrack>,
         audio: Option<PlaceTrack>,
         insert: bool,
+    },
+    /// 보이스오버 녹음(FilmCraft `crates/engine/src/voiceover.rs`): 녹음한 소리 파일을 가져와 오디오 트랙 `track`의
+    /// `at`에 덮어쓴다. 가져오기와 놓기가 작업 내역 한 단계다.
+    RecordVoiceOver {
+        info: MediaInfo,
+        track: TrackId,
+        at: SeqFrame,
     },
     /// 대상 트랙의 구간을 지우고 간격을 남긴다.
     Lift {
@@ -945,6 +993,20 @@ pub enum EditCommand {
     },
     /// 파일 ▸ 새로 만들기 ▸ 빈: 프로젝트 패널이 보는 빈 안에 "새 빈"을 만든다.
     NewBin,
+    /// 파일 ▸ 새로 만들기 ▸ 검색 빈: 찾기 조건을 저장한 빈을 프로젝트 패널의 맨 위에 만든다. 이름이 비면 처음 찾을
+    /// 글자가 이름이다.
+    NewSearchBin {
+        name: String,
+        query: crate::search_bin::FindQuery,
+    },
+    /// 검색 빈 삭제(그 안에 보이던 항목은 그대로다).
+    DeleteSearchBin {
+        bin: AssetId,
+    },
+    /// 파일 ▸ 프로젝트 설정의 확인: 설정 전체를 바꾼다.
+    SetProjectSettings {
+        settings: Box<crate::project_settings::ProjectSettings>,
+    },
     /// 파일 ▸ 새로 만들기 ▸ 선택 항목으로 빈 만들기(⇧B): 새 빈을 만들고 고른 항목을 그 안으로 옮긴다.
     NewBinFromSelection {
         items: Vec<AssetId>,
@@ -1112,241 +1174,251 @@ impl EditCommand {
     /// 작업 내역 패널에 보이는 이름(FilmCraft 한국어 용어).
     pub fn label(&self) -> &'static str {
         match self {
-            EditCommand::Import(_) | EditCommand::ImportMedia { .. } => "가져오기",
-            EditCommand::AddEdit { .. } => "편집점 추가",
-            EditCommand::AddEditAllTracks { .. } => "모든 트랙에 편집점 추가",
-            EditCommand::Razor { .. } => "자르기",
-            EditCommand::Clear { .. } | EditCommand::RemoveTransitions { .. } => "지우기",
+            EditCommand::Import(_) | EditCommand::ImportMedia { .. } => t!("가져오기"),
+            EditCommand::AddEdit { .. } => t!("편집점 추가"),
+            EditCommand::AddEditAllTracks { .. } => t!("모든 트랙에 편집점 추가"),
+            EditCommand::Razor { .. } => tc!("history", "자르기"),
+            EditCommand::Clear { .. } | EditCommand::RemoveTransitions { .. } => t!("지우기"),
             EditCommand::ApplyTransition { kind, .. } | EditCommand::PlaceTransition { kind, .. } => {
                 match kind.track() {
-                    TrackKind::Video => "비디오 전환 적용",
-                    TrackKind::Audio => "오디오 전환 적용",
+                    TrackKind::Video => t!("비디오 전환 적용"),
+                    TrackKind::Audio => t!("오디오 전환 적용"),
                 }
             }
-            EditCommand::SetTransitionSpan { .. } => "전환 지속 시간 설정",
-            EditCommand::AddCaption { .. } => "자막 추가",
-            EditCommand::AddCaptionTrack => "자막 트랙 추가",
-            EditCommand::ShowCaptionTracks { on: true } => "모든 자막 트랙 표시",
-            EditCommand::ShowCaptionTracks { on: false } => "모든 자막 트랙 숨기기",
-            EditCommand::SetCaptionText { .. } => "자막 텍스트 편집",
-            EditCommand::MoveCaptions { .. } => "자막 이동",
-            EditCommand::TrimCaption { .. } => "자막 다듬기",
-            EditCommand::DeleteCaptions { .. } => "자막 삭제",
-            EditCommand::ImportCaptions { .. } => "자막 가져오기",
+            EditCommand::SetTransitionSpan { .. } => t!("전환 지속 시간 설정"),
+            EditCommand::AddCaption { .. } => t!("자막 추가"),
+            EditCommand::AddCaptionTrack => t!("자막 트랙 추가"),
+            EditCommand::ShowCaptionTracks { on: true } => t!("모든 자막 트랙 표시"),
+            EditCommand::ShowCaptionTracks { on: false } => t!("모든 자막 트랙 숨기기"),
+            EditCommand::SetCaptionText { .. } => t!("자막 텍스트 편집"),
+            EditCommand::MoveCaptions { .. } => t!("자막 이동"),
+            EditCommand::TrimCaption { .. } => t!("자막 다듬기"),
+            EditCommand::DeleteCaptions { .. } => t!("자막 삭제"),
+            EditCommand::ImportCaptions { .. } => t!("자막 가져오기"),
+            EditCommand::SetTranscripts { .. } => t!("받아쓰기"),
+            EditCommand::RenameSpeaker { .. } => t!("화자 이름 바꾸기"),
+            EditCommand::CaptionsFromTranscript { .. } => t!("대본으로 자막 만들기"),
+            EditCommand::RemoveFillers { .. } => t!("추임새 제거"),
+            EditCommand::RemovePauses { .. } => t!("일시 정지 구간 제거"),
             EditCommand::SetEffects { edit, .. } => edit.label(),
-            EditCommand::ToggleAnimation { .. } | EditCommand::ToggleFxAnimation { .. } => "애니메이션 전환",
-            EditCommand::ToggleKeyframe { .. } | EditCommand::ToggleFxKeyframe { .. } => "키프레임 추가/제거",
-            EditCommand::SequenceSettings { .. } => "시퀀스 설정",
-            EditCommand::SetSpeed { .. } => "속도/지속 시간",
-            EditCommand::Remix { remix: Some(_), .. } => "리믹스",
-            EditCommand::Remix { remix: None, .. } => "리믹스 되돌리기",
-            EditCommand::AddFrameHold { .. } => "프레임 고정 추가",
-            EditCommand::FrameHoldOptions { .. } => "프레임 고정 옵션",
-            EditCommand::InsertFrameHoldSegment { .. } => "프레임 고정 세그먼트 삽입",
-            EditCommand::FitFrame { fill: false, .. } => "프레임에 맞춤",
-            EditCommand::FitFrame { fill: true, .. } => "프레임 채우기",
-            EditCommand::ScaleToFrame { .. } => "프레임 크기로 비율 조정",
-            EditCommand::FieldOptions { .. } => "필드 옵션",
+            EditCommand::ToggleAnimation { .. } | EditCommand::ToggleFxAnimation { .. } => t!("애니메이션 전환"),
+            EditCommand::ToggleKeyframe { .. } | EditCommand::ToggleFxKeyframe { .. } => t!("키프레임 추가/제거"),
+            EditCommand::SequenceSettings { .. } => t!("시퀀스 설정"),
+            EditCommand::SetSpeed { .. } => t!("속도/지속 시간"),
+            EditCommand::RateStretch { .. } => t!("속도 조정"),
+            EditCommand::Remix { remix: Some(_), .. } => t!("리믹스"),
+            EditCommand::Remix { remix: None, .. } => t!("리믹스 되돌리기"),
+            EditCommand::AddFrameHold { .. } => t!("프레임 고정 추가"),
+            EditCommand::FrameHoldOptions { .. } => t!("프레임 고정 옵션"),
+            EditCommand::InsertFrameHoldSegment { .. } => t!("프레임 고정 세그먼트 삽입"),
+            EditCommand::FitFrame { fill: false, .. } => t!("프레임에 맞춤"),
+            EditCommand::FitFrame { fill: true, .. } => t!("프레임 채우기"),
+            EditCommand::ScaleToFrame { .. } => t!("프레임 크기로 비율 조정"),
+            EditCommand::FieldOptions { .. } => t!("필드 옵션"),
             EditCommand::TimeInterpolation { mode, .. } => match mode {
-                crate::TimeInterpolation::FrameSampling => "시간 보간: 프레임 샘플링",
-                crate::TimeInterpolation::FrameBlending => "시간 보간: 프레임 혼합",
-                crate::TimeInterpolation::OpticalFlow => "시간 보간: 광학 흐름",
+                crate::TimeInterpolation::FrameSampling => t!("시간 보간: 프레임 샘플링"),
+                crate::TimeInterpolation::FrameBlending => t!("시간 보간: 프레임 혼합"),
+                crate::TimeInterpolation::OpticalFlow => t!("시간 보간: 광학 흐름"),
             },
-            EditCommand::ModifyTimecode { .. } => "클립 수정: 타임코드",
-            EditCommand::InterpretFootage { .. } => "푸티지 해석",
-            EditCommand::LinkMedia { .. } => "미디어 연결",
-            EditCommand::MakeOffline { .. } => "오프라인으로 만들기",
-            EditCommand::AttachProxies { .. } => "프록시 연결",
-            EditCommand::DetachProxies { .. } => "프록시 분리",
-            EditCommand::MakeSubclip { .. } => "하위 클립 만들기",
-            EditCommand::SceneEditDetection { .. } => "장면 편집 감지",
-            EditCommand::EditSubclip { .. } => "하위 클립 편집",
+            EditCommand::ModifyTimecode { .. } => t!("클립 수정: 타임코드"),
+            EditCommand::InterpretFootage { .. } => t!("푸티지 해석"),
+            EditCommand::LinkMedia { .. } => t!("미디어 연결"),
+            EditCommand::MakeOffline { .. } => t!("오프라인으로 만들기"),
+            EditCommand::AttachProxies { .. } => t!("프록시 연결"),
+            EditCommand::DetachProxies { .. } => t!("프록시 분리"),
+            EditCommand::MakeSubclip { .. } => t!("하위 클립 만들기"),
+            EditCommand::SceneEditDetection { .. } => t!("장면 편집 감지"),
+            EditCommand::EditSubclip { .. } => t!("하위 클립 편집"),
             EditCommand::SetTransitionKind { kind, .. } => match kind {
-                TransitionKind::CrossDissolve => "교차 디졸브 적용",
-                TransitionKind::DipToBlack => "검정으로 물들이기 적용",
-                TransitionKind::ConstantPower => "일정 파워 적용",
-                TransitionKind::ConstantGain => "일정 게인 적용",
-                TransitionKind::ExponentialFade => "지수 페이드 적용",
+                TransitionKind::CrossDissolve => t!("교차 디졸브 적용"),
+                TransitionKind::DipToBlack => t!("검정으로 물들이기 적용"),
+                TransitionKind::ConstantPower => t!("일정 파워 적용"),
+                TransitionKind::ConstantGain => t!("일정 게인 적용"),
+                TransitionKind::ExponentialFade => t!("지수 페이드 적용"),
             },
-            EditCommand::RippleDelete { .. } | EditCommand::CloseGap { .. } => "리플 삭제",
-            EditCommand::CloseGaps => "빈 구간 제거",
-            EditCommand::Insert { .. } => "삽입",
-            EditCommand::Overwrite { .. } => "덮어쓰기",
-            EditCommand::Cut { .. } => "잘라내기",
-            EditCommand::Enable { .. } => "사용",
-            EditCommand::AddMarker { .. } => "마커 추가",
-            EditCommand::ClearMarker { .. } => "선택한 마커 지우기",
-            EditCommand::ClearMarkers => "마커 지우기",
-            EditCommand::AddRangeMarker { .. } => "범위 마커 추가",
-            EditCommand::AddChapterMarker { .. } => "챕터 마커 추가",
-            EditCommand::AddFlashCueMarker { .. } => "플래시 큐 마커 추가",
-            EditCommand::EditMarkers { .. } => "마커 편집",
-            EditCommand::DeleteMarkers { .. } => "마커 삭제",
-            EditCommand::AddSourceMarker { .. } => "소스 마커 추가",
-            EditCommand::ClearSourceMarkers { .. } => "소스 마커 지우기",
-            EditCommand::Paste { insert: false, .. } => "붙여넣기",
-            EditCommand::Paste { insert: true, .. } => "삽입 붙여넣기",
-            EditCommand::Place { .. } => "클립 놓기",
-            EditCommand::Lift { .. } => "구간 삭제 (간격 유지)",
-            EditCommand::Extract { .. } => "구간 삭제 (간격 닫기)",
-            EditCommand::Move { copy: false, .. } => "클립 이동",
-            EditCommand::Move { copy: true, .. } => "클립 복사",
-            EditCommand::Trim { ripple: false, .. } => "다듬기",
-            EditCommand::Trim { ripple: true, .. } => "리플 편집",
-            EditCommand::Roll { .. } => "롤링 편집",
-            EditCommand::Slip { .. } => "밀어넣기",
-            EditCommand::Slide { .. } => "슬라이드",
-            EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => "표시",
-            EditCommand::SequenceSplit(_) | EditCommand::SourceSplit { .. } => "분할 표시",
-            EditCommand::AutomateToSequence { .. } => "시퀀스로 자동화",
-            EditCommand::PlaceSplit { insert: true, .. } => "삽입",
-            EditCommand::PlaceSplit { insert: false, .. } => "덮어쓰기",
-            EditCommand::ApplyFx { .. } => "효과 적용",
-            EditCommand::NewGraphic { .. } => "새 그래픽",
-            EditCommand::SetCaptionStyle { .. } => "자막 스타일",
-            EditCommand::AddGraphicLayer { .. } => "그래픽 레이어 추가",
+            EditCommand::RippleDelete { .. } | EditCommand::CloseGap { .. } => t!("리플 삭제"),
+            EditCommand::CloseGaps => t!("빈 구간 제거"),
+            EditCommand::Insert { .. } => t!("삽입"),
+            EditCommand::Overwrite { .. } => t!("덮어쓰기"),
+            EditCommand::Cut { .. } => t!("잘라내기"),
+            EditCommand::Enable { .. } => t!("사용"),
+            EditCommand::AddMarker { .. } => t!("마커 추가"),
+            EditCommand::ClearMarker { .. } => t!("선택한 마커 지우기"),
+            EditCommand::ClearMarkers => t!("마커 지우기"),
+            EditCommand::AddRangeMarker { .. } => t!("범위 마커 추가"),
+            EditCommand::AddChapterMarker { .. } => t!("챕터 마커 추가"),
+            EditCommand::AddFlashCueMarker { .. } => t!("플래시 큐 마커 추가"),
+            EditCommand::EditMarkers { .. } => t!("마커 편집"),
+            EditCommand::DeleteMarkers { .. } => t!("마커 삭제"),
+            EditCommand::AddSourceMarker { .. } => t!("소스 마커 추가"),
+            EditCommand::ClearSourceMarkers { .. } => t!("소스 마커 지우기"),
+            EditCommand::Paste { insert: false, .. } => t!("붙여넣기"),
+            EditCommand::Paste { insert: true, .. } => t!("삽입 붙여넣기"),
+            EditCommand::Place { .. } => t!("클립 놓기"),
+            EditCommand::RecordVoiceOver { .. } => t!("보이스오버 녹음"),
+            EditCommand::Lift { .. } => t!("구간 삭제 (간격 유지)"),
+            EditCommand::Extract { .. } => t!("구간 삭제 (간격 닫기)"),
+            EditCommand::Move { copy: false, .. } => t!("클립 이동"),
+            EditCommand::Move { copy: true, .. } => t!("클립 복사"),
+            EditCommand::Trim { ripple: false, .. } => tc!("history", "다듬기"),
+            EditCommand::Trim { ripple: true, .. } => t!("리플 편집"),
+            EditCommand::Roll { .. } => t!("롤링 편집"),
+            EditCommand::Slip { .. } => t!("밀어넣기"),
+            EditCommand::Slide { .. } => t!("슬라이드"),
+            EditCommand::SequenceMarks(_) | EditCommand::SourceMarks { .. } => tc!("history", "표시"),
+            EditCommand::SequenceSplit(_) | EditCommand::SourceSplit { .. } => t!("분할 표시"),
+            EditCommand::AutomateToSequence { .. } => t!("시퀀스로 자동화"),
+            EditCommand::PlaceSplit { insert: true, .. } => t!("삽입"),
+            EditCommand::PlaceSplit { insert: false, .. } => t!("덮어쓰기"),
+            EditCommand::ApplyFx { .. } => t!("효과 적용"),
+            EditCommand::NewGraphic { .. } => t!("새 그래픽"),
+            EditCommand::SetCaptionStyle { .. } => t!("자막 스타일"),
+            EditCommand::AddGraphicLayer { .. } => t!("그래픽 레이어 추가"),
             EditCommand::SetGraphicLayers { edit, .. } => edit.label(),
-            EditCommand::RemoveGraphicLayer { .. } => "그래픽 레이어 삭제",
-            EditCommand::MoveGraphicLayer { .. } => "그래픽 레이어 배치",
-            EditCommand::ResetGraphicDuration { .. } => "지속 시간 재설정",
-            EditCommand::SetRoll { .. } => "롤/크롤 옵션",
-            EditCommand::UpgradeCaptions { .. } => "자막을 그래픽으로 변환",
-            EditCommand::ApplyTemplate { .. } => "그래픽 템플릿 적용",
-            EditCommand::UpgradeToSourceGraphic { .. } => "소스 그래픽으로 변환",
-            EditCommand::AdjustClipVolume { delta, .. } if *delta > 0 => "클립 볼륨 높이기",
-            EditCommand::AdjustClipVolume { .. } => "클립 볼륨 낮추기",
-            EditCommand::AudioGain { .. } => "오디오 게인",
-            EditCommand::ExtractAudio(_) => "오디오 추출",
-            EditCommand::RenameClips { .. } => "이름 바꾸기",
-            EditCommand::SetChannelMap { .. } | EditCommand::SetClipChannels { .. } => "오디오 채널 수정",
-            EditCommand::BreakoutToMono { .. } => "모노로 분리",
-            EditCommand::SetStripValue { .. } => "트랙 믹서 조정",
-            EditCommand::SetAutomation { .. } | EditCommand::SetOutput { .. } => "트랙 믹서 설정",
-            EditCommand::AddSubmix { .. } => "오디오 서브믹스 트랙 추가",
-            EditCommand::NormalizeMix { .. } => "믹스 트랙 노멀라이즈",
-            EditCommand::DeleteSubmix { .. } => "서브믹스 트랙 삭제",
-            EditCommand::AddTrackKeyframe { .. } => "트랙 키프레임 추가",
-            EditCommand::MoveTrackKeyframe { .. } => "트랙 키프레임 이동",
-            EditCommand::DeleteTrackKeyframe { .. } => "트랙 키프레임 삭제",
-            EditCommand::DeleteKeyframe { .. } | EditCommand::DeleteKeyframes { .. } => "키프레임 지우기",
-            EditCommand::PasteKeyframes { .. } => "키프레임 붙여넣기",
-            EditCommand::ToggleRemap { .. } => "시간 다시 매기기",
-            EditCommand::ToggleRemapKey { .. } => "키프레임 추가/제거",
-            EditCommand::SetRemapSpeed { .. } => "시간 다시 매기기 속도",
-            EditCommand::SetRemapRamp { .. } => "속도 전환",
-            EditCommand::MoveRemapKey { .. } => "키프레임 이동",
+            EditCommand::RemoveGraphicLayer { .. } => t!("그래픽 레이어 삭제"),
+            EditCommand::MoveGraphicLayer { .. } => t!("그래픽 레이어 배치"),
+            EditCommand::ResetGraphicDuration { .. } => t!("지속 시간 재설정"),
+            EditCommand::SetRoll { .. } => t!("롤/크롤 옵션"),
+            EditCommand::UpgradeCaptions { .. } => t!("자막을 그래픽으로 변환"),
+            EditCommand::ApplyTemplate { .. } => t!("그래픽 템플릿 적용"),
+            EditCommand::UpgradeToSourceGraphic { .. } => t!("소스 그래픽으로 변환"),
+            EditCommand::AdjustClipVolume { delta, .. } if *delta > 0 => t!("클립 볼륨 높이기"),
+            EditCommand::AdjustClipVolume { .. } => t!("클립 볼륨 낮추기"),
+            EditCommand::AudioGain { .. } => t!("오디오 게인"),
+            EditCommand::ExtractAudio(_) => t!("오디오 추출"),
+            EditCommand::RenameClips { .. } => t!("이름 바꾸기"),
+            EditCommand::SetChannelMap { .. } | EditCommand::SetClipChannels { .. } => t!("오디오 채널 수정"),
+            EditCommand::BreakoutToMono { .. } => t!("모노로 분리"),
+            EditCommand::SetStripValue { .. } => t!("트랙 믹서 조정"),
+            EditCommand::SetAutomation { .. } | EditCommand::SetOutput { .. } => t!("트랙 믹서 설정"),
+            EditCommand::AddSubmix { .. } => t!("오디오 서브믹스 트랙 추가"),
+            EditCommand::NormalizeMix { .. } => t!("믹스 트랙 노멀라이즈"),
+            EditCommand::DeleteSubmix { .. } => t!("서브믹스 트랙 삭제"),
+            EditCommand::AddTrackKeyframe { .. } => t!("트랙 키프레임 추가"),
+            EditCommand::MoveTrackKeyframe { .. } => t!("트랙 키프레임 이동"),
+            EditCommand::DeleteTrackKeyframe { .. } => t!("트랙 키프레임 삭제"),
+            EditCommand::DeleteKeyframe { .. } | EditCommand::DeleteKeyframes { .. } => t!("키프레임 지우기"),
+            EditCommand::PasteKeyframes { .. } => t!("키프레임 붙여넣기"),
+            EditCommand::ToggleRemap { .. } => t!("시간 다시 매기기"),
+            EditCommand::ToggleRemapKey { .. } => t!("키프레임 추가/제거"),
+            EditCommand::SetRemapSpeed { .. } => t!("시간 다시 매기기 속도"),
+            EditCommand::SetRemapRamp { .. } => t!("속도 전환"),
+            EditCommand::MoveRemapKey { .. } => t!("키프레임 이동"),
             EditCommand::SetRemapKey { change, .. } => match change {
-                crate::remap::RemapKeyChange::Hold(_) => "정지 구간",
-                crate::remap::RemapKeyChange::Reverse(_) => "거꾸로 재생",
-                crate::remap::RemapKeyChange::Ease(_) => "속도 전환 곡선",
+                crate::remap::RemapKeyChange::Hold(_) => t!("정지 구간"),
+                crate::remap::RemapKeyChange::Reverse(_) => t!("거꾸로 재생"),
+                crate::remap::RemapKeyChange::Ease(_) => t!("속도 전환 곡선"),
             },
-            EditCommand::MoveKeyframes { .. } => "키프레임 이동",
-            EditCommand::SetInterpolation { .. } => "키프레임 보간",
-            EditCommand::SetKeyframe { .. } => "키프레임 편집",
-            EditCommand::ReplaceFonts { .. } => "글꼴 바꾸기",
-            EditCommand::SetResponsiveTime { .. } => "반응형 디자인 - 시간",
-            EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => "효과 매개변수 변경",
-            EditCommand::SetFx { reset: true, .. } => "효과 재설정",
-            EditCommand::ToggleFx { .. } => "효과 켜기/끄기",
-            EditCommand::RemoveFx { .. } => "효과 제거",
+            EditCommand::MoveKeyframes { .. } => t!("키프레임 이동"),
+            EditCommand::SetInterpolation { .. } => t!("키프레임 보간"),
+            EditCommand::SetKeyframe { .. } => t!("키프레임 편집"),
+            EditCommand::ReplaceFonts { .. } => t!("글꼴 바꾸기"),
+            EditCommand::SetResponsiveTime { .. } => t!("반응형 디자인 - 시간"),
+            EditCommand::SetFx { reset: false, .. } | EditCommand::SetFxExtra { .. } => t!("효과 매개변수 변경"),
+            EditCommand::SetFx { reset: true, .. } => t!("효과 재설정"),
+            EditCommand::ToggleFx { .. } => t!("효과 켜기/끄기"),
+            EditCommand::RemoveFx { .. } => t!("효과 제거"),
             EditCommand::Mask { edit, .. } => edit.label(),
-            EditCommand::NewSequence { .. } => "새 시퀀스",
-            EditCommand::Nest { .. } => "중첩",
-            EditCommand::RenameItem { .. } => "이름 바꾸기",
-            EditCommand::DuplicateItems { .. } => "복제",
-            EditCommand::ClearItems { .. } => "지우기",
-            EditCommand::SetLabel { .. } => "레이블",
-            EditCommand::RemoveUnused => "사용하지 않는 항목 제거",
-            EditCommand::ConsolidateDuplicates => "중복 항목 통합",
-            EditCommand::RippleDeleteHead { .. } => "앞 프레임 리플 삭제",
+            EditCommand::NewSequence { .. } => t!("새 시퀀스"),
+            EditCommand::Nest { .. } => t!("중첩"),
+            EditCommand::RenameItem { .. } => t!("이름 바꾸기"),
+            EditCommand::DuplicateItems { .. } => t!("복제"),
+            EditCommand::ClearItems { .. } => t!("지우기"),
+            EditCommand::SetLabel { .. } => t!("레이블"),
+            EditCommand::RemoveUnused => t!("사용하지 않는 항목 제거"),
+            EditCommand::ConsolidateDuplicates => t!("중복 항목 통합"),
+            EditCommand::RippleDeleteHead { .. } => t!("앞 프레임 리플 삭제"),
             EditCommand::TrimEditPoints {
                 by: crate::TrimBy::To(_),
                 ..
-            } => "선택한 편집을 재생 헤드까지 확장",
+            } => t!("선택한 편집을 재생 헤드까지 확장"),
             EditCommand::TrimEditPoints {
                 by: crate::TrimBy::Frames(n),
                 ..
             } => match n {
-                ..-2 => "여러 프레임 뒤로 트림",
-                ..0 => "뒤로 트림",
-                0..2 => "앞으로 트림",
-                _ => "여러 프레임 앞으로 트림",
+                ..-2 => t!("여러 프레임 뒤로 트림"),
+                ..0 => t!("뒤로 트림"),
+                0..2 => t!("앞으로 트림"),
+                _ => t!("여러 프레임 앞으로 트림"),
             },
             EditCommand::TrimToPlayhead {
                 next: false,
                 ripple: true,
                 ..
-            } => "이전 편집점을 재생 헤드까지 리플 트림",
+            } => t!("이전 편집점을 재생 헤드까지 리플 트림"),
             EditCommand::TrimToPlayhead {
                 next: true,
                 ripple: true,
                 ..
-            } => "다음 편집점을 재생 헤드까지 리플 트림",
+            } => t!("다음 편집점을 재생 헤드까지 리플 트림"),
             EditCommand::TrimToPlayhead {
                 next: false,
                 ripple: false,
                 ..
-            } => "이전 편집점을 재생 헤드까지 트림",
+            } => t!("이전 편집점을 재생 헤드까지 트림"),
             EditCommand::TrimToPlayhead {
                 next: true,
                 ripple: false,
                 ..
-            } => "다음 편집점을 재생 헤드까지 트림",
-            EditCommand::ApplyTransitionsAtEdits { .. } => "기본 전환 적용",
-            EditCommand::ExtendEdit { next: false, .. } => "이전 편집을 재생 헤드까지 확장",
-            EditCommand::ExtendEdit { next: true, .. } => "다음 편집을 재생 헤드까지 확장",
-            EditCommand::PasteAttributes { .. } => "특성 붙여넣기",
-            EditCommand::Group { .. } => "그룹",
-            EditCommand::JoinThroughEdits { .. } => "통과 편집 결합",
-            EditCommand::ApplyDefaultTransitions { .. } => "선택 항목에 기본 전환 적용",
-            EditCommand::ReplaceWithClip { .. } => "클립으로 바꾸기",
-            EditCommand::Ungroup { .. } => "그룹 해제",
-            EditCommand::RemoveAttributes { .. } => "특성 제거",
-            EditCommand::NewBin => "새 빈",
-            EditCommand::NewBinFromSelection { .. } => "선택 항목으로 빈 만들기",
-            EditCommand::SequenceFromClip { .. } => "클립으로 시퀀스 만들기",
+            } => t!("다음 편집점을 재생 헤드까지 트림"),
+            EditCommand::ApplyTransitionsAtEdits { .. } => t!("기본 전환 적용"),
+            EditCommand::ExtendEdit { next: false, .. } => t!("이전 편집을 재생 헤드까지 확장"),
+            EditCommand::ExtendEdit { next: true, .. } => t!("다음 편집을 재생 헤드까지 확장"),
+            EditCommand::PasteAttributes { .. } => t!("특성 붙여넣기"),
+            EditCommand::Group { .. } => t!("그룹"),
+            EditCommand::JoinThroughEdits { .. } => t!("통과 편집 결합"),
+            EditCommand::ApplyDefaultTransitions { .. } => t!("선택 항목에 기본 전환 적용"),
+            EditCommand::ReplaceWithClip { .. } => t!("클립으로 바꾸기"),
+            EditCommand::Ungroup { .. } => t!("그룹 해제"),
+            EditCommand::RemoveAttributes { .. } => t!("특성 제거"),
+            EditCommand::NewBin => t!("새 빈"),
+            EditCommand::NewSearchBin { .. } => t!("새 검색 빈"),
+            EditCommand::DeleteSearchBin { .. } => t!("검색 빈 삭제"),
+            EditCommand::SetProjectSettings { .. } => t!("프로젝트 설정"),
+            EditCommand::NewBinFromSelection { .. } => t!("선택 항목으로 빈 만들기"),
+            EditCommand::SequenceFromClip { .. } => t!("클립으로 시퀀스 만들기"),
             EditCommand::NewSynthetic { kind, .. } => match kind {
-                crate::synthetic::Synthetic::Adjustment => "새 조정 레이어",
-                crate::synthetic::Synthetic::ColorMatte { .. } => "새 색상 매트",
-                crate::synthetic::Synthetic::BlackVideo => "새 블랙 비디오",
-                crate::synthetic::Synthetic::TransparentVideo => "새 투명 비디오",
-                crate::synthetic::Synthetic::BarsAndTone => "새 컬러 바 및 톤",
-                crate::synthetic::Synthetic::CountingLeader => "새 범용 카운트다운 리더",
+                crate::synthetic::Synthetic::Adjustment => t!("새 조정 레이어"),
+                crate::synthetic::Synthetic::ColorMatte { .. } => t!("새 색상 매트"),
+                crate::synthetic::Synthetic::BlackVideo => t!("새 블랙 비디오"),
+                crate::synthetic::Synthetic::TransparentVideo => t!("새 투명 비디오"),
+                crate::synthetic::Synthetic::BarsAndTone => t!("새 컬러 바 및 톤"),
+                crate::synthetic::Synthetic::CountingLeader => t!("새 범용 카운트다운 리더"),
             },
-            EditCommand::SetMatteColor { .. } => "색상 매트 색상",
-            EditCommand::MoveToBin { .. } => "빈으로 이동",
-            EditCommand::MakeSubsequence { .. } => "하위 시퀀스 만들기",
-            EditCommand::SimplifySequence { .. } => "시퀀스 단순화",
-            EditCommand::CreateMulticam { .. } => "멀티 카메라 소스 시퀀스 만들기",
-            EditCommand::ImportTimeline { .. } => "타임라인 가져오기",
-            EditCommand::MergeClips { .. } => "클립 병합",
-            EditCommand::SwitchCamera { .. } => "카메라 바꾸기",
-            EditCommand::CutToCamera { .. } => "카메라로 자르기",
-            EditCommand::RecordCameras { .. } => "멀티 카메라 녹화",
-            EditCommand::ToggleMulticam { .. } => "멀티 카메라 사용",
-            EditCommand::FlattenMulticam { .. } => "멀티카메라 클립 펼치기",
-            EditCommand::EditCameras { .. } => "카메라 편집",
-            EditCommand::Synchronize { .. } => "동기화",
+            EditCommand::SetMatteColor { .. } => t!("색상 매트 색상"),
+            EditCommand::MoveToBin { .. } => t!("빈으로 이동"),
+            EditCommand::MakeSubsequence { .. } => t!("하위 시퀀스 만들기"),
+            EditCommand::SimplifySequence { .. } => t!("시퀀스 단순화"),
+            EditCommand::CreateMulticam { .. } => t!("멀티 카메라 소스 시퀀스 만들기"),
+            EditCommand::ImportTimeline { .. } => t!("타임라인 가져오기"),
+            EditCommand::MergeClips { .. } => t!("클립 병합"),
+            EditCommand::SwitchCamera { .. } => t!("카메라 바꾸기"),
+            EditCommand::CutToCamera { .. } => t!("카메라로 자르기"),
+            EditCommand::RecordCameras { .. } => t!("멀티 카메라 녹화"),
+            EditCommand::ToggleMulticam { .. } => t!("멀티 카메라 사용"),
+            EditCommand::FlattenMulticam { .. } => t!("멀티카메라 클립 펼치기"),
+            EditCommand::EditCameras { .. } => t!("카메라 편집"),
+            EditCommand::Synchronize { .. } => t!("동기화"),
             EditCommand::SetAudioType { kind, .. } => kind.assign_label(),
-            EditCommand::ClearAudioType { .. } => "오디오 유형 지우기",
-            EditCommand::SetEssential { .. } => "기본 사운드",
-            EditCommand::ApplySoundPreset { .. } => "사운드 사전 설정 적용",
-            EditCommand::NameSoundPreset { .. } => "사운드 사전 설정 저장",
-            EditCommand::MatchLoudness { .. } => "라우드니스 자동 일치",
-            EditCommand::GenerateDucking { .. } => "더킹 키프레임 생성",
-            EditCommand::AddTracks { .. } => "트랙 추가",
-            EditCommand::DeleteTracks { .. } => "트랙 삭제",
-            EditCommand::Link { .. } => "연결",
-            EditCommand::Unlink { .. } => "연결 해제",
+            EditCommand::ClearAudioType { .. } => t!("오디오 유형 지우기"),
+            EditCommand::SetEssential { .. } => t!("기본 사운드"),
+            EditCommand::ApplySoundPreset { .. } => t!("사운드 사전 설정 적용"),
+            EditCommand::NameSoundPreset { .. } => t!("사운드 사전 설정 저장"),
+            EditCommand::MatchLoudness { .. } => t!("라우드니스 자동 일치"),
+            EditCommand::GenerateDucking { .. } => t!("더킹 키프레임 생성"),
+            EditCommand::AddTracks { .. } => t!("트랙 추가"),
+            EditCommand::DeleteTracks { .. } => t!("트랙 삭제"),
+            EditCommand::Link { .. } => t!("연결"),
+            EditCommand::Unlink { .. } => t!("연결 해제"),
             EditCommand::Track { change, .. } => match change {
-                TrackChange::Lock(_) => "트랙 잠금",
-                TrackChange::Enable(_) => "트랙 출력",
-                TrackChange::Mute(_) => "음소거",
-                TrackChange::Solo(_) => "솔로",
-                TrackChange::SyncLock(_) => "동기화 잠금",
-                TrackChange::Target(_) => "트랙 대상",
-                TrackChange::Patch(_) => "소스 패치",
-                TrackChange::Channels(_) | TrackChange::RecordArm(_) => "트랙 믹서 설정",
+                TrackChange::Lock(_) => t!("트랙 잠금"),
+                TrackChange::Enable(_) => t!("트랙 출력"),
+                TrackChange::Mute(_) => t!("음소거"),
+                TrackChange::Solo(_) => t!("솔로"),
+                TrackChange::SyncLock(_) => t!("동기화 잠금"),
+                TrackChange::Target(_) => t!("트랙 대상"),
+                TrackChange::Patch(_) => t!("소스 패치"),
+                TrackChange::Channels(_) | TrackChange::RecordArm(_) => t!("트랙 믹서 설정"),
             },
         }
     }
@@ -1496,6 +1568,19 @@ impl Project {
         &self.doc.assets
     }
 
+    /// 원본 `asset`의 대본. 없으면 같은 파일을 가리키는 다른 항목(하위 클립과 그 원본)의 대본.
+    pub fn transcript(&self, asset: AssetId) -> Option<Arc<crate::transcript::Transcript>> {
+        let owner = transcript_owner(&self.doc.assets, &self.doc.transcripts, asset)?;
+        self.doc.transcripts.get(&owner).cloned()
+    }
+
+    /// 보는 시퀀스의 대본([`crate::transcript::sequence_words`]). 시퀀스가 없으면 비어 있다.
+    pub fn sequence_words(&self) -> Vec<crate::transcript::SeqWord> {
+        self.sequence()
+            .map(|seq| crate::transcript::sequence_words(seq, &|id| self.transcript(id)))
+            .unwrap_or_default()
+    }
+
     /// 소스 그래픽들(프로젝트 패널에 그래픽 크기의 원본처럼 보인다).
     pub fn source_graphics(&self) -> Vec<MediaAsset> {
         self.doc.source_graphics.iter().map(|s| s.as_source()).collect()
@@ -1516,19 +1601,30 @@ impl Project {
         &self.doc.bins
     }
 
-    /// 항목(빈 포함)의 레이블: 편집 ▸ 레이블로 붙인 색, 없으면 종류의 기본 레이블(FilmCraft의 레이블 기본값: 영상과
-    /// 소리가 다 있는 원본과 병합된 클립 Iris, 영상만 Violet, 소리만 Caribbean, 사진과 합성 항목 Lavender, 시퀀스
-    /// Forest, 그래픽 Rose, 빈 Mango).
+    /// 파일 ▸ 프로젝트 설정의 값.
+    pub fn settings(&self) -> &crate::project_settings::ProjectSettings {
+        &self.doc.settings
+    }
+
+    /// 프로젝트 패널 맨 위의 검색 빈들(만든 순서).
+    pub fn search_bins(&self) -> &[crate::search_bin::SearchBin] {
+        &self.doc.search_bins
+    }
+
+    /// 항목(빈 포함)의 레이블: 편집 ▸ 레이블로 붙인 색, 없으면 종류의 기본 레이블(설정 ▸ 레이블 ▸ 레이블 기본값,
+    /// [`crate::defaults`]: 기본값은 영상과 소리가 다 있는 원본과 병합된 클립 Iris, 영상만 Violet, 소리만 Caribbean,
+    /// 사진 Lavender, 시퀀스 Forest, 빈 Mango). 합성 항목은 Lavender, 그래픽은 Rose다(FilmCraft와 같다).
     pub fn item_label(&self, item: AssetId) -> crate::label::Label {
         use crate::label::Label;
         if let Some(label) = self.doc.labels.get(&item) {
             return *label;
         }
+        let defaults = crate::defaults::get().labels;
         if self.doc.bins.iter().any(|b| b.id == item) {
-            return Label::Mango;
+            return defaults.bin;
         }
         if self.sequence_by_id(item).is_some_and(Sequence::is_merged) {
-            return Label::Iris;
+            return defaults.movie;
         }
         if item == crate::graphic::GRAPHIC_ASSET || self.doc.source_graphics.iter().any(|g| g.id == item) {
             return Label::Rose;
@@ -1537,12 +1633,13 @@ impl Project {
             return Label::Lavender;
         }
         match self.asset(item).map(|a| &a.info) {
-            Some(info) if matches!(info.kind, MediaKind::Still | MediaKind::Synthetic) => Label::Lavender,
+            Some(info) if info.kind == MediaKind::Still => defaults.still,
+            Some(info) if info.kind == MediaKind::Synthetic => Label::Lavender,
             Some(info) if info.kind == MediaKind::Graphic => Label::Rose,
-            Some(info) if info.kind == MediaKind::Sequence => Label::Forest,
-            Some(info) if info.video.is_some() && info.audio.is_some() => Label::Iris,
-            Some(info) if info.video.is_some() => Label::Violet,
-            _ => Label::Caribbean,
+            Some(info) if info.kind == MediaKind::Sequence => defaults.sequence,
+            Some(info) if info.video.is_some() && info.audio.is_some() => defaults.movie,
+            Some(info) if info.video.is_some() => defaults.video,
+            _ => defaults.audio,
         }
     }
 
@@ -1950,12 +2047,12 @@ impl Project {
 
     /// 새 시퀀스에 붙일 이름: "시퀀스 02"(시퀀스 수 + 1, FilmCraft와 같다).
     pub fn next_sequence_name(&self) -> String {
-        format!("시퀀스 {:02}", self.doc.sequences.len() + 1)
+        tf!("시퀀스 {n}", n = format!("{:02}", self.doc.sequences.len() + 1))
     }
 
     /// 중첩으로 만들 시퀀스에 붙일 이름: 쓰지 않은 가장 작은 번호의 "중첩 시퀀스 01".
     pub fn next_nested_name(&self) -> String {
-        crate::nest::next_name(&self.doc.sequences, "중첩 시퀀스")
+        crate::nest::next_name(&self.doc.sequences, t!("중첩 시퀀스"))
     }
 
     /// 고른 중첩 클립, 없으면 재생 헤드 아래 대상 트랙의 맨 위 중첩 클립(중첩 시퀀스 표시의 대상).
@@ -2424,6 +2521,7 @@ impl Project {
         doc.placed
             .retain(|item, bin| items.contains(item) && bins.contains(bin));
         doc.labels.retain(|item, _| items.contains(item));
+        doc.transcripts.retain(|item, _| items.contains(item));
         if bins.iter().any(|b| crate::items::inside_itself(&doc.placed, *b)) {
             return Err(ProjectFileError::Damaged("a bin inside itself".into()));
         }
@@ -2548,7 +2646,7 @@ fn first_sequence(
     let info = &asset.info;
     let output = first_sequence_output(info);
     let mut seq = Sequence::new(
-        "시퀀스 01",
+        t!("시퀀스 01"),
         output,
         info.audio.as_ref().map_or(DEFAULT_SAMPLE_RATE, |a| a.sample_rate),
         ids,
@@ -2577,6 +2675,23 @@ pub struct ImportFolder {
     pub folders: Vec<ImportFolder>,
 }
 
+/// 원본 `asset`의 대본이 들어 있는 항목: 그 항목, 없으면 같은 파일을 가리키는 다른 항목(하위 클립과 그 원본).
+fn transcript_owner(
+    assets: &[MediaAsset],
+    transcripts: &crate::transcript::Transcripts,
+    asset: AssetId,
+) -> Option<AssetId> {
+    if transcripts.contains_key(&asset) {
+        return Some(asset);
+    }
+    let path = &assets.iter().find(|a| a.id == asset)?.info.path;
+    assets
+        .iter()
+        .filter(|a| a.info.path == *path)
+        .map(|a| a.id)
+        .find(|id| transcripts.contains_key(id))
+}
+
 fn execute(
     doc: &mut Document,
     active: Option<AssetId>,
@@ -2595,6 +2710,9 @@ fn execute(
         placed,
         synthetic,
         labels,
+        transcripts,
+        search_bins,
+        settings: project_settings,
         ..
     } = doc;
     if let EditCommand::ReplaceFonts { from, to } = &command {
@@ -2609,6 +2727,62 @@ fn execute(
         for source in source_graphics.iter_mut() {
             source.graphic.replace_font(from, to);
         }
+        return Ok(Effect::default());
+    }
+    if let EditCommand::NewSearchBin { name, query } = command {
+        let first = query.rows.iter().find(|r| !r.text.is_empty()).map(|r| r.text.clone());
+        let Some(first) = first else {
+            return Err(EditError::EmptySearch);
+        };
+        let name = name.trim();
+        search_bins.push(crate::search_bin::SearchBin {
+            id: AssetId(ids.fresh()),
+            name: if name.is_empty() { first } else { name.to_string() },
+            query,
+        });
+        return Ok(Effect::default());
+    }
+    if let EditCommand::SetProjectSettings { settings } = command {
+        let settings = settings.clamped();
+        if *project_settings == settings {
+            return Err(EditError::Unchanged);
+        }
+        *project_settings = settings;
+        return Ok(Effect::default());
+    }
+    if let EditCommand::DeleteSearchBin { bin } = command {
+        let before = search_bins.len();
+        search_bins.retain(|b| b.id != bin);
+        if search_bins.len() == before {
+            return Err(EditError::UnknownAsset(bin));
+        }
+        return Ok(Effect::default());
+    }
+    if let EditCommand::SetTranscripts { transcripts: made } = command {
+        if made.is_empty() {
+            return Err(EditError::NothingSelected);
+        }
+        if let Some((id, _)) = made.iter().find(|(id, _)| !assets.iter().any(|a| a.id == *id)) {
+            return Err(EditError::UnknownAsset(*id));
+        }
+        transcripts.extend(made);
+        return Ok(Effect::default());
+    }
+    if let EditCommand::RenameSpeaker { asset, speaker, name } = command {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(EditError::EmptyName);
+        }
+        let owner = transcript_owner(assets, transcripts, asset).ok_or(EditError::UnknownAsset(asset))?;
+        let transcript = transcripts.get_mut(&owner).ok_or(EditError::UnknownAsset(asset))?;
+        let old = transcript
+            .speakers
+            .get(speaker as usize)
+            .ok_or(EditError::NothingSelected)?;
+        if old.name == name {
+            return Err(EditError::Unchanged);
+        }
+        Arc::make_mut(transcript).speakers[speaker as usize].name = name.to_string();
         return Ok(Effect::default());
     }
     if let EditCommand::Import(info) = command {
@@ -3000,9 +3174,9 @@ fn execute(
             for c in 0..n {
                 // FilmCraft는 "Left"/"Right"/"Ch N"(번역 없음)을 붙인다.
                 let suffix = match (n, c) {
-                    (2, 0) => "왼쪽".to_string(),
-                    (2, 1) => "오른쪽".to_string(),
-                    _ => format!("채널 {}", c + 1),
+                    (2, 0) => t!("왼쪽").to_string(),
+                    (2, 1) => t!("오른쪽").to_string(),
+                    _ => tf!("채널 {n}", n = c + 1),
                 };
                 made.push(MediaAsset {
                     id: AssetId(0),
@@ -3071,11 +3245,8 @@ fn execute(
         let rate = output.frame_rate;
         let frames = match duration {
             Some(t) => rate.tick_to_frame(*t).max(1),
-            // 5초를 가장 가까운 프레임 수로(사진과 같다: 29.97fps에서 150프레임).
-            None => {
-                let (n, d) = (SYNTHETIC_DEFAULT_SECONDS * i64::from(rate.num()), i64::from(rate.den()));
-                ((2 * n + d) / (2 * d)).max(1)
-            }
+            // 사진과 같은 기본 길이(기본값 5초: 29.97fps에서 150프레임).
+            None => crate::defaults::get().still.frames(rate),
         };
         let item = SyntheticItem {
             id: AssetId(ids.fresh()),
@@ -3132,7 +3303,7 @@ fn execute(
         seq.sample_rate = sample_rate;
         if seq.name.is_empty() {
             // FilmCraft와 같이 시퀀스 수 + 1([`Project::next_sequence_name`]).
-            seq.name = format!("시퀀스 {:02}", sequences.len() + 1);
+            seq.name = tf!("시퀀스 {n}", n = format!("{:02}", sequences.len() + 1));
         }
         let effect = Effect {
             open: Some(seq.id),
@@ -3343,7 +3514,7 @@ fn execute(
                     }
                     list.push(Marker {
                         id: MarkerId(ids.fresh()),
-                        name: "장면 편집".to_string(),
+                        name: t!("장면 편집").to_string(),
                         ..Marker::new(at)
                     });
                 }
@@ -3354,7 +3525,7 @@ fn execute(
                 let bin = AssetId(ids.fresh());
                 bins.push(crate::items::Bin {
                     id: bin,
-                    name: format!("{base} 장면"),
+                    name: tf!("{base} 장면", base),
                 });
                 let mut bounds = vec![lo, hi];
                 bounds.extend(times.iter().copied().filter(|t| lo < *t && *t < hi));
@@ -3372,7 +3543,7 @@ fn execute(
                     let id = AssetId(ids.fresh());
                     assets.push(MediaAsset {
                         id,
-                        name: Some(format!("{base} 장면 {:02}", n + 1)),
+                        name: Some(tf!("{base} 장면 {n}", base, n = format!("{:02}", n + 1))),
                         subclip: Some(subclip),
                         ..item.clone()
                     });
@@ -3397,6 +3568,15 @@ fn execute(
         }
         return Ok(Effect::default());
     }
+    // 보이스오버 녹음: 녹음한 파일을 먼저 프로젝트 항목으로 더하고 아래에서 놓는다.
+    let recorded = match &command {
+        EditCommand::RecordVoiceOver { info, .. } => {
+            let asset = AssetId(ids.fresh());
+            assets.push(imported(asset, info.clone()));
+            Some(asset)
+        }
+        _ => None,
+    };
     // 시퀀스는 원본처럼 놓을 수 있다(중첩). 자기 자신을 품게 되는 편집은 끝에서 거부한다.
     let mut sources = assets.clone();
     sources.extend(sequences.iter().map(|s| s.as_source()));
@@ -3485,7 +3665,12 @@ fn execute(
         | EditCommand::EditMarkers { .. }
         | EditCommand::DeleteMarkers { .. }
         | EditCommand::AddSourceMarker { .. }
-        | EditCommand::ClearSourceMarkers { .. } => {
+        | EditCommand::ClearSourceMarkers { .. }
+        | EditCommand::SetTranscripts { .. }
+        | EditCommand::RenameSpeaker { .. }
+        | EditCommand::NewSearchBin { .. }
+        | EditCommand::DeleteSearchBin { .. }
+        | EditCommand::SetProjectSettings { .. } => {
             unreachable!("handled above")
         }
         EditCommand::AddEdit { at } => {
@@ -3547,7 +3732,7 @@ fn execute(
             // FilmCraft의 "Chapter {n}"(n = 시퀀스의 챕터 마커 수 + 1).
             let n = seq.markers.iter().filter(|m| m.kind == MarkerKind::Chapter).count() + 1;
             seq.add_marker(Marker {
-                name: format!("챕터 {n}"),
+                name: tf!("챕터 {n}", n),
                 kind: MarkerKind::Chapter,
                 ..new_marker(at, ids)
             });
@@ -3563,7 +3748,7 @@ fn execute(
             let n = seq.markers.iter().filter(|m| m.kind == MarkerKind::FlashCue).count() + 1;
             seq.add_marker(Marker {
                 name: if name.is_empty() {
-                    format!("큐 포인트 {n}")
+                    tf!("큐 포인트 {n}", n)
                 } else {
                     name
                 },
@@ -3715,7 +3900,7 @@ fn execute(
         } => seq.set_transition_span(transition, before, after)?,
         EditCommand::RemoveTransitions { transitions } => seq.remove_transitions(&transitions)?,
         EditCommand::AddCaption { at } => {
-            effect.select_captions = Some(vec![seq.add_caption(at, NEW_CAPTION_TEXT, ids)?]);
+            effect.select_captions = Some(vec![seq.add_caption(at, t_dyn(NEW_CAPTION_TEXT), ids)?]);
         }
         EditCommand::AddCaptionTrack => {
             seq.add_caption_track(ids);
@@ -3732,8 +3917,11 @@ fn execute(
         EditCommand::MoveCaptions { captions, delta } => seq.move_captions(&captions, delta)?,
         EditCommand::TrimCaption { caption, edge, delta } => seq.trim_caption(caption, edge, delta)?,
         EditCommand::DeleteCaptions { captions } => seq.delete_captions(&captions)?,
-        EditCommand::ImportCaptions { cues } => {
+        EditCommand::ImportCaptions { cues } | EditCommand::CaptionsFromTranscript { cues } => {
             seq.import_captions(&cues, ids)?;
+        }
+        EditCommand::RemoveFillers { ranges } | EditCommand::RemovePauses { ranges } => {
+            effect.removed = crate::transcript::ripple_delete_ranges(seq, &ranges, ids)?;
         }
         EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
         EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
@@ -3844,6 +4032,12 @@ fn execute(
             ripple,
             duration,
         } => seq.set_speed(&clips, speed, reverse, maintain_pitch, ripple, duration, &lengths)?,
+        EditCommand::RateStretch {
+            clip,
+            edge,
+            delta,
+            linked,
+        } => seq.rate_stretch(clip, edge, delta, linked, &lengths)?,
         EditCommand::Remix { clip, remix } => seq.remix(clip, remix)?,
         EditCommand::AddFrameHold { clips, at } => {
             effect.select = Some(seq.add_frame_hold(&clips, at, ids)?);
@@ -4072,6 +4266,16 @@ fn execute(
             if insert {
                 pushed = Some((at.0, frames));
             }
+        }
+        EditCommand::RecordVoiceOver { track, at, .. } => {
+            let asset = recorded.expect("added above");
+            let frames = assets
+                .iter()
+                .find(|a| a.id == asset)
+                .map_or(0, |a| a.info.placement_frames(seq.frame_rate()));
+            let source = source_range(assets, seq, asset, Tick(0), frames)?;
+            // FilmCraft처럼 그 트랙의 자리를 덮어쓴다(앞뒤 클립과 겹쳐도 전환은 만들지 않는다).
+            effect.select = Some(seq.place(&source, at, (None, Some(track)), false, false, ids)?);
         }
         EditCommand::Lift { start, end } => seq.lift(start, end, ids)?,
         EditCommand::Extract { start, end } => {

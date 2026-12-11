@@ -1,0 +1,9 @@
+# app/app/attributes_dialog.rs
+속성 제거	Remove Attributes
+속성 붙여넣기	Paste Attributes
+비디오 속성	Video Attributes
+시간 재매핑	Time Remapping
+오디오 속성	Audio Attributes
+효과 없음	No effects
+속성 시간 비율 조정	Scale Attribute Times
+선택한 클립에서 체크한 속성이 제거됩니다.	The checked attributes will be removed from the selected clips.

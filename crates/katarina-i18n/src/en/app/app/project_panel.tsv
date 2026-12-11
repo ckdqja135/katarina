@@ -1,0 +1,50 @@
+# crates/katarina-app/src/app/project_panel.rs — 프로젝트 패널. 형식: crates/katarina-i18n/src/table.rs
+# 목록 보기의 열과 아이콘 정렬
+이름	Name
+프레임 속도	Frame Rate
+미디어 시작	Media Start
+미디어 끝	Media End
+미디어 지속 시간	Media Duration
+비디오 시작 표시(In)	Video In Point
+비디오 끝 표시(Out)	Video Out Point
+비디오 길이	Video Duration
+비디오 정보	Video Info
+오디오 정보	Audio Info
+테이프 이름	Tape Name
+설명	Description
+사용자 순서	User Order
+미디어 유형	Media Type
+{rate} Hz · {channels}채널	{rate} Hz · {channels} ch
+오프라인	Offline
+미디어 누락	Media Missing
+{mark}내림차순	{mark}Descending
+# 머리, 검색, 빈 탭
+한 단계 위로	Up One Level
+검색	Search
+항목 {total}개	Items: {total}
+{total}개 중 {n}개 항목 선택됨	{n} of {total} items selected
+프로젝트: {name}	Project: {name}
+빈: {name}	Bin: {name}
+{label} 닫기	Close {label}
+# 메뉴
+열기	Open
+새 탭에서 열기	Open in New Tab
+소스 모니터에서 열기	Open in Source Monitor
+타임라인에서 열기	Open in Timeline
+마스터 클립으로 변환	Convert to Master Clip
+Finder에서 보기	Reveal in Finder
+파일 탐색기에서 보기	Reveal in File Explorer
+미디어를 가져오려면 여기를 두 번 누르세요	Double-click here to import media
+새 빈	New Bin
+새 항목	New Item
+# 끄는 원본
+비디오 + 오디오	Video + Audio
+{name} · {what} · {seconds}초	{name} · {what} · {seconds} s
+{name} 외 {n}개	{name} and {n} more
+# 아래 도구줄
+목록 보기	List View
+아이콘 보기	Icon View
+확대/축소	Zoom
+아이콘 정렬	Sort Icons
+검색 빈 삭제	Delete Search Bin
+새 검색 빈…	New Search Bin…

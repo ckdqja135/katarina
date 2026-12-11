@@ -1,0 +1,6 @@
+# app/app/interpret_dialog.rs
+미디어 색 공간(파일 메타데이터): {detected}	Media colour space (from file metadata): {detected}
+미디어 색 공간 재정의:	Override media colour space:
+파일 메타데이터 사용	Use file metadata
+색상 관리 · 1개 항목	Color Management · 1 item
+색상 관리 · {n}개 항목	Color Management · {n} items

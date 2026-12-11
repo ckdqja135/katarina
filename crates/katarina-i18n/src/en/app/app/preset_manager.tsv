@@ -1,0 +1,14 @@
+# crates/katarina-app/src/app/preset_manager.rs — 사전 설정 관리자. 형식: crates/katarina-i18n/src/table.rs
+사전 설정 관리자	Preset Manager
+사전 설정 검색	Search presets
+즐겨찾기만	Favorites only
+사용자	User
+현재 설정 저장 이름:	Save current settings as:
+내보내기…	Export…
+삭제	Delete
+사전 설정 ‘{name}’을(를) 저장했습니다.	Preset ‘{name}’ saved.
+사전 설정 ‘{name}’을(를) 지웠습니다.	Preset ‘{name}’ deleted.
+사전 설정 {n}개를 가져왔습니다.	Presets imported: {n}.
+사전 설정을 내보냈습니다: {path}	Preset exported: {path}
+{name} 즐겨찾기	Favorite: {name}
+사전 설정 메뉴에 표시	Show in the Preset menu

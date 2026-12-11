@@ -1,0 +1,12 @@
+# app/app/project_templates.rs
+템플릿으로 저장	Save as Template
+템플릿 이름:	Template Name:
+프로젝트 템플릿 ‘{name}’을(를) 저장했습니다.	Saved the project template ‘{name}’.
+템플릿을 저장하지 못했습니다: {error}	Couldn't save the template: {error}
+템플릿 ‘{name}’에서 새 프로젝트를 만들었습니다.	Created a new project from the template ‘{name}’.
+템플릿 이름	Template Name
+빈, 시퀀스, 그래픽과 프로젝트 설정이 템플릿에 들어갑니다.	Bins, sequences, graphics and project settings go into the template.
+템플릿에서 새 프로젝트	New Project from Template
+저장한 프로젝트 템플릿이 없습니다. 파일 ▸ 템플릿으로 저장…으로 만드세요.	There are no saved project templates. Make one with File ▸ Save as Template….
+템플릿 폴더 보기	Show Templates Folder
+만들기	Create

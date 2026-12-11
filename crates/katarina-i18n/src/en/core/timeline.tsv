@@ -1,0 +1,14 @@
+# core/timeline.rs
+읽기	Read
+래치	Latch
+터치	Touch
+쓰기	Write
+볼륨	Volume
+패너	Panner
+교차 디졸브	Cross Dissolve
+검정으로 물들이기	Dip to Black
+일정 파워	Constant Power
+일정 게인	Constant Gain
+지수 페이드	Exponential Fade
+표준	Normal
+서브믹스 {n}	Submix {n}

@@ -1,0 +1,5 @@
+# app/app/normalize_mix.rs
+믹스 트랙 노멀라이즈 기준:	Normalize Mix Track to:
+FFmpeg를 찾지 못해 믹스를 잴 수 없습니다.	FFmpeg was not found, so the mix can't be measured.
+믹스에 들리는 소리가 없어 노멀라이즈할 수 없습니다.	The mix has no audible sound, so it can't be normalized.
+믹스의 피크를 재지 못했습니다.	Couldn't measure the mix's peak.

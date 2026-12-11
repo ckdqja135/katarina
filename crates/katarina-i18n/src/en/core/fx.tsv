@@ -1,0 +1,764 @@
+# core/fx.rs
+틸 & 오렌지	Teal & Orange
+따뜻한 필름	Warm Film
+차가운 파랑	Cool Blue
+블리치 바이패스	Bleach Bypass
+바랜 매트	Faded Matte
+골든 아워	Golden Hour
+야간	Night
+색상/회색	Color/Gray
+색상/검정	Color/Black
+흰색/검정	White/Black
+느슨함	Relaxed
+강하게	Aggressive
+비디오 1	Video 1
+비디오 2	Video 2
+비디오 3	Video 3
+비디오 4	Video 4
+비디오 5	Video 5
+비디오 6	Video 6
+비디오 7	Video 7
+비디오 8	Video 8
+방향성	Directional
+무지향	Omni
+스포트라이트	Spotlight
+앰비언스 조명 색상	Ambience Light Color
+앰비언스 강도	Ambience Intensity
+표면 광택	Surface Gloss
+표면 재질	Surface Material
+돌출 높이	Bump Height
+흰색이 높음	White Is High
+천천히 시작 및 끝	Ease In and Out
+가우시안 흐림	Gaussian Blur
+밝기 및 대비	Brightness & Contrast
+감마 보정	Gamma Correction
+루마 키	Luma Key
+노이즈	Noise
+모자이크	Mosaic
+포스터화	Posterize
+가로 뒤집기	Horizontal Flip
+세로 뒤집기	Vertical Flip
+자르기	Crop
+그림자 효과	Drop Shadow
+렌즈 왜곡	Lens Distortion
+카메라 흐림	Camera Blur
+가장자리 페더	Edge Feather
+선형 닦아내기(레거시)	Linear Wipe (Legacy)
+울트라 키	Ultra Key
+색상 키	Color Key
+변형	Transform
+미러	Mirror
+방향 흐림	Directional Blur
+언샤프 마스크	Unsharp Mask
+둥근 자르기	Rounded Crop
+채널 흐림	Channel Blur
+인터레이스 깜박임 줄이기	Reduce Interlace Flicker
+비디오 리미터	Video Limiter
+채널 혼합	Channel Mix
+색상 패스	Color Pass
+알파 조정	Alpha Adjust
+로고 잘라내기	Logo Cutout
+가장자리 찾기	Find Edges
+Cineon 변환기	Cineon Converter
+색상 엠보스	Color Emboss
+색상 유지	Leave Color
+색상 변경	Change to Color
+색상 균형	Color Balance
+중앙값	Median
+엠보스	Emboss
+방향 흐림(레거시)	Directional Blur (Legacy)
+가우시안 흐림(레거시)	Gaussian Blur (Legacy)
+모자이크(레거시)	Mosaic (Legacy)
+노이즈(레거시)	Noise (Legacy)
+모서리 고정	Corner Pin
+돋보기	Magnify
+소용돌이	Twirl
+구형화	Spherize
+기본 3D	Basic 3D
+3D 회전	3D Rotate
+4색 그라디언트	4-Color Gradient
+램프	Ramp
+초점 흐림	Focus Blur
+스페이서	Spacer
+돋보기(레거시)	Magnify (Legacy)
+소용돌이(레거시)	Twirl (Legacy)
+카메라 흔들림	Camera Shake
+이동	Move
+파동 왜곡	Wave Warp
+스트로브 조명	Strobe Light
+시간 포스터화	Posterize Time
+RGB 분할	RGB Split
+에코 광선	Echo Glow
+가장자리 광선	Edge Glow
+반짝임	Glint
+렌즈 플레어	Lens Flare
+볼륨 광선	Volumetric Rays
+원더 글로우	Wonder Glow
+보케 흐림	Bokeh Blur
+긴 그림자	Long Shadow
+알파 광선	Alpha Glow
+조명 효과	Lighting Effects
+단순 텍스트	Simple Text
+메타데이터 및 타임코드 번인	Metadata & Timecode Burn-in
+트랙 매트 키	Track Matte Key
+복합 흐림	Compound Blur
+그레이디언트 와이프(레거시)	Gradient Wipe (Legacy)
+워프 안정기	Warp Stabilizer
+자동 리프레임	Auto Reframe
+자동 정렬	Auto Align
+노치 필터	Notch Filter
+보컬 향상	Vocal Enhancer
+자동 클릭 제거	Automatic Click Remover
+진공관 모델 컴프레서	Tube-modeled Compressor
+그래픽 이퀄라이저(20밴드)	Graphic Equalizer (20 Bands)
+그래픽 이퀄라이저(30밴드)	Graphic Equalizer (30 Bands)
+FFT 필터	FFT Filter
+코러스/플랜저	Chorus/Flanger
+멀티밴드 컴프레서	Multiband Compressor
+서라운드 리버브	Surround Reverb
+파라메트릭 이퀄라이저	Parametric Equalizer
+단일 대역 컴프레서	Single-band Compressor
+디에서	DeEsser
+스튜디오 리버브	Studio Reverb
+컨볼루션 리버브	Convolution Reverb
+증폭	Amplify
+채널 믹서	Channel Mixer
+멀티탭 딜레이	Multitap Delay
+그래픽 이퀄라이저(10밴드)	Graphic Equalizer (10 Bands)
+플랜저	Flanger
+스테레오 확장기	Stereo Expander
+피치 시프터	Pitch Shifter
+다이내믹 처리	Dynamics Processing
+하드 리미터	Hard Limiter
+지연	Delay
+대역 통과	Bandpass
+하이패스	Highpass
+로우패스	Lowpass
+단순 노치 필터	Simple Notch Filter
+단순 파라메트릭 EQ	Simple Parametric EQ
+왼쪽을 오른쪽으로 채우기	Fill Left with Right
+오른쪽을 왼쪽으로 채우기	Fill Right with Left
+채널 바꾸기	Swap Channels
+흐림 및 선명	Blur & Sharpen
+색상 보정	Color Correction
+이미지 컨트롤	Image Control
+키잉	Keying
+노이즈 및 그레인	Noise & Grain
+스타일화	Stylize
+조명 및 글로우	Lights & Glows
+원근	Perspective
+생성	Generate
+유틸리티	Utility
+사용 안 함	Obsolete
+진폭 및 압축	Amplitude and Compression
+지연 및 에코	Delay and Echo
+필터 및 EQ	Filter and EQ
+변조	Modulation
+노이즈 감소/복원	Noise Reduction/Restoration
+특수	Special
+스테레오 이미지	Stereo Imagery
+시간 및 피치	Time and Pitch
+(RGB) 입력 검정 레벨	(RGB) Input Black Level
+(RGB) 입력 흰색 레벨	(RGB) Input White Level
+(RGB) 출력 검정 레벨	(RGB) Output Black Level
+(RGB) 출력 흰색 레벨	(RGB) Output White Level
+(RGB) 감마	(RGB) Gamma
+흐림 정도	Blurriness
+흐림 방향	Blur Dimensions
+가로 및 세로	Horizontal and Vertical
+가장자리 픽셀 반복	Repeat Edge Pixels
+선명하게 양	Sharpen Amount
+검정 매핑 대상	Map Black To
+흰색 매핑 대상	Map White To
+색조 입히기 양	Amount to Tint
+감마	Gamma
+원본과 혼합	Blend With Original
+임계값	Threshold
+차단	Cutoff
+노이즈 양	Amount of Noise
+색상 노이즈 사용	Use Color Noise
+클리핑	Clipping
+그레인 크기	Grain Size
+가로 블록	Horizontal Blocks
+세로 블록	Vertical Blocks
+선명한 색상	Sharp Colors
+게인	Gain
+비율	Ratio
+최대 진폭	Maximum Amplitude
+입력 부스트	Input Boost
+예측 시간	Look-Ahead Time
+해제 시간	Release Time
+피드백	Feedback
+부스트	Boost
+너비	Width
+거리	Distance
+그림자만	Shadow Only
+곡률	Curvature
+세로 중심 이탈	Vertical Decentering
+가로 편심	Horizontal Decentering
+흐림 비율	Percent Blur
+전환 완료	Transition Completion
+와이프 각도	Wipe Angle
+왼쪽 - 왼쪽	Left - Left
+왼쪽 - 오른쪽	Left - Right
+왼쪽 반전	Invert Left
+오른쪽 - 왼쪽	Right - Left
+오른쪽 - 오른쪽	Right - Right
+오른쪽 반전	Invert Right
+지연 1	Delay 1
+피드백 1	Feedback 1
+레벨 1	Level 1
+지연 2	Delay 2
+피드백 2	Feedback 2
+레벨 2	Level 2
+지연 3	Delay 3
+피드백 3	Feedback 3
+레벨 3	Level 3
+지연 4	Delay 4
+피드백 4	Feedback 4
+레벨 4	Level 4
+마스터 게인	Master Gain
+초기 지연	Initial Delay
+최종 지연	Final Delay
+스테레오 위상	Stereo Phasing
+변조 속도	Modulation Rate
+특수 효과	Special Effects
+사인파	Sinusoidal
+주파수	Frequency
+배음 수	Number of Harmonics
+센터 채널 팬	Center Channel Pan
+스테레오 확장	Stereo Expand
+반음	Semi-tones
+센트	Cents
+그림자 색조	Shadow Tint
+밝은 영역 색조	Highlight Tint
+빨강 곡선	Red Curve
+파랑 곡선	Blue Curve
+중간 톤 밝기	Midtones Lightness
+밝은 영역 밝기	Highlights Lightness
+HSL 보조 사용	Enable HSL Secondary
+색조 중심	Hue Center
+키 색상	Key Color
+알파 채널	Alpha Channel
+색상 채널	Color Channel
+투명도	Transparency
+허용치	Tolerance
+페데스탈	Pedestal
+초크	Choke
+번짐	Spill
+채도 감소	Desaturate
+휘도	Luminance
+색상 허용치	Color Tolerance
+가장자리 얇게	Edge Thin
+비율 높이	Scale Height
+기울이기 축	Skew Axis
+효과 셔터 각도 사용	Use Effect Shutter Angle
+셔터 각도	Shutter Angle
+반사 각도	Reflection Angle
+흐림 길이	Blur Length
+반경	Radius
+테두리 너비	Border Width
+테두리 색상	Border Color
+로우 셸프	Low Shelf
+밴드 1	Band 1
+밴드 2	Band 2
+밴드 3	Band 3
+밴드 4	Band 4
+밴드 5	Band 5
+하이 셸프	High Shelf
+출력 게인	Output Gain
+최대 감소량	Maximum Reduction
+공간 크기	Room Size
+고주파 감쇠	High Frequency Damping
+드라이	Dry
+웻	Wet
+임펄스	Impulse
+대성당	Cathedral
+보컬 부스	Vocal Booth
+저역 감쇠	Damping LF
+고역 감쇠	Damping HF
+프리딜레이	Pre-Delay
+검정 입력 레벨	Black Input Level
+흰색 입력 레벨	White Input Level
+빨강 흐림	Red Blurriness
+녹색 흐림	Green Blurriness
+파랑 흐림	Blue Blurriness
+알파 흐림	Alpha Blurriness
+빨강 기울기	Red Slope
+빨강 오프셋	Red Offset
+빨강 파워	Red Power
+녹색 기울기	Green Slope
+녹색 오프셋	Green Offset
+녹색 파워	Green Power
+파랑 기울기	Blue Slope
+파랑 오프셋	Blue Offset
+파랑 파워	Blue Power
+클립 레벨	Clip Level
+클리핑 전 압축	Compression Before Clipping
+축 줄이기	Reduce Axis
+루마 및 크로마	Luma and Chroma
+스마트 제한	Smart Limit
+색역 경고	Gamut Warning
+색역 경고 색상	Gamut Warning Color
+빨강-빨강	Red-Red
+빨강-초록	Red-Green
+빨강-파랑	Red-Blue
+빨강-상수	Red-Const
+녹색-빨강	Green-Red
+녹색-녹색	Green-Green
+녹색-파랑	Green-Blue
+녹색-상수	Green-Const
+파랑-빨강	Blue-Red
+파랑-녹색	Blue-Green
+파랑-파랑	Blue-Blue
+파랑-상수	Blue-Const
+유사성	Similarity
+대상 색상	Target Color
+알파 무시	Ignore Alpha
+알파 반전	Invert Alpha
+마스크만	Mask Only
+사용자 정의 색상	Custom Color
+가장자리 색 번짐 제거	Remove Fringe
+변환 유형	Conversion Type
+로그에서 선형으로	Log to Linear
+선형에서 로그로	Linear to Log
+로그에서 로그로	Log to Log
+10비트 검정 점	10 Bit Black Point
+내부 검정 점	Internal Black Point
+10비트 흰색 점	10 Bit White Point
+내부 흰색 점	Internal White Point
+밝은 영역 롤오프	Highlight Rolloff
+부조	Relief
+색상 제거 양	Amount to Decolor
+유지할 색상	Color To Leave
+가장자리 부드러움	Edge Softness
+색조 허용치	Hue Tolerance
+그림자 빨강 균형	Shadow Red Balance
+그림자 초록 균형	Shadow Green Balance
+그림자 파랑 균형	Shadow Blue Balance
+중간 톤 빨강 균형	Midtone Red Balance
+중간 톤 녹색 균형	Midtone Green Balance
+중간 톤 파랑 균형	Midtone Blue Balance
+밝은 영역 빨강 균형	Highlight Red Balance
+밝은 영역 녹색 균형	Highlight Green Balance
+밝은 영역 파랑 균형	Highlight Blue Balance
+광도 유지	Preserve Luminosity
+밝은 영역 임계값	Highlight Threshold
+원	Circle
+정사각형	Square
+각도	Angle
+소용돌이 반경	Twirl Radius
+회전축	Swivel
+이미지까지 거리	Distance to Image
+X 회전	X Rotation
+Y 회전	Y Rotation
+Z 회전	Z Rotation
+Z 위치	Z Position
+뒷면 숨기기	Hide Back Face
+시작 색상	Start Color
+끝 색상	End Color
+그레이디언트 모양	Gradient Shape
+방사형	Radial
+반사	Reflected
+다이아몬드	Diamond
+그레이디언트 분산	Gradient Scatter
+색상 1	Color 1
+색상 2	Color 2
+색상 3	Color 3
+색상 4	Color 4
+혼합	Blend
+램프 모양	Ramp Shape
+선형 램프	Linear Ramp
+방사형 램프	Radial Ramp
+초점 모양	Focus Shape
+초점 크기	Focus Size
+흐림 양	Blur Amount
+초점 영역 표시	Show Focus Area
+균일 간격	Uniform Spacing
+열	Columns
+행	Rows
+교대 미러	Mirror Alternate
+외부	Outside
+내부	Inside
+선만	Stroke Only
+위치 양	Position Amount
+회전량	Rotation Amount
+확대/축소 양	Zoom Amount
+복잡도	Complexity
+모션 흐림	Motion Blur
+무작위 시드	Random Seed
+비율 양	Scale Amount
+비율 시작	Scale From
+비율 끝	Scale To
+이징	Easing
+파동 높이	Wave Height
+파동 너비	Wave Width
+파동 속도	Wave Speed
+스트로브 색상	Strobe Color
+스트로브 지속 시간(초)	Strobe Duration (secs)
+스트로브 주기(초)	Strobe Period (secs)
+확산	Spread
+가장자리 임계값	Edge Threshold
+가장자리 너비	Edge Width
+광선 반경	Glow Radius
+색상화	Colorize
+플레어 밝기	Flare Brightness
+렌즈 유형	Lens Type
+50-300mm 줌	50-300mm Zoom
+35mm 단초점	35mm Prime
+105mm 단초점	105mm Prime
+아나모픽	Anamorphic
+플레어 색상	Flare Color
+고스트	Ghosts
+광선 길이	Ray Length
+광선 색상 사용	Use Glow Color
+아이리스 모양	Iris Shape
+삼각형	Triangle
+오각형	Pentagon
+육각형	Hexagon
+팔각형	Octagon
+아이리스 회전	Iris Rotation
+밝은 영역 명도	Highlight Brightness
+끝 색상 사용	Use End Color
+페이드 아웃	Fade Out
+시퀀스 타임코드	Sequence Timecode
+미디어 타임코드	Media Timecode
+피트 + 프레임 35mm	Feet + Frames 35mm
+피트 + 프레임 16mm	Feet + Frames 16mm
+접두사	Prefix
+매트	Matte
+합성 기준	Composite Using
+매트 알파	Matte Alpha
+매트 루마	Matte Luma
+흐림 레이어	Blur Layer
+최대 흐림	Maximum Blur
+맵을 맞게 늘이기	Stretch Map to Fit
+흐림 반전	Invert Blur
+결과	Result
+부드러운 동작	Smooth Motion
+모션 없음	No Motion
+방법	Method
+위치, 비율, 회전	Position, Scale, Rotation
+하위 공간 왜곡	Subspace Warp
+비율 유지	Preserve Scale
+프레이밍	Framing
+안정화만	Stabilize Only
+안정화, 자르기	Stabilize, Crop
+안정화, 자르기, 자동 비율	Stabilize, Crop, Auto-scale
+안정화, 가장자리 합성	Stabilize, Synthesize Edges
+최대 비율	Maximum Scale
+액션 세이프 여백	Action-Safe Margin
+추가 비율	Additional Scale
+상세 분석	Detailed Analysis
+덜 자르기 <-> 더 부드럽게	Crop Less <-> Smooth More
+모션 사전 설정	Motion Preset
+더 느린 동작	Slower Motion
+빠른 모션	Faster Motion
+리프레임 확대/축소	Reframe Zoom
+대상 종횡비	Target Aspect
+세로 9:16	Vertical 9:16
+정사각형 1:1	Square 1:1
+세로 4:5	Vertical 4:5
+가로 16:9	Horizontal 16:9
+가로 정렬	Horizontal Alignment
+세로 정렬	Vertical Alignment
+가로 여백	Horizontal Margin
+세로 여백	Vertical Margin
+에코 시간(초)	Echo Time (seconds)
+에코 수	Number Of Echoes
+시작 강도	Starting Intensity
+에코 연산자	Echo Operator
+최대	Maximum
+최소	Minimum
+뒤에 합성	Composite In Back
+앞에 합성	Composite In Front
+전환 부드러움	Transition Softness
+그레이디언트 레이어	Gradient Layer
+그레이디언트 배치	Gradient Placement
+그레이디언트 타일	Tile Gradient
+중앙 그레이디언트	Center Gradient
+그레이디언트를 맞게 늘이기	Stretch Gradient to Fit
+그레이디언트 반전	Invert Gradient
+모드	Mode
+노치 폭	Notch Width
+좁게	Narrow
+아주 좁음	Very Narrow
+매우 좁음	Super Narrow
+드라이브	Drive
+소프트 클립	Soft Clip
+하드 클립	Hard Clip
+진공관	Tube
+폴드백	Foldback
+비대칭	Asymmetry
+톤	Tone
+남성	Male
+여성	Female
+보간	Interpolation
+코러스	Chorus
+트랜지언스	Transience
+자동 게이트	Auto Gate
+컴프레서	Compressor
+자동 메이크업	Auto Makeup
+메이크업	Makeup
+익스팬더	Expander
+리미터	Limiter
+리미터 임계값	Limiter Threshold
+리미터 릴리스	Limiter Release
+채널 연결	Link Channels
+센터 입력	Center Input
+초기 반사	Early Reflections
+저주파 차단	Low Frequency Cut
+고주파 차단	High Frequency Cut
+음성	Voice
+단색	Monochrome
+흑백	Black & White
+반전	Invert
+추출	Extract
+색상 바꾸기	Color Replace
+3방향 색상 교정기	Three-Way Color Corrector
+흔들기	Wiggle
+라이트 릭	Light Leaks
+에코	Echo
+왜곡	Distort
+조정	Adjust
+밝은 영역 키 아웃	Key Out Brighter
+부드러움	Softness
+어택	Attack
+릴리스	Release
+방향	Direction
+흰색	White
+검정	Black
+루마 곡선	Luma Curve
+녹색 곡선	Green Curve
+어두운 영역 밝기	Shadow Brightness
+부드럽게	Smooth
+합성	Composite
+기울이기	Skew
+반사 중심 X	Reflection Center X
+반사 중심 Y	Reflection Center Y
+하이 패스 켬	High Pass On
+하이 패스 주파수	High Pass Frequency
+하이 패스 기울기	High Pass Slope
+로우 패스 켬	Low Pass On
+로우 패스 주파수	Low Pass Frequency
+로우 패스 기울기	Low Pass Slope
+감쇠	Decay
+플레이트	Plate
+어두운 영역 색조	Shadow Hue
+어두운 영역 균형	Shadow Balance
+어두운 영역 레벨	Shadow Level
+중간 톤 색조	Midtone Hue
+중간 톤 균형	Midtone Balance
+중간 톤 레벨	Midtone Level
+밝은 영역 균형	Highlight Balance
+밝은 영역 레벨	Highlight Level
+어두운 영역 임계값	Shadow Threshold
+어두운 영역 부드러움	Shadow Softness
+밝은 영역 부드러움	Highlight Softness
+왼쪽 위 X	Top Left X
+왼쪽 위 Y	Top Left Y
+오른쪽 위 X	Top Right X
+오른쪽 위 Y	Top Right Y
+왼쪽 아래 X	Bottom Left X
+왼쪽 아래 Y	Bottom Left Y
+오른쪽 아래 X	Bottom Right X
+오른쪽 아래 Y	Bottom Right Y
+중심 이동 위치 X	Shift Center To X
+중심 이동 위치 Y	Shift Center To Y
+중앙 X	Center X
+중앙 Y	Center Y
+소용돌이 중심 X	Twirl Center X
+소용돌이 중심 Y	Twirl Center Y
+구의 중심 X	Center of Sphere X
+구의 중심 Y	Center of Sphere Y
+그레이디언트 시작 X	Gradient Start X
+그레이디언트 시작 Y	Gradient Start Y
+그레이디언트 끝 X	Gradient End X
+그레이디언트 끝 Y	Gradient End Y
+점 1 X	Point 1 X
+점 1 Y	Point 1 Y
+점 2 X	Point 2 X
+점 2 Y	Point 2 Y
+점 3 X	Point 3 X
+점 3 Y	Point 3 Y
+점 4 X	Point 4 X
+점 4 Y	Point 4 Y
+램프 시작 X	Start of Ramp X
+램프 시작 Y	Start of Ramp Y
+램프 끝 X	End of Ramp X
+램프 끝 Y	End of Ramp Y
+초점 X	Focus X
+초점 Y	Focus Y
+간격	Spacing
+오프셋 시작 X	Offset Start X
+오프셋 시작 Y	Offset Start Y
+오프셋 끝 X	Offset End X
+오프셋 끝 Y	Offset End Y
+광선 색상	Ray Color
+광선만	Rays Only
+광선	Rays
+플레어 중심 X	Flare Center X
+플레어 중심 Y	Flare Center Y
+소스 지점 X	Source Point X
+소스 지점 Y	Source Point Y
+정렬	Alignment
+가운데	Center
+시간 형식	Time Format
+아래 가운데	Bottom Center
+아래 왼쪽	Bottom Left
+아래 오른쪽	Bottom Right
+위 가운데	Top Center
+위 왼쪽	Top Left
+위 오른쪽	Top Right
+리프레임 오프셋 X	Reframe Offset X
+리프레임 오프셋 Y	Reframe Offset Y
+노치 1 켬	Notch 1 On
+노치 1 주파수	Notch 1 Frequency
+노치 1 게인	Notch 1 Gain
+노치 2 켬	Notch 2 On
+노치 2 주파수	Notch 2 Frequency
+노치 2 게인	Notch 2 Gain
+노치 3 켬	Notch 3 On
+노치 3 주파수	Notch 3 Frequency
+노치 3 게인	Notch 3 Gain
+노치 4 켬	Notch 4 On
+노치 4 주파수	Notch 4 Frequency
+노치 4 게인	Notch 4 Gain
+노치 5 켬	Notch 5 On
+노치 5 주파수	Notch 5 Frequency
+노치 5 게인	Notch 5 Gain
+노치 6 켬	Notch 6 On
+노치 6 주파수	Notch 6 Frequency
+노치 6 게인	Notch 6 Gain
+점 1 주파수	Point 1 Frequency
+점 1 게인	Point 1 Gain
+점 2 주파수	Point 2 Frequency
+점 2 게인	Point 2 Gain
+점 3 주파수	Point 3 Frequency
+점 3 게인	Point 3 Gain
+점 4 주파수	Point 4 Frequency
+점 4 게인	Point 4 Gain
+점 5 주파수	Point 5 Frequency
+점 5 게인	Point 5 Gain
+점 6 주파수	Point 6 Frequency
+점 6 게인	Point 6 Gain
+점 7 주파수	Point 7 Frequency
+점 7 게인	Point 7 Gain
+점 8 주파수	Point 8 Frequency
+점 8 게인	Point 8 Gain
+자동 게이트 임계값	Auto Gate Threshold
+자동 게이트 어택	Auto Gate Attack
+자동 게이트 릴리스	Auto Gate Release
+자동 게이트 홀드	Auto Gate Hold
+컴프레서 임계값	Compressor Threshold
+컴프레서 비율	Compressor Ratio
+컴프레서 어택	Compressor Attack
+컴프레서 릴리스	Compressor Release
+익스팬더 임계값	Expander Threshold
+익스팬더 비율	Expander Ratio
+크로스오버 낮음	Crossover Low
+크로스오버 중간	Crossover Mid
+크로스오버 높음	Crossover High
+밴드 1 임계값	Band 1 Threshold
+밴드 1 비율	Band 1 Ratio
+밴드 1 어택	Band 1 Attack
+밴드 1 릴리스	Band 1 Release
+밴드 1 게인	Band 1 Gain
+밴드 1 솔로	Band 1 Solo
+밴드 1 바이패스	Band 1 Bypass
+밴드 2 임계값	Band 2 Threshold
+밴드 2 비율	Band 2 Ratio
+밴드 2 어택	Band 2 Attack
+밴드 2 릴리스	Band 2 Release
+밴드 2 게인	Band 2 Gain
+밴드 2 솔로	Band 2 Solo
+밴드 2 바이패스	Band 2 Bypass
+밴드 3 임계값	Band 3 Threshold
+밴드 3 비율	Band 3 Ratio
+밴드 3 어택	Band 3 Attack
+밴드 3 릴리스	Band 3 Release
+밴드 3 게인	Band 3 Gain
+밴드 3 솔로	Band 3 Solo
+밴드 3 바이패스	Band 3 Bypass
+밴드 4 임계값	Band 4 Threshold
+밴드 4 비율	Band 4 Ratio
+밴드 4 어택	Band 4 Attack
+밴드 4 릴리스	Band 4 Release
+밴드 4 게인	Band 4 Gain
+밴드 4 솔로	Band 4 Solo
+밴드 4 바이패스	Band 4 Bypass
+감쇠 시간	Decay Time
+# concat!으로 붙인 매개변수 이름(조명 효과의 조명 다섯, 파라메트릭 이퀄라이저의 밴드)
+조명 1 유형	Light 1 Type
+조명 1 색상	Light 1 Color
+조명 1 중앙 X	Light 1 Center X
+조명 1 중앙 Y	Light 1 Center Y
+조명 1 장반경	Light 1 Major Radius
+조명 1 단반경	Light 1 Minor Radius
+조명 1 각도	Light 1 Angle
+조명 1 강도	Light 1 Intensity
+조명 1 초점	Light 1 Focus
+조명 2 유형	Light 2 Type
+조명 2 색상	Light 2 Color
+조명 2 중앙 X	Light 2 Center X
+조명 2 중앙 Y	Light 2 Center Y
+조명 2 장반경	Light 2 Major Radius
+조명 2 단반경	Light 2 Minor Radius
+조명 2 각도	Light 2 Angle
+조명 2 강도	Light 2 Intensity
+조명 2 초점	Light 2 Focus
+조명 3 유형	Light 3 Type
+조명 3 색상	Light 3 Color
+조명 3 중앙 X	Light 3 Center X
+조명 3 중앙 Y	Light 3 Center Y
+조명 3 장반경	Light 3 Major Radius
+조명 3 단반경	Light 3 Minor Radius
+조명 3 각도	Light 3 Angle
+조명 3 강도	Light 3 Intensity
+조명 3 초점	Light 3 Focus
+조명 4 유형	Light 4 Type
+조명 4 색상	Light 4 Color
+조명 4 중앙 X	Light 4 Center X
+조명 4 중앙 Y	Light 4 Center Y
+조명 4 장반경	Light 4 Major Radius
+조명 4 단반경	Light 4 Minor Radius
+조명 4 각도	Light 4 Angle
+조명 4 강도	Light 4 Intensity
+조명 4 초점	Light 4 Focus
+조명 5 유형	Light 5 Type
+조명 5 색상	Light 5 Color
+조명 5 중앙 X	Light 5 Center X
+조명 5 중앙 Y	Light 5 Center Y
+조명 5 장반경	Light 5 Major Radius
+조명 5 단반경	Light 5 Minor Radius
+조명 5 각도	Light 5 Angle
+조명 5 강도	Light 5 Intensity
+조명 5 초점	Light 5 Focus
+로우 셸프 켬	Low Shelf On
+로우 셸프 주파수	Low Shelf Frequency
+로우 셸프 게인	Low Shelf Gain
+로우 셸프 Q	Low Shelf Q
+밴드 1 켬	Band 1 On
+밴드 1 주파수	Band 1 Frequency
+밴드 1 게인	Band 1 Gain
+밴드 1 Q	Band 1 Q
+밴드 2 켬	Band 2 On
+밴드 2 주파수	Band 2 Frequency
+밴드 2 게인	Band 2 Gain
+밴드 2 Q	Band 2 Q
+밴드 3 켬	Band 3 On
+밴드 3 주파수	Band 3 Frequency
+밴드 3 게인	Band 3 Gain
+밴드 3 Q	Band 3 Q
+밴드 4 켬	Band 4 On
+밴드 4 주파수	Band 4 Frequency
+밴드 4 게인	Band 4 Gain
+밴드 4 Q	Band 4 Q
+밴드 5 켬	Band 5 On
+밴드 5 주파수	Band 5 Frequency
+밴드 5 게인	Band 5 Gain
+밴드 5 Q	Band 5 Q
+하이 셸프 켬	High Shelf On
+하이 셸프 주파수	High Shelf Frequency
+하이 셸프 게인	High Shelf Gain
+하이 셸프 Q	High Shelf Q

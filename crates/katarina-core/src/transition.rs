@@ -7,8 +7,8 @@
 //!   클립의 양 끝(이미 전환이 있는 컷은 그대로)에 놓는다. 효과 패널에서 끌어 놓으면 놓은 클립의
 //!   가까운 끝에 놓는다. 두 클립 사이면 정렬([`Align`])대로 컷에 걸치고, 한쪽에만 클립이 있으면
 //!   그 클립 끝에서 시작하거나 끝난다.
-//! - **길이**: 영상 30프레임, 소리 1초. 이어 붙은 클립보다 길게 걸치지 않는다. 끝을 끌거나 길이를
-//!   입력해 바꾼다.
+//! - **길이**: 영상 30프레임, 소리 1초(설정 ▸ 타임라인에서 바꾼다: [`crate::defaults`]). 이어 붙은 클립보다
+//!   길게 걸치지 않는다. 끝을 끌거나 길이를 입력해 바꾼다.
 //! - **따라가기**: 전환은 클립에 붙어 있어 클립을 옮기거나 다듬으면 따라간다. 클립이 지워지거나
 //!   두 클립이 떨어지면 전환도 사라진다.
 //! - **겹쳐 놓기**: 클립을 끌어 같은 트랙의 앞 클립 끝(또는 뒤 클립 시작)에 겹쳐 놓으면 겹친 길이만큼
@@ -16,13 +16,13 @@
 //!   두 클립의 경계는 겹친 구간 가운데로 옮기고, 앞 클립의 끝과 뒤 클립의 시작은 원본에서 되살려
 //!   겹친 동안 두 클립의 내용이 모두 보인다.
 
+use katarina_i18n::t;
+
 use crate::edit::{Edge, EditError};
 use crate::model::{ClipId, TrackId, TransitionId};
 use crate::time::SeqFrame;
 use crate::timeline::{Ids, Sequence, Track, TrackKind, Transition, TransitionKind};
 
-/// 영상 전환의 기본 길이(프레임).
-const VIDEO_FRAMES: i64 = 30;
 /// 재생 헤드가 편집점에서 이만큼(프레임) 안에 있으면 그 편집점에 놓는다.
 const NEAR_FRAMES: i64 = 3;
 
@@ -41,20 +41,23 @@ impl Align {
     /// 이름(FilmCraft 한국어 용어).
     pub fn name(self) -> &'static str {
         match self {
-            Align::Center => "컷 중앙",
-            Align::Start => "컷 시작",
-            Align::End => "컷 끝",
+            Align::Center => t!("컷 중앙"),
+            Align::Start => t!("컷 시작"),
+            Align::End => t!("컷 끝"),
         }
     }
 }
 
 impl Sequence {
-    /// 트랙 종류의 기본 전환 길이(프레임): 영상 30프레임, 소리 1초.
+    /// 트랙 종류의 기본 전환 길이(프레임): 설정 ▸ 타임라인의 비디오·오디오 전환 기본 길이(기본값 영상 30프레임,
+    /// 소리 1초).
     pub fn default_transition_frames(&self, kind: TrackKind) -> i64 {
+        let defaults = crate::defaults::get();
         match kind {
-            TrackKind::Video => VIDEO_FRAMES,
-            TrackKind::Audio => self.frame_rate().units_to_frame(1000, 1000).max(1),
+            TrackKind::Video => defaults.video_transition,
+            TrackKind::Audio => defaults.audio_transition,
         }
+        .frames(self.frame_rate())
     }
 
     /// 재생 헤드 `at`의 편집점에 `kind` 전환을 놓는다. 대상 트랙 중 처음 찾은 편집점이다.

@@ -19,6 +19,7 @@
 
 use eframe::egui::{self, Align2, Color32, DragValue, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, pos2, vec2};
 use katarina_core::{CURVE_ONE, ClipId, EditCommand, Extra, Form, Fx, FxKind, WHEEL_ONE, grade, grading as g};
+use katarina_i18n::{t, t_dyn, tc, tf, tn};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -36,15 +37,15 @@ const CHANNELS: [Color32; 4] = [
     Color32::from_rgb(80, 200, 90),
     Color32::from_rgb(80, 130, 250),
 ];
-const CHANNEL_NAMES: [&str; 4] = ["루마", "빨강", "녹색", "파랑"];
+const CHANNEL_NAMES: [&str; 4] = [tn!("루마"), tn!("빨강"), tn!("녹색"), tn!("파랑")];
 
 pub(super) fn show(app: &KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let Some((clip, locked)) = super::effect_controls::chosen(app).0 else {
-        super::panels::empty(ui, "(선택된 클립 없음)");
+        super::panels::empty(ui, t!("(선택된 클립 없음)"));
         return;
     };
     let name = app.project.asset(clip.asset).map(|a| a.name()).unwrap_or_default();
-    let title = format!("마스터 · {name}");
+    let title = tf!("마스터 · {name}", name);
     let rect = ui.max_rect().shrink2(vec2(12.0, 6.0));
     let mut ui = ui.new_child(
         egui::UiBuilder::new()
@@ -53,10 +54,10 @@ pub(super) fn show(app: &KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     );
     let Some(index) = clip.fx.iter().position(|f| f.kind == FxKind::ColorGrading) else {
         ui.add_space(8.0);
-        ui.label(RichText::new(title).color(theme::TEXT_DIM));
+        ui.label(RichText::new(title).color(theme::text_dim()));
         ui.add_space(8.0);
         if ui
-            .add_enabled(!locked, egui::Button::new("클립에 색 보정 추가"))
+            .add_enabled(!locked, egui::Button::new(t!("클립에 색 보정 추가")))
             .clicked()
         {
             actions.push(Action::Edit(Box::new(EditCommand::ApplyFx {
@@ -72,27 +73,27 @@ pub(super) fn show(app: &KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
             // fx 단추를 먼저 놓아 긴 이름이 패널을 넓히지 않고 잘리게 한다.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = RichText::new("fx").font(theme::semibold(11.0)).color(if fx.enabled {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::TEXT_FAINT
+                    theme::text_faint()
                 });
                 let toggle = ui
                     .add(egui::Button::new(label).frame(false))
-                    .on_hover_text("효과 켜기/끄기");
+                    .on_hover_text(t!("효과 켜기/끄기"));
                 let enabled = ui.is_enabled();
                 toggle.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, enabled, fx.enabled, "색 보정 켜기/끄기")
+                    egui::WidgetInfo::selected(egui::Role::Button, enabled, fx.enabled, t!("색 보정 켜기/끄기"))
                 });
                 if !fx.enabled {
                     let r = toggle.rect.shrink2(vec2(3.0, 3.0));
                     ui.painter()
-                        .line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, theme::TEXT_FAINT));
+                        .line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, theme::text_faint()));
                 }
                 if toggle.clicked() {
                     actions.push(Action::Edit(Box::new(EditCommand::ToggleFx { clip: clip.id, index })));
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(RichText::new(title).color(theme::TEXT_DIM)).truncate());
+                    ui.add(egui::Label::new(RichText::new(title).color(theme::text_dim())).truncate());
                 });
             });
         });
@@ -149,40 +150,40 @@ struct Grading<'a> {
 
 impl Grading<'_> {
     fn sections(&mut self, ui: &mut Ui) {
-        if self.section(ui, "기본 보정", g::BASIC_ON) {
-            self.lut(ui, g::INPUT_LUT, "입력 LUT");
-            sub(ui, "색상");
-            self.slider(ui, g::TEMPERATURE, "색온도", Some(Gradient::Temperature));
-            self.slider(ui, g::TINT, "색조", Some(Gradient::Tint));
-            self.slider(ui, g::SATURATION, "채도", None);
-            sub(ui, "밝게");
+        if self.section(ui, t!("기본 보정"), g::BASIC_ON) {
+            self.lut(ui, g::INPUT_LUT, t!("입력 LUT"));
+            sub(ui, t!("색상"));
+            self.slider(ui, g::TEMPERATURE, t!("색온도"), Some(Gradient::Temperature));
+            self.slider(ui, g::TINT, tc!("tint", "색조"), Some(Gradient::Tint));
+            self.slider(ui, g::SATURATION, t!("채도"), None);
+            sub(ui, t!("밝게"));
             for (param, name) in [
-                (g::EXPOSURE, "노출"),
-                (g::CONTRAST, "대비"),
-                (g::HIGHLIGHTS, "밝은 영역"),
-                (g::SHADOWS, "어두운 영역"),
-                (g::WHITES, "흰색"),
-                (g::BLACKS, "검정"),
+                (g::EXPOSURE, t!("노출")),
+                (g::CONTRAST, t!("대비")),
+                (g::HIGHLIGHTS, t!("밝은 영역")),
+                (g::SHADOWS, t!("어두운 영역")),
+                (g::WHITES, tc!("grading", "흰색")),
+                (g::BLACKS, tc!("grading", "검정")),
             ] {
                 self.slider(ui, param, name, None);
             }
         }
-        if self.section(ui, "크리에이티브", g::CREATIVE_ON) {
-            self.choice(ui, g::LOOK, "룩");
-            self.lut(ui, g::LOOK_LUT, "룩 LUT");
-            self.slider(ui, g::LOOK_INTENSITY, "강도", None);
-            sub(ui, "조정");
+        if self.section(ui, t!("크리에이티브"), g::CREATIVE_ON) {
+            self.choice(ui, g::LOOK, t!("룩"));
+            self.lut(ui, g::LOOK_LUT, t!("룩 LUT"));
+            self.slider(ui, g::LOOK_INTENSITY, t!("강도"), None);
+            sub(ui, tc!("grading", "조정"));
             for (param, name) in [
-                (g::FADED_FILM, "바랜 필름"),
-                (g::SHARPEN, "선명하게"),
-                (g::VIBRANCE, "활기"),
-                (g::CREATIVE_SATURATION, "채도"),
+                (g::FADED_FILM, t!("바랜 필름")),
+                (g::SHARPEN, t!("선명하게")),
+                (g::VIBRANCE, t!("활기")),
+                (g::CREATIVE_SATURATION, t!("채도")),
             ] {
                 self.slider(ui, param, name, None);
             }
         }
-        if self.section(ui, "곡선", g::CURVES_ON) {
-            sub(ui, "RGB 곡선");
+        if self.section(ui, t!("곡선"), g::CURVES_ON) {
+            sub(ui, t!("RGB 곡선"));
             let key = egui::Id::unique("grading-curve-channel");
             let mut channel: usize = ui.data(|d| d.get_temp(key)).unwrap_or(0);
             ui.horizontal(|ui| {
@@ -194,13 +195,13 @@ impl Grading<'_> {
                             egui::Role::RadioButton,
                             enabled,
                             channel == i,
-                            format!("{} 곡선", CHANNEL_NAMES[i]),
+                            tf!("{channel} 곡선", channel = t_dyn(CHANNEL_NAMES[i])),
                         )
                     });
                     ui.painter().circle_filled(r.center(), 6.0, *color);
                     if channel == i {
                         ui.painter()
-                            .circle_stroke(r.center(), 8.5, Stroke::new(1.5, theme::TEXT));
+                            .circle_stroke(r.center(), 8.5, Stroke::new(1.5, theme::text()));
                     }
                     if response.clicked() {
                         channel = i;
@@ -208,63 +209,63 @@ impl Grading<'_> {
                 }
             });
             ui.data_mut(|d| d.insert_temp(key, channel));
-            let name = format!("{} 곡선", CHANNEL_NAMES[channel]);
+            let name = tf!("{channel} 곡선", channel = t_dyn(CHANNEL_NAMES[channel]));
             self.curve(ui, g::CURVE_LUMA + channel, &name, CHANNELS[channel]);
-            sub(ui, "색조 채도 곡선");
+            sub(ui, t!("색조 채도 곡선"));
             for (param, name) in [
-                (g::HUE_VS_SAT, "색조 대 채도"),
-                (g::HUE_VS_HUE, "색조 대 색조"),
-                (g::HUE_VS_LUMA, "색조 대 휘도"),
-                (g::LUMA_VS_SAT, "휘도 대 채도"),
-                (g::SAT_VS_SAT, "채도 대 채도"),
+                (g::HUE_VS_SAT, t!("색조 대 채도")),
+                (g::HUE_VS_HUE, t!("색조 대 색조")),
+                (g::HUE_VS_LUMA, t!("색조 대 휘도")),
+                (g::LUMA_VS_SAT, t!("휘도 대 채도")),
+                (g::SAT_VS_SAT, t!("채도 대 채도")),
             ] {
-                ui.label(RichText::new(name).color(theme::TEXT_DIM));
+                ui.label(RichText::new(name).color(theme::text_dim()));
                 self.curve(ui, param, name, Color32::WHITE);
             }
         }
-        if self.section(ui, "색상 휠 및 일치", g::WHEELS_ON) {
+        if self.section(ui, t!("색상 휠 및 일치"), g::WHEELS_ON) {
             let size = ((ui.available_width() - 24.0) / 3.0).min(120.0);
             ui.horizontal(|ui| {
                 for (wheel, light, name) in [
-                    (g::WHEEL_SHADOWS, g::WHEEL_SHADOWS_LIGHT, "어두운 영역"),
-                    (g::WHEEL_MIDTONES, g::WHEEL_MIDTONES_LIGHT, "중간 톤"),
-                    (g::WHEEL_HIGHLIGHTS, g::WHEEL_HIGHLIGHTS_LIGHT, "밝은 영역"),
+                    (g::WHEEL_SHADOWS, g::WHEEL_SHADOWS_LIGHT, t!("어두운 영역")),
+                    (g::WHEEL_MIDTONES, g::WHEEL_MIDTONES_LIGHT, t!("중간 톤")),
+                    (g::WHEEL_HIGHLIGHTS, g::WHEEL_HIGHLIGHTS_LIGHT, t!("밝은 영역")),
                 ] {
                     ui.vertical(|ui| {
-                        ui.label(RichText::new(name).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(name).color(theme::text_dim()));
                         self.wheel(ui, wheel, light, name, size);
                     });
                 }
             });
         }
-        if self.section(ui, "HSL 보조", g::HSL_ON) {
-            sub(ui, "키");
-            self.slider(ui, g::HSL_HUE, "색조", Some(Gradient::Hue));
+        if self.section(ui, t!("HSL 보조"), g::HSL_ON) {
+            sub(ui, t!("키"));
+            self.slider(ui, g::HSL_HUE, tc!("hue", "색조"), Some(Gradient::Hue));
             for (param, name) in [
-                (g::HSL_HUE_RANGE, "색조 범위"),
-                (g::HSL_SAT_MIN, "채도 최소"),
-                (g::HSL_LUMA_MIN, "휘도 최소"),
-                (g::HSL_LUMA_MAX, "휘도 최대"),
-                (g::HSL_SOFT, "부드럽게"),
+                (g::HSL_HUE_RANGE, t!("색조 범위")),
+                (g::HSL_SAT_MIN, t!("채도 최소")),
+                (g::HSL_LUMA_MIN, t!("휘도 최소")),
+                (g::HSL_LUMA_MAX, t!("휘도 최대")),
+                (g::HSL_SOFT, tc!("grading", "부드럽게")),
             ] {
                 self.slider(ui, param, name, None);
             }
-            self.choice(ui, g::HSL_SHOW_MASK, "마스크 표시");
-            sub(ui, "다듬기");
-            self.slider(ui, g::HSL_DENOISE, "노이즈 제거", None);
-            self.slider(ui, g::HSL_BLUR, "흐림", None);
-            sub(ui, "보정");
-            self.slider(ui, g::HSL_TEMPERATURE, "색온도", Some(Gradient::Temperature));
-            self.slider(ui, g::HSL_TINT, "색조", Some(Gradient::Tint));
-            self.slider(ui, g::HSL_SATURATION, "채도", None);
-            self.slider(ui, g::HSL_HUE_SHIFT, "색조 이동", Some(Gradient::Hue));
+            self.choice(ui, g::HSL_SHOW_MASK, t!("마스크 표시"));
+            sub(ui, t!("다듬기"));
+            self.slider(ui, g::HSL_DENOISE, t!("노이즈 제거"), None);
+            self.slider(ui, g::HSL_BLUR, t!("흐림"), None);
+            sub(ui, t!("보정"));
+            self.slider(ui, g::HSL_TEMPERATURE, t!("색온도"), Some(Gradient::Temperature));
+            self.slider(ui, g::HSL_TINT, tc!("tint", "색조"), Some(Gradient::Tint));
+            self.slider(ui, g::HSL_SATURATION, t!("채도"), None);
+            self.slider(ui, g::HSL_HUE_SHIFT, t!("색조 이동"), Some(Gradient::Hue));
         }
-        if self.section(ui, "비네트", g::VIGNETTE_ON) {
+        if self.section(ui, t!("비네트"), g::VIGNETTE_ON) {
             for (param, name) in [
-                (g::VIGNETTE_AMOUNT, "양"),
-                (g::VIGNETTE_MIDPOINT, "중간점"),
-                (g::VIGNETTE_ROUNDNESS, "둥글기"),
-                (g::VIGNETTE_FEATHER, "페더"),
+                (g::VIGNETTE_AMOUNT, t!("양")),
+                (g::VIGNETTE_MIDPOINT, t!("중간점")),
+                (g::VIGNETTE_ROUNDNESS, t!("둥글기")),
+                (g::VIGNETTE_FEATHER, t!("페더")),
             ] {
                 self.slider(ui, param, name, None);
             }
@@ -303,14 +304,14 @@ impl Grading<'_> {
     /// 섹션 머리: 누르면 펼치거나 접고, 오른쪽 스위치는 섹션을 켜고 끈다. 펼쳐져 있으면 `true`.
     fn section(&mut self, ui: &mut Ui, name: &'static str, switch: usize) -> bool {
         self.section = name;
-        let key = egui::Id::unique(("grading-open", name));
-        let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(name == "기본 보정");
+        let key = egui::Id::unique(("grading-open", switch));
+        let mut open = ui.data(|d| d.get_temp::<bool>(key)).unwrap_or(switch == g::BASIC_ON);
         ui.add_space(2.0);
         let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
         let enabled = ui.is_enabled();
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, name));
         let painter = ui.painter();
-        painter.hline(r.x_range(), r.top(), Stroke::new(1.0, theme::SEPARATOR));
+        painter.hline(r.x_range(), r.top(), Stroke::new(1.0, theme::separator()));
         // ▸ / ▾
         let c = pos2(r.left() + 6.0, r.center().y);
         let points = if open {
@@ -318,13 +319,13 @@ impl Grading<'_> {
         } else {
             vec![c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)]
         };
-        painter.add(Shape::convex_polygon(points, theme::TEXT_DIM, Stroke::NONE));
+        painter.add(Shape::convex_polygon(points, theme::text_dim(), Stroke::NONE));
         painter.text(
             pos2(r.left() + 20.0, r.center().y),
             Align2::LEFT_CENTER,
             name,
             theme::semibold(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         let on = self.fx.value(switch) == 1;
         let sw = Rect::from_center_size(pos2(r.right() - 18.0, r.center().y), vec2(26.0, 14.0));
@@ -333,10 +334,11 @@ impl Grading<'_> {
             egui::Id::unique(("grading-switch", name)),
             Sense::click(),
         );
-        toggle
-            .widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, format!("{name} 켜기/끄기")));
+        toggle.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, tf!("{name} 켜기/끄기", name))
+        });
         let painter = ui.painter();
-        painter.rect_filled(sw, 7.0, if on { theme::ACCENT } else { Color32::from_gray(0x55) });
+        painter.rect_filled(sw, 7.0, if on { theme::accent() } else { Color32::from_gray(0x55) });
         painter.circle_filled(
             pos2(if on { sw.right() - 7.0 } else { sw.left() + 7.0 }, sw.center().y),
             5.0,
@@ -374,7 +376,7 @@ impl Grading<'_> {
             Align2::LEFT_CENTER,
             name,
             theme::ui(12.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         let track = Rect::from_min_max(
             pos2(row.left() + LABEL_W + 2.0, row.center().y - 1.0),
@@ -400,7 +402,7 @@ impl Grading<'_> {
                 }
             }
             None => {
-                ui.painter().rect_filled(track, 0.0, theme::TEXT_FAINT);
+                ui.painter().rect_filled(track, 0.0, theme::text_faint());
             }
         }
         let hit = Rect::from_min_max(
@@ -415,11 +417,11 @@ impl Grading<'_> {
         response.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(value) / scale, &label));
         let f = ((value - soft.0) as f32 / (soft.1 - soft.0).max(1) as f32).clamp(0.0, 1.0);
         let knob = pos2(track.left() + f * track.width(), track.center().y);
-        ui.painter().circle_filled(knob, 5.0, theme::PANEL_BG);
+        ui.painter().circle_filled(knob, 5.0, theme::panel_bg());
         let ring = if response.dragged() {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         };
         ui.painter().circle_stroke(knob, 5.0, Stroke::new(1.5, ring));
         let mut new = None;
@@ -449,7 +451,7 @@ impl Grading<'_> {
                 .fixed_decimals(usize::from(decimals))
                 .suffix(unit),
         );
-        number.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, format!("{label} 값")));
+        number.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, tf!("{label} 값", label)));
         if number.drag_started() {
             self.actions.push(Action::EffectsDragStarted);
         }
@@ -473,11 +475,11 @@ impl Grading<'_> {
         let mut chosen = self.fx.value(param) as usize;
         let changed = ui
             .horizontal(|ui| {
-                super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::TEXT_DIM));
+                super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::text_dim()));
                 let response = egui::ComboBox::from_id_salt(("grading-choice", param))
                     .width((ui.available_width() - 8.0).max(60.0))
-                    .selected_text(names.get(chosen).copied().unwrap_or_default())
-                    .show_index(ui, &mut chosen, names.len(), |i| names[i]);
+                    .selected_text(names.get(chosen).copied().map(t_dyn).unwrap_or_default())
+                    .show_index(ui, &mut chosen, names.len(), |i| t_dyn(names[i]));
                 let enabled = ui.is_enabled();
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, &label));
                 response.changed()
@@ -494,20 +496,20 @@ impl Grading<'_> {
         let label = self.label(name);
         let (mut clear, mut browse) = (false, false);
         ui.horizontal(|ui| {
-            super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::TEXT_DIM));
+            super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::text_dim()));
             let response = egui::ComboBox::from_id_salt(("grading-lut", param))
                 .width((ui.available_width() - 8.0).max(60.0))
-                .selected_text(current.as_deref().unwrap_or("없음"))
+                .selected_text(current.as_deref().unwrap_or(t!("없음")))
                 .show_ui(ui, |ui| {
                     theme::menu_style(ui.style_mut());
-                    if ui.selectable_label(current.is_none(), "없음").clicked() {
+                    if ui.selectable_label(current.is_none(), t!("없음")).clicked() {
                         clear = current.is_some();
                     }
                     if let Some(name) = &current {
                         let _ = ui.selectable_label(true, name.as_str());
                     }
                     ui.separator();
-                    browse = ui.selectable_label(false, "찾아보기…").clicked();
+                    browse = ui.selectable_label(false, t!("찾아보기…")).clicked();
                 });
             let enabled = ui.is_enabled();
             response
@@ -599,7 +601,7 @@ impl Grading<'_> {
         let key = egui::Id::unique(("grading-curve-point", param));
         let mut held: Option<usize> = ui.data(|d| d.get_temp(key));
         for (i, q) in points.iter().enumerate() {
-            painter.circle_filled(to_screen(*q), 4.0, if held == Some(i) { theme::TEXT } else { color });
+            painter.circle_filled(to_screen(*q), 4.0, if held == Some(i) { theme::text() } else { color });
         }
         let mut new = points.clone();
         let mut changed = false;
@@ -680,7 +682,7 @@ impl Grading<'_> {
         let v = vec2(x as f32 / one, y as f32 / one);
         let (area, response) = ui.allocate_exact_size(vec2(size, size), Sense::click_and_drag());
         let enabled = ui.is_enabled();
-        let label = format!("{name} 휠");
+        let label = tf!("{name} 휠", name);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, enabled, &label));
         let c = area.center() + vec2(6.0, 0.0);
         let r_out = size / 2.0 - 4.0;
@@ -704,11 +706,11 @@ impl Grading<'_> {
         painter.circle_filled(c, r_in - 1.0, CURVE_BG);
         painter.line_segment(
             [c - vec2(6.0, 0.0), c + vec2(6.0, 0.0)],
-            Stroke::new(1.0, theme::TEXT_FAINT),
+            Stroke::new(1.0, theme::text_faint()),
         );
         painter.line_segment(
             [c - vec2(0.0, 6.0), c + vec2(0.0, 6.0)],
-            Stroke::new(1.0, theme::TEXT_FAINT),
+            Stroke::new(1.0, theme::text_faint()),
         );
         let puck = c + vec2(v.x, -v.y) * (r_in - 4.0);
         painter.circle_stroke(puck, 5.0, Stroke::new(1.5, Color32::WHITE));
@@ -735,15 +737,15 @@ impl Grading<'_> {
             pos2(area.left() + 4.0, area.bottom() - 8.0),
         );
         let painter = ui.painter();
-        painter.rect_filled(track, 2.0, theme::PRESSED);
+        painter.rect_filled(track, 2.0, theme::pressed());
         let ky = track.center().y - value as f32 / 1000.0 * track.height() / 2.0;
-        painter.circle_stroke(pos2(track.center().x, ky), 4.0, Stroke::new(1.5, theme::TEXT_DIM));
+        painter.circle_stroke(pos2(track.center().x, ky), 4.0, Stroke::new(1.5, theme::text_dim()));
         let bar = ui.interact(
             track.expand2(vec2(6.0, 0.0)),
             egui::Id::unique(("grading-wheel-light", light)),
             Sense::click_and_drag(),
         );
-        let light_label = format!("{name} 밝기");
+        let light_label = tf!("{name} 밝기", name);
         bar.widget_info(|| egui::WidgetInfo::slider(enabled, f64::from(value) / 10.0, &light_label));
         if bar.drag_started() {
             self.actions.push(Action::EffectsDragStarted);
@@ -768,7 +770,7 @@ impl Grading<'_> {
 /// 섹션 안의 작은 제목.
 fn sub(ui: &mut Ui, name: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(name).color(theme::TEXT).strong().size(12.0));
+    ui.label(RichText::new(name).color(theme::text()).strong().size(12.0));
 }
 
 /// 점 `i`를 뺀 곡선. RGB 곡선의 가장 왼쪽·오른쪽 점은 남는다(`None`). 점은 더한 순서로 있어 목록의 자리로는 끝을

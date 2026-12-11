@@ -1,0 +1,5 @@
+# export/args.rs
+FLAC은 정수 샘플만 저장합니다	FLAC stores whole-number samples only
+MP4에는 비압축(PCM) 소리를 담을 수 없습니다	MP4 can't hold uncompressed (PCM) audio
+QuickTime에는 FLAC 소리를 담을 수 없습니다	QuickTime can't hold FLAC audio
+FFmpeg에서 32비트 FLAC은 아직 실험 기능입니다	32-bit FLAC is still experimental in FFmpeg

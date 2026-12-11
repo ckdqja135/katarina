@@ -3,20 +3,22 @@
 //! (TikTok, Instagram Reels, YouTube Shorts)은 아직 없다.
 
 use katarina_core::FrameRate;
+use katarina_i18n::{t, tn};
 
 use crate::args::ExportSettings;
 use crate::format::{BitrateMode, DnxhrProfile, Format, ProResProfile, Profile, SampleSize, Scaling};
 
 /// 처음 내보내기 화면의 사전 설정.
-pub const DEFAULT_PRESET: &str = "소스와 일치 – 적응형 높은 비트 전송률";
+pub const DEFAULT_PRESET: &str = tn!("소스와 일치 – 적응형 높은 비트 전송률");
 
 /// 이름 붙은 설정 묶음.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
+    /// 한국어 그대로인 이름(사전 설정 열쇠, 설정 파일에 남는다). 보일 때 `katarina_i18n::t_dyn`으로 옮긴다.
     pub name: &'static str,
-    /// 사전 설정 목록에서 묶이는 분류.
+    /// 사전 설정 목록에서 묶이는 분류(이름처럼 한국어 그대로, 보일 때 옮긴다).
     pub category: &'static str,
-    /// 사전 설정 관리자와 목록의 풍선 도움말에 보이는 설명.
+    /// 사전 설정 관리자와 목록의 풍선 도움말에 보이는 설명(지금 언어).
     pub description: &'static str,
     pub settings: ExportSettings,
 }
@@ -89,73 +91,73 @@ pub fn presets() -> Vec<Preset> {
         ..ExportSettings::for_format(format)
     };
     let (match_source, web, broadcast, sequence, gif, audio_only) = (
-        "소스와 일치",
-        "웹 및 소셜",
-        "방송",
-        "이미지 시퀀스",
-        "애니메이션 GIF",
-        "오디오만",
+        tn!("소스와 일치"),
+        tn!("웹 및 소셜"),
+        tn!("방송"),
+        tn!("이미지 시퀀스"),
+        tn!("애니메이션 GIF"),
+        tn!("오디오만"),
     );
     let (hd, uhd) = ((1920, 1080), (3840, 2160));
     vec![
         p(
             DEFAULT_PRESET,
             match_source,
-            "H.264, 시퀀스 프레임 크기·속도, 비트 전송률은 프레임 크기에 맞춤(픽셀당 0.2비트)",
+            t!("H.264, 시퀀스 프레임 크기·속도, 비트 전송률은 프레임 크기에 맞춤(픽셀당 0.2비트)"),
             ExportSettings::default(),
         ),
         p(
-            "소스와 일치 – 적응형 중간 비트 전송률",
+            tn!("소스와 일치 – 적응형 중간 비트 전송률"),
             match_source,
-            "H.264, 시퀀스 프레임 크기·속도, 픽셀당 0.1비트",
+            t!("H.264, 시퀀스 프레임 크기·속도, 픽셀당 0.1비트"),
             adaptive(0.1),
         ),
         p(
-            "소스와 일치 – 적응형 낮은 비트 전송률",
+            tn!("소스와 일치 – 적응형 낮은 비트 전송률"),
             match_source,
-            "H.264, 시퀀스 프레임 크기·속도, 픽셀당 0.05비트",
+            t!("H.264, 시퀀스 프레임 크기·속도, 픽셀당 0.05비트"),
             adaptive(0.05),
         ),
         p(
-            "고품질 1080p HD",
+            tn!("고품질 1080p HD"),
             web,
-            "H.264 1920×1080, VBR 1패스, 목표 20 Mbps, AAC 320 kbps",
+            t!("H.264 1920×1080, VBR 1패스, 목표 20 Mbps, AAC 320 kbps"),
             h264(hd, 20.0, 24.0),
         ),
         p(
-            "고품질 2160p 4K",
+            tn!("고품질 2160p 4K"),
             web,
-            "H.264 3840×2160, VBR 1패스, 목표 60 Mbps, AAC 320 kbps",
+            t!("H.264 3840×2160, VBR 1패스, 목표 60 Mbps, AAC 320 kbps"),
             h264(uhd, 60.0, 72.0),
         ),
         p(
             "YouTube 1080p Full HD",
             web,
-            "H.264 1920×1080 동영상 공유 사이트용, VBR 1패스, 16 Mbps",
+            t!("H.264 1920×1080 동영상 공유 사이트용, VBR 1패스, 16 Mbps"),
             h264(hd, 16.0, 20.0),
         ),
         p(
             "YouTube 2160p 4K Ultra HD",
             web,
-            "H.264 3840×2160 동영상 공유 사이트용, VBR 1패스, 45 Mbps",
+            t!("H.264 3840×2160 동영상 공유 사이트용, VBR 1패스, 45 Mbps"),
             h264(uhd, 45.0, 54.0),
         ),
         p(
             "Vimeo 1080p Full HD",
             web,
-            "H.264 1920×1080, VBR 2패스, 18 Mbps",
+            t!("H.264 1920×1080, VBR 2패스, 18 Mbps"),
             two_pass(h264(hd, 18.0, 24.0)),
         ),
         p(
             "Vimeo 2160p 4K Ultra HD",
             web,
-            "H.264 3840×2160, VBR 2패스, 50 Mbps",
+            t!("H.264 3840×2160, VBR 2패스, 50 Mbps"),
             two_pass(h264(uhd, 50.0, 65.0)),
         ),
         p(
-            "소셜 세로 1080×1920",
+            tn!("소셜 세로 1080×1920"),
             web,
-            "H.264 9:16 세로, 숏폼 소셜 비디오용, 채우기 비율, 12 Mbps",
+            t!("H.264 9:16 세로, 숏폼 소셜 비디오용, 채우기 비율, 12 Mbps"),
             ExportSettings {
                 scaling: Scaling::Fill,
                 ..h264((1080, 1920), 12.0, 16.0)
@@ -164,121 +166,123 @@ pub fn presets() -> Vec<Preset> {
         p(
             "Apple ProRes 422 HQ",
             broadcast,
-            "QuickTime, ProRes 422 HQ, 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 422 HQ, 24비트 48 kHz PCM"),
             prores(ProResProfile::Hq, false),
         ),
         p(
             "Apple ProRes 422",
             broadcast,
-            "QuickTime, ProRes 422, 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 422, 24비트 48 kHz PCM"),
             prores(ProResProfile::Standard, false),
         ),
         p(
             "Apple ProRes 422 LT",
             broadcast,
-            "QuickTime, ProRes 422 LT, 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 422 LT, 24비트 48 kHz PCM"),
             prores(ProResProfile::Lt, false),
         ),
         p(
             "Apple ProRes 422 Proxy",
             broadcast,
-            "QuickTime, ProRes 422 Proxy, 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 422 Proxy, 24비트 48 kHz PCM"),
             prores(ProResProfile::Proxy, false),
         ),
         p(
             "Apple ProRes 4444",
             broadcast,
-            "QuickTime, ProRes 4444 (4:4:4), 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 4444 (4:4:4), 24비트 48 kHz PCM"),
             prores(ProResProfile::P4444, false),
         ),
         p(
-            "Apple ProRes 4444(알파 포함)",
+            tn!("Apple ProRes 4444(알파 포함)"),
             broadcast,
-            "QuickTime, ProRes 4444 (4:4:4) 알파 채널 포함, 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 4444 (4:4:4) 알파 채널 포함, 24비트 48 kHz PCM"),
             prores(ProResProfile::P4444, true),
         ),
         p(
             "Apple ProRes 4444 XQ",
             broadcast,
-            "QuickTime, ProRes 4444 XQ (4:4:4), 24비트 48 kHz PCM",
+            t!("QuickTime, ProRes 4444 XQ (4:4:4), 24비트 48 kHz PCM"),
             prores(ProResProfile::P4444Xq, false),
         ),
         p(
             "Avid DNxHR HQ",
             broadcast,
-            "QuickTime, DNxHR HQ (8비트 4:2:2), 24비트 48 kHz PCM",
+            t!("QuickTime, DNxHR HQ (8비트 4:2:2), 24비트 48 kHz PCM"),
             dnxhr(DnxhrProfile::Hq),
         ),
         p(
             "Avid DNxHR SQ",
             broadcast,
-            "QuickTime, DNxHR SQ (8비트 4:2:2), 24비트 48 kHz PCM",
+            t!("QuickTime, DNxHR SQ (8비트 4:2:2), 24비트 48 kHz PCM"),
             dnxhr(DnxhrProfile::Sq),
         ),
         p(
             "Avid DNxHR LB",
             broadcast,
-            "QuickTime, DNxHR LB (8비트 4:2:2), 24비트 48 kHz PCM",
+            t!("QuickTime, DNxHR LB (8비트 4:2:2), 24비트 48 kHz PCM"),
             dnxhr(DnxhrProfile::Lb),
         ),
         p(
-            "H.264 High 10 마스터",
+            tn!("H.264 High 10 마스터"),
             broadcast,
-            "H.264 High 10 (10비트 4:2:0), 시퀀스 크기, 고정 품질 CRF 16, AAC 320 kbps, 10비트 마스터",
+            t!("H.264 High 10 (10비트 4:2:0), 시퀀스 크기, 고정 품질 CRF 16, AAC 320 kbps, 10비트 마스터"),
             high10(16, false),
         ),
         p(
             "H.264 High 10 Intra",
             broadcast,
-            "H.264 High 10 Intra (10비트 4:2:0, 모든 프레임이 키프레임), CRF 12, AAC 320 kbps, 편집하기 쉬운 중간 파일",
+            t!(
+                "H.264 High 10 Intra (10비트 4:2:0, 모든 프레임이 키프레임), CRF 12, AAC 320 kbps, 편집하기 쉬운 중간 파일"
+            ),
             high10(12, true),
         ),
         p(
-            "PNG 시퀀스",
+            tn!("PNG 시퀀스"),
             sequence,
-            "시퀀스 프레임 크기의 번호 매긴 PNG 스틸",
+            t!("시퀀스 프레임 크기의 번호 매긴 PNG 스틸"),
             ExportSettings::for_format(Format::Png),
         ),
         p(
-            "TIFF 시퀀스",
+            tn!("TIFF 시퀀스"),
             sequence,
-            "번호 매긴 TIFF 스틸 (RGB, 8비트)",
+            t!("번호 매긴 TIFF 스틸 (RGB, 8비트)"),
             ExportSettings::for_format(Format::Tiff),
         ),
         p(
-            "BMP 시퀀스",
+            tn!("BMP 시퀀스"),
             sequence,
-            "번호 매긴 BMP 스틸 (24비트)",
+            t!("번호 매긴 BMP 스틸 (24비트)"),
             ExportSettings::for_format(Format::Bmp),
         ),
         p(
-            "JPEG 시퀀스",
+            tn!("JPEG 시퀀스"),
             sequence,
-            "번호 매긴 JPEG 스틸 (품질 90)",
+            t!("번호 매긴 JPEG 스틸 (품질 90)"),
             ExportSettings::for_format(Format::Jpeg),
         ),
         p(
-            "Targa 시퀀스",
+            tn!("Targa 시퀀스"),
             sequence,
-            "번호 매긴 Targa 스틸 (24비트, 무압축)",
+            t!("번호 매긴 Targa 스틸 (24비트, 무압축)"),
             ExportSettings::for_format(Format::Targa),
         ),
         p(
-            "DPX 시퀀스",
+            tn!("DPX 시퀀스"),
             sequence,
-            "번호 매긴 DPX 스틸 (10비트 RGB)",
+            t!("번호 매긴 DPX 스틸 (10비트 RGB)"),
             ExportSettings::for_format(Format::Dpx),
         ),
         p(
-            "OpenEXR 시퀀스",
+            tn!("OpenEXR 시퀀스"),
             sequence,
-            "번호 매긴 OpenEXR 스틸 (half float, 선형, 무압축)",
+            t!("번호 매긴 OpenEXR 스틸 (half float, 선형, 무압축)"),
             ExportSettings::for_format(Format::OpenExr),
         ),
         p(
-            "애니메이션 GIF 640×360",
+            tn!("애니메이션 GIF 640×360"),
             gif,
-            "반복 GIF, 640×360, 15 fps",
+            t!("반복 GIF, 640×360, 15 fps"),
             ExportSettings {
                 frame_size: Some((640, 360)),
                 frame_rate: FrameRate::new(15, 1),
@@ -286,33 +290,33 @@ pub fn presets() -> Vec<Preset> {
             },
         ),
         p(
-            "파형 오디오 48 kHz 16비트",
+            tn!("파형 오디오 48 kHz 16비트"),
             audio_only,
-            "WAV, 스테레오 48 kHz 16비트 PCM",
+            t!("WAV, 스테레오 48 kHz 16비트 PCM"),
             audio(Format::Wav, SampleSize::Int16),
         ),
         p(
-            "파형 오디오 48 kHz 24비트",
+            tn!("파형 오디오 48 kHz 24비트"),
             audio_only,
-            "WAV, 스테레오 48 kHz 24비트 PCM",
+            t!("WAV, 스테레오 48 kHz 24비트 PCM"),
             audio(Format::Wav, SampleSize::Int24),
         ),
         p(
-            "AIFF 48 kHz 16비트",
+            tn!("AIFF 48 kHz 16비트"),
             audio_only,
-            "AIFF, 스테레오 48 kHz 16비트 PCM",
+            t!("AIFF, 스테레오 48 kHz 16비트 PCM"),
             audio(Format::Aiff, SampleSize::Int16),
         ),
         p(
-            "AAC 오디오 48 kHz 320 kbps",
+            tn!("AAC 오디오 48 kHz 320 kbps"),
             audio_only,
-            "MPEG-4 오디오(.m4a), 스테레오 48 kHz AAC-LC 320 kbps",
+            t!("MPEG-4 오디오(.m4a), 스테레오 48 kHz AAC-LC 320 kbps"),
             audio(Format::Aac, SampleSize::Int16),
         ),
         p(
-            "FLAC 48 kHz 24비트",
+            tn!("FLAC 48 kHz 24비트"),
             audio_only,
-            "FLAC, 스테레오 48 kHz 24비트, 무손실",
+            t!("FLAC, 스테레오 48 kHz 24비트, 무손실"),
             audio(Format::Flac, SampleSize::Int24),
         ),
     ]

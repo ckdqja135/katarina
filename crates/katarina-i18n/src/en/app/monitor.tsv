@@ -1,0 +1,42 @@
+# crates/katarina-app/src/monitor.rs — 모니터. 형식: crates/katarina-i18n/src/table.rs
+# 보기 ▸ 표시 모드
+합성 비디오	Composite Video
+알파	Alpha
+빨강	Red
+초록	Green
+파랑	Blue
+# 화면과 멀티 카메라 격자
+화면을 끌어 타임라인에 놓기	Drag to Timeline
+미리보기를 표시하지 못했습니다: {first_line}	Couldn't show the preview: {first_line}
+재생 헤드에 멀티 카메라 클립 없음	No multi-camera clip at the playhead
+카메라 {number}	Camera {number}
+멀티 카메라 녹화 켬/끔(0)	Multi-Camera Record On/Off (0)
+녹화	Record
+이전 카메라 쪽	Previous Camera Page
+다음 카메라 쪽	Next Camera Page
+# 눈금자와 확대 막대
+재생 헤드	Playhead
+marker	마커	Marker
+확대 막대	Zoom Bar
+# 재생 단추
+마커 추가(M)	Add Marker (M)
+시작 표시(I)	Mark In (I)
+끝 표시(O)	Mark Out (O)
+시작 표시로 이동(Shift+I)	Go to In (Shift+I)
+끝 표시로 이동(Shift+O)	Go to Out (Shift+O)
+1프레임 뒤로(Left)	Step Back 1 Frame (Left)
+재생/정지 전환(Space)	Play-Stop Toggle (Space)
+1프레임 앞으로(Right)	Step Forward 1 Frame (Right)
+삽입(,)	Insert (,)
+덮어쓰기(.)	Overwrite (.)
+구간 삭제 (간격 유지) (;)	Lift (;)
+구간 삭제 (간격 닫기) (')	Extract (')
+비디오만 끌기	Drag Video Only
+오디오만 끌기	Drag Audio Only
+비디오와 오디오 끌기	Drag Video and Audio
+비교 보기	Comparison View
+기준 프레임	Reference Frame
+기준  {tc}	Reference  {tc}
+기준을 재생 헤드로 설정	Set the reference to the playhead
+기준: 다음 프레임	Reference: next frame
+기준: 이전 프레임	Reference: previous frame

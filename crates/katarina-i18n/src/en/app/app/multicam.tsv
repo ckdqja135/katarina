@@ -1,0 +1,49 @@
+# crates/katarina-app/src/app/multicam.rs — 멀티 카메라 소스 시퀀스 만들기, 클립 병합, 클립 동기화, 카메라 편집. 형식: crates/katarina-i18n/src/table.rs
+# 동기화 지점
+동기화 지점:	Synchronize Point:
+sync_point	시작 표시	In Points
+sync_point	끝 표시	Out Points
+타임코드	Timecode
+클립 마커	Clip Marker
+시 무시	Ignore Hours
+마커 이름:	Marker Name:
+첫 마커	first marker
+마커 이름	Marker Name
+오프셋:	Offset:
+ 프레임	 frames
+오프셋	Offset
+기준이 아닌 클립을 그만큼 뒤에 놓습니다(음수면 앞에).	Places the non-reference clips this many frames later (earlier if negative).
+# 멀티 카메라 소스 시퀀스 만들기
+{name} 멀티캠	{name} Multicam
+멀티 카메라 소스 시퀀스 만들기	Create Multi-Camera Source Sequence
+시퀀스 이름:	Sequence Name:
+시퀀스 이름	Sequence Name
+카메라로 쓸 클립(영상이 있는 클립이 카메라 1부터)	Clips to use as cameras (clips with video become Camera 1 onward)
+(가져온 클립 없음)	(No imported clips)
+오디오:	Audio:
+카메라 1	Camera 1
+모든 카메라	All Cameras
+오디오 전환	Switch Audio
+# 클립 병합
+{name} - 병합됨	{name} - Merged
+클립 병합	Merge Clips
+이름:	Name:
+병합된 클립 이름	Merged Clip Name
+병합할 클립(영상 클립 하나와 소리만 있는 클립 1–{max}개)	Clips to merge (one video clip and 1–{max} audio-only clips)
+AV 클립에서 오디오 제거	Remove Audio from AV Clip
+# 클립 동기화
+클립 동기화	Synchronize Clips
+클립 묶음 {units}개를 맞춥니다. 기준 트랙의 묶음은 그대로 있습니다.	Clip groups to synchronize: {units}. Groups on the reference track stay in place.
+기준 트랙:	Reference track:
+가장 아래 비디오 트랙	Lowest Video Track
+기준 트랙	Reference Track
+# 카메라 편집
+카메라 편집	Edit Cameras
+멀티 카메라 보기에 보일 카메라(끄면 숨깁니다)	Cameras shown in the multi-camera view (turn off to hide)
+카메라 {n} 보이기	Show Camera {n}
+카메라 {n} 이름	Camera {n} Name
+# 알림
+소리로 맞추는 중입니다. 끝난 뒤에 다시 하세요.	Already syncing by audio. Try again when it finishes.
+소리로 맞출 곳을 찾지 못했습니다. 모든 클립에 같은 소리가 녹음되어 있어야 합니다.	Couldn't find a match in the audio. All clips must have the same sound recorded.
+소리로 맞추기를 취소했습니다.	Audio sync canceled.
+소리를 읽지 못해 맞추지 못했습니다.	Couldn't read the audio, so the clips weren't synchronized.

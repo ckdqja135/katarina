@@ -1,0 +1,15 @@
+# core/graphic.rs
+반응형 디자인 - 위치	Responsive Design - Position
+애니메이션 전환	Toggle animation
+키프레임 추가/제거	Add/Remove Keyframe
+텍스트 레이어 유형	Text Layer Type
+모양 {n}	Shape {n}
+그래픽 속성 변경	Change Graphic Property
+텍스트 편집	Edit Text
+그래픽 레이어 이동	Move Graphic Layer
+그래픽 레이어 크기 변경	Resize Graphic Layer
+레이어 정렬	Align Layers
+레이어 분포	Distribute Layers
+그래픽 레이어 배치	Arrange Graphic Layers
+문자 스타일	Character Style
+템플릿 속성 변경	Change Template Property

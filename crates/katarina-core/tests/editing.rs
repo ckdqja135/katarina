@@ -1113,6 +1113,53 @@ fn unlinked_clips_are_edited_alone_and_can_be_linked_again() {
 }
 
 #[test]
+fn a_voice_over_take_is_imported_and_overwritten_onto_its_track_in_one_step() {
+    let mut p = loaded();
+    let applied = |p: &Project| p.history().iter().filter(|e| e.applied).count();
+    let steps = applied(&p);
+    // 1.5초(48kHz)는 45프레임: A1의 100프레임부터 덮어쓰고, 영상(V1)은 그대로다.
+    let a1 = track(&p, "A1");
+    let take = sound("보이스오버 1", 48_000, 72_000);
+    p.apply(EditCommand::RecordVoiceOver {
+        info: take.clone(),
+        track: a1,
+        at: SeqFrame(100),
+    })
+    .unwrap();
+    let vo = asset(&p, 1);
+    assert_eq!(p.assets().len(), 2);
+    assert_eq!(
+        lane(&p, "A1"),
+        [(0, 100, 1, 0), (100, 145, vo.0, 0), (145, 360, 1, 145)]
+    );
+    assert_eq!(lane(&p, "V1"), [(0, 360, 1, 0)]);
+    assert_eq!(p.selection(), [ids_on(&p, "A1")[1]]);
+    // 가져오기와 놓기가 작업 내역 한 단계이고, 되돌리면 항목과 클립이 함께 사라진다.
+    assert_eq!(applied(&p), steps + 1);
+    assert_eq!(p.history().last().unwrap().label, "보이스오버 녹음");
+    p.undo();
+    assert_eq!(p.assets().len(), 1);
+    assert_eq!(lane(&p, "A1"), [(0, 360, 1, 0)]);
+
+    // 잠긴 트랙에는 놓지 않고 항목도 더하지 않는다. 한 프레임이 안 되는 소리도 놓지 않는다.
+    set(&mut p, "A2", TrackChange::Lock(true));
+    let a2 = track(&p, "A2");
+    let refused = p.apply(EditCommand::RecordVoiceOver {
+        info: take,
+        track: a2,
+        at: SeqFrame(0),
+    });
+    assert_eq!(refused, Err(EditError::TrackLocked(a2)));
+    let short = p.apply(EditCommand::RecordVoiceOver {
+        info: sound("보이스오버 2", 48_000, 1000),
+        track: a1,
+        at: SeqFrame(0),
+    });
+    assert_eq!(short, Err(EditError::EmptyRange));
+    assert_eq!(p.assets().len(), 1);
+}
+
+#[test]
 fn locked_tracks_refuse_edits() {
     let mut p = loaded();
     set(&mut p, "V1", TrackChange::Lock(true));

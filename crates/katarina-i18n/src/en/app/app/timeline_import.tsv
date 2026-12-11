@@ -1,0 +1,12 @@
+# app/app/timeline_import.rs
+{kind} 파일을 읽지 못했습니다: {error}	Couldn't read the {kind} file: {error}
+파일을 읽을 수 없습니다: {error}	Can't read the file: {error}
+{kind} 파일이 너무 큽니다({shown}까지).	The {kind} file is too large (up to {shown}).
+{kind} 파일에 시퀀스가 없습니다.	The {kind} file has no sequence.
+검사하지 못한 파일 {unreadable}개는 문서의 정보로 가져왔습니다.	Files that couldn't be checked were imported with the document's information: {unreadable}.
+{name}을(를) 가져오지 못했습니다.	Couldn't import {name}.
+파일에 그림이나 소리가 없어 클립 {n}개는 넣지 않았습니다.	Clips not placed because their file has no picture or sound: {n}.
+‘{name}’을(를) 새 시퀀스로 가져왔습니다.	Imported ‘{name}’ as a new sequence.
+ · 경고 {n}개: {list}	 · Warnings ({n}): {list}
+{stem} 오디오	{stem} Audio
+{stem} 오디오 {n}	{stem} Audio {n}

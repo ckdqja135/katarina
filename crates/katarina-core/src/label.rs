@@ -2,6 +2,7 @@
 //!
 //! 마커가 쓰고, 프로젝트 패널의 항목·클립 레이블도 같은 색을 쓴다(FilmCraft와 같다).
 
+use katarina_i18n::tn;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// 프리미어의 레이블 색 16가지. 파일에는 영어 이름(`"Green"`)으로 쓴다.
@@ -68,25 +69,26 @@ impl Label {
         }
     }
 
-    /// 화면에 보이는 이름(FilmCraft 한국어 번역).
+    /// 원래 이름(FilmCraft 한국어 번역). 설정 ▸ 레이블의 기본 이름으로 설정 파일에 남으므로 한국어 그대로 돌려주고, 화면에는
+    /// `katarina_i18n::t_dyn`으로 옮겨 보인다.
     pub fn title(self) -> &'static str {
         match self {
-            Label::Violet => "바이올렛",
-            Label::Iris => "아이리스",
-            Label::Caribbean => "캐리비안",
-            Label::Lavender => "라벤더",
-            Label::Cerulean => "세룰리안",
-            Label::Forest => "포레스트",
-            Label::Rose => "로즈",
-            Label::Mango => "망고",
-            Label::Purple => "보라",
-            Label::Blue => "파랑",
-            Label::Teal => "청록",
-            Label::Magenta => "마젠타",
-            Label::Tan => "황갈색",
-            Label::Green => "초록",
-            Label::Brown => "갈색",
-            Label::Yellow => "노랑",
+            Label::Violet => tn!("바이올렛"),
+            Label::Iris => tn!("아이리스"),
+            Label::Caribbean => tn!("캐리비안"),
+            Label::Lavender => tn!("라벤더"),
+            Label::Cerulean => tn!("세룰리안"),
+            Label::Forest => tn!("포레스트"),
+            Label::Rose => tn!("로즈"),
+            Label::Mango => tn!("망고"),
+            Label::Purple => tn!("보라"),
+            Label::Blue => tn!("파랑"),
+            Label::Teal => tn!("청록"),
+            Label::Magenta => tn!("마젠타"),
+            Label::Tan => tn!("황갈색"),
+            Label::Green => tn!("초록"),
+            Label::Brown => tn!("갈색"),
+            Label::Yellow => tn!("노랑"),
         }
     }
 

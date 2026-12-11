@@ -1,0 +1,8 @@
+# core/exchange/otio.rs
+OTIO 파일을 읽지 못했습니다: {e}	Couldn't read the OTIO file: {e}
+OTIO 묶음에 타임라인이 없습니다.	The OTIO bundle has no timeline.
+OTIO 묶음의 첫 타임라인만 가져왔습니다.	Only the first timeline of the OTIO bundle was imported.
+OTIO 타임라인이 아닙니다.	Not an OTIO timeline.
+OTIO 타임라인에 트랙이 없습니다.	The OTIO timeline has no tracks.
+파일이 아닌 클립(생성기, 중첩, 누락된 참조) {unsupported}개는 가져오지 않았습니다.	Clips that are not files (generators, nesting, missing references) were not imported: {unsupported}.
+속도 말고 다른 효과는 가져오지 않았습니다.	Effects other than speed were not imported.

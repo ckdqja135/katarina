@@ -1,0 +1,47 @@
+# 일부러 한국어로 두는 문자열 리터럴(번역 범위 검사 tests/coverage.rs가 건너뛴다).
+# 한 줄: 작업 공간 기준 경로<TAB>따옴표 안의 글자를 소스에 쓴 그대로(끝의 빈칸은 보지 않는다). 경로 `*`는 모든 파일, 글자 `*`는 그 파일의 모든 리터럴.
+# 화면에 보이는 글자가 아닌 것만 적는다: 언어 이름, 한국어 처리용 단어 목록(추임새 등), 한국어 예시 글, 파일 이름처럼 남는 값.
+crates/katarina-i18n/src/lib.rs	한국어
+# 파일 이름(화면 글자가 아니다)
+crates/katarina-app/src/autosave/names.rs	제목 없음
+crates/katarina-app/src/project_file.rs	.{name}.저장 중
+# core: 추임새 목록(한국어 받아쓰기에서 찾는 말), 꺼낸 소리의 기본 파일 이름, 그래픽 캔버스의 내부 경로
+crates/katarina-core/src/transcript.rs	어
+crates/katarina-core/src/transcript.rs	음
+crates/katarina-core/src/transcript.rs	으음
+crates/katarina-core/src/transcript.rs	아
+crates/katarina-core/src/transcript.rs	에
+crates/katarina-core/src/transcript.rs	흠
+crates/katarina-core/src/transcript.rs	엄
+crates/katarina-core/src/transcript.rs	그
+crates/katarina-core/src/transcript.rs	저
+crates/katarina-core/src/transcript.rs	이제
+crates/katarina-core/src/transcript.rs	막
+crates/katarina-core/src/transcript.rs	약간
+crates/katarina-core/src/transcript.rs	뭐
+crates/katarina-core/src/transcript.rs	좀
+crates/katarina-core/src/transcript.rs	그냥
+crates/katarina-core/src/transcript.rs	진짜
+crates/katarina-core/src/exchange/comp.rs	오디오
+crates/katarina-core/src/graphic.rs	그래픽
+# app: 내장 내보내기 사전 설정의 범주 이름(데이터와 견주는 값)
+crates/katarina-app/src/app/quick_export.rs	소스와 일치
+crates/katarina-app/src/app/quick_export.rs	웹 및 소셜
+# app: AI 모델에 보내는 지시(화면 글자가 아니다), 꺼낸 소리의 기본 파일 이름, 렌더 파일 폴더 이름(언어가 바뀌어도 같아야 한다)
+crates/katarina-app/src/ai/judge.rs	*
+crates/katarina-app/src/app/interchange_export.rs	오디오
+crates/katarina-app/src/app/render_files.rs	제목 없음
+# core fx: concat!으로 붙이는 매개변수 이름 조각(붙인 이름 전체는 en/core/fx.tsv에 있다)
+crates/katarina-core/src/fx.rs	조명 
+crates/katarina-core/src/fx.rs	 유형
+crates/katarina-core/src/fx.rs	 색상
+crates/katarina-core/src/fx.rs	 중앙 X
+crates/katarina-core/src/fx.rs	 중앙 Y
+crates/katarina-core/src/fx.rs	 장반경
+crates/katarina-core/src/fx.rs	 단반경
+crates/katarina-core/src/fx.rs	 각도
+crates/katarina-core/src/fx.rs	 강도
+crates/katarina-core/src/fx.rs	 초점
+crates/katarina-core/src/fx.rs	 켬
+crates/katarina-core/src/fx.rs	 주파수
+crates/katarina-core/src/fx.rs	 게인

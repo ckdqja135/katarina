@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Color32, Painter, Rect, Stroke, Ui, pos2};
 use katarina_core::{Label, MarkerId};
+use katarina_i18n::t;
 
 /// 마커 모양의 어느 쪽을 그릴지: 점 마커는 전체, 범위 마커는 시작에 왼쪽 반, 끝에 오른쪽 반.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,10 +72,13 @@ pub enum MarkerAction {
 /// 레이블 ▸ 16가지 색(지금 색에 ✓). 고른 색을 돌려준다.
 pub fn label_menu(ui: &mut Ui, current: Option<Label>) -> Option<Label> {
     let mut chosen = None;
-    ui.menu_button("레이블", |ui| {
+    ui.menu_button(t!("레이블"), |ui| {
         crate::theme::menu_style(ui.style_mut());
         for label in Label::ALL {
-            if ui.selectable_label(current == Some(label), label.title()).clicked() {
+            if ui
+                .selectable_label(current == Some(label), crate::theme::label_name(label))
+                .clicked()
+            {
                 chosen = Some(label);
                 ui.close();
             }
@@ -90,11 +94,11 @@ pub fn owned_menu(ui: &mut Ui, current: Option<Label>) -> Option<MarkerAction> {
     if action.is_some() {
         ui.close();
     }
-    if ui.button("마커 편집…").clicked() {
+    if ui.button(t!("마커 편집…")).clicked() {
         action = Some(MarkerAction::Edit);
         ui.close();
     }
-    if ui.button("마커 삭제").clicked() {
+    if ui.button(t!("마커 삭제")).clicked() {
         action = Some(MarkerAction::Delete);
         ui.close();
     }

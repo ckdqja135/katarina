@@ -14,6 +14,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use katarina_i18n::{t, tf};
+
 use super::xml::{Element, Writer, parse};
 use super::{
     Fade, Item, Lane, MAX_LANES, Mark, Media, Timeline, kind_of, parse_rational, path_to_url, rational,
@@ -404,12 +406,12 @@ struct Reader<'a> {
 pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Result<Timeline, String> {
     let doc = parse(text)?;
     if doc.name != "fcpxml" {
-        return Err("FCPXML이 아닙니다.".into());
+        return Err(t!("FCPXML이 아닙니다.").into());
     }
-    let project = find(&doc, "project").ok_or("FCPXML에 프로젝트가 없습니다.")?;
+    let project = find(&doc, "project").ok_or(t!("FCPXML에 프로젝트가 없습니다."))?;
     let seq = project
         .child("sequence")
-        .ok_or("FCPXML 프로젝트에 시퀀스가 없습니다.")?;
+        .ok_or(t!("FCPXML 프로젝트에 시퀀스가 없습니다."))?;
     let resources = doc.child("resources");
     let mut formats = HashMap::new();
     for f in resources.into_iter().flat_map(|r| r.all("format")) {
@@ -466,7 +468,7 @@ pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Resul
         r.assets.insert(id, asset);
     }
     let tc_start = seq.attr("tcStart").and_then(parse_rational).unwrap_or(Tick(0));
-    let spine = seq.child("spine").ok_or("FCPXML 시퀀스에 스토리라인이 없습니다.")?;
+    let spine = seq.child("spine").ok_or(t!("FCPXML 시퀀스에 스토리라인이 없습니다."))?;
     let mut transitions: Vec<&Element> = Vec::new();
     let mut transition_at: Vec<usize> = Vec::new();
     // 자리(`offset`)가 없는 요소는 앞 요소 뒤에 잇는다.
@@ -520,12 +522,12 @@ pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Resul
         }
     }
     if r.beyond {
-        warnings.push(format!("레인 {MAX_LANES}개를 넘는 연결 클립은 가져오지 않았습니다."));
+        warnings.push(tf!("레인 {n}개를 넘는 연결 클립은 가져오지 않았습니다.", n = MAX_LANES));
     }
     if r.unsupported > 0 {
-        warnings.push(format!(
-            "파일 클립이 아닌 것(복합·동기화 클립, 멀티캠, 타이틀, 생성기) {}개는 가져오지 않았습니다.",
-            r.unsupported
+        warnings.push(tf!(
+            "파일 클립이 아닌 것(복합·동기화 클립, 멀티캠, 타이틀, 생성기) {n}개는 가져오지 않았습니다.",
+            n = r.unsupported
         ));
     }
     Ok(r.out)
@@ -644,7 +646,7 @@ impl<'a> Reader<'a> {
                             [(t0, v0), .., (t1, v1)] if t1.0 > t0.0 => {
                                 let speed = (v1.0 - v0.0) as f64 / (t1.0 - t0.0) as f64;
                                 if points.len() > 2 {
-                                    warnings.push("가변 속도(timeMap 여러 점)는 고른 속도로 가져왔습니다.".into());
+                                    warnings.push(t!("가변 속도(timeMap 여러 점)는 고른 속도로 가져왔습니다.").into());
                                 }
                                 (Tick(v0.0.min(v1.0) - origin.0), speed)
                             }
@@ -742,7 +744,7 @@ impl<'a> Reader<'a> {
                         pos = self.element(x, at, n, false, warnings).0;
                     }
                     if child.children.iter().any(|x| x.name == "transition") {
-                        warnings.push("보조 스토리라인의 전환은 가져오지 않았습니다.".into());
+                        warnings.push(t!("보조 스토리라인의 전환은 가져오지 않았습니다.").into());
                     }
                 }
                 _ => {}

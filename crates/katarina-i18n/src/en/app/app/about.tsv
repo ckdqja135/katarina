@@ -1,0 +1,11 @@
+# app/app/about.rs
+버전 {version}	Version {version}
+문제 신고	Report an issue
+오픈 소스	Open Source
+Rust로 만든 비선형 영상 편집기입니다.	A non-linear video editor written in Rust.
+GitHub의 소스 코드	Source code on GitHub
+Katarina에는 다음 오픈 소스가 함께 들어 있습니다.	Katarina includes the following open source software.
+FFmpeg와 x264의 소스 코드는 릴리스마다 함께 올라가 있습니다.	The FFmpeg and x264 source code is published with every release.
+릴리스 페이지	Releases Page
+라이선스 폴더 보기	Show Licenses Folder
+직접 빌드한 앱에는 라이선스 폴더가 없습니다.	Builds made from source have no licenses folder.

@@ -1,0 +1,25 @@
+# crates/katarina-app/src/app/preferences.rs — 설정 창. 형식: crates/katarina-i18n/src/table.rs
+재설정…	Reset…
+확인	OK
+취소	Cancel
+파일 {files}개 삭제됨, {size}.	Files deleted: {files}, {size}.
+미디어 캐시 파일 제거	Remove Media Cache Files
+삭제…	Delete…
+ (출력 채널 {ch}개)	 (device output channels: {ch})
+프로그램 왼쪽 → 장치 출력 {l}, 오른쪽 → 장치 출력 {r}{dev}. 장치 채널을 초과한 출력은 1, 2로 대체됩니다.	Program left → device output {l}, right → device output {r}{dev}. Outputs beyond the device's channels fall back to 1 and 2.
+이 세션에서 사용할 수 없음	not available in this session
+현재: {loc} — 파일 {files}개, {size}	Current: {loc} — files: {files}, {size}
+모양 모드	Appearance Mode
+밝은 테마	Light Theme
+어두운 테마	Dark Theme
+활성	Active
+레이블 색상	Label Colors
+{label} 이름	{label} Name
+{label} 색상	{label} Color
+{label} 단위	{label} Units
+{label} 16진수	{label} Hex
+시스템 기본값	System Default
+기본 위치	Default location
+글꼴 패밀리	Font family
+찾아보기…	Browse…
+아직 사용할 수 없는 설정입니다.	This setting is not available yet.

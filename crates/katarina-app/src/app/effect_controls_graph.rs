@@ -13,6 +13,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, ve
 use katarina_core::keyframe::Interp;
 use katarina_core::keyframe_edit::{KeyChange, KeyRef, KeyTarget};
 use katarina_core::{Clip, EditCommand, EffectEdit, Form, FrameRate, Property, SeqFrame, Tick};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::Action;
 use crate::theme;
@@ -155,7 +156,7 @@ pub(super) fn rows(ui: &mut Ui, clip: &Clip, rate: FrameRate, property: Property
     let keys = clip.keyframes.of(property).iter().map(|k| (k.at, k.value, *k));
     let line = Line {
         target: KeyTarget::Intrinsic(property),
-        name: property.name().to_string(),
+        name: t_dyn(property.name()).to_string(),
         unit: 10.0,
         decimals: 1,
         point,
@@ -281,8 +282,8 @@ fn lay_out(
     text(
         pos2(value_row.left() + 44.0, value_row.top() + 10.0),
         egui::Align2::LEFT_CENTER,
-        "값".into(),
-        theme::TEXT_DIM,
+        t!("값").into(),
+        theme::text_dim(),
     );
     if point {
         text(
@@ -302,19 +303,19 @@ fn lay_out(
         pos2(value_row.right() - 30.0, value_row.top() + 8.0),
         egui::Align2::RIGHT_CENTER,
         format!("{:.*}", decimals, range.1),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     text(
         pos2(value_row.right() - 30.0, value_row.bottom() - 8.0),
         egui::Align2::RIGHT_CENTER,
         format!("{:.*}", decimals, range.0),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     text(
         pos2(speed_row.left() + 44.0, speed_row.top() + 10.0),
         egui::Align2::LEFT_CENTER,
-        "속력".into(),
-        theme::TEXT_DIM,
+        t!("속력").into(),
+        theme::text_dim(),
     );
     let graph = Graph {
         clip: clip.id,
@@ -391,7 +392,9 @@ pub(super) fn finish(ui: &mut Ui, clips: &[&Clip], lane: (f32, f32, i64, i64, Fr
         }
         // 누르기.
         let response = ui.interact(plot, egui::Id::unique(("graph-plot", gi)), Sense::click_and_drag());
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, format!("{} 값 그래프", g.name)));
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Canvas, true, tf!("{name} 값 그래프", name = g.name))
+        });
         let seg_to = |i: usize, next: bool| -> f32 {
             let j = if next { i + 1 } else { i.wrapping_sub(1) };
             g.keys
@@ -648,7 +651,7 @@ pub(super) fn finish(ui: &mut Ui, clips: &[&Clip], lane: (f32, f32, i64, i64, Fr
             egui::Align2::RIGHT_CENTER,
             format!("{vmax:.1}/s"),
             theme::ui(10.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
     }
     if escape || !ui.input(|i| i.pointer.primary_down()) {

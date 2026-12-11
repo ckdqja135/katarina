@@ -7,6 +7,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{AssetId, ClipId, EditCommand};
+use katarina_i18n::t;
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -79,15 +80,15 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(
-                    RichText::new("이름 바꾸기")
+                    RichText::new(t!("이름 바꾸기"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("이름:").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("이름:")).color(theme::text_dim()));
                     let r = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(f32::INFINITY));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "이름"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("이름")));
                     // 열리면 바로 이름을 고쳐 쓸 수 있다.
                     if !draft.focused {
                         r.request_focus();

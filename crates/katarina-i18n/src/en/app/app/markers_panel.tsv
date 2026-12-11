@@ -1,0 +1,11 @@
+# crates/katarina-app/src/app/markers_panel.rs — 마커 패널
+{name} 마커 표시/숨기기	Show/Hide {name} Markers
+이름, 메모, 작성자 검색	Search name, notes, author
+마커 검색	Search markers
+열린 소스 클립 없음	No source clip open
+열린 시퀀스 없음	No sequence open
+{n}개 선택됨	{n} selected
+마커 없음	No markers
+일치하는 마커 없음	No matching markers
+marker	마커	Marker
+  챕터	  Chapter

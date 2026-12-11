@@ -1,0 +1,31 @@
+# crates/katarina-app/src/app/effect_controls.rs — 효과 컨트롤 패널. 형식: crates/katarina-i18n/src/table.rs
+모션	Motion
+motion	비율	Scale
+비율 너비	Scale Width
+균일 비율	Uniform Scale
+깜박임 방지 필터	Anti-flicker Filter
+볼륨	Volume
+볼륨 바이패스	Volume Bypass
+채널 볼륨	Channel Volume
+채널 볼륨 바이패스	Channel Volume Bypass
+패너	Panner
+밸런스	Balance
+{name} 재설정	Reset {name}
+{label} 애니메이션 전환	Toggle animation: {label}
+기본값	Default
+사용자 정의(점 {n}개)	Custom ({n} points)
+바이패스	Bypass
+혼합 모드	Blend Mode
+시간 다시 매기기 속도	Time Remapping Speed
+시간 다시 매기기	Time Remapping
+속도/지속 시간을 바꾼 클립에는 쓸 수 없습니다	Not available for clips with a changed speed/duration
+속도	Speed
+속도 전환	Speed Transition
+전환 곡선	Transition Curve
+정지 구간	Hold
+거꾸로 재생	Reverse
+{name} 그래프 표시	Show graphs: {name}
+그래프 표시	Show graphs
+이전 키프레임	Go to Previous Keyframe
+키프레임 추가/제거	Add/Remove Keyframe
+다음 키프레임	Go to Next Keyframe

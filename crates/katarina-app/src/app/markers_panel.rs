@@ -13,6 +13,8 @@ use katarina_core::{
     EditCommand, HexColor, Label, MarkerChange, MarkerColor, MarkerId, MarkerKind, MarkerOwner, SeqFrame,
 };
 
+use katarina_i18n::{t, tc, tf};
+
 use super::{Action, KatarinaApp};
 use crate::markers::{self, MarkerAction};
 use crate::monitor::{MonitorEvent, MonitorKind};
@@ -63,7 +65,7 @@ impl MarkersPanel {
 /// 색 거르기 견본(16×16): 보이는 색은 채우고, 숨긴 색은 테두리만.
 fn filter_chip(ui: &mut Ui, rgb: [u8; 3], on: bool, name: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-    let tip = format!("{name} 마커 표시/숨기기");
+    let tip = tf!("{name} 마커 표시/숨기기", name);
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, &tip));
     let color = markers::color32(rgb);
     if on {
@@ -97,7 +99,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
 
 fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut Vec<Action>) {
     ui.horizontal_wrapped(|ui| {
-        for (source, label) in [(false, "시퀀스"), (true, "소스")] {
+        for (source, label) in [(false, t!("시퀀스")), (true, t!("소스"))] {
             if ui.selectable_label(state.source == source, label).clicked() {
                 state.source = source;
             }
@@ -105,10 +107,10 @@ fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut 
     });
     let search = ui.add(
         egui::TextEdit::singleline(&mut state.search)
-            .hint_text("이름, 메모, 작성자 검색")
+            .hint_text(t!("이름, 메모, 작성자 검색"))
             .desired_width(f32::INFINITY),
     );
-    search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "마커 검색"));
+    search.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("마커 검색")));
     let owner = if state.source {
         app.source.as_ref().map(|s| MarkerOwner::Source(s.asset))
     } else {
@@ -122,20 +124,20 @@ fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut 
     let Some((owner, shown)) = owner.and_then(|o| app.owner_markers(o).map(|s| (o, s))) else {
         ui.label(
             RichText::new(if state.source {
-                "열린 소스 클립 없음"
+                t!("열린 소스 클립 없음")
             } else {
-                "열린 시퀀스 없음"
+                t!("열린 시퀀스 없음")
             })
-            .color(theme::TEXT_DIM),
+            .color(theme::text_dim()),
         );
         return;
     };
-    ui.label(RichText::new(&shown.title).color(theme::TEXT_DIM));
+    ui.label(RichText::new(&shown.title).color(theme::text_dim()));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for label in Label::ALL {
             let on = !state.hidden.contains(&label);
-            if filter_chip(ui, label.rgb(), on, label.title()).clicked() {
+            if filter_chip(ui, theme::label_rgb(label), on, &theme::label_name(label)).clicked() {
                 toggle(&mut state.hidden, label);
             }
         }
@@ -174,29 +176,29 @@ fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut 
     // 숨은 줄은 한꺼번에 하는 일의 대상이 아니다.
     state.selected.retain(|id| rows.iter().any(|m| m.id == *id));
     ui.horizontal_wrapped(|ui| {
-        if ui.button("모두 선택").clicked() {
+        if ui.button(t!("모두 선택")).clicked() {
             state.selected = rows.iter().map(|m| m.id).collect();
         }
         let any = !state.selected.is_empty();
         let ids: Vec<MarkerId> = state.selected.iter().copied().collect();
-        if ui.add_enabled(any, egui::Button::new("삭제")).clicked() {
+        if ui.add_enabled(any, egui::Button::new(t!("삭제"))).clicked() {
             actions.push(Action::Edit(Box::new(EditCommand::DeleteMarkers {
                 owner,
                 ids: ids.clone(),
             })));
         }
         ui.add_enabled_ui(any, |ui| {
-            ui.menu_button("색상", |ui| {
+            ui.menu_button(t!("색상"), |ui| {
                 theme::menu_style(ui.style_mut());
                 for label in Label::ALL {
-                    if ui.button(label.title()).clicked() {
+                    if ui.button(theme::label_name(label)).clicked() {
                         actions.push(recolor(owner, ids.clone(), label));
                         ui.close();
                     }
                 }
             });
         });
-        ui.label(RichText::new(format!("{}개 선택됨", state.selected.len())).color(theme::TEXT_DIM));
+        ui.label(RichText::new(tf!("{n}개 선택됨", n = state.selected.len())).color(theme::text_dim()));
     });
     let (modifiers, rate) = (ui.input(|i| i.modifiers), shown.rate);
     egui::ScrollArea::vertical()
@@ -206,26 +208,34 @@ fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut 
             if rows.is_empty() {
                 ui.label(
                     RichText::new(if shown.markers.is_empty() {
-                        "마커 없음"
+                        t!("마커 없음")
                     } else {
-                        "일치하는 마커 없음"
+                        t!("일치하는 마커 없음")
                     })
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
                 );
             }
             for (index, m) in rows.iter().enumerate() {
                 let selected = state.selected.contains(&m.id);
                 let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
-                let name = if m.name.is_empty() { "마커" } else { &m.name };
+                let name = if m.name.is_empty() {
+                    tc!("marker", "마커")
+                } else {
+                    &m.name
+                };
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, name));
                 if selected || response.hovered() {
-                    let fill = if selected { theme::ROW_SELECTED } else { theme::HOVER };
+                    let fill = if selected {
+                        theme::row_selected()
+                    } else {
+                        theme::hover()
+                    };
                     ui.painter().rect_filled(row, 3.0, fill);
                 }
                 ui.painter().rect_filled(
                     Rect::from_min_size(row.min + vec2(4.0, 6.0), vec2(4.0, 30.0)),
                     2.0,
-                    markers::color32(m.rgb()),
+                    markers::color32(theme::marker_rgb(m)),
                 );
                 let (at, len) = shown.frames(m);
                 let mut line = smpte(at, rate);
@@ -233,7 +243,7 @@ fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut 
                     line.push_str(&format!("  ({})", smpte(len, rate)));
                 }
                 if m.kind == MarkerKind::Chapter {
-                    line.push_str("  챕터");
+                    line.push_str(t!("  챕터"));
                 }
                 if !m.author.is_empty() {
                     line.push_str(&format!("  · {}", m.author));
@@ -243,14 +253,14 @@ fn body(app: &KatarinaApp, ui: &mut Ui, state: &mut MarkersPanel, actions: &mut 
                     Align2::LEFT_CENTER,
                     name,
                     theme::ui(12.0),
-                    theme::TEXT,
+                    theme::text(),
                 );
                 ui.painter().text(
                     pos2(row.left() + 16.0, row.top() + 29.0),
                     Align2::LEFT_CENTER,
                     line,
                     theme::mono(11.0),
-                    theme::TIMECODE,
+                    theme::timecode_color(),
                 );
                 if response.clicked() {
                     let anchor = state.anchor.and_then(|id| rows.iter().position(|r| r.id == id));

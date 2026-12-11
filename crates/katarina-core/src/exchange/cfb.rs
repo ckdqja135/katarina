@@ -15,6 +15,8 @@
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use katarina_i18n::{t, tf};
+
 /// 머리의 서명(§2.2).
 pub const SIGNATURE: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 const MAXREGSECT: u32 = 0xFFFF_FFFA;
@@ -72,7 +74,7 @@ fn name_key(name: &str) -> Vec<u16> {
 fn validate_name(name: &str) -> Result<(), String> {
     let n = name.encode_utf16().count();
     if n == 0 || n > MAX_NAME_LEN || name.contains(['/', '\\', ':', '!', '\0']) {
-        return Err(format!("쓸 수 없는 항목 이름 {name:?}"));
+        return Err(tf!("쓸 수 없는 항목 이름 {name}", name = format!("{name:?}")));
     }
     Ok(())
 }
@@ -155,13 +157,13 @@ impl Writer {
         data: Vec<u8>,
     ) -> Result<NodeId, String> {
         validate_name(name)?;
-        let p = self.nodes.get(parent.0).ok_or("없는 저장소")?;
+        let p = self.nodes.get(parent.0).ok_or(t!("없는 저장소"))?;
         if p.kind == Kind::Stream {
-            return Err(format!("{:?}은(는) 저장소가 아닙니다", p.name));
+            return Err(tf!("{name}은(는) 저장소가 아닙니다", name = format!("{:?}", p.name)));
         }
         let key = name_key(name);
         if p.child_keys.contains_key(&key) {
-            return Err(format!("같은 이름의 항목 {name:?}"));
+            return Err(tf!("같은 이름의 항목 {name}", name = format!("{name:?}")));
         }
         let id = self.nodes.len();
         self.nodes.push(Node {
@@ -601,15 +603,15 @@ impl<'a> CompoundFile<'a> {
     /// 머리, FAT, 미니 FAT, 디렉터리, 미니 스트림을 읽는다.
     pub fn open(data: &'a [u8]) -> Result<CompoundFile<'a>, String> {
         if data.len() < 512 || !sniff(data) || u16_at(data, 28) != 0xFFFE {
-            return Err("복합 파일이 아닙니다".into());
+            return Err(t!("복합 파일이 아닙니다").into());
         }
         let version = u16_at(data, 26);
         let shift = u16_at(data, 30);
         if shift != 9 && shift != 12 {
-            return Err(format!("섹터 크기 2^{shift}"));
+            return Err(tf!("섹터 크기 2^{shift}", shift));
         }
         if u16_at(data, 32) != 6 {
-            return Err("미니 섹터 크기가 64가 아닙니다".into());
+            return Err(t!("미니 섹터 크기가 64가 아닙니다").into());
         }
         let mut cf = CompoundFile {
             data,
@@ -625,12 +627,12 @@ impl<'a> CompoundFile<'a> {
         let dir = cf.read_chain(u32_at(data, 48), None)?;
         let raw = dir.as_chunks::<128>().0;
         if raw.len() > MAX_DIR_ENTRIES {
-            return Err(format!("디렉터리 항목이 너무 많습니다({}개)", raw.len()));
+            return Err(tf!("디렉터리 항목이 너무 많습니다({n}개)", n = raw.len()));
         }
         cf.entries = raw.iter().map(|e| parse_entry(e, version)).collect();
         let (root_start, root_size) = match cf.entries.first() {
             Some(root) if root.kind == EntryKind::Root => (root.start, root.size),
-            _ => return Err("첫 디렉터리 항목이 뿌리가 아닙니다".into()),
+            _ => return Err(t!("첫 디렉터리 항목이 뿌리가 아닙니다").into()),
         };
         let first_minifat = u32_at(data, 60);
         if first_minifat <= MAXREGSECT {
@@ -657,7 +659,7 @@ impl<'a> CompoundFile<'a> {
     fn load_fat(&mut self, n_fat: usize, first_difat: u32) -> Result<(), String> {
         let max_sectors = self.max_sectors();
         if n_fat > max_sectors {
-            return Err(format!("FAT 섹터 {n_fat}개는 파일보다 큽니다"));
+            return Err(tf!("FAT 섹터 {n_fat}개는 파일보다 큽니다", n_fat));
         }
         let mut fat_sectors: Vec<u32> = (0..109)
             .map(|i| u32_at(self.data, 76 + i * 4))
@@ -668,7 +670,7 @@ impl<'a> CompoundFile<'a> {
         while d <= MAXREGSECT && fat_sectors.len() < n_fat {
             seen += 1;
             if seen > max_sectors {
-                return Err("DIFAT 사슬이 고리를 이룹니다".into());
+                return Err(t!("DIFAT 사슬이 고리를 이룹니다").into());
             }
             let s = self.sector(d)?;
             let per = self.sector_size / 4 - 1;
@@ -677,7 +679,7 @@ impl<'a> CompoundFile<'a> {
         }
         fat_sectors.truncate(n_fat);
         if let Some(dup) = repeated(&fat_sectors) {
-            return Err(format!("FAT 섹터 {dup}이(가) 두 번 나옵니다"));
+            return Err(tf!("FAT 섹터 {dup}이(가) 두 번 나옵니다", dup));
         }
         let mut fat = Vec::with_capacity(fat_sectors.len().saturating_mul(self.sector_size / 4));
         for s in fat_sectors {
@@ -697,14 +699,14 @@ impl<'a> CompoundFile<'a> {
     fn sector(&self, n: u32) -> Result<&'a [u8], String> {
         let s = self.sector_tail(n)?;
         if s.len() < self.sector_size {
-            return Err(format!("섹터 {n}이(가) 파일 밖에 있습니다"));
+            return Err(tf!("섹터 {n}이(가) 파일 밖에 있습니다", n));
         }
         Ok(s)
     }
 
     /// 섹터 `n`, 파일이 그 안에서 끝나면 있는 만큼(비어 있지 않다).
     fn sector_tail(&self, n: u32) -> Result<&'a [u8], String> {
-        let outside = || format!("섹터 {n}이(가) 파일 밖에 있습니다");
+        let outside = || tf!("섹터 {n}이(가) 파일 밖에 있습니다", n);
         if n > MAXREGSECT {
             return Err(outside());
         }
@@ -723,10 +725,10 @@ impl<'a> CompoundFile<'a> {
         let mut s = start;
         while s != ENDOFCHAIN && ids.len() < want {
             if s > MAXREGSECT {
-                return Err(format!("사슬에 잘못된 섹터 {s:#x}"));
+                return Err(tf!("사슬에 잘못된 섹터 {s}", s = format!("{s:#x}")));
             }
             if ids.len() >= max_steps {
-                return Err("섹터 사슬이 고리를 이룹니다".into());
+                return Err(t!("섹터 사슬이 고리를 이룹니다").into());
             }
             ids.push(s);
             if ids.len() == want {
@@ -735,10 +737,10 @@ impl<'a> CompoundFile<'a> {
             s = *self
                 .fat
                 .get(s as usize)
-                .ok_or_else(|| format!("섹터 {s}의 FAT 항목이 없습니다"))?;
+                .ok_or_else(|| tf!("섹터 {s}의 FAT 항목이 없습니다", s))?;
         }
         if repeated(&ids).is_some() {
-            return Err("섹터 사슬이 고리를 이룹니다".into());
+            return Err(t!("섹터 사슬이 고리를 이룹니다").into());
         }
         Ok(ids)
     }
@@ -751,7 +753,7 @@ impl<'a> CompoundFile<'a> {
         for (i, &s) in ids.iter().enumerate() {
             let b = self.sector_tail(s)?;
             if b.len() < self.sector_size && i + 1 != ids.len() {
-                return Err(format!("섹터 {s}이(가) 사슬 가운데에서 잘렸습니다"));
+                return Err(tf!("섹터 {s}이(가) 사슬 가운데에서 잘렸습니다", s));
             }
             out.extend_from_slice(b);
         }
@@ -771,27 +773,27 @@ impl<'a> CompoundFile<'a> {
         let mut s = start;
         while ids.len() < want {
             if s > MAXREGSECT {
-                return Err("미니 스트림 사슬이 일찍 끝납니다".into());
+                return Err(t!("미니 스트림 사슬이 일찍 끝납니다").into());
             }
             ids.push(s);
-            s = *self.minifat.get(s as usize).ok_or("미니 FAT 항목이 없습니다")?;
+            s = *self.minifat.get(s as usize).ok_or(t!("미니 FAT 항목이 없습니다"))?;
         }
         if repeated(&ids).is_some() {
-            return Err("미니 섹터 사슬이 고리를 이룹니다".into());
+            return Err(t!("미니 섹터 사슬이 고리를 이룹니다").into());
         }
         let mut out = Vec::with_capacity(size);
         for (i, &s) in ids.iter().enumerate() {
             let b = span(s as usize, 0, MINI_SECTOR_SIZE)
                 .and_then(|(start, end)| self.mini_stream.get(start..end.min(self.mini_stream.len())))
                 .filter(|b| !b.is_empty())
-                .ok_or("미니 섹터가 미니 스트림 밖에 있습니다")?;
+                .ok_or(t!("미니 섹터가 미니 스트림 밖에 있습니다"))?;
             if b.len() < MINI_SECTOR_SIZE && i + 1 != ids.len() {
-                return Err("미니 섹터가 사슬 가운데에서 잘렸습니다".into());
+                return Err(t!("미니 섹터가 사슬 가운데에서 잘렸습니다").into());
             }
             out.extend_from_slice(b);
         }
         if out.len() < size {
-            return Err("스트림이 잘렸습니다".into());
+            return Err(t!("스트림이 잘렸습니다").into());
         }
         out.truncate(size);
         Ok(out)
@@ -810,7 +812,7 @@ impl<'a> CompoundFile<'a> {
             loop {
                 while let Some(i) = Some(cur as usize).filter(|&i| i < n) {
                     if owned[i] {
-                        return Err(format!("디렉터리 항목 {i}을(를) 두 번 가리킵니다"));
+                        return Err(tf!("디렉터리 항목 {i}을(를) 두 번 가리킵니다", i));
                     }
                     owned[i] = true;
                     stack.push(i);
@@ -843,7 +845,7 @@ impl<'a> CompoundFile<'a> {
         let root = self.root();
         if root.size > 0 {
             if root.start == ENDOFCHAIN {
-                return Err("미니 스트림의 사슬이 없습니다".into());
+                return Err(t!("미니 스트림의 사슬이 없습니다").into());
             }
             self.chain_ids(root.start, None)?;
         }
@@ -875,12 +877,12 @@ impl<'a> CompoundFile<'a> {
 
     /// 스트림 `id`의 내용.
     pub fn read(&self, id: usize) -> Result<Vec<u8>, String> {
-        let e = self.entries.get(id).ok_or("없는 항목")?;
+        let e = self.entries.get(id).ok_or(t!("없는 항목"))?;
         if e.kind != EntryKind::Stream {
-            return Err(format!("{:?}은(는) 스트림이 아닙니다", e.name));
+            return Err(tf!("{name}은(는) 스트림이 아닙니다", name = format!("{:?}", e.name)));
         }
         if e.size > MAX_STREAM_SIZE {
-            return Err(format!("스트림 {:?}이(가) 너무 큽니다", e.name));
+            return Err(tf!("스트림 {name}이(가) 너무 큽니다", name = format!("{:?}", e.name)));
         }
         if e.size == 0 {
             return Ok(Vec::new());
@@ -888,13 +890,13 @@ impl<'a> CompoundFile<'a> {
         let size = usize::try_from(e.size)
             .ok()
             .filter(|&s| s <= self.data.len())
-            .ok_or_else(|| format!("스트림 {:?}이(가) 파일보다 큽니다", e.name))?;
+            .ok_or_else(|| tf!("스트림 {name}이(가) 파일보다 큽니다", name = format!("{:?}", e.name)))?;
         if e.size < self.mini_cutoff {
             return self.read_mini_chain(e.start, size);
         }
         let out = self.read_chain(e.start, Some(size))?;
         if out.len() < size {
-            return Err("스트림이 잘렸습니다".into());
+            return Err(t!("스트림이 잘렸습니다").into());
         }
         Ok(out)
     }

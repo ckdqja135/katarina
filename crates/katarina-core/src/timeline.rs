@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use katarina_i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 
 use crate::effects::{Effects, Keyframes};
@@ -208,9 +209,9 @@ impl TrackChannels {
     /// 트랙 유형 이름(FilmCraft 한국어 용어).
     pub fn name(self) -> &'static str {
         match self {
-            TrackChannels::Stereo => "표준",
-            TrackChannels::Mono => "모노",
-            TrackChannels::Adaptive => "적응형",
+            TrackChannels::Stereo => t!("표준"),
+            TrackChannels::Mono => t!("모노"),
+            TrackChannels::Adaptive => t!("적응형"),
         }
     }
 }
@@ -238,11 +239,11 @@ impl AutomationMode {
     /// 이름(FilmCraft 한국어 용어).
     pub fn name(self) -> &'static str {
         match self {
-            AutomationMode::Off => "끔",
-            AutomationMode::Read => "읽기",
-            AutomationMode::Latch => "래치",
-            AutomationMode::Touch => "터치",
-            AutomationMode::Write => "쓰기",
+            AutomationMode::Off => t!("끔"),
+            AutomationMode::Read => t!("읽기"),
+            AutomationMode::Latch => t!("래치"),
+            AutomationMode::Touch => t!("터치"),
+            AutomationMode::Write => t!("쓰기"),
         }
     }
 
@@ -283,9 +284,9 @@ impl Lane {
     /// 이름(트랙 키프레임 메뉴, FilmCraft 한국어 용어).
     pub fn name(self) -> &'static str {
         match self {
-            Lane::Volume => "볼륨",
-            Lane::Pan => "패너",
-            Lane::Mute => "음소거",
+            Lane::Volume => t!("볼륨"),
+            Lane::Pan => t!("패너"),
+            Lane::Mute => t!("음소거"),
         }
     }
 }
@@ -470,11 +471,11 @@ impl TransitionKind {
     /// 이름(FilmCraft 한국어 용어).
     pub fn name(self) -> &'static str {
         match self {
-            TransitionKind::CrossDissolve => "교차 디졸브",
-            TransitionKind::DipToBlack => "검정으로 물들이기",
-            TransitionKind::ConstantPower => "일정 파워",
-            TransitionKind::ConstantGain => "일정 게인",
-            TransitionKind::ExponentialFade => "지수 페이드",
+            TransitionKind::CrossDissolve => t!("교차 디졸브"),
+            TransitionKind::DipToBlack => t!("검정으로 물들이기"),
+            TransitionKind::ConstantPower => t!("일정 파워"),
+            TransitionKind::ConstantGain => t!("일정 게인"),
+            TransitionKind::ExponentialFade => t!("지수 페이드"),
         }
     }
 }
@@ -902,7 +903,7 @@ impl Sequence {
     /// 새 서브믹스 트랙(`서브믹스 N`)을 맨 뒤에 더한다.
     pub(crate) fn add_submix(&mut self, channels: TrackChannels, ids: &mut Ids) -> TrackId {
         let id = TrackId(ids.fresh());
-        let mut track = Track::new(id, TrackKind::Audio, format!("서브믹스 {}", self.submixes.len() + 1));
+        let mut track = Track::new(id, TrackKind::Audio, tf!("서브믹스 {n}", n = self.submixes.len() + 1));
         track.channels = channels;
         self.submixes.push(track);
         id

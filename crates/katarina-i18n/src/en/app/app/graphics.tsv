@@ -1,0 +1,5 @@
+# crates/katarina-app/src/app/graphics.rs — 그래픽 레이어 편집. 형식: crates/katarina-i18n/src/table.rs
+그래픽 클립이 없습니다.	There is no graphic clip.
+레이어가 없습니다.	The layer doesn't exist.
+글자 레이어가 아닙니다.	Not a text layer.
+세로 텍스트는 언제나 포인트 텍스트입니다.	Vertical text is always point text.

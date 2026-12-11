@@ -1,0 +1,17 @@
+# crates/katarina-core/src/label.rs — 레이블 16가지의 원래 이름(Label::name과 같은 영어). 형식: crates/katarina-i18n/src/table.rs
+바이올렛	Violet
+아이리스	Iris
+캐리비안	Caribbean
+라벤더	Lavender
+세룰리안	Cerulean
+포레스트	Forest
+로즈	Rose
+망고	Mango
+보라	Purple
+파랑	Blue
+청록	Teal
+마젠타	Magenta
+황갈색	Tan
+초록	Green
+갈색	Brown
+노랑	Yellow

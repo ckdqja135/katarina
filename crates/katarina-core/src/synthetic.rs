@@ -13,6 +13,7 @@
 
 use std::path::PathBuf;
 
+use katarina_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{AssetId, AudioStreamInfo, MediaAsset, MediaInfo, MediaKind, VideoStreamInfo};
@@ -49,12 +50,12 @@ impl Synthetic {
     /// 새로 만들 때의 이름(FilmCraft 한국어 번역과 같다).
     pub fn default_name(self) -> &'static str {
         match self {
-            Synthetic::Adjustment => "조정 레이어",
-            Synthetic::ColorMatte { .. } => "색상 매트",
-            Synthetic::BlackVideo => "블랙 비디오",
-            Synthetic::TransparentVideo => "투명 비디오",
-            Synthetic::BarsAndTone => "컬러 바 및 톤",
-            Synthetic::CountingLeader => "범용 카운트다운 리더",
+            Synthetic::Adjustment => t!("조정 레이어"),
+            Synthetic::ColorMatte { .. } => t!("색상 매트"),
+            Synthetic::BlackVideo => t!("블랙 비디오"),
+            Synthetic::TransparentVideo => t!("투명 비디오"),
+            Synthetic::BarsAndTone => t!("컬러 바 및 톤"),
+            Synthetic::CountingLeader => t!("범용 카운트다운 리더"),
         }
     }
 

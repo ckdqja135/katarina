@@ -1,0 +1,27 @@
+# crates/katarina-app/src/ai.rs — 받아쓰기 언어, API 키, AI 서비스 오류. 형식: crates/katarina-i18n/src/table.rs
+# 받아쓰기 언어("한국어"는 인터페이스 언어 이름과 겹쳐 문맥을 붙인다)
+transcribe_language	한국어	Korean
+영어	English
+일본어	Japanese
+중국어	Chinese
+스페인어	Spanish
+프랑스어	French
+독일어	German
+자동 감지	Auto-detect
+# API 키
+키가 너무 짧습니다.	The key is too short.
+키에 쓸 수 없는 글자가 있습니다.	The key contains characters that can't be used.
+키체인을 쓰지 못했습니다.	Couldn't access the keychain.
+이 운영체제에서는 키를 키체인에 저장할 수 없습니다.	Keys can't be stored in the keychain on this operating system.
+# 서비스 오류
+{name}에 연결하지 못했습니다. 인터넷 연결을 확인하세요.	Couldn't connect to {name}. Check your internet connection.
+{name}의 응답이 너무 늦어 멈췄습니다. 인터넷 연결을 확인하고 다시 하세요.	{name} took too long to respond, so the request was stopped. Check your internet connection and try again.
+{name}에 요청을 보내지 못했습니다(curl을 실행하지 못했습니다).	Couldn't send the request to {name} (curl could not be run).
+{name}이(가) 키를 받지 않았습니다. AI 설정에서 {name} 키를 확인하세요.	{name} rejected the key. Check the {name} key in AI Settings.
+{name} 사용 한도에 걸렸습니다. 잠시 뒤에 다시 하거나 그 계정의 한도와 요금을 확인하세요.	The {name} usage limit was reached. Try again later, or check that account's limits and billing.
+{name} 계정의 크레딧이 부족합니다.	The {name} account doesn't have enough credits.
+보낸 소리 파일이 {name}의 크기 한도를 넘었습니다.	The audio file sent is over {name}'s size limit.
+{name}이(가) 요청을 받지 않았습니다(HTTP {status}): {why}	{name} rejected the request (HTTP {status}): {why}
+{name}이(가) 요청을 받지 않았습니다(HTTP {status}). AI 설정의 모델 이름을 확인하세요.	{name} rejected the request (HTTP {status}). Check the model name in AI Settings.
+{name} 서버에 문제가 있습니다(HTTP {status}). 잠시 뒤에 다시 하세요.	{name} is having server problems (HTTP {status}). Try again later.
+{name}에서 오류가 났습니다(HTTP {status}).	{name} returned an error (HTTP {status}).

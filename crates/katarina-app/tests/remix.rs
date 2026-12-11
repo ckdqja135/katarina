@@ -182,3 +182,62 @@ fn remix_enables_retargets_and_reverts() {
         (original.frames, original.source_in, None)
     );
 }
+
+/// 리믹스 도구(FilmCraft와 같다): 음악 클립의 오른쪽 끝을 끌어 놓으면 분석한 뒤 박자에 맞춰 그 길이로 리믹스한다.
+#[test]
+fn the_remix_tool_remixes_a_music_clip_to_the_dragged_length() {
+    use eframe::egui::{Event, PointerButton};
+    let mut e = editor();
+    let original = e.track_clip(false);
+    let video = e.track_clip(true);
+    let rate = e.app().project().sequence().unwrap().frame_rate();
+    // 도구 패널의 잔물결 편집 도구 묶음을 오른쪽 클릭해 리믹스 도구를 고른다.
+    let ripple = e
+        .harness
+        .get_by_role_and_label(Role::Button, "잔물결 편집 도구 (B)")
+        .rect()
+        .center();
+    e.harness.hover_at(ripple);
+    e.steps(1);
+    for pressed in [true, false] {
+        e.harness.event(Event::PointerButton {
+            pos: ripple,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        e.steps(1);
+    }
+    e.steps(2);
+    e.harness
+        .get_all_by_role(Role::Button)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l.ends_with("리믹스 도구")))
+        .expect("the remix tool in the flyout")
+        .click();
+    e.steps(2);
+    assert_eq!(e.app().tool(), katarina_app::timeline::Tool::Remix);
+
+    // 끝을 20초(600프레임)로 끈다(줄 가운데의 볼륨 선은 피한다).
+    let seq = e.app().project().sequence().unwrap();
+    let above = eframe::egui::vec2(0.0, -10.0);
+    let from = e.app().timeline().edge_point(seq, "A1", original.end().0).unwrap() + above;
+    let to = e.app().timeline().edge_point(seq, "A1", 600).unwrap() + above;
+    e.harness.hover_at(from);
+    e.steps(1);
+    e.harness.drag_at(from);
+    e.steps(1);
+    e.harness.hover_at(from + (to - from) * 0.5);
+    e.steps(1);
+    e.harness.hover_at(to);
+    e.steps(1);
+    e.harness.drop_at(to);
+    e.steps(2);
+    e.until("the analysis", |a| !a.is_remixing());
+    let clip = e.track_clip(false);
+    assert!(clip.remix.is_some(), "remixed");
+    let seconds = clip.frames as f64 / rate.as_f64();
+    assert!((seconds - 20.0).abs() <= 0.5, "{seconds}");
+    assert_eq!(clip.start, original.start);
+    assert_eq!(e.track_clip(true), video, "the video clip stays");
+    assert_eq!(e.app().project().history().last().map(|h| h.label), Some("리믹스"));
+}

@@ -1,0 +1,46 @@
+# crates/katarina-app/src/app/essential_sound.rs — 기본 사운드 패널. 형식: crates/katarina-i18n/src/table.rs
+사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {path}	Couldn't read the preset file, so it was not overwritten: {path}
+사전 설정 파일을 쓰지 못했습니다: {e}	Couldn't write the preset file: {e}
+사전 설정 이름을 입력하세요.	Enter a preset name.
+“{name}”은(는) 내장 사전 설정의 이름입니다.	“{name}” is the name of a built-in preset.
+소리를 분석하지 못했습니다.	Couldn't analyze the audio.
+FFmpeg를 찾지 못해 소리를 분석할 수 없습니다.	FFmpeg was not found, so the audio can't be analyzed.
+기본 사운드 {name}	Essential Sound {name}
+오디오 클립을 선택한 뒤 사전 설정을 클릭해 적용합니다.	Select audio clips, then click a preset to apply it.
+{name}(사용자)	{name} (user)
+여기서 편집할 오디오 클립을 선택하세요	Select audio clips to edit them here
+여러 클립 선택됨	Multiple Clips Selected
+선택한 클립의 오디오 유형이 다릅니다. 함께 편집하려면 한 유형을 지정하세요.	The selected clips have different audio types. Assign one type to edit them together.
+선택 항목에 오디오 유형 지정:	Assign an audio type to the selection:
+오디오 유형 지우기	Clear Audio Type
+사전 설정:	Preset:
+(사용자 정의)	(Custom)
+사전 설정 저장	Save Preset
+사전 설정 삭제	Delete Preset
+사전 설정 이름	Preset name
+EQ 사전 설정	EQ Preset
+수량	Amount
+EQ 수량	EQ Amount
+저음	Low Tone
+고음	High Tone
+믹스	Mix
+음성 향상 믹스	Enhance Speech Mix
+잔향 사전 설정	Reverb Preset
+잔향 수량	Reverb Amount
+음악을 목표 길이로 리믹스하는 기능은 아직 없습니다. 대신 클립을 트림하고 크로스페이드를 추가하세요.	Remixing music to a target duration is not available yet. Trim the clip and add a crossfade instead.
+팬	Pan
+자동 일치	Auto-Match
+재는 중…	Measuring…
+아직 일치 안 됨	Not matched yet
+클립 {count}개를 각각 개별 일치시킵니다.	Each of the {count} clips is matched individually.
+더킹 기준:	Duck against:
+더킹 기준: {kind}	Duck against: {kind}
+더킹 기준: 태그 없음	Duck against: Untagged
+태그 없음	Untagged
+감도	Sensitivity
+감소량	Reduce By
+페이드	Fade
+키프레임 생성	Generate Keyframes
+클립 볼륨	Clip Volume
+음소거	Mute
+{name} 수량	{name} Amount

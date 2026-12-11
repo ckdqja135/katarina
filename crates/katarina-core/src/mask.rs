@@ -13,6 +13,7 @@
 //! - 키프레임 시각은 다른 효과처럼 원본 시각이다. 재생 헤드에서 바꾼 값은 시계가 켜져 있으면 그 자리의
 //!   키프레임이 된다. 꼭짓점을 지우거나 모서리를 둥글게 하면 모든 키프레임에 같이 한다.
 
+use katarina_i18n::{t, tc, tf};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
@@ -313,13 +314,13 @@ impl MaskMode {
 
     pub fn name(self) -> &'static str {
         match self {
-            MaskMode::None => "없음",
-            MaskMode::Add => "추가",
-            MaskMode::Subtract => "빼기",
-            MaskMode::Intersect => "교차",
-            MaskMode::Lighten => "밝게 하기",
-            MaskMode::Darken => "어둡게 하기",
-            MaskMode::Difference => "차이",
+            MaskMode::None => t!("없음"),
+            MaskMode::Add => t!("추가"),
+            MaskMode::Subtract => t!("빼기"),
+            MaskMode::Intersect => tc!("mask", "교차"),
+            MaskMode::Lighten => t!("밝게 하기"),
+            MaskMode::Darken => t!("어둡게 하기"),
+            MaskMode::Difference => t!("차이"),
         }
     }
 
@@ -363,9 +364,9 @@ impl TrackMethod {
 
     pub fn name(self) -> &'static str {
         match self {
-            TrackMethod::Position => "위치",
-            TrackMethod::PositionRotation => "위치 및 회전",
-            TrackMethod::PositionScaleRotation => "위치, 비율 및 회전",
+            TrackMethod::Position => tc!("property", "위치"),
+            TrackMethod::PositionRotation => t!("위치 및 회전"),
+            TrackMethod::PositionScaleRotation => t!("위치, 비율 및 회전"),
         }
     }
 }
@@ -389,10 +390,10 @@ impl MaskParam {
 
     pub fn name(self) -> &'static str {
         match self {
-            MaskParam::Path => "마스크 패스",
-            MaskParam::Feather => "마스크 페더",
-            MaskParam::Opacity => "마스크 불투명도",
-            MaskParam::Expansion => "마스크 확장",
+            MaskParam::Path => t!("마스크 패스"),
+            MaskParam::Feather => t!("마스크 페더"),
+            MaskParam::Opacity => t!("마스크 불투명도"),
+            MaskParam::Expansion => t!("마스크 확장"),
         }
     }
 
@@ -810,19 +811,19 @@ impl MaskEdit {
     /// 작업 내역의 이름.
     pub fn label(&self) -> &'static str {
         match self {
-            MaskEdit::Create { .. } => "마스크 만들기",
-            MaskEdit::Delete { .. } => "마스크 삭제",
-            MaskEdit::Change { .. } => "마스크 변경",
-            MaskEdit::SetValue { .. } => "효과 매개변수 변경",
-            MaskEdit::MoveVertices { .. } | MaskEdit::MoveHandle { .. } => "마스크 꼭짓점 이동",
-            MaskEdit::Translate { .. } => "마스크 이동",
-            MaskEdit::AddVertex { .. } => "마스크 꼭짓점 추가",
-            MaskEdit::DeleteVertex { .. } => "마스크 꼭짓점 삭제",
-            MaskEdit::ConvertVertex { .. } => "마스크 꼭짓점 변환",
-            MaskEdit::RoundCorners { .. } => "마스크 모서리 둥글게",
-            MaskEdit::Track { .. } => "마스크 추적",
-            MaskEdit::ToggleAnimation { .. } => "애니메이션 전환",
-            MaskEdit::ToggleKeyframe { .. } => "키프레임 추가/제거",
+            MaskEdit::Create { .. } => t!("마스크 만들기"),
+            MaskEdit::Delete { .. } => t!("마스크 삭제"),
+            MaskEdit::Change { .. } => t!("마스크 변경"),
+            MaskEdit::SetValue { .. } => t!("효과 매개변수 변경"),
+            MaskEdit::MoveVertices { .. } | MaskEdit::MoveHandle { .. } => t!("마스크 꼭짓점 이동"),
+            MaskEdit::Translate { .. } => t!("마스크 이동"),
+            MaskEdit::AddVertex { .. } => t!("마스크 꼭짓점 추가"),
+            MaskEdit::DeleteVertex { .. } => t!("마스크 꼭짓점 삭제"),
+            MaskEdit::ConvertVertex { .. } => t!("마스크 꼭짓점 변환"),
+            MaskEdit::RoundCorners { .. } => t!("마스크 모서리 둥글게"),
+            MaskEdit::Track { .. } => t!("마스크 추적"),
+            MaskEdit::ToggleAnimation { .. } => t!("애니메이션 전환"),
+            MaskEdit::ToggleKeyframe { .. } => t!("키프레임 추가/제거"),
         }
     }
 }
@@ -842,13 +843,16 @@ fn apply(masks: &mut Vec<Mask>, edit: MaskEdit, at: Tick) -> Result<(), EditErro
                 return Err(EditError::MaskVertices);
             }
             let uid = masks.iter().map(|m| m.uid).max().unwrap_or(0) + 1;
+            // 다음 번호: 지금 언어의 이름 틀("마스크 ({n})")로 지은 이름들 가운데 가장 큰 번호 + 1.
+            let template = t!("마스크 ({n})");
+            let (head, tail) = template.split_once("{n}").unwrap_or((template, ""));
             let n = masks
                 .iter()
-                .filter_map(|m| m.name.strip_prefix("마스크 (")?.strip_suffix(')')?.parse::<u64>().ok())
+                .filter_map(|m| m.name.strip_prefix(head)?.strip_suffix(tail)?.parse::<u64>().ok())
                 .max()
                 .unwrap_or(0)
                 + 1;
-            masks.push(Mask::new(uid, format!("마스크 ({n})"), path));
+            masks.push(Mask::new(uid, tf!("마스크 ({n})", n), path));
         }
         MaskEdit::Delete { mask } => {
             let i = masks.iter().position(|m| m.uid == mask).ok_or(EditError::NoMask)?;

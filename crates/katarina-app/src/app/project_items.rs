@@ -9,6 +9,7 @@
 //! - 하위 시퀀스는 프로젝트 패널에서 고르고 소스 모니터에 연다(FilmCraft와 같다). 타임라인은 그대로다.
 
 use katarina_core::{AssetId, ClipId, EditCommand, Label, MediaAsset, Tick};
+use katarina_i18n::t;
 
 use super::{KatarinaApp, MessageKind, Pick, Prompt};
 use crate::dock::Panel;
@@ -300,7 +301,7 @@ impl KatarinaApp {
         self.edit(EditCommand::MakeSubsequence { clips });
         if self.project.sequences().count() == before {
             // 고른 클립이 모두 시작~끝 표시 밖이거나, 표시 안의 대상 트랙이 비었다.
-            self.say(MessageKind::Error, "하위 시퀀스로 복사할 클립이 없습니다.");
+            self.say(MessageKind::Error, t!("하위 시퀀스로 복사할 클립이 없습니다."));
         } else if let Some(id) = self.project.sequences().last().map(|s| s.id()) {
             self.choose(Some(id));
             self.open_source(id, 0);

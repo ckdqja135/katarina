@@ -21,6 +21,7 @@ use eframe::egui::{self, Key, RichText, TextureHandle};
 use katarina_core::{
     AssetId, CameraPage, ClipId, EditCommand, MediaKind, MulticamAudio, SeqFrame, SyncPoint, Tick, TrackId,
 };
+use katarina_i18n::{t, tc, tf};
 use katarina_media::{AudioBackend, Player, VideoFrame};
 
 use super::{Action, KatarinaApp, MessageKind, source};
@@ -120,56 +121,56 @@ const MAX_OFFSET: i64 = 100_000;
 /// 동기화 지점 고르기(FilmCraft와 같은 다섯 가지)와 오프셋. 타임코드는 시를 무시할 수 있고, 클립 마커는 이름으로 고를
 /// 수 있다.
 fn sync_choice(ui: &mut egui::Ui, point: &mut SyncPoint, offset: &mut i64) {
-    ui.label(RichText::new("동기화 지점:").color(theme::TEXT_DIM));
+    ui.label(RichText::new(t!("동기화 지점:")).color(theme::text_dim()));
     ui.horizontal_wrapped(|ui| {
-        ui.radio_value(point, SyncPoint::InPoints, "시작 표시");
-        ui.radio_value(point, SyncPoint::OutPoints, "끝 표시");
+        ui.radio_value(point, SyncPoint::InPoints, tc!("sync_point", "시작 표시"));
+        ui.radio_value(point, SyncPoint::OutPoints, tc!("sync_point", "끝 표시"));
         let timecode = matches!(point, SyncPoint::Timecode { .. });
-        if ui.radio(timecode, "타임코드").clicked() && !timecode {
+        if ui.radio(timecode, t!("타임코드")).clicked() && !timecode {
             *point = SyncPoint::Timecode { ignore_hours: false };
         }
         let markers = matches!(point, SyncPoint::ClipMarkers { .. });
-        if ui.radio(markers, "클립 마커").clicked() && !markers {
+        if ui.radio(markers, t!("클립 마커")).clicked() && !markers {
             *point = SyncPoint::ClipMarkers { name: String::new() };
         }
         let audio = matches!(point, SyncPoint::Audio(_));
-        if ui.radio(audio, "오디오").clicked() && !audio {
+        if ui.radio(audio, t!("오디오")).clicked() && !audio {
             *point = SyncPoint::Audio(Vec::new());
         }
     });
     match point {
         SyncPoint::Timecode { ignore_hours } => {
-            ui.checkbox(ignore_hours, "시 무시");
+            ui.checkbox(ignore_hours, t!("시 무시"));
         }
         SyncPoint::ClipMarkers { name } => {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("마커 이름:").color(theme::TEXT_DIM));
+                ui.label(RichText::new(t!("마커 이름:")).color(theme::text_dim()));
                 let r = ui.add(
                     egui::TextEdit::singleline(name)
-                        .hint_text("첫 마커")
+                        .hint_text(t!("첫 마커"))
                         .desired_width(160.0),
                 );
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "마커 이름"));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("마커 이름")));
             });
         }
         _ => {}
     }
     ui.horizontal(|ui| {
-        ui.label(RichText::new("오프셋:").color(theme::TEXT_DIM));
+        ui.label(RichText::new(t!("오프셋:")).color(theme::text_dim()));
         let r = ui.add(
             egui::DragValue::new(offset)
                 .range(-MAX_OFFSET..=MAX_OFFSET)
                 .speed(0.2)
-                .suffix(" 프레임"),
+                .suffix(t!(" 프레임")),
         );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "오프셋"));
-        r.on_hover_text("기준이 아닌 클립을 그만큼 뒤에 놓습니다(음수면 앞에).");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("오프셋")));
+        r.on_hover_text(t!("기준이 아닌 클립을 그만큼 뒤에 놓습니다(음수면 앞에)."));
     });
 }
 
 /// 대화상자 제목.
 fn title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::semibold(14.0)).color(theme::TEXT));
+    ui.label(RichText::new(text).font(theme::semibold(14.0)).color(theme::text()));
     ui.add_space(8.0);
 }
 
@@ -199,7 +200,7 @@ impl KatarinaApp {
         };
         let has_video = |id: AssetId| self.project.asset(id).is_some_and(|a| a.info.video.is_some());
         let first = dialog.items.iter().find(|(id, _, on)| *on && has_video(*id));
-        let fallback = first.map_or(String::new(), |(_, name, _)| format!("{name} 멀티캠"));
+        let fallback = first.map_or(String::new(), |(_, name, _)| tf!("{name} 멀티캠", name));
         let ready = first.is_some();
         let mut done = None;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
@@ -207,20 +208,22 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                title(ui, "멀티 카메라 소스 시퀀스 만들기");
+                title(ui, t!("멀티 카메라 소스 시퀀스 만들기"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("시퀀스 이름:").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("시퀀스 이름:")).color(theme::text_dim()));
                     let edit = egui::TextEdit::singleline(&mut dialog.name)
                         .hint_text(&fallback)
                         .desired_width(f32::INFINITY);
                     let r = ui.add(edit);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "시퀀스 이름"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("시퀀스 이름")));
                 });
                 ui.add_space(8.0);
-                ui.label(RichText::new("카메라로 쓸 클립(영상이 있는 클립이 카메라 1부터)").color(theme::TEXT_DIM));
+                ui.label(
+                    RichText::new(t!("카메라로 쓸 클립(영상이 있는 클립이 카메라 1부터)")).color(theme::text_dim()),
+                );
                 egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                     if dialog.items.is_empty() {
-                        ui.label(RichText::new("(가져온 클립 없음)").color(theme::TEXT_FAINT));
+                        ui.label(RichText::new(t!("(가져온 클립 없음)")).color(theme::text_faint()));
                     }
                     for (_, name, on) in &mut dialog.items {
                         ui.checkbox(on, name.as_str());
@@ -230,10 +233,10 @@ impl KatarinaApp {
                 sync_choice(ui, &mut dialog.sync, &mut dialog.offset);
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("오디오:").color(theme::TEXT_DIM));
-                    ui.radio_value(&mut dialog.audio, MulticamAudio::Camera1, "카메라 1");
-                    ui.radio_value(&mut dialog.audio, MulticamAudio::AllCameras, "모든 카메라");
-                    ui.radio_value(&mut dialog.audio, MulticamAudio::SwitchAudio, "오디오 전환");
+                    ui.label(RichText::new(t!("오디오:")).color(theme::text_dim()));
+                    ui.radio_value(&mut dialog.audio, MulticamAudio::Camera1, t!("카메라 1"));
+                    ui.radio_value(&mut dialog.audio, MulticamAudio::AllCameras, t!("모든 카메라"));
+                    ui.radio_value(&mut dialog.audio, MulticamAudio::SwitchAudio, t!("오디오 전환"));
                 });
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, ready) {
                     done = Some(pressed);
@@ -314,7 +317,7 @@ impl KatarinaApp {
         let sounds = count - videos;
         // 영상 클립(없으면 첫 소리 클립)이 기준이다.
         let first = picked.iter().find(|(id, _, _)| has_video(*id)).or(picked.first());
-        let fallback = first.map_or(String::new(), |(_, name, _)| format!("{name} - 병합됨"));
+        let fallback = first.map_or(String::new(), |(_, name, _)| tf!("{name} - 병합됨", name));
         let ready = videos <= 1 && (1..=katarina_core::MAX_MERGED_AUDIO).contains(&sounds) && count >= 2;
         let mut done = None;
         let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18));
@@ -322,28 +325,28 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(380.0);
-                title(ui, "클립 병합");
+                title(ui, t!("클립 병합"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("이름:").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("이름:")).color(theme::text_dim()));
                     let edit = egui::TextEdit::singleline(&mut dialog.name)
                         .hint_text(&fallback)
                         .desired_width(f32::INFINITY);
                     let r = ui.add(edit);
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "병합된 클립 이름"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("병합된 클립 이름")));
                 });
                 ui.add_space(8.0);
-                let hint = format!(
-                    "병합할 클립(영상 클립 하나와 소리만 있는 클립 1–{}개)",
-                    katarina_core::MAX_MERGED_AUDIO
+                let hint = tf!(
+                    "병합할 클립(영상 클립 하나와 소리만 있는 클립 1–{max}개)",
+                    max = katarina_core::MAX_MERGED_AUDIO
                 );
                 ui.label(RichText::new(hint).color(if ready || count < 2 {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 } else {
                     theme::WARNING
                 }));
                 egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
                     if dialog.items.is_empty() {
-                        ui.label(RichText::new("(가져온 클립 없음)").color(theme::TEXT_FAINT));
+                        ui.label(RichText::new(t!("(가져온 클립 없음)")).color(theme::text_faint()));
                     }
                     for (_, name, on) in &mut dialog.items {
                         ui.checkbox(on, name.as_str());
@@ -352,7 +355,7 @@ impl KatarinaApp {
                 ui.add_space(8.0);
                 sync_choice(ui, &mut dialog.sync, &mut dialog.offset);
                 ui.add_space(4.0);
-                ui.checkbox(&mut dialog.remove_video_audio, "AV 클립에서 오디오 제거");
+                ui.checkbox(&mut dialog.remove_video_audio, t!("AV 클립에서 오디오 제거"));
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, ready) {
                     done = Some(pressed);
                 }
@@ -443,32 +446,33 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(360.0);
-                title(ui, "클립 동기화");
+                title(ui, t!("클립 동기화"));
                 ui.label(
-                    RichText::new(format!(
-                        "클립 묶음 {units}개를 맞춥니다. 기준 트랙의 묶음은 그대로 있습니다."
+                    RichText::new(tf!(
+                        "클립 묶음 {units}개를 맞춥니다. 기준 트랙의 묶음은 그대로 있습니다.",
+                        units
                     ))
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
                 );
                 ui.add_space(8.0);
                 sync_choice(ui, &mut dialog.point, &mut dialog.offset);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("기준 트랙:").color(theme::TEXT_DIM));
-                    const LOWEST: &str = "가장 아래 비디오 트랙";
+                    ui.label(RichText::new(t!("기준 트랙:")).color(theme::text_dim()));
+                    let lowest = t!("가장 아래 비디오 트랙");
                     let shown = tracks
                         .iter()
                         .find(|(id, _)| Some(*id) == dialog.reference)
-                        .map_or(LOWEST, |(_, name)| name.as_str());
+                        .map_or(lowest, |(_, name)| name.as_str());
                     let r = egui::ComboBox::from_id_salt("sync-reference")
                         .selected_text(shown)
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut dialog.reference, None, LOWEST);
+                            ui.selectable_value(&mut dialog.reference, None, lowest);
                             for (id, name) in &tracks {
                                 ui.selectable_value(&mut dialog.reference, Some(*id), name);
                             }
                         });
                     r.response
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "기준 트랙"));
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("기준 트랙")));
                 });
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, units >= 2) {
                     done = Some(pressed);
@@ -555,8 +559,8 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.set_width(360.0);
-                title(ui, "카메라 편집");
-                ui.label(RichText::new("멀티 카메라 보기에 보일 카메라(끄면 숨깁니다)").color(theme::TEXT_DIM));
+                title(ui, t!("카메라 편집"));
+                ui.label(RichText::new(t!("멀티 카메라 보기에 보일 카메라(끄면 숨깁니다)")).color(theme::text_dim()));
                 ui.add_space(4.0);
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (k, (name, on)) in dialog.cameras.iter_mut().enumerate() {
@@ -567,23 +571,27 @@ impl KatarinaApp {
                                     egui::Role::CheckBox,
                                     true,
                                     *on,
-                                    format!("카메라 {} 보이기", k + 1),
+                                    tf!("카메라 {n} 보이기", n = k + 1),
                                 )
                             });
                             ui.label(format!("{}", k + 1));
                             let r = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
                             r.widget_info(|| {
-                                egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("카메라 {} 이름", k + 1))
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::TextInput,
+                                    true,
+                                    tf!("카메라 {n} 이름", n = k + 1),
+                                )
                             });
                         });
                     }
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("오디오:").color(theme::TEXT_DIM));
-                    ui.radio_value(&mut dialog.audio, MulticamAudio::Camera1, "카메라 1");
-                    ui.radio_value(&mut dialog.audio, MulticamAudio::AllCameras, "모든 카메라");
-                    ui.radio_value(&mut dialog.audio, MulticamAudio::SwitchAudio, "오디오 전환");
+                    ui.label(RichText::new(t!("오디오:")).color(theme::text_dim()));
+                    ui.radio_value(&mut dialog.audio, MulticamAudio::Camera1, t!("카메라 1"));
+                    ui.radio_value(&mut dialog.audio, MulticamAudio::AllCameras, t!("모든 카메라"));
+                    ui.radio_value(&mut dialog.audio, MulticamAudio::SwitchAudio, t!("오디오 전환"));
                 });
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, ready) {
                     done = Some(pressed);
@@ -619,7 +627,7 @@ impl KatarinaApp {
     fn start_audio_sync_with(&mut self, then: EditCommand, keys: Vec<u64>, sources: Vec<(AssetId, Tick, Tick)>) {
         let Ok(tools) = self.tools.clone() else { return };
         if self.audio_sync.is_some() {
-            self.say(MessageKind::Info, "소리로 맞추는 중입니다. 끝난 뒤에 다시 하세요.");
+            self.say(MessageKind::Info, t!("소리로 맞추는 중입니다. 끝난 뒤에 다시 하세요."));
             return;
         }
         let ranges: Vec<_> = sources
@@ -687,12 +695,12 @@ impl KatarinaApp {
             }
             Ok(None) => self.say(
                 MessageKind::Error,
-                "소리로 맞출 곳을 찾지 못했습니다. 모든 클립에 같은 소리가 녹음되어 있어야 합니다.",
+                t!("소리로 맞출 곳을 찾지 못했습니다. 모든 클립에 같은 소리가 녹음되어 있어야 합니다."),
             ),
-            Err(_) if cancelled => self.say(MessageKind::Info, "소리로 맞추기를 취소했습니다."),
+            Err(_) if cancelled => self.say(MessageKind::Info, t!("소리로 맞추기를 취소했습니다.")),
             Err(error) => {
                 log::warn!("could not read the audio to synchronize: {error}");
-                self.say(MessageKind::Error, "소리를 읽지 못해 맞추지 못했습니다.");
+                self.say(MessageKind::Error, t!("소리를 읽지 못해 맞추지 못했습니다."));
             }
         }
     }
@@ -708,6 +716,10 @@ impl KatarinaApp {
             self.finish_take();
             self.cameras = None;
             return;
+        }
+        // 비교 보기와 함께 보이지 않는다.
+        if self.program_view.display() == crate::monitor::DisplayMode::Comparison {
+            self.program_view.set_display(crate::monitor::DisplayMode::Composite);
         }
         let player = self.tools.as_ref().ok().map(|tools| {
             let ctx = self.ctx.clone();
@@ -855,7 +867,7 @@ impl KatarinaApp {
                 };
                 self.edit(EditCommand::SwitchCamera { clips, angle });
             }
-            None => self.say(MessageKind::Info, "재생 헤드에 멀티 카메라 클립 없음"),
+            None => self.say(MessageKind::Info, t!("재생 헤드에 멀티 카메라 클립 없음")),
         }
     }
 

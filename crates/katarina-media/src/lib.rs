@@ -6,6 +6,7 @@
 
 pub mod analysis;
 mod animate;
+mod audio_in;
 mod audio_out;
 pub mod blend;
 mod color_space;
@@ -27,11 +28,13 @@ pub mod process;
 pub mod remix;
 mod reverb;
 pub mod scene;
+pub mod speech;
 pub mod sync;
 mod synthetic;
 pub mod tools;
 
-pub use audio_out::SimulatedAudio;
+pub use audio_in::{AudioInput, DeviceInput, InputFormat};
+pub use audio_out::{AudioDevices, OutputConfig, SimulatedAudio, audio_devices, set_output_config};
 pub use decode::VideoFrame;
 pub use overview::Thumbnail;
 pub use player::{AudioBackend, AudioStatus, MAX_PREVIEW_SIZE, Player, Snapshot};

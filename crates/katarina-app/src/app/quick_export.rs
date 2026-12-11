@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use eframe::egui::{self, Color32, Pos2, RichText, vec2};
 use katarina_core::SeqFrame;
 use katarina_export::{DEFAULT_PRESET, preset_key};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::export_page::{ExportForm, bytes_text, file_safe};
 use super::{KatarinaApp, MessageKind};
@@ -47,7 +48,7 @@ impl KatarinaApp {
             return;
         }
         let Some(sequence) = self.project.sequence() else {
-            self.say(MessageKind::Error, "빠른 내보내기: 먼저 시퀀스를 여세요");
+            self.say(MessageKind::Error, t!("빠른 내보내기: 먼저 시퀀스를 여세요"));
             return;
         };
         let preset = self
@@ -123,30 +124,34 @@ impl KatarinaApp {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(340.0);
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("빠른 내보내기").strong().size(14.0));
+                        ui.label(RichText::new(t!("빠른 내보내기")).strong().size(14.0));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close |= ui.small_button("닫기").clicked();
+                            close |= ui.small_button(t!("닫기")).clicked();
                         });
                     });
                     ui.add_enabled_ui(!busy, |ui| {
-                        ui.label(RichText::new("파일 이름 및 위치").size(11.5).color(theme::TEXT_DIM));
+                        ui.label(
+                            RichText::new(t!("파일 이름 및 위치"))
+                                .size(11.5)
+                                .color(theme::text_dim()),
+                        );
                         let r = ui.add(egui::TextEdit::singleline(&mut q.name).desired_width(f32::INFINITY));
-                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "파일 이름"));
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("파일 이름")));
                         browse = ui
                             .link(RichText::new(&q.folder).size(11.5))
-                            .on_hover_text("위치")
+                            .on_hover_text(t!("위치"))
                             .clicked();
                         ui.add_space(4.0);
-                        ui.label(RichText::new("사전 설정").size(11.5).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(t!("사전 설정")).size(11.5).color(theme::text_dim()));
                         egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
                             for preset in &presets {
                                 let selected = preset_key(&preset.name) == preset_key(&q.preset);
                                 let r = ui
                                     .add(
-                                        egui::Button::selectable(selected, preset.name.as_str())
+                                        egui::Button::selectable(selected, t_dyn(&preset.name))
                                             .min_size(vec2(320.0, 0.0)),
                                     )
-                                    .on_hover_text(&preset.description);
+                                    .on_hover_text(t_dyn(&preset.description));
                                 if r.clicked() {
                                     picked = Some(preset.clone());
                                 }
@@ -154,16 +159,16 @@ impl KatarinaApp {
                         });
                         ui.add_space(4.0);
                         ui.label(
-                            RichText::new(format!(
-                                "예상 파일 크기: {}",
-                                estimate.map_or_else(|| "–".to_string(), bytes_text)
+                            RichText::new(tf!(
+                                "예상 파일 크기: {size}",
+                                size = estimate.map_or_else(|| "–".to_string(), bytes_text)
                             ))
                             .size(11.5)
-                            .color(theme::TEXT_DIM),
+                            .color(theme::text_dim()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let button = egui::Button::new(RichText::new("내보내기").color(Color32::WHITE))
-                                .fill(theme::ACCENT)
+                            let button = egui::Button::new(RichText::new(t!("내보내기")).color(Color32::WHITE))
+                                .fill(theme::accent())
                                 .corner_radius(12.0)
                                 .min_size(vec2(90.0, 26.0));
                             go = ui.add_enabled(!q.name.trim().is_empty(), button).clicked();
@@ -217,7 +222,7 @@ impl KatarinaApp {
             return false;
         }
         self.quick_preset = Some(preset.name);
-        self.say(MessageKind::Info, format!("빠른 내보내기: {}", path.display()));
+        self.say(MessageKind::Info, tf!("빠른 내보내기: {path}", path = path.display()));
         true
     }
 }

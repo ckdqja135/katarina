@@ -13,6 +13,8 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use katarina_i18n::t;
+
 use crate::edit::{EditError, SourceRange};
 use crate::model::{AssetId, AudioStreamInfo, ClipId, MediaAsset, MediaInfo, MediaKind, TransitionId, VideoStreamInfo};
 use crate::render::{RenderError, RenderPlan};
@@ -219,7 +221,7 @@ pub(crate) fn nest(
     let video_only = !video.is_empty() && (audio.len() > 1 || audio.first().is_some_and(|&a| others_in_the_way(a)));
     let stays = |kind: TrackKind| video_only && kind == TrackKind::Audio;
     let name = match name.trim() {
-        "" => next_name(sequences, "중첩 시퀀스"),
+        "" => next_name(sequences, t!("중첩 시퀀스")),
         name => name.to_string(),
     };
 

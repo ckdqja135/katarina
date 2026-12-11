@@ -1,0 +1,128 @@
+# core/project.rs
+전환 지속 시간 설정	Set Transition Duration
+자막 추가	Add captions
+자막 텍스트 편집	Edit Caption Text
+자막 삭제	Delete Captions
+시퀀스 설정	Sequence Settings
+프레임 고정 옵션	Frame Hold Options
+필드 옵션	Field Options
+클립 수정: 타임코드	Modify Clip: Timecode
+푸티지 해석	Interpret Footage
+미디어 연결	Link Media
+오프라인으로 만들기	Make Offline
+하위 클립 만들기	Make Subclip
+장면 편집 감지	Scene Edit Detection
+하위 클립 편집	Edit Subclip
+슬라이드	Slide
+그래픽 레이어 삭제	Delete Graphic Layer
+오디오 게인	Audio Gain
+이름 바꾸기	Rename
+믹스 트랙 노멀라이즈	Normalize Mix Track
+반응형 디자인 - 시간	Responsive Design - Time
+효과 제거	Remove Effect
+새 시퀀스	New Sequence
+기본 전환 적용	Apply Default Transitions
+새 색상 매트	New Color Matte
+색상 매트 색상	Color Matte Color
+시퀀스 단순화	Simplify Sequence
+멀티 카메라 소스 시퀀스 만들기	Create Multi-Camera Source Sequence
+클립 병합	Merge Clips
+멀티 카메라 녹화	Multi-Camera Record
+멀티카메라 클립 펼치기	Flatten
+카메라 편집	Edit Cameras
+오디오 유형 지우기	Clear Audio Type
+라우드니스 자동 일치	Auto-Match Loudness
+더킹 키프레임 생성	Generate Ducking Keyframes
+트랙 추가	Add Tracks
+트랙 삭제	Delete Tracks
+연결 해제	Unlink
+음소거	Mute
+솔로	Solo
+history	자르기	Razor
+자막 트랙 추가	Add Captions Track
+자막 이동	Move Caption
+자막 다듬기	Trim Caption
+자막 가져오기	Import Captions
+화자 이름 바꾸기	Rename Speaker
+속도/지속 시간	Speed/Duration
+시간 보간: 프레임 샘플링	Time Interpolation: Frame Sampling
+시간 보간: 프레임 혼합	Time Interpolation: Frame Blending
+시간 보간: 광학 흐름	Time Interpolation: Optical Flow
+프록시 연결	Attach Proxies
+교차 디졸브 적용	Apply Cross Dissolve
+검정으로 물들이기 적용	Apply Dip to Black
+일정 파워 적용	Apply Constant Power
+일정 게인 적용	Apply Constant Gain
+지수 페이드 적용	Apply Exponential Fade
+챕터 마커 추가	Add Chapter Marker
+플래시 큐 마커 추가	Add Flash Cue Marker
+마커 편집	Edit Marker
+마커 삭제	Delete Marker
+소스 마커 추가	Add Source Marker
+소스 마커 지우기	Clear Source Markers
+클립 놓기	Place Clip
+클립 이동	Move Clip
+클립 복사	Copy Clip
+history	다듬기	Trim
+리플 편집	Ripple Edit
+롤링 편집	Rolling Edit
+밀어넣기	Insert
+history	표시	Show
+시퀀스로 자동화	Automate to Sequence
+효과 적용	Apply Effect
+새 그래픽	New Graphic
+자막 스타일	Caption Style
+그래픽 레이어 추가	Add Graphic Layer
+롤/크롤 옵션	Roll/Crawl Options
+그래픽 템플릿 적용	Apply Graphics Template
+오디오 채널 수정	Modify Audio Channels
+트랙 믹서 조정	Adjust Track Mixer
+트랙 믹서 설정	Track Mixer Settings
+서브믹스 트랙 삭제	Delete Submix Track
+트랙 키프레임 추가	Add Track Keyframe
+트랙 키프레임 이동	Move Track Keyframe
+트랙 키프레임 삭제	Delete Track Keyframe
+키프레임 지우기	Clear Keyframes
+키프레임 붙여넣기	Paste Keyframes
+시간 다시 매기기	Time Remapping
+시간 다시 매기기 속도	Time Remapping Speed
+속도 전환	Speed Transition
+키프레임 이동	Move Keyframe
+정지 구간	Hold
+거꾸로 재생	Reverse
+속도 전환 곡선	Speed Transition Curve
+키프레임 보간	Keyframe Interpolation
+키프레임 편집	Edit Keyframe
+글꼴 바꾸기	Change Font
+효과 켜기/끄기	Toggle Effect
+중첩	Nest
+특성 붙여넣기	Paste Attributes
+특성 제거	Remove Attributes
+새 조정 레이어	New Adjustment Layer
+새 블랙 비디오	New Black Video
+새 투명 비디오	New Transparent Video
+새 컬러 바 및 톤	New Bars and Tone
+새 범용 카운트다운 리더	New Universal Counting Leader
+빈으로 이동	Move to Bin
+타임라인 가져오기	Import Timeline
+카메라 바꾸기	Switch Camera
+카메라로 자르기	Cut to Camera
+멀티 카메라 사용	Enable Multi-Camera
+동기화	Synchronize
+사운드 사전 설정 적용	Apply Sound Preset
+사운드 사전 설정 저장	Save Sound Preset
+트랙 잠금	Lock Track
+트랙 출력	Track Output
+동기화 잠금	Sync Lock
+트랙 대상	Track Targeting
+소스 패치	Source Patching
+시퀀스 {n}	Sequence {n}
+시퀀스 01	Sequence 01
+채널 {n}	Channel {n}
+장면 편집	Scene Edit
+{base} 장면	{base} Scenes
+{base} 장면 {n}	{base} Scene {n}
+챕터 {n}	Chapter {n}
+큐 포인트 {n}	Cue Point {n}
+새 검색 빈	New Search Bin
+속도 조정	Rate Stretch

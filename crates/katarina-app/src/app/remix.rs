@@ -15,6 +15,8 @@ use eframe::egui::{self, DragValue, Key, RichText, Slider};
 use katarina_core::{AssetId, Clip, ClipId, EditCommand, MediaKind, TICKS_PER_SECOND, Tick, TrackKind};
 use katarina_media::remix::{Analysis, Params, analyze_source, remix_to};
 
+use katarina_i18n::{t, tc, tf};
+
 use super::{KatarinaApp, MessageKind};
 use crate::theme;
 
@@ -67,18 +69,59 @@ impl KatarinaApp {
         self.remix.job.is_some()
     }
 
-    /// 리믹스할 클립: 고른 클립 가운데 오디오 트랙에 있고 원본이 소리가 있는 파일인 첫 것.
+    /// 리믹스할 수 있는 클립인지: 오디오 트랙에 있고 원본이 소리가 있는 파일이다.
+    fn remixable(&self, track: TrackKind, clip: &Clip) -> bool {
+        self.project.asset(clip.asset).is_some_and(|asset| {
+            track == TrackKind::Audio
+                && matches!(asset.info.kind, MediaKind::Movie | MediaKind::AudioOnly)
+                && asset.info.audio.is_some()
+                && !asset.offline
+        })
+    }
+
+    /// 리믹스할 클립: 고른 클립 가운데 리믹스할 수 있는 첫 것.
     fn remix_target(&self) -> Option<Clip> {
         let sequence = self.project.sequence()?;
         self.project.selection().iter().find_map(|id| {
             let (track, clip) = sequence.clip(*id)?;
-            let asset = self.project.asset(clip.asset)?;
-            let usable = track.kind == TrackKind::Audio
-                && matches!(asset.info.kind, MediaKind::Movie | MediaKind::AudioOnly)
-                && asset.info.audio.is_some()
-                && !asset.offline;
-            usable.then(|| clip.clone())
+            self.remixable(track.kind, clip).then(|| clip.clone())
         })
+    }
+
+    /// 리믹스 도구(FilmCraft `clip.remix`): 끝을 끌어 놓은 길이(프레임)로 음악 클립을 리믹스한다. 리믹스한 클립은
+    /// 같은 구간과 세그먼트·변형으로 다시 짠다.
+    pub(super) fn remix_to_length(&mut self, clip: ClipId, frames: i64) {
+        let Some(sequence) = self.project.sequence() else {
+            return;
+        };
+        let Some((track, c)) = sequence.clip(clip) else { return };
+        if !self.remixable(track.kind, c) {
+            self.say(
+                MessageKind::Error,
+                t!("리믹스 도구는 오디오 트랙의 음악 클립에 씁니다."),
+            );
+            return;
+        }
+        if self.remix.job.is_some() || self.tools.is_err() {
+            return;
+        }
+        let (key, params) = match &c.remix {
+            Some(r) => (
+                (c.asset, r.anchor, r.original),
+                Params {
+                    segments: r.segments,
+                    variations: r.variations,
+                },
+            ),
+            None => ((c.asset, c.source_in, c.frames), Params::default()),
+        };
+        let target = sequence.frame_rate().frame_to_tick(frames.max(1));
+        self.remix_with(Request {
+            clip,
+            key,
+            target,
+            params,
+        });
     }
 
     /// 리믹스 사용을 쓸 수 있는지: 리믹스하지 않은 클립을 골랐고 분석 중이 아니다.
@@ -115,7 +158,7 @@ impl KatarinaApp {
             seconds: seconds(remix.target),
             segments: remix.segments,
             variations: remix.variations,
-            info: format!("현재 길이 {now:.2}초"),
+            info: tf!("현재 길이 {now}초", now = format!("{now:.2}")),
         });
     }
 
@@ -165,7 +208,7 @@ impl KatarinaApp {
                     thread: Some(thread),
                 })
             }
-            Err(e) => self.say(MessageKind::Error, format!("리믹스: {e}")),
+            Err(e) => self.say(MessageKind::Error, tf!("리믹스: {e}", e)),
         }
     }
 
@@ -182,16 +225,19 @@ impl KatarinaApp {
                     },
                     false,
                 ) {
-                    self.say(MessageKind::Info, format!("{length:.2}초로 리믹스했습니다."));
+                    self.say(
+                        MessageKind::Info,
+                        tf!("{length}초로 리믹스했습니다.", length = format!("{length:.2}")),
+                    );
                 }
             }
-            Err(e) => self.say(MessageKind::Error, format!("리믹스할 수 없습니다: {e}")),
+            Err(e) => self.say(MessageKind::Error, tf!("리믹스할 수 없습니다: {error}", error = e)),
         }
     }
 
     /// 상태 표시줄의 말.
     pub(super) fn remix_status(&self) -> Option<&'static str> {
-        self.remix.job.as_ref().map(|_| "리믹스: 음악 분석 중")
+        self.remix.job.as_ref().map(|_| t!("리믹스: 음악 분석 중"))
     }
 
     pub(super) fn pump_remix(&mut self) {
@@ -209,8 +255,8 @@ impl KatarinaApp {
                 }
                 self.finish_remix(request, &analysis);
             }
-            Err(error) if error.is_empty() => self.say(MessageKind::Info, "리믹스를 취소했습니다."),
-            Err(error) => self.say(MessageKind::Error, format!("리믹스할 수 없습니다: {error}")),
+            Err(error) if error.is_empty() => self.say(MessageKind::Info, t!("리믹스를 취소했습니다.")),
+            Err(error) => self.say(MessageKind::Error, tf!("리믹스할 수 없습니다: {error}", error)),
         }
     }
 
@@ -242,36 +288,36 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(
-                    RichText::new("리믹스 속성")
+                    RichText::new(t!("리믹스 속성"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 egui::Grid::new("remix-properties-grid")
                     .num_columns(2)
                     .spacing([12.0, 10.0])
                     .show(ui, |ui| {
-                        ui.label("목표 길이:");
+                        ui.label(t!("목표 길이:"));
                         ui.add(
                             DragValue::new(&mut draft.seconds)
                                 .range(1.0..=36_000.0)
                                 .speed(0.1)
                                 .max_decimals(2)
-                                .suffix(" 초"),
+                                .suffix(t!(" 초")),
                         )
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "목표 길이"));
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("목표 길이")));
                         ui.end_row();
-                        ui.label("세그먼트:");
-                        ui.add(Slider::new(&mut draft.segments, 0..=100).text("적게 · 많게"))
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "세그먼트"));
+                        ui.label(t!("세그먼트:"));
+                        ui.add(Slider::new(&mut draft.segments, 0..=100).text(t!("적게 · 많게")))
+                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t!("세그먼트")));
                         ui.end_row();
-                        ui.label("변형:");
-                        ui.add(Slider::new(&mut draft.variations, 0..=100).text("적게 · 많게"))
-                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "변형"));
+                        ui.label(t!("변형:"));
+                        ui.add(Slider::new(&mut draft.variations, 0..=100).text(t!("적게 · 많게")))
+                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, tc!("remix", "변형")));
                         ui.end_row();
                     });
                 ui.add_space(6.0);
-                ui.label(RichText::new(&draft.info).color(theme::TEXT_DIM));
+                ui.label(RichText::new(&draft.info).color(theme::text_dim()));
                 ui.add_space(4.0);
                 done = super::tracks_dialog::buttons(ui, true);
             });

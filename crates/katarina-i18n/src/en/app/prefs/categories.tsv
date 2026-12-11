@@ -1,0 +1,58 @@
+# crates/katarina-app/src/prefs/categories.rs — 설정 창의 고를 수 있는 값 이름. 형식: crates/katarina-i18n/src/table.rs
+시스템 언어	System Language
+홈 표시	Show Home
+최근 항목 열기	Open Recent
+빈 프로젝트로 시작	Start with an Empty Project
+열기 대화 상자 표시	Show Open Dialog
+제자리에서 열기	Open in Place
+새 탭 열기	Open New Tab
+새 창에서 열기	Open in New Window
+시스템과 동기화	Sync with System
+어두움	Dark
+밝게	Light
+가장 어둡게	Darkest
+자동 (시스템)	Auto (System)
+전면만	Front Only
+전면 + 후면	Front + Rear
+전면 + LFE	Front + LFE
+전면 + 후면 + LFE	Front + Rear + LFE
+캡처한 오디오의 스크래치 디스크 위치	Scratch disk location for Captured Audio
+원본 미디어 파일 옆	Next to original media files
+왼쪽에서 오른쪽	Left to Right
+오른쪽에서 왼쪽	Right to Left
+마이터 연결	Miter Join
+둥근 연결	Round Join
+경사 연결	Bevel Join
+버트 캡	Butt Cap
+둥근 끝	Round Cap
+돌출 끝	Projecting Cap
+모든 줄	All Lines
+줄마다	Per Line
+29.97 fps 드롭 프레임	29.97 fps Drop-Frame
+29.97 fps 논드롭 프레임	29.97 fps Non Drop-Frame
+59.94 fps 드롭 프레임	59.94 fps Drop-Frame
+59.94 fps 논드롭 프레임	59.94 fps Non Drop-Frame
+미디어 소스 사용	Use Media Source
+타임코드 생성	Generate Timecode
+0에서 시작	Start at 0
+1에서 시작	Start at 1
+타임코드 변환	Timecode Conversion
+없음	None
+프레임 크기로 비율 조정	Scale to Frame Size
+프레임 크기로 설정	Set to Frame Size
+캐시 파일 자동 삭제 안 함	Do not delete cache files automatically
+다음보다 오래된 캐시 파일 자동 삭제	Automatically delete cache files older than
+캐시가 다음을 초과하면 가장 오래된 캐시 파일 자동 삭제	Automatically delete oldest cache files when cache exceeds
+자동	Auto
+끔	Off
+스크롤 없음	No Scroll
+페이지 스크롤	Page Scroll
+부드러운 스크롤	Smooth Scroll
+세로	Vertical
+가로	Horizontal
+파일 사용	Use File
+모노	Mono
+스테레오	Stereo
+적응형	Adaptive
+프레임	frames
+초	seconds

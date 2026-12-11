@@ -1,4 +1,5 @@
-//! 앱 설정 파일(`preferences.json`): 최근 프로젝트 목록, 설정 ▸ 자동 저장, 오디오 미터의 표시.
+//! 앱 설정 파일(`preferences.json`): 최근 프로젝트 목록, 설정 창의 값(자동 저장과 [`categories`]의 범주들), 오디오
+//! 미터의 표시, 보이스오버 녹음 설정.
 //!
 //! 운영체제의 앱 데이터 폴더에 둔다(macOS `~/Library/Application Support/Katarina`, Windows
 //! `%APPDATA%\Katarina`, 그 밖은 `$XDG_DATA_HOME/katarina` 또는 `~/.local/share/katarina`).
@@ -12,16 +13,20 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use katarina_i18n::{t, tn};
 use serde::{Deserialize, Serialize};
 
 use crate::project_file;
+
+mod categories;
+pub use categories::*;
 
 /// 기억하는 최근 프로젝트 수.
 pub const RECENT_LIMIT: usize = 10;
 /// 설정 파일 형식의 버전. 이 값이 없는 예전 파일도 같은 형식이다.
 pub const VERSION: u32 = 1;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     /// 파일 형식의 버전([`VERSION`]).
@@ -42,6 +47,16 @@ pub struct Prefs {
     pub proxies: bool,
     /// 미디어 브라우저의 즐겨찾기·최근 디렉터리·마지막 폴더·표시할 파일 형식.
     pub media_browser: MediaBrowserPrefs,
+    /// 보이스오버 녹음 설정(FilmCraft처럼 앱을 다시 켜도 남는다).
+    pub voice_over: VoiceOverPrefs,
+    /// AI ▸ AI 설정…(키는 여기 두지 않고 키체인에 둔다).
+    pub ai: crate::ai::AiPrefs,
+    /// 파일 ▸ 프로젝트 설정의 스크래치 디스크·수집 대상으로 이 컴퓨터에서 고른 폴더. 프로젝트 파일에 적힌 폴더는
+    /// 여기 있거나 프로젝트 폴더 안일 때만 쓴다(FilmCraft와 같다).
+    pub scratch_folders: Vec<String>,
+    /// 설정 창의 다른 범주(일반, 모양, 오디오…). 파일에는 범주마다 맨 위에 쓴다(`"timeline": {…}`).
+    #[serde(flatten)]
+    pub settings: Settings,
     /// 읽을 수 없거나 더 새 버전인 원래 파일의 사본을 남기지 못했다: 그 파일을 덮어쓰지 않는다.
     #[serde(skip)]
     keep_file: bool,
@@ -59,6 +74,10 @@ impl Default for Prefs {
             guide_templates: Vec::new(),
             proxies: false,
             media_browser: MediaBrowserPrefs::default(),
+            voice_over: VoiceOverPrefs::default(),
+            ai: crate::ai::AiPrefs::default(),
+            scratch_folders: Vec::new(),
+            settings: Settings::default(),
             keep_file: false,
         }
     }
@@ -75,6 +94,51 @@ pub struct MediaBrowserPrefs {
     pub last_dir: Option<PathBuf>,
     /// 표시할 파일 형식: 비면 지원하는 모든 파일, 아니면 종류(video·audio·image·project·caption)나 확장자.
     pub file_types: String,
+}
+
+/// 보이스오버 녹음 설정(FilmCraft `VoiceOverPrefs`). 기본값과 범위는 FilmCraft와 같다.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceOverPrefs {
+    /// 소스: 입력 장치 이름(비면 시스템 기본 입력).
+    pub source: String,
+    /// 녹음할 입력 채널(0부터). 파일은 모노다.
+    pub input_channel: u32,
+    /// 녹음 파일과 항목의 이름("<이름> <n>.wav").
+    pub name: String,
+    /// 프리롤: 녹음 시작점보다 이만큼 앞에서 재생한다(밀리초).
+    pub preroll_ms: u32,
+    /// 포스트롤: 펀치 아웃(끝 표시) 뒤로 이만큼 더 재생한다(밀리초).
+    pub postroll_ms: u32,
+}
+
+impl Default for VoiceOverPrefs {
+    fn default() -> Self {
+        Self {
+            source: String::new(),
+            input_channel: 0,
+            // 기본 이름은 표의 열쇠로 남기고 쓸 때 옮긴다(설정 파일에는 한국어로 남는다).
+            name: tn!("보이스오버").into(),
+            preroll_ms: 2000,
+            postroll_ms: 2000,
+        }
+    }
+}
+
+impl VoiceOverPrefs {
+    /// 프리롤·포스트롤의 범위(밀리초, 0–60초).
+    pub const ROLL_MS: std::ops::RangeInclusive<u32> = 0..=60_000;
+
+    /// 값을 범위 안으로 넣는다. 빈 이름은 기본 이름이다.
+    pub fn clamp(&mut self) {
+        let r = Self::ROLL_MS;
+        self.preroll_ms = self.preroll_ms.clamp(*r.start(), *r.end());
+        self.postroll_ms = self.postroll_ms.clamp(*r.start(), *r.end());
+        self.input_channel = self.input_channel.min(63);
+        if self.name.trim().is_empty() {
+            self.name = Self::default().name;
+        }
+    }
 }
 
 /// 설정 ▸ 자동 저장. 기본값과 범위는 FilmCraft와 같다.
@@ -174,10 +238,10 @@ impl BarStyle {
 
     pub fn name(self) -> &'static str {
         match self {
-            BarStyle::Smooth => "매끄러운 막대",
-            BarStyle::Led => "LED 칸",
-            BarStyle::Thin => "가는 막대",
-            BarStyle::Rounded => "둥근 막대",
+            BarStyle::Smooth => t!("매끄러운 막대"),
+            BarStyle::Led => t!("LED 칸"),
+            BarStyle::Thin => t!("가는 막대"),
+            BarStyle::Rounded => t!("둥근 막대"),
         }
     }
 
@@ -230,6 +294,8 @@ impl Prefs {
         prefs.version = VERSION;
         prefs.auto_save.clamp();
         prefs.meters.clamp();
+        prefs.voice_over.clamp();
+        prefs.settings.clamp();
         prefs
     }
 
@@ -433,6 +499,58 @@ mod tests {
         prefs.auto_save.interval_minutes = 12;
         prefs.auto_save.recovery_journal = false;
         prefs.save(&path).unwrap();
+        assert_eq!(Prefs::load(&path), prefs);
+    }
+
+    #[test]
+    fn settings_load_back_and_old_or_wrong_values_fall_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        // 설정 창이 없던 예전 파일: 모든 범주가 기본값.
+        fs::write(&path, r#"{"recent_projects": ["/p/편집.katarina"]}"#).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.recent_projects, [PathBuf::from("/p/편집.katarina")]);
+        assert_eq!(prefs.settings, Settings::default());
+
+        // 형식이 틀린 항목은 기본값이고 같은 범주의 다른 항목은 살아 있다. 범주 전체가 틀려도 나머지는 읽는다. 모르는
+        // 선택지는 기본값, 범위를 벗어난 값은 범위 안으로.
+        let file = r##"{
+            "recent_projects": ["/p/편집.katarina"],
+            "trim": {"large_trim_offset": "많이", "large_trim_offset_audio": 7},
+            "timeline": [1, 2],
+            "appearance": {"dark_theme": "보라", "accessible_contrast": true, "highlight_color": "#12"},
+            "playback": {"step_many_frames": 0},
+            "labels": {"colors": {"violet": {"name": "보라 2", "color": "#ff0000"}}}
+        }"##;
+        fs::write(&path, file).unwrap();
+        let prefs = Prefs::load(&path);
+        assert_eq!(prefs.recent_projects, [PathBuf::from("/p/편집.katarina")]);
+        let s = &prefs.settings;
+        assert_eq!((s.trim.large_trim_offset, s.trim.large_trim_offset_audio), (5, 7));
+        assert_eq!(s.timeline, TimelinePrefs::default());
+        assert_eq!(s.appearance.dark_theme, "darkest");
+        assert!(s.appearance.accessible_contrast);
+        assert_eq!(s.appearance.highlight_color, DEFAULT_HIGHLIGHT);
+        assert_eq!(s.playback.step_many_frames, 1);
+        // 레이블이 하나뿐인 파일: 그 레이블은 바꾼 대로, 나머지는 원래 이름과 색.
+        assert_eq!(s.labels.name(katarina_core::Label::Violet), "보라 2");
+        assert_eq!(s.labels.rgb(katarina_core::Label::Violet), [255, 0, 0]);
+        let iris = katarina_core::Label::Iris;
+        assert_eq!(
+            (s.labels.name(iris), s.labels.rgb(iris)),
+            (iris.title().to_string(), iris.rgb())
+        );
+
+        // 바꾼 설정은 저장하고 그대로 다시 읽는다. 범주는 파일의 맨 위에 있다.
+        let mut prefs = Prefs::default();
+        prefs.settings.trim.large_trim_offset = 12;
+        prefs.settings.timeline.still_image_duration = 48.0;
+        prefs.settings.timeline.still_image_unit = "frames".into();
+        prefs.settings.appearance.appearance_mode = "light".into();
+        prefs.settings.media_cache.management = "olderThan".into();
+        prefs.save(&path).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["trim"]["large_trim_offset"], 12);
         assert_eq!(Prefs::load(&path), prefs);
     }
 

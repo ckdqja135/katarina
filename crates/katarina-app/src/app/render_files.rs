@@ -2,9 +2,11 @@
 //! 렌더 막대(FilmCraft `crates/engine/src/previews.rs`, `crates/ui-egui/src/panels/timeline/ruler.rs`).
 //!
 //! 구간과 해시는 [`katarina_core::previews`]가 정한다. 렌더 파일은 시퀀스 크기·프레임 레이트의 ProRes 422(소리
-//! 없음)이고, 프로젝트 폴더의 `Katarina Previews/<프로젝트 이름>/`에 둔다. 저장하지 않은 프로젝트는 임시 폴더에 두고,
-//! 처음 저장할 때 프로젝트 폴더로 옮긴다. 렌더는 작업 스레드에서 파일 하나씩(내보내기와 같은 길) 하고, 상태
-//! 표시줄에서 취소할 수 있다. 다 쓴 파일은 바로 재생에 쓰인다(프로그램 모니터만, 내보내기는 언제나 다시 그린다).
+//! 없음)이고, 프로젝트 폴더의 `Katarina Previews/<프로젝트 이름>/`에 둔다. 저장하지 않은 프로젝트는 미디어 캐시(설정 ▸
+//! 미디어 캐시의 `Previews/`, 미디어 캐시가 없으면 임시 폴더)에 두고, 처음 저장할 때 프로젝트 폴더로 옮긴다. 렌더는
+//! 작업 스레드에서 파일 하나씩(내보내기와 같은 길) 하고, 상태 표시줄에서 취소할 수 있다. 다 쓴 파일은 바로 재생에
+//! 쓰인다(프로그램 모니터만, 내보내기는 언제나 다시 그린다). 다 렌더하면 시작 표시부터 재생한다(설정 ▸ 타임라인 ▸
+//! 미리 보기 렌더 후 재생).
 //!
 //! ```text
 //!  시작~끝 효과 렌더   빨강 구간만          ┐
@@ -19,6 +21,7 @@ use std::sync::Arc;
 use katarina_core::previews::{self, Need, Part, Span};
 use katarina_core::{RenderPlan, SeqFrame};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus, Format, ProResProfile};
+use katarina_i18n::{t, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::timeline::{BarSpan, BarState};
@@ -40,6 +43,8 @@ pub(super) enum RenderMode {
 pub(super) struct RenderFiles {
     /// 렌더 파일 폴더(렌더할 때 만든다).
     dir: PathBuf,
+    /// 저장하지 않은 프로젝트의 폴더를 두는 곳(미디어 캐시의 `Previews`, 미디어 캐시가 없으면 임시 폴더).
+    temp_root: PathBuf,
     /// 저장하지 않은 프로젝트의 임시 폴더다.
     temp: bool,
     /// 폴더의 렌더 파일(해시별).
@@ -52,8 +57,10 @@ pub(super) struct RenderFiles {
 
 impl Default for RenderFiles {
     fn default() -> Self {
+        let temp_root = std::env::temp_dir().join(FOLDER);
         Self {
-            dir: temp_dir(),
+            dir: temp_dir(&temp_root),
+            temp_root,
             temp: true,
             parts: HashMap::new(),
             spans: Vec::new(),
@@ -84,13 +91,11 @@ struct Job {
 }
 
 /// 저장하지 않은 프로젝트의 폴더(이 앱 실행마다 새로).
-fn temp_dir() -> PathBuf {
+fn temp_dir(root: &Path) -> PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    std::env::temp_dir()
-        .join(FOLDER)
-        .join(format!("untitled-{}-{nanos:x}", std::process::id()))
+    root.join(format!("untitled-{}-{nanos:x}", std::process::id()))
 }
 
 /// `/경로/영화.katarina` → `/경로/Katarina Previews/영화/`.
@@ -197,18 +202,61 @@ impl KatarinaApp {
         Some(Arc::new(swapped.unwrap_or(plan)))
     }
 
+    /// 저장한 프로젝트의 렌더 파일 폴더: 프로젝트 설정 ▸ 스크래치 디스크 ▸ 비디오 미리 보기(쓸 수 있으면)의
+    /// `<프로젝트 이름>`, 아니면 프로젝트 옆 `Katarina Previews/<프로젝트 이름>`.
+    fn previews_dir(&self, path: &Path) -> PathBuf {
+        let chosen = self.project.settings().scratch.video_previews.as_deref();
+        match super::project_settings::trusted_scratch(chosen, Some(path), &self.prefs.scratch_folders) {
+            Some(dir) => dir.join(dir_for(path).file_name().unwrap_or_default()),
+            None => dir_for(path),
+        }
+    }
+
+    /// 프로젝트 설정을 바꿨을 때: 저장한 프로젝트면 새 비디오 미리 보기 폴더를 본다(예전 폴더의 파일은 그대로다).
+    /// 렌더하는 중이면 그대로 둔다.
+    pub(super) fn render_files_follow(&mut self) {
+        let Some(path) = self.project_path.clone() else {
+            return;
+        };
+        let dir = self.previews_dir(&path);
+        if dir == self.render_files.dir || self.render_files.job.is_some() {
+            return;
+        }
+        self.render_files.dir = dir;
+        self.render_files.temp = false;
+        self.render_files.scan();
+        self.sync_player();
+    }
+
     /// 프로젝트를 바꿔 넣었을 때: 그 프로젝트의 폴더(저장하지 않았으면 새 임시 폴더)를 쓴다. 하던 렌더는 멈춘다.
     pub(super) fn render_files_for(&mut self, path: Option<&Path>) {
         self.render_files.job = None;
-        self.render_files.dir = path.map_or_else(temp_dir, dir_for);
+        self.render_files.dir = match path {
+            Some(path) => self.previews_dir(path),
+            None => temp_dir(&self.render_files.temp_root),
+        };
         self.render_files.temp = path.is_none();
         self.render_files.scan();
+    }
+
+    /// 저장하지 않은 프로젝트의 렌더 파일을 둘 곳을 바꾼다(설정 ▸ 미디어 캐시). 지금 저장하지 않은 프로젝트에 렌더
+    /// 파일이 아직 없으면 바로 새 곳을 쓰고, 있으면 그 프로젝트는 원래 폴더를 그대로 쓴다.
+    pub(super) fn set_previews_root(&mut self, root: PathBuf) {
+        let files = &mut self.render_files;
+        if files.temp_root == root {
+            return;
+        }
+        files.temp_root = root;
+        if files.temp && files.count() == 0 && files.job.is_none() {
+            files.dir = temp_dir(&files.temp_root);
+            files.scan();
+        }
     }
 
     /// 프로젝트를 저장했을 때: 처음 저장이면 임시 폴더의 렌더 파일을 프로젝트 폴더로 옮긴다. 다른 곳에 저장하면 그
     /// 곳의 폴더를 쓴다(예전 폴더의 파일은 그대로 둔다).
     pub(super) fn render_files_saved(&mut self, path: &Path) {
-        let dir = dir_for(path);
+        let dir = self.previews_dir(path);
         if dir == self.render_files.dir {
             return;
         }
@@ -288,9 +336,9 @@ impl KatarinaApp {
         }
         if todo.is_empty() {
             let text = if mode == RenderMode::EffectsInToOut {
-                "렌더할 것이 없습니다: 시작~끝 안에 렌더 파일이 없는 빨간 구간이 없습니다."
+                t!("렌더할 것이 없습니다: 시작~끝 안에 렌더 파일이 없는 빨간 구간이 없습니다.")
             } else {
-                "렌더할 것이 없습니다: 렌더 파일이 모두 있습니다."
+                t!("렌더할 것이 없습니다: 렌더 파일이 모두 있습니다.")
             };
             self.say(MessageKind::Info, text);
             return;
@@ -299,7 +347,11 @@ impl KatarinaApp {
         if let Err(e) = std::fs::create_dir_all(&dir) {
             self.say(
                 MessageKind::Error,
-                format!("렌더 파일 폴더를 만들 수 없습니다: {} ({e})", dir.display()),
+                tf!(
+                    "렌더 파일 폴더를 만들 수 없습니다: {path} ({error})",
+                    path = dir.display(),
+                    error = e
+                ),
             );
             return;
         }
@@ -328,11 +380,11 @@ impl KatarinaApp {
             },
             None => 0.0,
         };
-        Some(format!(
-            "렌더링: 구간 {}/{} ({:.0}%)",
-            (job.done + 1).min(job.total),
-            job.total,
-            progress * 100.0
+        Some(tf!(
+            "렌더링: 구간 {done}/{total} ({percent}%)",
+            done = (job.done + 1).min(job.total),
+            total = job.total,
+            percent = format!("{:.0}", progress * 100.0)
         ))
     }
 
@@ -403,12 +455,23 @@ impl KatarinaApp {
         }
         let job = self.render_files.job.take().expect("checked above");
         match (job.failed, job.cancelled) {
-            (Some(error), _) => self.say(MessageKind::Error, format!("렌더하지 못했습니다. {error}")),
+            (Some(error), _) => self.say(MessageKind::Error, tf!("렌더하지 못했습니다. {error}", error)),
             (None, true) => self.say(
                 MessageKind::Info,
-                format!("렌더를 멈췄습니다. 구간 {}개를 렌더했습니다.", job.done),
+                tf!("렌더를 멈췄습니다. 구간 {n}개를 렌더했습니다.", n = job.done),
             ),
-            (None, false) => self.say(MessageKind::Success, format!("구간 {}개를 렌더했습니다.", job.done)),
+            (None, false) => {
+                self.say(MessageKind::Success, tf!("구간 {n}개를 렌더했습니다.", n = job.done));
+                // 설정 ▸ 타임라인 ▸ 미리 보기 렌더 후 재생: 시작 표시(없으면 처음)부터 재생한다(FilmCraft와 같다).
+                if self.prefs.settings.timeline.play_after_rendering && !self.playing() {
+                    let (from, _) = self.render_range();
+                    self.seek(from);
+                    self.pause_source();
+                    if let Some(player) = &self.player {
+                        player.play();
+                    }
+                }
+            }
         }
     }
 
@@ -455,6 +518,6 @@ impl KatarinaApp {
         let deleted = doomed.iter().filter(|p| std::fs::remove_file(p).is_ok()).count();
         self.render_files.scan();
         self.sync_player();
-        self.say(MessageKind::Info, format!("렌더 파일 {deleted}개를 지웠습니다."));
+        self.say(MessageKind::Info, tf!("렌더 파일 {deleted}개를 지웠습니다.", deleted));
     }
 }

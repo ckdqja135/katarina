@@ -62,7 +62,7 @@ fn date_of(days: i64) -> (i64, u32, u32) {
 }
 
 /// (연, 월, 일) → 1970-01-01부터 센 날 수. [`date_of`]의 반대.
-fn days_of(year: i64, month: u32, day: u32) -> i64 {
+pub(crate) fn days_of(year: i64, month: u32, day: u32) -> i64 {
     let year = year - i64::from(month <= 2);
     let era = year.div_euclid(400);
     let year_of_era = year.rem_euclid(400);

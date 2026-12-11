@@ -16,6 +16,7 @@ use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
+use katarina_i18n::{t, tc, tf};
 use serde::{Deserialize, Serialize};
 
 use crate::graphic_design::{Key, Param, Pin, ResponsiveTime, Roll, RollMode, StyleRun};
@@ -396,9 +397,13 @@ impl GraphicLayer {
         match &self.content {
             Content::Text(t) => {
                 let first: String = t.text.lines().next().unwrap_or("").trim().chars().take(40).collect();
-                if first.is_empty() { "텍스트".into() } else { first }
+                if first.is_empty() {
+                    t!("텍스트").into()
+                } else {
+                    first
+                }
             }
-            Content::Shape(_) => format!("모양 {:02}", index + 1),
+            Content::Shape(_) => tf!("모양 {n}", n = format!("{:02}", index + 1)),
         }
     }
 
@@ -473,15 +478,15 @@ impl Graphic {
                 Content::Text(t) => {
                     let first = t.text.lines().next().unwrap_or("").trim();
                     if first.is_empty() {
-                        "그래픽".into()
+                        tc!("clip", "그래픽").into()
                     } else {
                         first.into()
                     }
                 }
-                Content::Shape(_) => "모양".into(),
+                Content::Shape(_) => tc!("clip", "모양").into(),
             };
         }
-        "그래픽".into()
+        tc!("clip", "그래픽").into()
     }
 
     fn content_hash(&self) -> u64 {
@@ -705,20 +710,20 @@ pub enum GraphicEdit {
 impl GraphicEdit {
     pub fn label(self) -> &'static str {
         match self {
-            GraphicEdit::Property => "그래픽 속성 변경",
-            GraphicEdit::Text => "텍스트 편집",
-            GraphicEdit::Move => "그래픽 레이어 이동",
-            GraphicEdit::Resize => "그래픽 레이어 크기 변경",
-            GraphicEdit::Align => "레이어 정렬",
-            GraphicEdit::Distribute => "레이어 분포",
-            GraphicEdit::Arrange => "그래픽 레이어 배치",
-            GraphicEdit::Reset => "모든 매개변수 재설정",
-            GraphicEdit::Pin => "반응형 디자인 - 위치",
-            GraphicEdit::CharStyle => "문자 스타일",
-            GraphicEdit::Keyframe => "애니메이션 전환",
-            GraphicEdit::AddKeyframe => "키프레임 추가/제거",
-            GraphicEdit::TextType => "텍스트 레이어 유형",
-            GraphicEdit::TemplateProperty => "템플릿 속성 변경",
+            GraphicEdit::Property => t!("그래픽 속성 변경"),
+            GraphicEdit::Text => t!("텍스트 편집"),
+            GraphicEdit::Move => t!("그래픽 레이어 이동"),
+            GraphicEdit::Resize => t!("그래픽 레이어 크기 변경"),
+            GraphicEdit::Align => t!("레이어 정렬"),
+            GraphicEdit::Distribute => t!("레이어 분포"),
+            GraphicEdit::Arrange => t!("그래픽 레이어 배치"),
+            GraphicEdit::Reset => t!("모든 매개변수 재설정"),
+            GraphicEdit::Pin => t!("반응형 디자인 - 위치"),
+            GraphicEdit::CharStyle => t!("문자 스타일"),
+            GraphicEdit::Keyframe => t!("애니메이션 전환"),
+            GraphicEdit::AddKeyframe => t!("키프레임 추가/제거"),
+            GraphicEdit::TextType => t!("텍스트 레이어 유형"),
+            GraphicEdit::TemplateProperty => t!("템플릿 속성 변경"),
         }
     }
 }

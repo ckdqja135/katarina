@@ -1,0 +1,37 @@
+# crates/katarina-app/src/app/templates.rs — 모션 그래픽 템플릿(설치, 내보내기, 찾아보기, 템플릿 속성). 형식: crates/katarina-i18n/src/table.rs
+그래픽 템플릿 ‘{id}’이(가) 없습니다.	The graphics template ‘{id}’ doesn't exist.
+그래픽 템플릿 ‘{name}’을(를) 설치했습니다.	Installed the graphics template ‘{name}’.
+Katarina는 Adobe .mogrt 파일(다른 앱의 템플릿 패키지)을 열지 않습니다. 자기 그래픽 템플릿(.kgt)만 읽습니다.	Katarina doesn't open .mogrt files (another app's template packages). It reads only its own graphics templates (.kgt).
+템플릿 폴더가 없습니다.	There is no template folder.
+내장 템플릿은 제거할 수 없습니다.	Built-in templates can't be removed.
+그래픽 클립을 고르세요.	Select a graphic clip.
+{n} 글꼴	{n} Font
+{n} 크기	{n} Size
+{n} 색상	{n} Color
+{n} 위치	{n} Position
+{n} 표시	Show {n}
+내 템플릿	My Templates
+이름을 쓰세요.	Enter a name.
+그래픽 클립이 없습니다.	There is no graphic clip.
+그래픽에 레이어가 없습니다.	The graphic has no layers.
+# 모션 그래픽 템플릿으로 내보내기
+모션 그래픽 템플릿으로 내보내기	Export As Motion Graphics Template
+범주:	Category:
+설명:	Description:
+편집 가능 속성:	Editable properties:
+템플릿 폴더에 Katarina 그래픽 템플릿(.kgt)으로 저장합니다.	Saves to the template folder as a Katarina graphics template (.kgt).
+그래픽 템플릿을 {path}에 내보냈습니다.	Exported the graphics template to {path}.
+# 찾아보기
+템플릿 검색	Search templates
+모든 범주	All Categories
+범주	Category
+설치…	Install…
+모션 그래픽 템플릿 설치(.kgt)	Install Motion Graphics Template (.kgt)
+일치하는 템플릿 없음.	No templates match.
+적용	Apply
+제거	Remove
+편집 가능 속성 {n}개	Editable properties: {n}
+{category} · 내 템플릿	{category} · My Templates
+# 템플릿 속성
+템플릿 속성	Template Properties
+   템플릿: {name}	   Template: {name}

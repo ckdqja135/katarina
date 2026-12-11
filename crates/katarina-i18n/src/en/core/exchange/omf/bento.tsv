@@ -1,0 +1,15 @@
+# core/exchange/omf/bento.rs
+파일 끝에 Bento 레이블이 없습니다	No Bento label at the end of the file
+잘못된 TOC 크기	Invalid TOC size
+TOC가 파일 밖에 있습니다	The TOC is outside the file
+잘린 TOC	Truncated TOC
+모르는 TOC 연산 {other}	Unknown TOC operation {other}
+Bento 전역 이름이 한계를 넘습니다	Bento global names exceed the limit
+TOC에 형식 없는 값	Untyped value in the TOC
+값 조각이 너무 많습니다	Too many value pieces
+Bento 값 길이가 넘칩니다	Bento value length overflows
+Bento 값이 한계를 넘습니다	Bento value exceeds the limit
+Bento 값을 담을 메모리가 없습니다	Not enough memory for the Bento value
+값 위치가 너무 큽니다	The value position is too large
+잘못된 값 길이	Invalid value length
+값이 파일 밖에 있습니다	The value is outside the file

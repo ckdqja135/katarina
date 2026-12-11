@@ -1,0 +1,30 @@
+# core/exchange/cfb.rs
+쓸 수 없는 항목 이름 {name}	Entry name {name} can't be written
+없는 저장소	Missing storage
+{name}은(는) 저장소가 아닙니다	{name} is not a storage
+같은 이름의 항목 {name}	Duplicate entry name {name}
+복합 파일이 아닙니다	Not a compound file
+섹터 크기 2^{shift}	Sector size 2^{shift}
+미니 섹터 크기가 64가 아닙니다	The mini sector size is not 64
+디렉터리 항목이 너무 많습니다({n}개)	Too many directory entries ({n})
+첫 디렉터리 항목이 뿌리가 아닙니다	The first directory entry is not the root
+FAT 섹터 {n_fat}개는 파일보다 큽니다	{n_fat} FAT sectors are larger than the file
+DIFAT 사슬이 고리를 이룹니다	The DIFAT chain loops
+FAT 섹터 {dup}이(가) 두 번 나옵니다	FAT sector {dup} appears twice
+섹터 {n}이(가) 파일 밖에 있습니다	Sector {n} is outside the file
+사슬에 잘못된 섹터 {s}	Invalid sector {s} in a chain
+섹터 사슬이 고리를 이룹니다	The sector chain loops
+섹터 {s}의 FAT 항목이 없습니다	No FAT entry for sector {s}
+섹터 {s}이(가) 사슬 가운데에서 잘렸습니다	Sector {s} is cut off in the middle of a chain
+미니 스트림 사슬이 일찍 끝납니다	The mini stream chain ends early
+미니 FAT 항목이 없습니다	No mini FAT entry
+미니 섹터 사슬이 고리를 이룹니다	The mini sector chain loops
+미니 섹터가 미니 스트림 밖에 있습니다	A mini sector is outside the mini stream
+미니 섹터가 사슬 가운데에서 잘렸습니다	A mini sector is cut off in the middle of a chain
+스트림이 잘렸습니다	The stream is truncated
+디렉터리 항목 {i}을(를) 두 번 가리킵니다	Directory entry {i} is referenced twice
+미니 스트림의 사슬이 없습니다	No chain for the mini stream
+없는 항목	Missing entry
+{name}은(는) 스트림이 아닙니다	{name} is not a stream
+스트림 {name}이(가) 너무 큽니다	Stream {name} is too large
+스트림 {name}이(가) 파일보다 큽니다	Stream {name} is larger than the file

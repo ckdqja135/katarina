@@ -1,0 +1,11 @@
+# app/app/help.rs
+ (사용 불가)	 (unavailable)
+시스템 호환성 보고서	System Compatibility Report
+운영체제	Operating System
+하드웨어 스레드 {cpus}개{note}	Hardware threads: {cpus}{note}
+ — 1080p 재생에는 4개 이상을 권장합니다	 — 4 or more are recommended for 1080p playback
+내보내기 형식: {formats}	Export formats: {formats}
+\n\n작업 내역:\n	\n\nHistory:\n
+ (되돌림)\n	 (undone)\n
+로그를 저장했습니다: {path}	Log saved: {path}
+로그를 쓸 수 없습니다: {error}	Can't write the log: {error}

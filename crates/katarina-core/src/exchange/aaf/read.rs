@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use katarina_i18n::t;
+
 use super::ids::{cls, ddef, def, pid};
 use super::store::{self, Auid, Obj, Value, rational_of, utf16_of};
 use crate::exchange::comp::{
@@ -106,8 +108,8 @@ struct R<'a, 'w> {
 
 pub(crate) fn read(bytes: &[u8], base: &Path, warnings: &mut Vec<String>) -> Result<Document, String> {
     let root = store::read(bytes)?;
-    let header = root.strong(pid::ROOT_HEADER).ok_or("머리 객체가 없습니다")?;
-    let content = header.strong(pid::CONTENT).ok_or("내용 저장소가 없습니다")?;
+    let header = root.strong(pid::ROOT_HEADER).ok_or(t!("머리 객체가 없습니다"))?;
+    let content = header.strong(pid::CONTENT).ok_or(t!("내용 저장소가 없습니다"))?;
     let mut mobs = HashMap::new();
     for m in content.objs(pid::MOBS) {
         if let Some(id) = m.mob_id(pid::MOB_ID) {
@@ -155,7 +157,7 @@ pub(crate) fn read(bytes: &[u8], base: &Path, warnings: &mut Vec<String>) -> Res
         r.doc.compositions.push(comp);
     }
     if r.doc.compositions.is_empty() {
-        return Err("파일에 시퀀스가 없습니다".into());
+        return Err(t!("파일에 시퀀스가 없습니다").into());
     }
     Ok(r.doc)
 }
@@ -322,7 +324,7 @@ impl R<'_, '_> {
     /// 조각(시퀀스나 컴포넌트 하나)의 것들.
     fn segment(&mut self, seg: &Obj, rate: (i64, i64), kind: CKind, depth: usize) -> Vec<CItem> {
         if depth > 32 {
-            warn(self.warnings, "너무 깊이 들어 있는 조각은 빈 곳으로 가져왔습니다.");
+            warn(self.warnings, t!("너무 깊이 들어 있는 조각은 빈 곳으로 가져왔습니다."));
             return vec![CItem::Filler(units_to_ticks(len_of(seg), rate.0, rate.1))];
         }
         if seg.class == cls::SEQUENCE {
@@ -377,7 +379,7 @@ impl R<'_, '_> {
                 } else {
                     warn(
                         self.warnings,
-                        "오디오 게인이 아닌 효과는 가져오지 않았습니다(첫 입력만 썼습니다).",
+                        t!("오디오 게인이 아닌 효과는 가져오지 않았습니다(첫 입력만 썼습니다)."),
                     );
                     None
                 };
@@ -386,7 +388,7 @@ impl R<'_, '_> {
                 if let Some(g) = gain {
                     match items.as_mut_slice() {
                         [CItem::Clip(cl)] => cl.gain = Some(g),
-                        _ => warn(self.warnings, "여러 클립에 걸친 오디오 게인은 가져오지 않았습니다."),
+                        _ => warn(self.warnings, t!("여러 클립에 걸친 오디오 게인은 가져오지 않았습니다.")),
                     }
                 }
                 items
@@ -408,7 +410,7 @@ impl R<'_, '_> {
                 None => vec![CItem::Filler(len)],
             },
             _ => {
-                warn(self.warnings, "읽지 못하는 조각은 빈 곳으로 가져왔습니다.");
+                warn(self.warnings, t!("읽지 못하는 조각은 빈 곳으로 가져왔습니다."));
                 vec![CItem::Filler(len)]
             }
         }
@@ -426,7 +428,7 @@ impl R<'_, '_> {
             .or_else(|| self.mobs.get(&id).and_then(|mob| mob.string(pid::MOB_NAME)))
             .unwrap_or_default();
         if self.mobs.get(&id).is_some_and(|m| m.class == cls::COMPOSITION_MOB) {
-            warn(self.warnings, "중첩 시퀀스는 빈 곳으로 가져왔습니다.");
+            warn(self.warnings, t!("중첩 시퀀스는 빈 곳으로 가져왔습니다."));
             return CItem::Filler(len);
         }
         // 시작은 가리키는 슬롯의 편집 단위다.
@@ -469,7 +471,7 @@ impl R<'_, '_> {
         let Some(mob) = self.mobs.get(&id).copied() else {
             warn(
                 self.warnings,
-                "파일에 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다.",
+                t!("파일에 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다."),
             );
             return None;
         };
@@ -480,7 +482,7 @@ impl R<'_, '_> {
         let rate = rate_of(slot, pid::EDIT_RATE).unwrap_or((25, 1));
         let seg = slot.strong(pid::SEGMENT)?;
         if mob.class == cls::COMPOSITION_MOB {
-            warn(self.warnings, "중첩 시퀀스는 빈 곳으로 가져왔습니다.");
+            warn(self.warnings, t!("중첩 시퀀스는 빈 곳으로 가져왔습니다."));
             return None;
         }
         if mob.class == cls::MASTER_MOB {

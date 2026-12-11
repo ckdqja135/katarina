@@ -1,9 +1,9 @@
 //! 휠과 스크롤 막대.
 //!
 //! FilmCraft(`crates/ui-egui/src/panels/timeline/interact.rs`, `timeline/scrollbars.rs`)와 같이
-//! 그냥 휠은 포인터 아래 칸(비디오·오디오)을 세로로, ⌘·⇧ 휠은 가로로 옮기고, ⌥ 휠과 두 손가락
-//! 모으기는 포인터 자리를 중심으로 확대한다. 아래쪽 가로 막대는 끌면 옮기고, 양 끝 손잡이를
-//! 끌면 반대쪽 끝을 고정한 채 확대한다.
+//! 그냥 휠은 포인터 아래 칸(비디오·오디오)을 세로로, ⌘·⇧ 휠은 가로로 옮기고(설정 ▸ 타임라인 ▸ 타임라인 마우스
+//! 스크롤이 가로면 그냥 휠과 ⌘ 휠이 서로 바뀐다), ⌥ 휠과 두 손가락 모으기는 포인터 자리를 중심으로 확대한다.
+//! 아래쪽 가로 막대는 끌면 옮기고, 양 끝 손잡이를 끌면 반대쪽 끝을 고정한 채 확대한다.
 
 use eframe::egui::{CursorIcon, Event, MouseWheelUnit, Rect, Sense, Stroke, Ui, pos2, vec2};
 
@@ -42,7 +42,10 @@ pub(super) fn wheel(view: &mut TimelineView, ui: &Ui, layout: &Layout) -> bool {
                 p.x.clamp(layout.content.left(), layout.content.right()),
                 view.pps * factor,
             );
-        } else if modifiers.command || modifiers.shift || delta.x.abs() > delta.y.abs() {
+        } else if (view.behaviour.wheel_sideways != modifiers.command)
+            || modifiers.shift
+            || delta.x.abs() > delta.y.abs()
+        {
             let dx = if delta.x.abs() > delta.y.abs() {
                 delta.x
             } else {
@@ -112,7 +115,7 @@ fn horizontal(ui: &mut Ui, view: &mut TimelineView, layout: &Layout) {
     );
     let track = Rect::from_center_size(area.center(), vec2(area.width(), 13.0));
     let painter = ui.painter().clone();
-    painter.rect_filled(track, 6.5, theme::SEPARATOR);
+    painter.rect_filled(track, 6.5, theme::separator());
     let extent = layout::extent(view.duration_seconds);
     let width = f64::from(track.width());
     let view_seconds = f64::from(layout.content.width()) / view.pps;
@@ -172,17 +175,17 @@ fn horizontal(ui: &mut Ui, view: &mut TimelineView, layout: &Layout) {
         thumb,
         6.5,
         if hovered {
-            theme::SCROLL_THUMB_HOVER
+            theme::scroll_thumb_hover()
         } else {
-            theme::SCROLL_THUMB
+            theme::scroll_thumb()
         },
     );
     for x in handles {
         painter.circle(
             pos2(x, thumb.center().y),
             4.5,
-            theme::PANEL_BG,
-            Stroke::new(1.5, theme::TEXT),
+            theme::panel_bg(),
+            Stroke::new(1.5, theme::text()),
         );
     }
     if let Some(p) = response.hover_pos()
@@ -208,9 +211,9 @@ fn vertical(ui: &mut Ui, bar: Rect, scroll: &mut f32, max: f32, view: f32, name:
         thumb,
         track.width() / 2.0,
         if response.hovered() || response.dragged() {
-            theme::SCROLL_THUMB_HOVER
+            theme::scroll_thumb_hover()
         } else {
-            theme::SCROLL_THUMB
+            theme::scroll_thumb()
         },
     );
     if response.dragged() {

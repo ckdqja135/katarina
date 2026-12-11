@@ -313,9 +313,8 @@ fn the_auto_save_page_edits_a_draft_that_ok_keeps_and_cancel_drops() {
     assert!(!has_label(&harness, "프로젝트 자동 저장"));
     assert!(!std::fs::read_to_string(&prefs).unwrap().contains("auto_save"));
 
-    // ⌘,로 다시 열고 확인: 설정 파일에 남고, 최근 목록은 그대로다.
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
-    steps(&mut harness, 3);
+    // ⌘,(일반 쪽)로 다시 열어 자동 저장 쪽으로 가서 확인: 설정 파일에 남고, 최근 목록은 그대로다.
+    preferences_page(&mut harness, "자동 저장");
     assert!(has_label(&harness, "프로젝트 자동 저장"));
     harness.get_by_label("프로젝트 자동 저장").click();
     harness
@@ -334,8 +333,7 @@ fn the_auto_save_page_edits_a_draft_that_ok_keeps_and_cancel_drops() {
     assert_eq!(saved["auto_save"]["interval_minutes"], 5);
 
     // 재설정…은 이 쪽을 기본값으로 되돌린다(확인해야 남는다).
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
-    steps(&mut harness, 3);
+    preferences_page(&mut harness, "자동 저장");
     harness.get_by_role_and_label(Role::Button, "재설정…").click();
     steps(&mut harness, 2);
     assert!(!harness.get_by_label("자동 저장 간격").accesskit_node().is_disabled());
@@ -349,9 +347,16 @@ fn the_auto_save_page_edits_a_draft_that_ok_keeps_and_cancel_drops() {
 
     // 다시 띄워도 남아 있다.
     let mut harness = app(&data, None);
-    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
-    steps(&mut harness, 3);
+    preferences_page(&mut harness, "자동 저장");
     assert!(!harness.get_by_label("자동 저장 간격").accesskit_node().is_disabled());
+}
+
+/// ⌘,로 설정 창을 열고(일반 쪽) 왼쪽 목록에서 `page` 쪽으로 간다.
+fn preferences_page(harness: &mut Harness<'static, KatarinaApp>, page: &str) {
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::Comma);
+    steps(harness, 3);
+    harness.get_by_role_and_label(Role::ListItem, page).click();
+    steps(harness, 2);
 }
 
 #[test]

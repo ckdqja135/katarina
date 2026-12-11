@@ -4,6 +4,7 @@
 //! Esc는 끄는 중인 안내선을 처음 자리로 되돌린다.
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, PointerButton, Rect, Sense, Stroke, Ui, pos2, vec2};
+use katarina_i18n::t;
 use serde::{Deserialize, Serialize};
 
 use crate::theme;
@@ -122,7 +123,7 @@ impl Guides {
                 let s = o + v * k;
                 let major = i % 5 == 0;
                 let len = if major { RULER * 0.6 } else { RULER * 0.25 };
-                let tick = Stroke::new(1.0, theme::RULER_TICK);
+                let tick = Stroke::new(1.0, theme::ruler_tick());
                 if vertical {
                     cp.line_segment([pos2(r.max.x - len, s), pos2(r.max.x, s)], tick);
                 } else {
@@ -139,12 +140,12 @@ impl Guides {
                         Align2::LEFT_TOP,
                         format!("{}", v as i64),
                         theme::ui(8.0),
-                        theme::RULER_TEXT,
+                        theme::ruler_text(),
                     );
                 }
             }
         }
-        for (r, name, vertical) in [(top, "위 눈금자", false), (left, "왼쪽 눈금자", true)] {
+        for (r, name, vertical) in [(top, t!("위 눈금자"), false), (left, t!("왼쪽 눈금자"), true)] {
             let resp = ui.interact(r, id.with(name), Sense::drag());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
             if resp.hovered() {
@@ -223,11 +224,11 @@ impl Guides {
                 continue;
             }
             let name = if g.vertical {
-                "세로 안내선"
+                t!("세로 안내선")
             } else {
-                "가로 안내선"
+                t!("가로 안내선")
             };
-            let resp = ui.interact(hit.intersect(area), id.with(("안내선", i)), Sense::drag());
+            let resp = ui.interact(hit.intersect(area), id.with(("guide", i)), Sense::drag());
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
             if resp.hovered() || resp.dragged() {
                 ui.ctx().set_cursor_icon(if g.vertical {

@@ -8,6 +8,7 @@
 
 use std::path::Path;
 
+use katarina_i18n::{t, tf};
 use serde_json::{Value, json};
 
 use super::{
@@ -190,7 +191,7 @@ fn read_range(v: &Value) -> Option<(Tick, Tick)> {
 }
 
 pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Result<Timeline, String> {
-    let doc: Value = serde_json::from_str(text).map_err(|e| format!("OTIO 파일을 읽지 못했습니다: {e}"))?;
+    let doc: Value = serde_json::from_str(text).map_err(|e| tf!("OTIO 파일을 읽지 못했습니다: {e}", e))?;
     let timeline = match schema(&doc) {
         "Timeline" => &doc,
         "SerializableCollection" => {
@@ -198,18 +199,18 @@ pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Resul
                 .get("children")
                 .and_then(Value::as_array)
                 .and_then(|c| c.iter().find(|x| schema(x) == "Timeline"))
-                .ok_or("OTIO 묶음에 타임라인이 없습니다.")?;
+                .ok_or(t!("OTIO 묶음에 타임라인이 없습니다."))?;
             if doc["children"]
                 .as_array()
                 .is_some_and(|c| c.iter().filter(|x| schema(x) == "Timeline").count() > 1)
             {
-                warnings.push("OTIO 묶음의 첫 타임라인만 가져왔습니다.".into());
+                warnings.push(t!("OTIO 묶음의 첫 타임라인만 가져왔습니다.").into());
             }
             found
         }
-        _ => return Err("OTIO 타임라인이 아닙니다.".into()),
+        _ => return Err(t!("OTIO 타임라인이 아닙니다.").into()),
     };
-    let stack = timeline.get("tracks").ok_or("OTIO 타임라인에 트랙이 없습니다.")?;
+    let stack = timeline.get("tracks").ok_or(t!("OTIO 타임라인에 트랙이 없습니다."))?;
     let tracks = stack
         .get("children")
         .and_then(Value::as_array)
@@ -348,12 +349,13 @@ pub(super) fn read(text: &str, base: &Path, warnings: &mut Vec<String>) -> Resul
         }
     }
     if unsupported > 0 {
-        warnings.push(format!(
-            "파일이 아닌 클립(생성기, 중첩, 누락된 참조) {unsupported}개는 가져오지 않았습니다."
+        warnings.push(tf!(
+            "파일이 아닌 클립(생성기, 중첩, 누락된 참조) {unsupported}개는 가져오지 않았습니다.",
+            unsupported
         ));
     }
     if effects {
-        warnings.push("속도 말고 다른 효과는 가져오지 않았습니다.".into());
+        warnings.push(t!("속도 말고 다른 효과는 가져오지 않았습니다.").into());
     }
     Ok(out)
 }

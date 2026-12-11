@@ -1,0 +1,8 @@
+# app/app/frame_hold_dialog.rs
+고정 위치	Hold On
+시작 표시(In)	In Point
+끝 표시(Out)	Out Point
+소스 타임코드	Source Timecode
+시퀀스 시간	Sequence Time
+타임코드:	Timecode:
+타임코드를 읽을 수 없습니다.	Can't read the timecode.

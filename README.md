@@ -48,10 +48,13 @@ cargo run --release -p katarina-app
 - 비디오·오디오 효과, 색 보정, 비디오 스코프
 - 자막, 그래픽(타이틀)과 그래픽 템플릿
 - 속도·지속 시간, 시간 다시 매기기, 프레임 고정, 리믹스
-- 프로젝트 저장·열기, 프로젝트 관리자, 내보내기
+- 프로젝트 저장·열기, 프로젝트 설정과 템플릿, 프로젝트 관리자, 내보내기
 - 미디어 브라우저, 미디어 연결·오프라인, 프록시, 렌더 파일
 - 타임라인 교환(FCP XML, FCPXML, OTIO, AAF, OMF)
-- 키보드 단축키 설정
+- 보이스오버 녹음
+- AI 받아쓰기와 대본 편집(API 키 필요)
+- 설정, 키보드 단축키, 작업 영역, 패널 떼어내기
+- 한국어·영어 화면
 
 | 동작 | 단축키 |
 | --- | --- |
@@ -76,7 +79,7 @@ cargo run --release -p katarina-app
 | 이전·다음 편집 지점 | ↑ ↓ |
 | 처음 / 끝 | Home / End |
 | 편집점 추가 / 모든 트랙에 편집점 추가 | Ctrl/⌘+K / Ctrl/⌘+Shift+K |
-| 선택 / 트랙 선택(앞·뒤) / 리플 / 롤링 / 자르기 | V / A·Shift+A / B / N / C |
+| 선택 / 트랙 선택(앞·뒤) / 리플 / 롤링 / 속도 조정 / 자르기 | V / A·Shift+A / B / N / R / C |
 | 밀어넣기 / 밀기 / 손 / 확대/축소 도구 | Y / U / H / Z |
 | 스냅 켜기·끄기 | S |
 | 지우기 / 리플 삭제 | Delete / Shift+Delete |
@@ -114,6 +117,7 @@ crates/
   katarina-media    파일 검사, 디코딩, 오디오 출력, 미리보기 플레이어
   katarina-export   내보내기
   katarina-app      화면
+  katarina-i18n     화면 번역(한국어·영어)
   katarina-testkit  테스트용 합성 영상
 packaging/          릴리스에 넣을 FFmpeg 빌드, macOS 앱 묶기
 ```

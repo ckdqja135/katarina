@@ -10,6 +10,7 @@
 
 use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use katarina_core::Effects;
+use katarina_i18n::t;
 
 use crate::theme;
 
@@ -362,7 +363,7 @@ pub fn show(
     }
     let handles = within(handle_points(&quad), area.shrink(REACH_INSET));
     let painter = ui.painter().with_clip_rect(area);
-    let accent = theme::ACCENT;
+    let accent = theme::accent();
     painter.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(1.0, accent)));
     for (n, h) in handles.iter().enumerate() {
         let side = if n < 4 { CORNER } else { EDGE };
@@ -383,7 +384,7 @@ pub fn show(
         Id::unique("program-motion-box"),
         Sense::click_and_drag(),
     );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, "모션 상자"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Group, true, t!("모션 상자")));
     let left = egui::PointerButton::Primary;
     if response.drag_started_by(left) {
         let p = ui

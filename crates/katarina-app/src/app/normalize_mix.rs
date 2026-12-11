@@ -13,6 +13,7 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, DragValue, RichText};
 use katarina_core::{AssetId, EditCommand};
+use katarina_i18n::t;
 use katarina_media::decode::mix_peak;
 
 use super::{KatarinaApp, MessageKind};
@@ -76,13 +77,13 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("믹스 트랙 노멀라이즈")
+                    RichText::new(t!("믹스 트랙 노멀라이즈"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    let label = "믹스 트랙 노멀라이즈 기준:";
+                    let label = t!("믹스 트랙 노멀라이즈 기준:");
                     ui.label(label);
                     let field = ui.add(
                         DragValue::new(&mut self.normalize_mix.target)
@@ -112,7 +113,7 @@ impl KatarinaApp {
     /// 지금 시퀀스의 믹스 피크를 작업 스레드에서 잰다.
     fn start_normalize_mix(&mut self) {
         let Ok(tools) = self.tools.clone() else {
-            self.say(MessageKind::Error, "FFmpeg를 찾지 못해 믹스를 잴 수 없습니다.");
+            self.say(MessageKind::Error, t!("FFmpeg를 찾지 못해 믹스를 잴 수 없습니다."));
             return;
         };
         let (Some(sequence), Ok(plan)) = (self.project.sequence().map(|s| s.id()), self.project.render_plan()) else {
@@ -153,12 +154,12 @@ impl KatarinaApp {
             }
             Ok(_) => self.say(
                 MessageKind::Error,
-                "믹스에 들리는 소리가 없어 노멀라이즈할 수 없습니다.",
+                t!("믹스에 들리는 소리가 없어 노멀라이즈할 수 없습니다."),
             ),
             Err(_) if job.cancel.load(Ordering::Acquire) => {}
             Err(error) => {
                 log::warn!("could not measure the mix peak: {error}");
-                self.say(MessageKind::Error, "믹스의 피크를 재지 못했습니다.");
+                self.say(MessageKind::Error, t!("믹스의 피크를 재지 못했습니다."));
             }
         }
     }

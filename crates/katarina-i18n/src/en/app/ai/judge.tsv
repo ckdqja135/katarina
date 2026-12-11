@@ -1,0 +1,5 @@
+# crates/katarina-app/src/ai/judge.rs — 추임새 판단 답을 쓰지 못한 까닭. 형식: crates/katarina-i18n/src/table.rs
+# (AI에게 보내는 지시문은 화면 글자가 아니라 옮기지 않는다: allowlist.tsv)
+답을 읽지 못했습니다	The answer couldn't be read
+AI가 판단을 거절했습니다	The AI declined to judge
+AI의 답이 잘렸습니다	The AI's answer was cut off

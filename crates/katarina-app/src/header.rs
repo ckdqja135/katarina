@@ -5,6 +5,7 @@
 //! 탭 뒤에 창 안 메뉴 막대를 둔다. macOS에서는 상단 바가 제목 표시줄 자리까지 올라간다.
 
 use eframe::egui::{self, Color32, Rect, Sense, Stroke, Ui, pos2, vec2};
+use katarina_i18n::t;
 
 use crate::icons::{self, Icon};
 use crate::menu::{self, Command};
@@ -38,7 +39,7 @@ impl Header<'_> {
     pub fn show(&self, ui: &mut Ui, rect: Rect) -> Vec<Event> {
         let mut events = Vec::new();
         let p = ui.painter().clone();
-        p.rect_filled(rect, 0.0, theme::HEADER_BG);
+        p.rect_filled(rect, 0.0, theme::header_bg());
         p.line_segment(
             [rect.left_bottom(), rect.right_bottom()],
             Stroke::new(1.0, Color32::BLACK),
@@ -59,19 +60,19 @@ impl Header<'_> {
         let home = icons::square(pos2(x + 10.0, rect.center().y), 26.0);
         let response = ui
             .interact(home, egui::Id::unique("header-home"), Sense::click())
-            .on_hover_text("홈");
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "홈"));
+            .on_hover_text(t!("홈"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("홈")));
         if response.hovered() {
-            p.rect_filled(home, 4.0, theme::HOVER);
+            p.rect_filled(home, 4.0, theme::hover());
         }
         icons::paint(
             &p,
             home.shrink(5.0),
             Icon::Home,
             if response.hovered() {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             },
         );
         if response.clicked() {
@@ -81,12 +82,12 @@ impl Header<'_> {
 
         // 모드 탭(14). 지금 모드는 밝은 글자 아래에 2 굵기의 밑줄.
         for (mode, label) in [
-            (Mode::Import, "가져오기"),
-            (Mode::Edit, "편집"),
-            (Mode::Export, "내보내기"),
+            (Mode::Import, t!("가져오기")),
+            (Mode::Edit, t!("편집")),
+            (Mode::Export, t!("내보내기")),
         ] {
             let active = self.mode == mode;
-            let galley = p.layout_no_wrap(label.to_string(), theme::ui(14.0), theme::TAB_TEXT);
+            let galley = p.layout_no_wrap(label.to_string(), theme::ui(14.0), theme::tab_text());
             let width = galley.size().x;
             let hit = Rect::from_min_size(
                 pos2(x - 6.0, rect.min.y + 6.0),
@@ -97,15 +98,15 @@ impl Header<'_> {
                 .on_hover_text(label);
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, label));
             let color = if active || response.hovered() {
-                theme::TAB_TEXT_ACTIVE
+                theme::tab_text_active()
             } else {
-                theme::TAB_TEXT
+                theme::tab_text()
             };
             p.galley_with_override_text_color(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
             if active {
                 p.line_segment(
                     [pos2(x, rect.min.y + 29.0), pos2(x + width, rect.min.y + 29.0)],
-                    Stroke::new(2.0, theme::TAB_TEXT_ACTIVE),
+                    Stroke::new(2.0, theme::tab_text_active()),
                 );
             }
             if response.clicked() {
@@ -125,7 +126,7 @@ impl Header<'_> {
             );
             row.style_mut().visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
             row.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-            row.style_mut().visuals.override_text_color = Some(theme::TEXT_DIM);
+            row.style_mut().visuals.override_text_color = Some(theme::text_dim());
             if let Some(command) = menu::menu_bar(&mut row, &self.menu) {
                 events.push(Event::Command(command));
             }
@@ -142,28 +143,28 @@ impl Header<'_> {
                 .on_hover_text(tip);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
             if response.hovered() {
-                ui.painter().rect_filled(r, 4.0, theme::HOVER);
+                ui.painter().rect_filled(r, 4.0, theme::hover());
             }
             icons::paint(
                 ui.painter(),
                 r.shrink(6.0),
                 icon,
                 if response.hovered() {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::TEXT_DIM
+                    theme::text_dim()
                 },
             );
             response
         };
-        if button(ui, Icon::Fullscreen, "fullscreen", "전체 화면").clicked() {
+        if button(ui, Icon::Fullscreen, "fullscreen", t!("전체 화면")).clicked() {
             let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
-        let workspaces = button(ui, Icon::Workspaces, "workspaces", "작업 영역");
+        let workspaces = button(ui, Icon::Workspaces, "workspaces", t!("작업 영역"));
         // 빠른 내보내기(FilmCraft와 같이 작업 영역 단추 왼쪽).
-        let quick = button(ui, Icon::Export, "quick-export", "빠른 내보내기");
+        let quick = button(ui, Icon::Export, "quick-export", t!("빠른 내보내기"));
         if quick.clicked() {
             events.push(Event::QuickExport(pos2(
                 (quick.rect.right() - 340.0).max(rect.left() + 8.0),
@@ -175,7 +176,7 @@ impl Header<'_> {
             .map(|(c, _)| c)
             .find(|c| (self.menu.checked)(*c))
             .unwrap_or(Command::WorkspaceEditing);
-        let name = p.layout_no_wrap(current.label(), theme::ui(11.0), theme::TEXT_DIM);
+        let name = p.layout_no_wrap(current.label(), theme::ui(11.0), theme::text_dim());
         let name_rect = Rect::from_min_size(
             pos2(rx - name.size().x + 10.0, rect.center().y - 10.0),
             vec2(name.size().x + 8.0, 20.0),
@@ -185,9 +186,9 @@ impl Header<'_> {
             pos2(name_rect.min.x + 4.0, rect.center().y - name.size().y / 2.0),
             name,
             if name_response.hovered() {
-                theme::TEXT
+                theme::text()
             } else {
-                theme::TEXT_DIM
+                theme::text_dim()
             },
         );
 
@@ -197,7 +198,7 @@ impl Header<'_> {
             let mut job = egui::text::LayoutJob::simple_singleline(
                 self.title.to_string(),
                 theme::ui(14.0),
-                theme::TAB_TEXT_ACTIVE,
+                theme::tab_text_active(),
             );
             job.wrap.max_width = right - left;
             job.wrap.max_rows = 1;
@@ -212,7 +213,7 @@ impl Header<'_> {
                 .galley(
                     pos2(center - half, rect.center().y - galley.size().y / 2.0),
                     galley,
-                    theme::TAB_TEXT_ACTIVE,
+                    theme::tab_text_active(),
                 );
         }
 

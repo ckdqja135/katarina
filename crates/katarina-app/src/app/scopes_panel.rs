@@ -8,6 +8,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, TextureOptions, Ui, pos2, vec2};
+use katarina_i18n::{t, t_dyn, tf};
 use katarina_media::VideoFrame;
 
 use super::KatarinaApp;
@@ -29,7 +30,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui) {
     let area = Rect::from_min_max(rect.min, pos2(rect.right(), footer.top()));
     ui.painter().rect_filled(area, 0.0, Color32::BLACK);
     let response = ui.interact(area, egui::Id::unique("video-scopes"), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "비디오 스코프"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("비디오 스코프")));
     response.context_menu(|ui| {
         theme::menu_style(ui.style_mut());
         settings_menu(&mut app.scopes, ui);
@@ -157,8 +158,8 @@ fn draw_one(
                 }
             }
             let title = match kind {
-                ScopeKind::Parade => format!("퍼레이드({})", st.parade_type.label()),
-                ScopeKind::Waveform => format!("파형({})", st.waveform_type.label()),
+                ScopeKind::Parade => tf!("퍼레이드({kind})", kind = st.parade_type.label()),
+                ScopeKind::Waveform => tf!("파형({kind})", kind = st.waveform_type.label()),
                 _ => kind.label().to_string(),
             };
             ui.painter().text(
@@ -285,7 +286,7 @@ fn vector_graticule(ui: &Ui, square: Rect, st: &ScopesState, hls: bool) {
 
 /// 아래 줄: 왼쪽에 색 공간, 오른쪽에 ≡ 메뉴, 신호 제한, 눈금.
 fn footer_row(app: &mut KatarinaApp, ui: &mut Ui, footer: Rect) {
-    ui.painter().rect_filled(footer, 0.0, theme::PANEL_BG);
+    ui.painter().rect_filled(footer, 0.0, theme::panel_bg());
     let st = &mut app.scopes;
     let space = match st.color_space {
         sc::ColorSpace::Auto => "Rec. 709".to_string(),
@@ -296,7 +297,7 @@ fn footer_row(app: &mut KatarinaApp, ui: &mut Ui, footer: Rect) {
         Align2::LEFT_CENTER,
         space,
         theme::ui(12.0),
-        theme::TEXT,
+        theme::text(),
     );
     let mut row = ui.new_child(
         egui::UiBuilder::new()
@@ -308,9 +309,9 @@ fn footer_row(app: &mut KatarinaApp, ui: &mut Ui, footer: Rect) {
         settings_menu(st, ui);
     });
     menu.response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "스코프 설정"));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("스코프 설정")));
     let mut clamp = st.clamp;
-    if row.checkbox(&mut clamp, "신호 제한").changed() {
+    if row.checkbox(&mut clamp, t!("신호 제한")).changed() {
         st.clamp = clamp;
         st.preset = "";
     }
@@ -324,7 +325,7 @@ fn footer_row(app: &mut KatarinaApp, ui: &mut Ui, footer: Rect) {
         });
     combo
         .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "신호 배율"));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("신호 배율")));
     if scale != st.scale {
         st.scale = scale;
         st.preset = "";
@@ -355,10 +356,10 @@ fn pick<T: Copy + PartialEq>(
 
 /// 스코프 설정 메뉴(오른쪽 클릭과 ≡).
 fn settings_menu(st: &mut ScopesState, ui: &mut Ui) {
-    ui.menu_button("사전 설정", |ui| {
+    ui.menu_button(t!("사전 설정"), |ui| {
         theme::menu_style(ui.style_mut());
         for preset in &sc::PRESETS {
-            if ui.selectable_label(st.preset == preset.0, preset.0).clicked() {
+            if ui.selectable_label(st.preset == preset.0, t_dyn(preset.0)).clicked() {
                 st.apply_preset(preset);
                 ui.close();
             }
@@ -367,8 +368,8 @@ fn settings_menu(st: &mut ScopesState, ui: &mut Ui) {
     ui.separator();
     for kind in ScopeKind::ALL {
         let label = match kind {
-            ScopeKind::Parade => format!("퍼레이드({})", st.parade_type.label()),
-            ScopeKind::Waveform => format!("파형({})", st.waveform_type.label()),
+            ScopeKind::Parade => tf!("퍼레이드({kind})", kind = st.parade_type.label()),
+            ScopeKind::Waveform => tf!("파형({kind})", kind = st.waveform_type.label()),
             k => k.label().to_string(),
         };
         if ui.selectable_label(st.shown.contains(&kind), label).clicked() {
@@ -386,35 +387,41 @@ fn settings_menu(st: &mut ScopesState, ui: &mut Ui) {
     let mut layout = false;
     layout |= pick(
         ui,
-        "퍼레이드 유형",
+        t!("퍼레이드 유형"),
         &ParadeType::ALL,
         &mut st.parade_type,
         ParadeType::label,
     );
     layout |= pick(
         ui,
-        "파형 유형",
+        t!("파형 유형"),
         &sc::WaveformType::ALL,
         &mut st.waveform_type,
         sc::WaveformType::label,
     );
-    pick(ui, "벡터스코프 표적", &Targets::ALL, &mut st.targets, Targets::label);
     pick(
         ui,
-        "색 공간",
+        t!("벡터스코프 표적"),
+        &Targets::ALL,
+        &mut st.targets,
+        Targets::label,
+    );
+    pick(
+        ui,
+        t!("색 공간"),
         &sc::ColorSpace::ALL,
         &mut st.color_space,
         sc::ColorSpace::label,
     );
     pick(
         ui,
-        "밝기",
+        t!("밝기"),
         &sc::Brightness::ALL,
         &mut st.brightness,
         sc::Brightness::label,
     );
-    layout |= pick(ui, "신호 배율", &sc::Scale::ALL, &mut st.scale, sc::Scale::label);
-    if ui.selectable_label(st.clamp, "신호 제한").clicked() {
+    layout |= pick(ui, t!("신호 배율"), &sc::Scale::ALL, &mut st.scale, sc::Scale::label);
+    if ui.selectable_label(st.clamp, t!("신호 제한")).clicked() {
         st.clamp = !st.clamp;
         layout = true;
         ui.close();

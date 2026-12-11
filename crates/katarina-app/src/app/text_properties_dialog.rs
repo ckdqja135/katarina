@@ -12,6 +12,7 @@
 //! 작업 내역의 따로인 단계다.
 
 use eframe::egui::{self, RichText};
+use katarina_i18n::t;
 
 use super::graphics::{self, GraphicAction};
 use super::{KatarinaApp, MessageKind};
@@ -30,33 +31,33 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(260.0);
                 ui.label(
-                    RichText::new("텍스트 속성")
+                    RichText::new(t!("텍스트 속성"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.label(RichText::new("텍스트 레이어 유형").color(theme::TEXT_DIM));
+                ui.label(RichText::new(t!("텍스트 레이어 유형")).color(theme::text_dim()));
                 let shown = if dialog.paragraph {
-                    "단락 텍스트"
+                    t!("단락 텍스트")
                 } else {
-                    "포인트 텍스트"
+                    t!("포인트 텍스트")
                 };
                 let response = egui::ComboBox::from_id_salt("text-layer-type")
                     .width(190.0)
                     .selected_text(shown)
                     .show_ui(ui, |ui| {
                         theme::menu_style(ui.style_mut());
-                        ui.selectable_value(&mut dialog.paragraph, false, "포인트 텍스트");
+                        ui.selectable_value(&mut dialog.paragraph, false, t!("포인트 텍스트"));
                         ui.add_enabled_ui(!dialog.vertical, |ui| {
-                            ui.selectable_value(&mut dialog.paragraph, true, "단락 텍스트");
+                            ui.selectable_value(&mut dialog.paragraph, true, t!("단락 텍스트"));
                         });
                     });
                 response
                     .response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "텍스트 레이어 유형"));
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("텍스트 레이어 유형")));
                 ui.add_space(6.0);
-                ui.label(RichText::new("텍스트 스타일").color(theme::TEXT_DIM));
-                ui.checkbox(&mut dialog.ligatures, "합자");
+                ui.label(RichText::new(t!("텍스트 스타일")).color(theme::text_dim()));
+                ui.checkbox(&mut dialog.ligatures, t!("합자"));
                 ui.add_space(6.0);
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, true) {
                     done = Some(pressed);

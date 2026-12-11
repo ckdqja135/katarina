@@ -74,6 +74,8 @@ pub struct Snapshot {
     /// 현재 시퀀스 위치. 범위는 `[0, 시퀀스 길이]`.
     pub position: SeqFrame,
     pub playing: bool,
+    /// 재생 시계가 돈다. 재생을 요청한 뒤 첫 프레임과 소리가 준비되기를 기다리는 동안(`playing`은 참)은 거짓이다.
+    pub started: bool,
     /// 재생 속도(1.0은 보통, 음수는 거꾸로). 멈춰 있으면 마지막으로 요청한 속도.
     pub speed: f64,
     /// 표시할 프레임. 아직 디코딩되지 않았으면 직전 프레임이 남아 있다.
@@ -99,6 +101,8 @@ struct Shared {
     paused_divisor: AtomicU32,
     /// 그림을 프록시에서 읽는다(보기 ▸ 프록시 전환). 소리는 언제나 원본에서 읽는다.
     proxies: AtomicBool,
+    /// 끝에서 앞으로 재생하면 처음부터 재생한다(끄면 재생하지 않는다).
+    return_to_start: AtomicBool,
     /// 장치로 나간 소리(오디오 미터용)와 그 샘플 레이트.
     meter: Mutex<Option<(rtrb::Consumer<f32>, u32)>>,
 }
@@ -236,6 +240,8 @@ enum Event {
         epoch: u64,
         message: String,
     },
+    /// 오디오 장치를 닫는다(다음에 소리를 낼 때 새 출력 설정으로 연다).
+    ReopenAudio,
 }
 
 impl Player {
@@ -260,6 +266,7 @@ impl Player {
             playback_divisor: AtomicU32::new(1),
             paused_divisor: AtomicU32::new(1),
             proxies: AtomicBool::new(false),
+            return_to_start: AtomicBool::new(true),
             meter: Mutex::new(None),
         });
         let (events, inbox) = mpsc::channel();
@@ -376,7 +383,12 @@ impl Player {
         }
     }
 
-    /// 현재 위치에서 재생한다. 시퀀스 끝에 있으면 처음부터 재생한다.
+    /// 끝에서 앞으로 재생할 때 처음으로 돌아갈지 정한다(기본은 돌아간다). 끄면 끝에서는 재생하지 않는다.
+    pub fn set_return_to_start(&self, on: bool) {
+        self.shared.return_to_start.store(on, Ordering::Release);
+    }
+
+    /// 현재 위치에서 재생한다. 시퀀스 끝에 있으면 처음부터 재생한다([`Player::set_return_to_start`]).
     pub fn play(&self) {
         self.play_at(1.0);
     }
@@ -396,6 +408,9 @@ impl Player {
                 return;
             }
             let from = if speed > 0.0 && at.0 >= total {
+                if !self.shared.return_to_start.load(Ordering::Acquire) {
+                    return;
+                }
                 SeqFrame(0)
             } else if speed < 0.0 && at.0 <= 0 {
                 return;
@@ -408,6 +423,24 @@ impl Player {
             s.queue = None;
         }
         self.notify();
+    }
+
+    /// 오디오 장치를 닫고 지금의 출력 설정([`crate::set_output_config`])으로 다시 연다. 재생 중이면 그 자리에서 새
+    /// 장치로 이어 재생한다.
+    pub fn reopen_audio(&self) {
+        {
+            let mut s = self.shared.state.lock().unwrap();
+            let total = s.total();
+            if s.rolling() && total > 0 {
+                let at = s.position(Instant::now());
+                s.transport = Transport::Starting {
+                    from: SeqFrame(at.0.min(total - 1)),
+                };
+                s.epoch += 1;
+                s.queue = None;
+            }
+        }
+        let _ = self.events.send(Event::ReopenAudio);
     }
 
     pub fn pause(&self) {
@@ -483,6 +516,7 @@ impl Player {
             Snapshot {
                 position,
                 playing: s.rolling(),
+                started: matches!(s.transport, Transport::Playing { .. }),
                 speed: s.speed,
                 frame: s.frame.clone(),
                 audio: match (&s.device_error, has_audio) {
@@ -651,6 +685,10 @@ impl Engine {
                 if let Some(playback) = self.playback.as_mut().filter(|p| p.epoch == epoch) {
                     playback.audio_ready = true;
                 }
+            }
+            Event::ReopenAudio => {
+                self.stop_playback();
+                self.audio = None;
             }
             Event::Failed { epoch, message } => {
                 if self.playback.as_ref().is_some_and(|p| p.epoch == epoch) {

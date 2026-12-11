@@ -68,6 +68,25 @@ impl Editor {
         self.steps(2);
     }
 
+    /// `from`에서 눌러 `to`까지 끌고 놓는다.
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.harness.hover_at(from);
+        self.steps(1);
+        self.harness.drag_at(from);
+        self.steps(1);
+        self.harness.hover_at(from + (to - from) * 0.5);
+        self.steps(1);
+        self.harness.hover_at(to);
+        self.steps(1);
+        self.harness.drop_at(to);
+        self.steps(2);
+    }
+
+    fn edge(&self, track: &str, frame: i64) -> Pos2 {
+        let seq = self.app().project().sequence().unwrap();
+        self.app().timeline().edge_point(seq, track, frame).unwrap()
+    }
+
     fn seek(&mut self, frame: i64) {
         let p = self.app().timeline().ruler_point(frame).unwrap();
         self.click(p);
@@ -254,4 +273,23 @@ fn video_options_hold_a_frame_and_fill_the_picture() {
     e.menu(&["클립", "비디오 옵션", "시간 보간", "광학 흐름"]);
     let effects = e.app().project().sequence().unwrap().video_tracks()[0].clips()[2].effects;
     assert_eq!(effects.interpolation, katarina_core::TimeInterpolation::OpticalFlow);
+}
+
+/// 속도 조정 도구(R, FilmCraft·프리미어와 같다): 클립 끝을 끌면 같은 원본을 새 길이에 보이도록 속도가 바뀌고, 연결된
+/// 소리도 함께 바뀐다.
+#[test]
+fn the_rate_stretch_tool_changes_speed_by_dragging_an_edge() {
+    let mut e = editor();
+    e.harness.key_press(Key::R);
+    e.steps(2);
+    assert_eq!(e.app().tool(), katarina_app::timeline::Tool::RateStretch);
+    let (from, to) = (e.edge("V1", 360), e.edge("V1", 180));
+    e.drag(from, to);
+    assert_eq!(e.video(), [(0, 180)]);
+    let seq = e.app().project().sequence().unwrap();
+    let audio = &seq.audio_tracks()[0].clips()[0];
+    assert_eq!((audio.start.0, audio.end().0, audio.pace.speed), (0, 180, 20_000));
+    assert_eq!(e.labels().last(), Some(&"속도 조정"));
+    // 200%: 시퀀스 90에는 원본 180이 보인다.
+    assert_eq!(e.source_shown_at(90), 180);
 }

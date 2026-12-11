@@ -1,0 +1,4 @@
+# crates/katarina-app/src/app/effect_controls_graph.rs — 효과 컨트롤의 값·속력 그래프. 형식: crates/katarina-i18n/src/table.rs
+값	Value
+속력	Velocity
+{name} 값 그래프	{name} value graph

@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+use katarina_i18n::t;
+
 use super::ids::{META_DICTIONARY, ROOT, cls, ddef, def, path, pid};
 use super::store::{self, Auid, Obj, Value, rational, utf16z};
 use crate::exchange::cfb::Version;
@@ -225,7 +227,7 @@ pub(crate) fn write(
     identity: &Identity,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<u8>, String> {
-    let comp = doc.compositions.first().ok_or("쓸 시퀀스가 없습니다")?;
+    let comp = doc.compositions.first().ok_or(t!("쓸 시퀀스가 없습니다"))?;
     let mut seed = fnv(comp.name.as_bytes(), 0xCBF2_9CE4_8422_2325);
     for s in &doc.sources {
         let path = s.path.as_deref().map(|p| p.to_string_lossy()).unwrap_or_default();
@@ -245,7 +247,7 @@ pub(crate) fn write(
     let comp_mob = composition(&mut w, doc, &refs, comp, comp_id);
     mobs.insert(0, comp_mob);
     if w.inexact {
-        warn(w.warnings, "편집 단위에 놓이지 않은 시간은 반올림했습니다.");
+        warn(w.warnings, t!("편집 단위에 놓이지 않은 시간은 반올림했습니다."));
     }
 
     // 사전

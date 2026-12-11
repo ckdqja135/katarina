@@ -7,6 +7,7 @@
 
 use eframe::egui::{self, DragValue, Key, RichText, Ui};
 use katarina_core::{Clip, ClipId, EditCommand, FULL_SPEED, FrameRate, SPEED_RANGE};
+use katarina_i18n::t;
 
 use super::{Action, KatarinaApp};
 use crate::text::{parse_smpte, smpte};
@@ -91,9 +92,9 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(
-                    RichText::new("속도/지속 시간")
+                    RichText::new(t!("속도/지속 시간"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 form(ui, &mut draft);
@@ -117,13 +118,13 @@ impl KatarinaApp {
 }
 
 fn label(ui: &mut Ui, text: &str) {
-    super::panels::cell(ui, LABEL_W, RichText::new(text).color(theme::TEXT_DIM));
+    super::panels::cell(ui, LABEL_W, RichText::new(text).color(theme::text_dim()));
 }
 
 fn form(ui: &mut Ui, d: &mut SpeedDraft) {
     let (lo, hi) = (f64::from(SPEED_RANGE.0) / 100.0, f64::from(SPEED_RANGE.1) / 100.0);
     ui.horizontal(|ui| {
-        label(ui, "속도:");
+        label(ui, t!("속도:"));
         let r = ui.add(
             DragValue::new(&mut d.speed)
                 .range(lo..=hi)
@@ -131,7 +132,7 @@ fn form(ui: &mut Ui, d: &mut SpeedDraft) {
                 .max_decimals(2)
                 .suffix(" %"),
         );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "속도"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("속도")));
         if r.changed() {
             // 속도를 바꾸면 길이가 따라 바뀐다.
             d.frames = ((d.span * f64::from(FULL_SPEED) / (d.speed * 100.0)).round() as i64).max(1);
@@ -139,7 +140,7 @@ fn form(ui: &mut Ui, d: &mut SpeedDraft) {
         }
     });
     ui.horizontal(|ui| {
-        label(ui, "길이:");
+        label(ui, t!("길이:"));
         let rate = d.rate;
         let r = ui.add(
             DragValue::new(&mut d.frames)
@@ -148,7 +149,7 @@ fn form(ui: &mut Ui, d: &mut SpeedDraft) {
                 .custom_formatter(move |v, _| smpte(v as i64, rate))
                 .custom_parser(move |s| parse_smpte(s, rate).map(|f| f as f64)),
         );
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "길이"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("길이")));
         if r.changed() {
             // 길이를 바꾸면 속도가 따라 바뀐다(원본 길이 ÷ 새 길이).
             d.speed = (d.span / d.frames.max(1) as f64 * 100.0 * 100.0).round() / 100.0;
@@ -156,7 +157,7 @@ fn form(ui: &mut Ui, d: &mut SpeedDraft) {
         }
     });
     ui.add_space(6.0);
-    ui.checkbox(&mut d.reverse, "역방향 속도");
-    ui.checkbox(&mut d.maintain_pitch, "오디오 피치 유지");
-    ui.checkbox(&mut d.ripple, "리플 편집, 뒤 클립 이동");
+    ui.checkbox(&mut d.reverse, t!("역방향 속도"));
+    ui.checkbox(&mut d.maintain_pitch, t!("오디오 피치 유지"));
+    ui.checkbox(&mut d.ripple, t!("리플 편집, 뒤 클립 이동"));
 }

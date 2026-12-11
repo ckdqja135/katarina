@@ -8,7 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::edit::{EditError, SourceLength};
+use crate::edit::{Edge, EditError, SourceLength};
 use crate::model::{AssetId, ClipId};
 use crate::time::{FrameRate, SeqFrame, Tick};
 use crate::timeline::{Clip, Ids, LinkMap, Sequence, TrackKind};
@@ -308,6 +308,104 @@ impl Sequence {
                 } else {
                     seq.captions_remove(SeqFrame(at.0 + shift), at);
                 }
+            }
+            Ok(())
+        })
+    }
+}
+
+impl Sequence {
+    /// 속도 조정 도구(FilmCraft `crates/edit/src/lib.rs`의 `rate_stretch_items`, 프리미어와 같다): 클립의 `edge`를
+    /// `delta`프레임 끌어 길이를 바꾸고, 같은 원본 구간을 새 길이에 보이도록 속도를 맞춘다(시작을 끌면 클립 시작이
+    /// 움직인다). 이웃 클립을 덮거나 한 프레임보다 짧아지지 않게, 연결 클립(`linked`)까지 가운데 가장 좁은 클립에 맞춰
+    /// 함께 움직인다. 잠긴 트랙의 클립과 프레임 고정 클립은 그대로 둔다.
+    pub fn rate_stretch(
+        &mut self,
+        clip: ClipId,
+        edge: Edge,
+        delta: i64,
+        linked: bool,
+        sources: SourceLength<'_>,
+    ) -> Result<(), EditError> {
+        let group = if linked {
+            self.with_links(&[clip])?
+        } else {
+            self.clip(clip).ok_or(EditError::ClipNotFound(clip))?;
+            vec![clip]
+        };
+        if group
+            .iter()
+            .any(|id| self.clip(*id).is_some_and(|(_, c)| c.remap.is_some()))
+        {
+            return Err(EditError::Remapped);
+        }
+        let mut open = Vec::new();
+        let mut locked = None;
+        for id in &group {
+            let track = self.track_of(*id)?;
+            if let Err(e) = self.unlocked(track) {
+                locked = Some(e);
+                continue;
+            }
+            if self.clip(*id).is_some_and(|(_, c)| c.pace.hold.is_none()) {
+                open.push(*id);
+            }
+        }
+        if open.is_empty() {
+            return Err(locked.unwrap_or(EditError::Unchanged));
+        }
+        // 가장 좁은 클립에 맞춘다: 반대쪽으로만 움직일 수 있는 클립이 있으면 움직이지 않는다.
+        let mut d = delta;
+        for id in &open {
+            let (track, c) = self.clip(*id).expect("found");
+            let others = || track.clips().iter().filter(|o| o.id != *id);
+            let x = match edge {
+                Edge::Out => {
+                    let next = others().filter(|o| o.start >= c.end()).map(|o| o.start.0).min();
+                    d.clamp(-(c.frames - 1), next.map_or(i64::MAX, |n| n - c.end().0))
+                }
+                Edge::In => {
+                    let prev = others().filter(|o| o.end() <= c.start).map(|o| o.end().0).max();
+                    d.clamp(-(c.start.0 - prev.unwrap_or(0)), c.frames - 1)
+                }
+            };
+            if x.signum() != d.signum() {
+                d = 0;
+            } else if x.abs() < d.abs() {
+                d = x;
+            }
+        }
+        if d == 0 {
+            return Err(EditError::Unchanged);
+        }
+        let rate = self.frame_rate();
+        self.transaction(|seq| {
+            for id in &open {
+                let track = seq.track_of(*id)?;
+                let old = seq.clip_copy(*id)?;
+                let frames = match edge {
+                    Edge::Out => old.frames + d,
+                    Edge::In => old.frames - d,
+                };
+                let span = old.source_span(rate);
+                let speed = (span.0 as f64 / rate.frame_to_tick(frames).0 as f64 * f64::from(FULL_SPEED)).round();
+                let mut new = Clip {
+                    frames,
+                    pace: Pace {
+                        speed: (speed as u32).clamp(SPEED_RANGE.0, SPEED_RANGE.1),
+                        ..old.pace
+                    },
+                    ..old.clone()
+                };
+                if edge == Edge::In {
+                    new.start.0 += d;
+                }
+                // 반올림으로 원본 끝을 넘으면 속도를 조금 늦춘다.
+                let (_, length) = sources(old.asset).ok_or(EditError::UnknownAsset(old.asset))?;
+                while new.pace.speed > SPEED_RANGE.0 && new.source_out(rate) > length {
+                    new.pace.speed -= 1;
+                }
+                *seq.track_mut(track).expect("found").clip_mut(*id).expect("found") = new;
             }
             Ok(())
         })

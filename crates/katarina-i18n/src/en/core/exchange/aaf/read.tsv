@@ -1,0 +1,10 @@
+# core/exchange/aaf/read.rs
+머리 객체가 없습니다	No header object
+내용 저장소가 없습니다	No content storage
+파일에 시퀀스가 없습니다	The file has no sequence
+너무 깊이 들어 있는 조각은 빈 곳으로 가져왔습니다.	Pieces nested too deeply were imported as gaps.
+오디오 게인이 아닌 효과는 가져오지 않았습니다(첫 입력만 썼습니다).	Effects other than audio gain were not imported (only the first input was used).
+여러 클립에 걸친 오디오 게인은 가져오지 않았습니다.	Audio gain spanning several clips was not imported.
+읽지 못하는 조각은 빈 곳으로 가져왔습니다.	Unreadable pieces were imported as gaps.
+중첩 시퀀스는 빈 곳으로 가져왔습니다.	Nested sequences were imported as gaps.
+파일에 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다.	Clips pointing to media not in the file were imported as gaps.

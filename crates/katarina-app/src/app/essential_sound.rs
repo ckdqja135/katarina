@@ -40,6 +40,7 @@ use std::thread;
 use eframe::egui::{self, Align2, Color32, Painter, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use katarina_core::essential::{EQ_PRESETS, REVERB_PRESETS, SoundPreset, builtin_presets, is_builtin_name};
 use katarina_core::{AudioType, ClipId, EditCommand, EditError, EssentialSound, Section, Setting, SlotId};
+use katarina_i18n::{t, t_dyn, tf};
 use katarina_media::decode::{ducking_envelope, integrated_loudness};
 use serde::{Deserialize, Serialize};
 
@@ -114,9 +115,9 @@ impl UserPresets {
     fn persist(&self) -> Result<(), String> {
         let Some(path) = &self.file else { return Ok(()) };
         if self.keep_file {
-            return Err(format!(
-                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {}",
-                path.display()
+            return Err(tf!(
+                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {path}",
+                path = path.display()
             ));
         }
         let write = || -> std::io::Result<()> {
@@ -132,7 +133,7 @@ impl UserPresets {
             fs::write(&temp, serde_json::to_string_pretty(&file).expect("presets serialize"))?;
             fs::rename(&temp, path)
         };
-        write().map_err(|e| format!("사전 설정 파일을 쓰지 못했습니다: {e}"))
+        write().map_err(|e| tf!("사전 설정 파일을 쓰지 못했습니다: {e}", e))
     }
 
     /// `settings`를 `name`으로 저장한다(잰 라우드니스·클립 볼륨·음소거는 담지 않는다). 내장 이름은 거부하고, 같은 유형의
@@ -140,10 +141,10 @@ impl UserPresets {
     fn save(&mut self, name: &str, settings: &EssentialSound) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("사전 설정 이름을 입력하세요.".into());
+            return Err(t!("사전 설정 이름을 입력하세요.").into());
         }
         if is_builtin_name(settings.kind, name) {
-            return Err(format!("“{name}”은(는) 내장 사전 설정의 이름입니다."));
+            return Err(tf!("“{name}”은(는) 내장 사전 설정의 이름입니다.", name));
         }
         let kind = settings.kind;
         self.list
@@ -259,7 +260,7 @@ impl KatarinaApp {
                 self.sound.job = None;
                 if error != "cancelled" {
                     log::warn!("essential sound analysis failed: {error}");
-                    self.say(MessageKind::Error, "소리를 분석하지 못했습니다.");
+                    self.say(MessageKind::Error, t!("소리를 분석하지 못했습니다."));
                 }
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -309,7 +310,7 @@ impl KatarinaApp {
         work: impl FnOnce(&katarina_media::FfmpegTools, &AtomicBool) -> Result<EditCommand, String> + Send + 'static,
     ) {
         let Ok(tools) = self.tools.clone() else {
-            self.say(MessageKind::Error, "FFmpeg를 찾지 못해 소리를 분석할 수 없습니다.");
+            self.say(MessageKind::Error, t!("FFmpeg를 찾지 못해 소리를 분석할 수 없습니다."));
             return;
         };
         let (tx, rx) = mpsc::channel();
@@ -343,7 +344,7 @@ impl KatarinaApp {
 /// 기본 사운드 패널.
 pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let rect = ui.max_rect();
-    ui.painter().rect_filled(rect, 0.0, theme::PANEL_BG);
+    ui.painter().rect_filled(rect, 0.0, theme::panel_bg());
     let targets = app.sound_targets();
     let clips: Vec<katarina_core::Clip> = app
         .project
@@ -360,27 +361,27 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     // 찾아보기 | 편집.
     let mut x = rect.left() + PAD;
     let ty = rect.top() + 16.0;
-    for (browse, name) in [(true, "찾아보기"), (false, "편집")] {
+    for (browse, name) in [(true, t!("찾아보기")), (false, t!("편집"))] {
         let galley = ui
             .painter()
-            .layout_no_wrap(name.to_string(), theme::ui(12.5), theme::TEXT);
+            .layout_no_wrap(name.to_string(), theme::ui(12.5), theme::text());
         let r = Rect::from_min_size(pos2(x, ty - 9.0), vec2(galley.size().x, 20.0));
         let response = ui.interact(r, egui::Id::unique(("sound-tab", name)), Sense::click());
         let active = app.sound.browse == browse;
         // 위 막대의 작업 화면 탭("편집")과 구별되는 이름.
         response
-            .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, format!("기본 사운드 {name}")));
+            .widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, tf!("기본 사운드 {name}", name)));
         let color = if active || response.hovered() {
-            theme::TEXT
+            theme::text()
         } else {
-            theme::TEXT_DIM
+            theme::text_dim()
         };
         ui.painter()
             .text(pos2(x, ty), Align2::LEFT_CENTER, name, theme::ui(12.5), color);
         if active {
             ui.painter().line_segment(
                 [pos2(x, ty + 10.0), pos2(x + galley.size().x, ty + 10.0)],
-                Stroke::new(1.5, theme::TEXT),
+                Stroke::new(1.5, theme::text()),
             );
         }
         if response.clicked() {
@@ -458,8 +459,8 @@ fn browse(ui: &mut Ui, rect: Rect, presets: &[SoundPreset], any: bool, todo: &mu
             ui.set_max_width(ui.available_width() - 10.0);
             if !any {
                 ui.label(
-                    egui::RichText::new("오디오 클립을 선택한 뒤 사전 설정을 클릭해 적용합니다.")
-                        .color(theme::TEXT_FAINT)
+                    egui::RichText::new(t!("오디오 클립을 선택한 뒤 사전 설정을 클릭해 적용합니다."))
+                        .color(theme::text_faint())
                         .size(11.5),
                 );
             }
@@ -470,33 +471,33 @@ fn browse(ui: &mut Ui, rect: Rect, presets: &[SoundPreset], any: bool, todo: &mu
                     ui.painter(),
                     Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(16.0, 16.0)),
                     kind,
-                    theme::TEXT,
+                    theme::text(),
                 );
                 ui.painter().text(
                     pos2(r.left() + 24.0, r.center().y),
                     Align2::LEFT_CENTER,
-                    kind.name(),
+                    t_dyn(kind.name()),
                     theme::semibold(12.5),
-                    theme::TEXT,
+                    theme::text(),
                 );
                 for p in presets.iter().filter(|p| p.settings.kind == kind) {
                     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
                     let shown = if p.builtin {
-                        p.name.clone()
+                        t_dyn(&p.name).to_string()
                     } else {
-                        format!("{}(사용자)", p.name)
+                        tf!("{name}(사용자)", name = p.name)
                     };
-                    let name = format!("{}: {}", kind.name(), shown);
+                    let name = format!("{}: {}", t_dyn(kind.name()), shown);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, any, &name));
                     if response.hovered() {
-                        ui.painter().rect_filled(r, 2.0, theme::HOVER);
+                        ui.painter().rect_filled(r, 2.0, theme::hover());
                     }
                     ui.painter().text(
                         pos2(r.left() + 24.0, r.center().y),
                         Align2::LEFT_CENTER,
                         shown,
                         theme::ui(12.0),
-                        if any { theme::TEXT } else { theme::TEXT_DIM },
+                        if any { theme::text() } else { theme::text_dim() },
                     );
                     if response.clicked() && any {
                         todo.push(Do::Preset(Box::new(p.settings.clone())));
@@ -520,9 +521,9 @@ fn edit(
         ui.painter().text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "여기서 편집할 오디오 클립을 선택하세요",
+            t!("여기서 편집할 오디오 클립을 선택하세요"),
             theme::ui(12.0),
-            theme::TEXT_FAINT,
+            theme::text_faint(),
         );
         return;
     }
@@ -535,7 +536,7 @@ fn edit(
     }
     let typed = clips.iter().find_map(|c| c.essential.clone());
     let title = if clips.len() > 1 {
-        "여러 클립 선택됨".to_string()
+        t!("여러 클립 선택됨").to_string()
     } else {
         clips[0].label(app.project.asset(clips[0].asset))
     };
@@ -551,46 +552,47 @@ fn edit(
             ui.label(
                 egui::RichText::new(&title)
                     .font(theme::semibold(14.0))
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
             ui.add_space(6.0);
             match (kinds.as_slice(), &typed) {
                 ([Some(_)], Some(st)) => typed_body(app, ui, st, clips.len(), presets, todo),
                 _ => {
                     let text = if kinds.len() > 1 {
-                        "선택한 클립의 오디오 유형이 다릅니다. 함께 편집하려면 한 유형을 지정하세요."
+                        t!("선택한 클립의 오디오 유형이 다릅니다. 함께 편집하려면 한 유형을 지정하세요.")
                     } else {
-                        "선택 항목에 오디오 유형 지정:"
+                        t!("선택 항목에 오디오 유형 지정:")
                     };
-                    ui.label(egui::RichText::new(text).color(theme::TEXT_DIM).size(12.0));
+                    ui.label(egui::RichText::new(text).color(theme::text_dim()).size(12.0));
                     ui.add_space(6.0);
                     for kind in AudioType::ALL {
                         let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
-                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, kind.name()));
+                        response
+                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t_dyn(kind.name())));
                         let p = ui.painter();
                         let b = r.shrink(2.0);
                         p.rect_filled(
                             b,
                             4.0,
                             if response.hovered() {
-                                theme::HOVER
+                                theme::hover()
                             } else {
-                                theme::FIELD_BG
+                                theme::field_bg()
                             },
                         );
-                        p.rect_stroke(b, 4.0, Stroke::new(1.0, theme::FIELD_BORDER), StrokeKind::Inside);
+                        p.rect_stroke(b, 4.0, Stroke::new(1.0, theme::field_border()), StrokeKind::Inside);
                         type_icon(
                             p,
                             Rect::from_center_size(pos2(r.left() + 26.0, r.center().y), vec2(22.0, 22.0)),
                             kind,
-                            theme::TEXT,
+                            theme::text(),
                         );
                         p.text(
                             pos2(r.left() + 50.0, r.center().y),
                             Align2::LEFT_CENTER,
-                            kind.name(),
+                            t_dyn(kind.name()),
                             theme::semibold(13.0),
-                            theme::TEXT,
+                            theme::text(),
                         );
                         if response.clicked() {
                             todo.push(Do::Type(kind));
@@ -627,43 +629,47 @@ fn typed_body(
         ui.painter(),
         Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(18.0, 18.0)),
         kind,
-        theme::TEXT,
+        theme::text(),
     );
     ui.painter().text(
         pos2(r.left() + 28.0, r.center().y),
         Align2::LEFT_CENTER,
-        kind.name(),
+        t_dyn(kind.name()),
         theme::ui(12.5),
-        theme::TEXT,
+        theme::text(),
     );
     let br = Rect::from_min_max(
         pos2(r.right() - 122.0, r.top() + 3.0),
         pos2(r.right(), r.bottom() - 3.0),
     );
-    if button(ui, br, "오디오 유형 지우기", true).clicked() {
+    if button(ui, br, t!("오디오 유형 지우기"), true).clicked() {
         todo.push(Do::Clear);
     }
     ui.add_space(6.0);
 
     // 사전 설정: [v] 저장 지우기.
-    ui.label(egui::RichText::new("사전 설정:").color(theme::TEXT_DIM).size(12.0));
+    ui.label(
+        egui::RichText::new(t!("사전 설정:"))
+            .color(theme::text_dim())
+            .size(12.0),
+    );
     let mine: Vec<&SoundPreset> = presets.iter().filter(|p| p.settings.kind == kind).collect();
     let current = if st.preset.is_empty() {
-        "(사용자 정의)".to_string()
+        t!("(사용자 정의)").to_string()
     } else {
-        st.preset.clone()
+        t_dyn(&st.preset).to_string()
     };
     let deletable = mine.iter().any(|p| !p.builtin && p.name == st.preset);
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     let dr = Rect::from_min_max(row.min, pos2(row.right() - 56.0, row.bottom()));
-    let response = dropdown(ui, dr, &current, "사전 설정", true);
+    let response = dropdown(ui, dr, &current, t!("사전 설정"), true);
     egui::Popup::menu(&response).show(|ui| {
         theme::menu_style(ui.style_mut());
         for p in &mine {
             let shown = if p.builtin {
-                p.name.clone()
+                t_dyn(&p.name).to_string()
             } else {
-                format!("{}(사용자)", p.name)
+                tf!("{name}(사용자)", name = p.name)
             };
             if ui.selectable_label(p.name == st.preset, shown).clicked() {
                 todo.push(Do::Preset(Box::new(p.settings.clone())));
@@ -672,22 +678,30 @@ fn typed_body(
     });
     let sr = Rect::from_min_size(pos2(row.right() - 50.0, row.top()), vec2(22.0, 22.0));
     let save = ui.interact(sr, egui::Id::unique("sound-preset-save"), Sense::click());
-    save.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "사전 설정 저장"));
+    save.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("사전 설정 저장")));
     save_icon(
         ui.painter(),
         sr.shrink(3.0),
-        if save.hovered() { theme::TEXT } else { theme::TEXT_DIM },
+        if save.hovered() {
+            theme::text()
+        } else {
+            theme::text_dim()
+        },
     );
     if save.clicked() {
         todo.push(Do::Draft(Some(String::new())));
     }
     let tr = Rect::from_min_size(pos2(row.right() - 24.0, row.top()), vec2(22.0, 22.0));
     let trash = ui.interact(tr, egui::Id::unique("sound-preset-delete"), Sense::click());
-    trash.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, deletable, "사전 설정 삭제"));
+    trash.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, deletable, t!("사전 설정 삭제")));
     trash_icon(
         ui.painter(),
         tr.shrink(4.0),
-        if deletable { theme::TEXT_DIM } else { theme::TEXT_FAINT },
+        if deletable {
+            theme::text_dim()
+        } else {
+            theme::text_faint()
+        },
     );
     if trash.clicked() && deletable {
         todo.push(Do::DeletePreset(kind, st.preset.clone()));
@@ -700,16 +714,16 @@ fn typed_body(
         ui.horizontal(|ui| {
             let field = ui.add(
                 egui::TextEdit::singleline(&mut draft)
-                    .hint_text("사전 설정 이름")
+                    .hint_text(t!("사전 설정 이름"))
                     .desired_width(ui.available_width() - 60.0),
             );
-            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "사전 설정 이름"));
+            field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("사전 설정 이름")));
             // 열린 첫 프레임에 바로 쓸 수 있게 한다.
             if !ui.data(|d| d.get_temp::<bool>(focused).unwrap_or(false)) {
                 field.request_focus();
                 ui.data_mut(|d| d.insert_temp(focused, true));
             }
-            let ok = ui.button("저장");
+            let ok = ui.button(t!("저장"));
             let entered = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ok.clicked() || entered) && !draft.trim().is_empty() {
                 done = Some(Some(draft.trim().to_string()));
@@ -760,10 +774,18 @@ fn typed_body(
                 });
                 let eq_on = active && st.clarity.eq.on;
                 let names: Vec<&str> = EQ_PRESETS.iter().map(|p| p.name).collect();
-                if let Some(name) = choice(ui, "EQ 사전 설정", &names, &st.clarity.eq_preset, eq_on) {
+                if let Some(name) = choice(ui, t!("EQ 사전 설정"), &names, &st.clarity.eq_preset, eq_on) {
                     todo.push(Do::Set(Setting::EqPreset(name), None));
                 }
-                amount_slider(ui, "수량", "EQ 수량", SlotId::Eq, st.clarity.eq.amount, eq_on, todo);
+                amount_slider(
+                    ui,
+                    t!("수량"),
+                    t!("EQ 수량"),
+                    SlotId::Eq,
+                    st.clarity.eq.amount,
+                    eq_on,
+                    todo,
+                );
                 switch_row(ui, SlotId::Enhance.name(), st.clarity.enhance.on, active, |on| {
                     todo.push(Do::Set(Setting::SlotOn(SlotId::Enhance, on), None))
                 });
@@ -771,7 +793,7 @@ fn typed_body(
                 if let Some(i) = segmented(
                     ui,
                     "sound-tone",
-                    &["저음", "고음"],
+                    &[t!("저음"), t!("고음")],
                     st.clarity.enhance_tone as usize,
                     enhance_on,
                 ) {
@@ -779,8 +801,8 @@ fn typed_body(
                 }
                 amount_slider(
                     ui,
-                    "믹스",
-                    "음성 향상 믹스",
+                    t!("믹스"),
+                    t!("음성 향상 믹스"),
                     SlotId::Enhance,
                     st.clarity.enhance.amount,
                     enhance_on,
@@ -791,16 +813,21 @@ fn typed_body(
                 switch_row(ui, SlotId::Reverb.name(), st.creative.reverb.on, active, |on| {
                     todo.push(Do::Set(Setting::SlotOn(SlotId::Reverb, on), None))
                 });
-                ui.label(egui::RichText::new("사전 설정:").color(theme::TEXT_DIM).size(12.0));
+                ui.label(
+                    egui::RichText::new(t!("사전 설정:"))
+                        .color(theme::text_dim())
+                        .size(12.0),
+                );
                 let reverb_on = active && st.creative.reverb.on;
                 let names: Vec<&str> = REVERB_PRESETS.iter().map(|p| p.name).collect();
-                if let Some(name) = choice(ui, "잔향 사전 설정", &names, &st.creative.reverb_preset, reverb_on) {
+                if let Some(name) = choice(ui, t!("잔향 사전 설정"), &names, &st.creative.reverb_preset, reverb_on)
+                {
                     todo.push(Do::Set(Setting::ReverbPreset(name), None));
                 }
                 amount_slider(
                     ui,
-                    "수량",
-                    "잔향 수량",
+                    t!("수량"),
+                    t!("잔향 수량"),
                     SlotId::Reverb,
                     st.creative.reverb.amount,
                     reverb_on,
@@ -814,16 +841,23 @@ fn typed_body(
             Section::Duration => {
                 ui.label(
                     egui::RichText::new(
-                        "음악을 목표 길이로 리믹스하는 기능은 아직 없습니다. 대신 클립을 트림하고 크로스페이드를 추가하세요.",
+                        t!("음악을 목표 길이로 리믹스하는 기능은 아직 없습니다. 대신 클립을 트림하고 크로스페이드를 추가하세요."),
                     )
-                    .color(theme::TEXT_FAINT)
+                    .color(theme::text_faint())
                     .size(11.5),
                 );
             }
             Section::Pan => {
                 let v = f64::from(st.pan.value) / 10.0;
-                if let Some((nv, first)) = slider(ui, Some("팬"), "팬", &format!("{v:.1}"), v, (-100.0, 100.0), active)
-                {
+                if let Some((nv, first)) = slider(
+                    ui,
+                    Some(t!("팬")),
+                    t!("팬"),
+                    &format!("{v:.1}"),
+                    v,
+                    (-100.0, 100.0),
+                    active,
+                ) {
                     todo.push(Do::Set(Setting::Pan((nv * 10.0).round() as i32), Some(first)));
                 }
             }
@@ -832,7 +866,7 @@ fn typed_body(
     }
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter()
-        .line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, theme::SEPARATOR));
+        .line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, theme::separator()));
 }
 
 fn loudness(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, count: usize, todo: &mut Vec<Do>) {
@@ -840,31 +874,31 @@ fn loudness(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, count: usize, t
     let br = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(104.0, 24.0));
     // 분석은 한 번에 하나다.
     let busy = app.sound.job.is_some();
-    if button(ui, br, "자동 일치", !busy).clicked() && !busy {
+    if button(ui, br, t!("자동 일치"), !busy).clicked() && !busy {
         todo.push(Do::Match);
     }
     let measuring = app.sound.job.as_ref().is_some_and(|j| j.matching);
     let text = match (measuring, st.loudness.measured, st.loudness.target) {
-        (true, ..) => "재는 중…".to_string(),
+        (true, ..) => t!("재는 중…").to_string(),
         (false, Some(m), Some(t)) => format!(
             "{:.1} → {:.1} LUFS ({:+.1} dB)",
             f64::from(m) / 10.0,
             f64::from(t) / 10.0,
             f64::from(st.loudness.gain) / 10.0
         ),
-        _ => "아직 일치 안 됨".to_string(),
+        _ => t!("아직 일치 안 됨").to_string(),
     };
     ui.painter().text(
         pos2(br.right() + 10.0, r.center().y),
         Align2::LEFT_CENTER,
         text,
         theme::ui(11.5),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     if count > 1 {
         ui.label(
-            egui::RichText::new(format!("클립 {count}개를 각각 개별 일치시킵니다."))
-                .color(theme::TEXT_FAINT)
+            egui::RichText::new(tf!("클립 {count}개를 각각 개별 일치시킵니다.", count))
+                .color(theme::text_faint())
                 .size(11.0),
         );
     }
@@ -872,18 +906,22 @@ fn loudness(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, count: usize, t
 
 fn ducking(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, active: bool, todo: &mut Vec<Do>) {
     let d = &st.ducking;
-    ui.label(egui::RichText::new("더킹 기준:").color(theme::TEXT_DIM).size(12.0));
+    ui.label(
+        egui::RichText::new(t!("더킹 기준:"))
+            .color(theme::text_dim())
+            .size(12.0),
+    );
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let mut x = r.left();
     for kind in AudioType::ALL {
         let br = Rect::from_min_size(pos2(x, r.top() + 2.0), vec2(30.0, 26.0));
         let on = d.against.contains(&kind);
-        let response = toggle(ui, br, on, active, &format!("더킹 기준: {}", kind.name()));
+        let response = toggle(ui, br, on, active, &tf!("더킹 기준: {kind}", kind = t_dyn(kind.name())));
         type_icon(
             ui.painter(),
             br.shrink(6.0),
             kind,
-            if on { theme::TEXT } else { theme::TEXT_FAINT },
+            if on { theme::text() } else { theme::text_faint() },
         );
         if response.clicked() && active {
             let mut against = d.against.clone();
@@ -898,26 +936,34 @@ fn ducking(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, active: bool, to
     }
     let br = Rect::from_min_size(pos2(x + 4.0, r.top() + 2.0), vec2(84.0, 26.0));
     let on = d.against_untyped;
-    let response = toggle(ui, br, on, active, "더킹 기준: 태그 없음");
+    let response = toggle(ui, br, on, active, t!("더킹 기준: 태그 없음"));
     ui.painter().text(
         br.center(),
         Align2::CENTER_CENTER,
-        "태그 없음",
+        t!("태그 없음"),
         theme::ui(11.5),
-        if on { theme::TEXT } else { theme::TEXT_FAINT },
+        if on { theme::text() } else { theme::text_faint() },
     );
     if response.clicked() && active {
         todo.push(Do::Set(Setting::DuckUntagged(!on), None));
     }
     let v = f64::from(d.sensitivity) / 10.0;
-    if let Some((nv, first)) = slider(ui, Some("감도"), "감도", &format!("{v:.1}"), v, (0.0, 10.0), active) {
+    if let Some((nv, first)) = slider(
+        ui,
+        Some(t!("감도")),
+        t!("감도"),
+        &format!("{v:.1}"),
+        v,
+        (0.0, 10.0),
+        active,
+    ) {
         todo.push(Do::Set(Setting::Sensitivity((nv * 10.0).round() as i32), Some(first)));
     }
     let v = f64::from(d.reduce) / 10.0;
     if let Some((nv, first)) = slider(
         ui,
-        Some("감소량"),
-        "감소량",
+        Some(t!("감소량")),
+        t!("감소량"),
         &format!("{v:.1} dB"),
         v,
         (-40.0, 0.0),
@@ -929,8 +975,8 @@ fn ducking(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, active: bool, to
     let v = f64::from(d.fade);
     if let Some((nv, first)) = slider(
         ui,
-        Some("페이드"),
-        "페이드",
+        Some(t!("페이드")),
+        t!("페이드"),
         &format!("{v:.0} ms"),
         v,
         (0.0, 5000.0),
@@ -942,7 +988,7 @@ fn ducking(app: &KatarinaApp, ui: &mut Ui, st: &EssentialSound, active: bool, to
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let br = Rect::from_min_size(r.min + vec2(0.0, 2.0), vec2(150.0, 24.0));
     let busy = app.sound.job.is_some();
-    if button(ui, br, "키프레임 생성", active && !busy).clicked() && active && !busy {
+    if button(ui, br, t!("키프레임 생성"), active && !busy).clicked() && active && !busy {
         todo.push(Do::Duck);
     }
 }
@@ -953,7 +999,7 @@ fn footer(ui: &mut Ui, rect: Rect, st: Option<&EssentialSound>, todo: &mut Vec<D
             pos2(rect.left() + PAD, rect.top() + 4.0),
             pos2(rect.right() - PAD, rect.top() + 4.0),
         ],
-        Stroke::new(1.0, theme::SEPARATOR),
+        Stroke::new(1.0, theme::separator()),
     );
     let Some(st) = st else { return };
     // 클립 볼륨: 켜기, 이름, 파란 값, 슬라이더.
@@ -962,15 +1008,15 @@ fn footer(ui: &mut Ui, rect: Rect, st: Option<&EssentialSound>, todo: &mut Vec<D
         pos2(rect.right() - PAD, rect.top() + 34.0),
     );
     let sw = Rect::from_min_size(row.min + vec2(0.0, 4.0), vec2(28.0, 14.0));
-    if switch(ui, sw, st.volume.on, true, "클립 볼륨").clicked() {
+    if switch(ui, sw, st.volume.on, true, t!("클립 볼륨")).clicked() {
         todo.push(Do::Set(Setting::VolumeOn(!st.volume.on), None));
     }
     ui.painter().text(
         pos2(row.left() + 38.0, row.center().y),
         Align2::LEFT_CENTER,
-        "클립 볼륨",
+        t!("클립 볼륨"),
         theme::ui(12.5),
-        theme::TEXT,
+        theme::text(),
     );
     let level = f64::from(st.volume.level) / 10.0;
     ui.painter().text(
@@ -978,32 +1024,32 @@ fn footer(ui: &mut Ui, rect: Rect, st: Option<&EssentialSound>, todo: &mut Vec<D
         Align2::RIGHT_CENTER,
         format!("{level:.1}"),
         theme::ui(12.0),
-        theme::TIMECODE,
+        theme::timecode_color(),
     );
     ui.painter().text(
         pos2(row.right(), row.center().y),
         Align2::RIGHT_CENTER,
         "dB",
         theme::ui(12.0),
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     let track = Rect::from_min_max(
         pos2(row.left() + 38.0, row.bottom() + 6.0),
         pos2(row.right(), row.bottom() + 18.0),
     );
-    if let Some((nv, first)) = slider_track(ui, track, "클립 볼륨", level, (-24.0, 15.0), st.volume.on) {
+    if let Some((nv, first)) = slider_track(ui, track, t!("클립 볼륨"), level, (-24.0, 15.0), st.volume.on) {
         todo.push(Do::Set(Setting::VolumeLevel((nv * 10.0).round() as i32), Some(first)));
     }
     let mr = Rect::from_min_size(pos2(rect.left() + PAD, rect.bottom() - 24.0), vec2(28.0, 14.0));
-    if switch(ui, mr, st.mute, true, "음소거").clicked() {
+    if switch(ui, mr, st.mute, true, t!("음소거")).clicked() {
         todo.push(Do::Set(Setting::Mute(!st.mute), None));
     }
     ui.painter().text(
         pos2(mr.right() + 10.0, mr.center().y),
         Align2::LEFT_CENTER,
-        "음소거",
+        t!("음소거"),
         theme::ui(12.5),
-        theme::TEXT,
+        theme::text(),
     );
 }
 
@@ -1011,26 +1057,27 @@ fn footer(ui: &mut Ui, rect: Rect, st: Option<&EssentialSound>, todo: &mut Vec<D
 
 /// 구역 머리: 구분선, 펼침 화살촉, 굵은 이름, 오른쪽의 켜기.
 fn section_header(ui: &mut Ui, section: Section, open: bool, on: Option<bool>, todo: &mut Vec<Do>) {
+    let name = t_dyn(section.name());
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, section.name()));
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, name));
     ui.painter()
-        .line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, theme::SEPARATOR));
+        .line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, theme::separator()));
     icons::paint(
         ui.painter(),
         Rect::from_center_size(pos2(r.left() + 10.0, r.center().y), vec2(11.0, 11.0)),
         if open { Icon::ChevronDown } else { Icon::ChevronRight },
-        theme::TEXT,
+        theme::text(),
     );
     ui.painter().text(
         pos2(r.left() + 30.0, r.center().y),
         Align2::LEFT_CENTER,
-        section.name(),
+        name,
         theme::semibold(13.0),
-        theme::TEXT,
+        theme::text(),
     );
     if let Some(on) = on {
         let sw = Rect::from_center_size(pos2(r.right() - 16.0, r.center().y), vec2(30.0, 15.0));
-        if switch(ui, sw, on, true, section.name()).clicked() {
+        if switch(ui, sw, on, true, name).clicked() {
             todo.push(Do::Set(Setting::Section(section, !on), None));
             return;
         }
@@ -1052,7 +1099,7 @@ fn switch(ui: &mut Ui, r: Rect, on: bool, active: bool, name: &str) -> egui::Res
         p.circle_filled(pos2(r.right() - rad, r.center().y), rad - 3.0, SWITCH_KNOB);
     } else {
         let border = if response.hovered() && active {
-            theme::CONTROL_HANDLE_DIM
+            theme::control_handle_dim()
         } else {
             SWITCH_BORDER
         };
@@ -1068,6 +1115,7 @@ fn switch(ui: &mut Ui, r: Rect, on: bool, active: bool, name: &str) -> egui::Res
 
 /// 켜기와 이름 줄(30 높이). 누르면 `changed`에 새 값을 넘긴다.
 fn switch_row(ui: &mut Ui, label: &str, on: bool, active: bool, changed: impl FnOnce(bool)) {
+    let label = t_dyn(label);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let sw = Rect::from_min_size(pos2(r.left(), r.center().y - 7.5), vec2(30.0, 15.0));
     if switch(ui, sw, on, active, label).clicked() && active {
@@ -1078,7 +1126,7 @@ fn switch_row(ui: &mut Ui, label: &str, on: bool, active: bool, changed: impl Fn
         Align2::LEFT_CENTER,
         label,
         theme::ui(12.5),
-        if active { theme::TEXT } else { theme::TEXT_FAINT },
+        if active { theme::text() } else { theme::text_faint() },
     );
 }
 
@@ -1089,7 +1137,7 @@ fn slot(ui: &mut Ui, st: &EssentialSound, id: SlotId, active: bool, todo: &mut V
         todo.push(Do::Set(Setting::SlotOn(id, on), None))
     });
     let v = f64::from(s.amount) / 10.0;
-    let name = format!("{} 수량", id.name());
+    let name = tf!("{name} 수량", name = t_dyn(id.name()));
     if let Some((nv, first)) = slider(ui, None, &name, &format!("{v:.1}"), v, (0.0, 10.0), active && s.on) {
         todo.push(Do::Set(Setting::Amount(id, (nv * 10.0).round() as i32), Some(first)));
     }
@@ -1116,7 +1164,7 @@ fn slider(
 ) -> Option<(f64, bool)> {
     let h = if label.is_some() { 46.0 } else { 26.0 };
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
-    let color = if active { theme::TEXT_DIM } else { theme::TEXT_FAINT };
+    let color = if active { theme::text_dim() } else { theme::text_faint() };
     let track = match label {
         Some(label) => {
             ui.painter().text(
@@ -1124,7 +1172,7 @@ fn slider(
                 Align2::LEFT_CENTER,
                 label,
                 theme::ui(12.5),
-                if active { theme::TEXT } else { theme::TEXT_FAINT },
+                if active { theme::text() } else { theme::text_faint() },
             );
             ui.painter().text(
                 pos2(r.right(), r.top() + 10.0),
@@ -1175,9 +1223,9 @@ fn slider_track(
     if kx + 7.0 < track.right() {
         p.line_segment([pos2(kx + 7.0, y), pos2(track.right(), y)], Stroke::new(1.5, line));
     }
-    p.circle_filled(pos2(kx, y), 6.0, theme::PANEL_BG);
+    p.circle_filled(pos2(kx, y), 6.0, theme::panel_bg());
     let ring = if response.dragged() && active {
-        theme::TIMECODE
+        theme::timecode_color()
     } else if active {
         SWITCH_FILL
     } else {
@@ -1216,11 +1264,11 @@ fn segmented(ui: &mut Ui, salt: &str, options: &[&str], selected: usize, active:
         let on = i == selected;
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, active, on, *option));
         let fill = if on {
-            theme::PRESSED
+            theme::pressed()
         } else if response.hovered() && active {
-            theme::HOVER
+            theme::hover()
         } else {
-            theme::FIELD_BG
+            theme::field_bg()
         };
         ui.painter().rect_filled(br, 4.0, fill);
         ui.painter().text(
@@ -1228,7 +1276,7 @@ fn segmented(ui: &mut Ui, salt: &str, options: &[&str], selected: usize, active:
             Align2::CENTER_CENTER,
             *option,
             theme::ui(11.5),
-            if active { theme::TEXT } else { theme::TEXT_FAINT },
+            if active { theme::text() } else { theme::text_faint() },
         );
         if response.clicked() && active && !on {
             picked = Some(i);
@@ -1242,9 +1290,9 @@ fn toggle(ui: &mut Ui, r: Rect, on: bool, active: bool, name: &str) -> egui::Res
     let response = ui.interact(r, egui::Id::unique(("sound-toggle", name)), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, active, on, name));
     let fill = if on {
-        theme::PRESSED
+        theme::pressed()
     } else if response.hovered() && active {
-        theme::HOVER
+        theme::hover()
     } else {
         Color32::TRANSPARENT
     };
@@ -1263,7 +1311,7 @@ fn button(ui: &mut Ui, r: Rect, text: &str, enabled: bool) -> egui::Response {
         if response.hovered() && enabled {
             BUTTON_HOVER
         } else {
-            theme::FIELD_BG
+            theme::field_bg()
         },
     );
     p.rect_stroke(r, 4.0, Stroke::new(1.0, BUTTON_BORDER), StrokeKind::Inside);
@@ -1272,7 +1320,7 @@ fn button(ui: &mut Ui, r: Rect, text: &str, enabled: bool) -> egui::Response {
         Align2::CENTER_CENTER,
         text,
         theme::ui(12.0),
-        if enabled { theme::TEXT } else { theme::TEXT_FAINT },
+        if enabled { theme::text() } else { theme::text_faint() },
     );
     response
 }
@@ -1283,14 +1331,14 @@ fn dropdown(ui: &mut Ui, rect: Rect, text: &str, name: &str, active: bool) -> eg
     let response = ui.interact(rect, egui::Id::unique(("sound-dropdown", name)), sense);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, active, name));
     let p = ui.painter();
-    p.rect_filled(rect, 4.0, theme::FIELD_BG);
+    p.rect_filled(rect, 4.0, theme::field_bg());
     let border = if response.hovered() && active {
-        theme::PRESSED
+        theme::pressed()
     } else {
-        theme::FIELD_BORDER
+        theme::field_border()
     };
     p.rect_stroke(rect, 4.0, Stroke::new(1.0, border), StrokeKind::Inside);
-    let color = if active { theme::TEXT } else { theme::TEXT_FAINT };
+    let color = if active { theme::text() } else { theme::text_faint() };
     p.with_clip_rect(rect.shrink(1.0)).text(
         pos2(rect.left() + 9.0, rect.center().y),
         Align2::LEFT_CENTER,
@@ -1302,7 +1350,7 @@ fn dropdown(ui: &mut Ui, rect: Rect, text: &str, name: &str, active: bool) -> eg
         p,
         Rect::from_center_size(pos2(rect.right() - 11.0, rect.center().y), vec2(9.0, 9.0)),
         Icon::ChevronDown,
-        theme::TEXT_DIM,
+        theme::text_dim(),
     );
     response
 }
@@ -1310,12 +1358,12 @@ fn dropdown(ui: &mut Ui, rect: Rect, text: &str, name: &str, active: bool) -> eg
 /// 이름 목록의 펼침 상자 줄(EQ·잔향 사전 설정). 고른 이름이 바뀌면 그 이름.
 fn choice(ui: &mut Ui, name: &str, names: &[&str], current: &str, active: bool) -> Option<String> {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
-    let response = dropdown(ui, r.shrink2(vec2(2.0, 2.0)), current, name, active);
+    let response = dropdown(ui, r.shrink2(vec2(2.0, 2.0)), t_dyn(current), name, active);
     let mut picked = None;
     egui::Popup::menu(&response).show(|ui| {
         theme::menu_style(ui.style_mut());
         for n in names {
-            if ui.selectable_label(*n == current, *n).clicked() && *n != current {
+            if ui.selectable_label(*n == current, t_dyn(n)).clicked() && *n != current {
                 picked = Some(n.to_string());
             }
         }

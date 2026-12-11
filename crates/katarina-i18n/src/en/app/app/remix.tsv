@@ -1,0 +1,16 @@
+# crates/katarina-app/src/app/remix.rs — 리믹스
+현재 길이 {now}초	Current duration {now} s
+리믹스: {e}	Remix: {e}
+{length}초로 리믹스했습니다.	Remixed to {length} s.
+리믹스할 수 없습니다: {error}	Can't remix: {error}
+리믹스: 음악 분석 중	Remix: analyzing music
+리믹스를 취소했습니다.	Remix canceled.
+리믹스 속성	Remix Properties
+목표 길이:	Target Duration:
+목표 길이	Target Duration
+세그먼트:	Segments:
+세그먼트	Segments
+변형:	Variations:
+remix	변형	Variations
+적게 · 많게	Fewer · More
+리믹스 도구는 오디오 트랙의 음악 클립에 씁니다.	The Remix tool works on music clips on audio tracks.

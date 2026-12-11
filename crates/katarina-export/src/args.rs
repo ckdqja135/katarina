@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use katarina_core::{FrameRate, RenderError, RenderPlan, Sequence};
+use katarina_i18n::t;
 use katarina_media::graph::{GLOBAL_ARGS, Graph, silence};
 
 use crate::format::{
@@ -168,8 +169,8 @@ impl ExportSettings {
     /// (FilmCraft는 QuickTime에도 FLAC을 담지만 FFmpeg의 QuickTime 멀티플렉서는 FLAC을 받지 않는다).
     pub fn audio_codec_unavailable(&self, codec: AudioCodec) -> Option<&'static str> {
         match (self.quicktime(), codec) {
-            (false, AudioCodec::Pcm) => Some("MP4에는 비압축(PCM) 소리를 담을 수 없습니다"),
-            (true, AudioCodec::Flac) => Some("QuickTime에는 FLAC 소리를 담을 수 없습니다"),
+            (false, AudioCodec::Pcm) => Some(t!("MP4에는 비압축(PCM) 소리를 담을 수 없습니다")),
+            (true, AudioCodec::Flac) => Some(t!("QuickTime에는 FLAC 소리를 담을 수 없습니다")),
             _ => None,
         }
     }
@@ -188,8 +189,8 @@ impl ExportSettings {
     /// 소리 코덱이 이 샘플 크기를 담지 못하면 그 이유.
     pub fn sample_size_unavailable(&self, size: SampleSize) -> Option<&'static str> {
         match (self.audio_codec(), size) {
-            (AudioCodec::Flac, SampleSize::Float32) => Some("FLAC은 정수 샘플만 저장합니다"),
-            (AudioCodec::Flac, SampleSize::Int32) => Some("FFmpeg에서 32비트 FLAC은 아직 실험 기능입니다"),
+            (AudioCodec::Flac, SampleSize::Float32) => Some(t!("FLAC은 정수 샘플만 저장합니다")),
+            (AudioCodec::Flac, SampleSize::Int32) => Some(t!("FFmpeg에서 32비트 FLAC은 아직 실험 기능입니다")),
             _ => None,
         }
     }

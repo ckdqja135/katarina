@@ -15,6 +15,7 @@ use eframe::egui::{self, TextureHandle, TextureOptions};
 use katarina_core::{
     AssetId, ClipId, EditCommand, FrameRate, Marks, MediaAsset, MediaKind, RenderPlan, SeqFrame, Tick,
 };
+use katarina_i18n::t;
 use katarina_media::{Player, Snapshot, VideoFrame};
 
 use super::{AssetDrag, KatarinaApp, MessageKind};
@@ -71,7 +72,9 @@ pub(super) fn show_frame(
             // 알파가 항상 255라 미리 곱한 값과 같다. 변환 없이 그대로 올린다.
             let size = [frame.width as usize, frame.height as usize];
             let image = match mode {
-                DisplayMode::Composite => egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba),
+                DisplayMode::Composite | DisplayMode::Comparison => {
+                    egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba)
+                }
                 _ => egui::ColorImage::from_rgba_premultiplied(size, &mode.apply(&frame.rgba)),
             };
             match texture {
@@ -296,8 +299,8 @@ impl KatarinaApp {
             | Command::SlowReverse => self.shuttle(MonitorKind::Source, command),
             Command::StepBack => self.seek_source(position - 1),
             Command::StepForward => self.seek_source(position + 1),
-            Command::StepBack5 => self.seek_source(position - 5),
-            Command::StepForward5 => self.seek_source(position + 5),
+            Command::StepBack5 => self.seek_source(position - self.step_many()),
+            Command::StepForward5 => self.seek_source(position + self.step_many()),
             Command::GoToStart => self.seek_source(0),
             Command::GoToEnd => self.seek_source(last),
             Command::GoToIn => self.seek_source(marks.mark_in.unwrap_or(0)),
@@ -359,6 +362,8 @@ impl KatarinaApp {
         let (position, end) = (self.project.playhead().0, sequence.duration());
         let marks = self.sequence_frame_marks();
         match command {
+            // 보이스오버를 녹음하는 중이면 재생을 멈추며 녹음을 끝낸다(시퀀스 끝 뒤에서 재생 없이 녹음할 때도).
+            Command::PlayStop if self.voice_over_track().is_some() => self.toggle_voice_over(None),
             Command::PlayStop => {
                 self.pause_source();
                 if let Some(player) = &self.player {
@@ -372,8 +377,8 @@ impl KatarinaApp {
             | Command::SlowReverse => self.shuttle(MonitorKind::Program, command),
             Command::StepBack => self.seek(SeqFrame(position - 1)),
             Command::StepForward => self.seek(SeqFrame(position + 1)),
-            Command::StepBack5 => self.seek(SeqFrame(position - 5)),
-            Command::StepForward5 => self.seek(SeqFrame(position + 5)),
+            Command::StepBack5 => self.seek(SeqFrame(position - self.step_many())),
+            Command::StepForward5 => self.seek(SeqFrame(position + self.step_many())),
             Command::GoToStart => self.seek(SeqFrame(0)),
             Command::GoToEnd => self.seek(SeqFrame(end)),
             Command::GoToIn => self.seek(SeqFrame(marks.mark_in.unwrap_or(0))),
@@ -409,7 +414,7 @@ impl KatarinaApp {
             Command::AddMarker => self.edit(EditCommand::AddMarker { at: SeqFrame(position) }),
             Command::Lift | Command::Extract => {
                 if marks.is_empty() {
-                    self.say(MessageKind::Error, "시작 표시나 끝 표시를 먼저 찍으세요.");
+                    self.say(MessageKind::Error, t!("시작 표시나 끝 표시를 먼저 찍으세요."));
                 } else {
                     let (start, end) = sequence.marked_range();
                     self.edit(if command == Command::Lift {
@@ -473,8 +478,13 @@ impl KatarinaApp {
                 mark_in: Some(start),
                 mark_out: Some(last),
             }),
-            None => self.say(MessageKind::Error, "재생 헤드 아래에 클립이 없습니다."),
+            None => self.say(MessageKind::Error, t!("재생 헤드 아래에 클립이 없습니다.")),
         }
+    }
+
+    /// 여러 프레임 앞/뒤로 이동의 프레임 수(설정 ▸ 재생).
+    pub(super) fn step_many(&self) -> i64 {
+        i64::from(self.prefs.settings.playback.step_many_frames)
     }
 
     pub(super) fn seek_source(&mut self, to: i64) {

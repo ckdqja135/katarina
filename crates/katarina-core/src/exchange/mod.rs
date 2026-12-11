@@ -20,6 +20,8 @@ mod xml;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use katarina_i18n::{t, tf};
+
 use crate::label::Label;
 use crate::marker::Marker;
 use crate::model::{
@@ -77,7 +79,7 @@ impl Format {
     pub fn losses(self, timeline: &Timeline) -> Vec<String> {
         let mut out = Vec::new();
         if timeline.audio.iter().flat_map(|l| &l.clips).any(|c| c.gain.is_some()) {
-            out.push(format!("{}에는 클립 볼륨을 쓰지 않습니다.", self.name()));
+            out.push(tf!("{format}에는 클립 볼륨을 쓰지 않습니다.", format = self.name()));
         }
         if self != Format::Fcpxml {
             return out;
@@ -90,7 +92,7 @@ impl Format {
             .chain(&timeline.audio)
             .any(|l| !l.fades.is_empty())
         {
-            out.push("FCPXML에는 V1의 전환만 씁니다. 다른 트랙의 전환은 빠졌습니다.".into());
+            out.push(t!("FCPXML에는 V1의 전환만 씁니다. 다른 트랙의 전환은 빠졌습니다.").into());
         }
         if timeline
             .audio
@@ -98,10 +100,10 @@ impl Format {
             .flat_map(|l| &l.clips)
             .any(|c| c.channel.is_some())
         {
-            out.push("FCPXML에는 클립의 오디오 채널 선택을 쓰지 않습니다.".into());
+            out.push(t!("FCPXML에는 클립의 오디오 채널 선택을 쓰지 않습니다.").into());
         }
         if lanes().any(|l| !l.enabled || l.locked) {
-            out.push("FCPXML에는 트랙이 없어 트랙 끄기·잠금이 빠졌습니다.".into());
+            out.push(t!("FCPXML에는 트랙이 없어 트랙 끄기·잠금이 빠졌습니다.").into());
         }
         out
     }
@@ -375,10 +377,10 @@ pub(crate) fn transition_kind(name: &str, audio: bool, warnings: &mut Vec<String
         } else {
             TransitionKind::CrossDissolve
         };
-        warnings.push(format!(
-            "전환 “{}”은(는) 없어 {}(으)로 가져왔습니다.",
-            name.trim(),
-            transition_name(fallback)
+        warnings.push(tf!(
+            "전환 “{name}”은(는) 없어 {fallback}(으)로 가져왔습니다.",
+            name = name.trim(),
+            fallback = transition_name(fallback)
         ));
         fallback
     })
@@ -671,21 +673,22 @@ impl Timeline {
             })
             .collect();
         if skipped > 0 {
-            warnings.push(format!(
-                "그래픽·합성 항목·중첩 시퀀스 클립 {skipped}개는 파일이 아니라 쓰지 않았습니다."
+            warnings.push(tf!(
+                "그래픽·합성 항목·중첩 시퀀스 클립 {skipped}개는 파일이 아니라 쓰지 않았습니다.",
+                skipped
             ));
         }
         if effects {
-            warnings.push("효과와 키프레임은 쓰지 않았습니다.".into());
+            warnings.push(t!("효과와 키프레임은 쓰지 않았습니다.").into());
         }
         if remapped {
-            warnings.push("시간 다시 매기기는 고른 속도로 썼습니다.".into());
+            warnings.push(t!("시간 다시 매기기는 고른 속도로 썼습니다.").into());
         }
         if sequence_files {
-            warnings.push("이미지 시퀀스는 첫 장의 파일로 썼습니다.".into());
+            warnings.push(t!("이미지 시퀀스는 첫 장의 파일로 썼습니다.").into());
         }
         if !seq.caption_tracks().is_empty() {
-            warnings.push("자막 트랙은 쓰지 않았습니다.".into());
+            warnings.push(t!("자막 트랙은 쓰지 않았습니다.").into());
         }
         (timeline, warnings)
     }
@@ -695,7 +698,10 @@ impl Timeline {
     pub(crate) fn tidy(&mut self, warnings: &mut Vec<String>) {
         let fps = self.rate.as_f64();
         if !(1.0..=240.0).contains(&fps) {
-            warnings.push(format!("프레임 레이트 {fps:.3}은(는) 쓸 수 없어 29.97로 가져왔습니다."));
+            warnings.push(tf!(
+                "프레임 레이트 {fps}은(는) 쓸 수 없어 29.97로 가져왔습니다.",
+                fps = format!("{fps:.3}")
+            ));
             self.rate = FrameRate::new(30_000, 1001).expect("valid");
         }
         let even = |n: u32| (n.clamp(16, 8192) / 2) * 2;
@@ -704,11 +710,15 @@ impl Timeline {
             self.sample_rate = 48_000;
         }
         if self.name.trim().is_empty() {
-            self.name = "가져온 시퀀스".into();
+            self.name = t!("가져온 시퀀스").into();
         }
-        for (lanes, kind) in [(&mut self.video, "비디오"), (&mut self.audio, "오디오")] {
+        for (lanes, video) in [(&mut self.video, true), (&mut self.audio, false)] {
             if lanes.len() > MAX_LANES {
-                warnings.push(format!("{kind} 트랙은 {MAX_LANES}개까지만 가져왔습니다."));
+                warnings.push(if video {
+                    tf!("비디오 트랙은 {n}개까지만 가져왔습니다.", n = MAX_LANES)
+                } else {
+                    tf!("오디오 트랙은 {n}개까지만 가져왔습니다.", n = MAX_LANES)
+                });
                 lanes.truncate(MAX_LANES);
             }
         }
@@ -788,13 +798,16 @@ impl Timeline {
             lane.fades = fades;
         }
         if dropped > 0 {
-            warnings.push(format!("읽을 수 없는 클립 {dropped}개는 가져오지 않았습니다."));
+            warnings.push(tf!("읽을 수 없는 클립 {dropped}개는 가져오지 않았습니다.", dropped));
         }
         if overlapped > 0 {
-            warnings.push(format!("같은 트랙에서 겹친 클립 {overlapped}개는 가져오지 않았습니다."));
+            warnings.push(tf!(
+                "같은 트랙에서 겹친 클립 {overlapped}개는 가져오지 않았습니다.",
+                overlapped
+            ));
         }
         if speeds {
-            warnings.push("속도는 0.01%–10000% 안으로 맞췄습니다.".into());
+            warnings.push(t!("속도는 0.01%–10000% 안으로 맞췄습니다.").into());
         }
         self.markers.retain(|m| (0..last).contains(&m.at));
         self.markers.sort_by_key(|m| m.at);

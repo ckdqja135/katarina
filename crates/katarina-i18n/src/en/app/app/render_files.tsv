@@ -1,0 +1,9 @@
+# app/app/render_files.rs
+렌더할 것이 없습니다: 시작~끝 안에 렌더 파일이 없는 빨간 구간이 없습니다.	Nothing to render: there is no red range without render files between In and Out.
+렌더할 것이 없습니다: 렌더 파일이 모두 있습니다.	Nothing to render: all render files exist.
+렌더 파일 폴더를 만들 수 없습니다: {path} ({error})	Can't create the render files folder: {path} ({error})
+렌더링: 구간 {done}/{total} ({percent}%)	Rendering: segment {done}/{total} ({percent}%)
+렌더하지 못했습니다. {error}	Couldn't render. {error}
+렌더를 멈췄습니다. 구간 {n}개를 렌더했습니다.	Rendering stopped. Segments rendered: {n}.
+구간 {n}개를 렌더했습니다.	Segments rendered: {n}.
+렌더 파일 {deleted}개를 지웠습니다.	Render files deleted: {deleted}.

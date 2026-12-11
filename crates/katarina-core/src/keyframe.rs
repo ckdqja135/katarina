@@ -8,6 +8,7 @@
 //!       ╱             └─         ─╯
 //! ```
 
+use katarina_i18n::t;
 use serde::{Deserialize, Serialize};
 
 /// 키프레임에서 다음 키프레임까지 가는 방법.
@@ -38,13 +39,13 @@ impl Interp {
     /// 한국어 이름.
     pub fn name(self) -> &'static str {
         match self {
-            Interp::Linear => "선형",
-            Interp::Hold => "홀드",
-            Interp::Bezier => "베지어",
-            Interp::AutoBezier => "자동 베지어",
-            Interp::ContinuousBezier => "연속 베지어",
-            Interp::EaseIn => "천천히 들어가기",
-            Interp::EaseOut => "천천히 나오기",
+            Interp::Linear => t!("선형"),
+            Interp::Hold => t!("홀드"),
+            Interp::Bezier => t!("베지어"),
+            Interp::AutoBezier => t!("자동 베지어"),
+            Interp::ContinuousBezier => t!("연속 베지어"),
+            Interp::EaseIn => t!("천천히 들어가기"),
+            Interp::EaseOut => t!("천천히 나오기"),
         }
     }
 }

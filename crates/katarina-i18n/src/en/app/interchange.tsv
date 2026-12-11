@@ -1,0 +1,7 @@
+# app/interchange.rs
+A5 이후의 오디오 트랙은 EDL에 쓰지 않았습니다.	Audio tracks after A5 were not written to the EDL.
+시간 다시 매기기는 EDL에 고른 속도로 썼습니다.	Time remapping was written to the EDL as constant speed.
+검정에서·검정으로의 페이드는 EDL에 컷으로 썼습니다.	Fades from and to black were written to the EDL as cuts.
+검정으로 물들이기 전환은 디졸브로 썼습니다.	Dip to Black transitions were written as dissolves.
+마커가 너무 많습니다(최대 100000개).	Too many markers (up to 100000).
+마커 보고서가 16MiB를 넘습니다.	The marker report is larger than 16 MiB.

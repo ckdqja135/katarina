@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{EditCommand, FieldProcessing};
+use katarina_i18n::t;
 
 use super::KatarinaApp;
 use crate::theme;
@@ -25,25 +26,29 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(240.0);
                 ui.label(
-                    RichText::new("필드 옵션")
+                    RichText::new(t!("필드 옵션"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.checkbox(&mut options.reverse_dominance, "필드 우선순위 반전");
+                ui.checkbox(&mut options.reverse_dominance, t!("필드 우선순위 반전"));
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new("처리 옵션")
+                    RichText::new(t!("처리 옵션"))
                         .font(theme::semibold(12.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
-                ui.radio_value(&mut options.processing, FieldProcessing::None, "없음");
+                ui.radio_value(&mut options.processing, FieldProcessing::None, t!("없음"));
                 ui.radio_value(
                     &mut options.processing,
                     FieldProcessing::AlwaysDeinterlace,
-                    "항상 디인터레이스",
+                    t!("항상 디인터레이스"),
                 );
-                ui.radio_value(&mut options.processing, FieldProcessing::FlickerRemoval, "깜박임 제거");
+                ui.radio_value(
+                    &mut options.processing,
+                    FieldProcessing::FlickerRemoval,
+                    t!("깜박임 제거"),
+                );
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, true) {
                     done = Some(pressed);
                 }

@@ -1,0 +1,6 @@
+# app/app/gain_dialog.rs
+게인 설정:	Set Gain to:
+게인 조정:	Adjust Gain by:
+최대 피크 정규화:	Normalize Max Peak to:
+모든 피크 정규화:	Normalize All Peaks to:
+피크 진폭: {peak}	Peak Amplitude: {peak}

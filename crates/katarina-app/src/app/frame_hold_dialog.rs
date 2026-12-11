@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{EditCommand, HoldOn, SeqFrame, TrackKind, timecode_time};
+use katarina_i18n::t;
 
 use super::{KatarinaApp, MessageKind};
 use crate::theme;
@@ -73,7 +74,7 @@ impl KatarinaApp {
 
     /// 확인한 입력의 고정할 프레임. 타임코드를 읽지 못하면 그 까닭.
     fn hold_on(&self, draft: &FrameHoldDraft) -> Result<HoldOn, &'static str> {
-        let invalid = "타임코드를 읽을 수 없습니다.";
+        let invalid = t!("타임코드를 읽을 수 없습니다.");
         Ok(match draft.mode {
             Mode::In => HoldOn::In,
             Mode::Out => HoldOn::Out,
@@ -105,23 +106,23 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(260.0);
                 ui.label(
-                    RichText::new("프레임 고정 옵션")
+                    RichText::new(t!("프레임 고정 옵션"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.checkbox(&mut draft.enabled, "고정 위치");
+                ui.checkbox(&mut draft.enabled, t!("고정 위치"));
                 ui.add_enabled_ui(draft.enabled, |ui| {
-                    ui.radio_value(&mut draft.mode, Mode::In, "시작 표시(In)");
-                    ui.radio_value(&mut draft.mode, Mode::Out, "끝 표시(Out)");
-                    ui.radio_value(&mut draft.mode, Mode::Playhead, "재생 헤드");
-                    ui.radio_value(&mut draft.mode, Mode::SourceTimecode, "소스 타임코드");
-                    ui.radio_value(&mut draft.mode, Mode::SequenceTime, "시퀀스 시간");
+                    ui.radio_value(&mut draft.mode, Mode::In, t!("시작 표시(In)"));
+                    ui.radio_value(&mut draft.mode, Mode::Out, t!("끝 표시(Out)"));
+                    ui.radio_value(&mut draft.mode, Mode::Playhead, t!("재생 헤드"));
+                    ui.radio_value(&mut draft.mode, Mode::SourceTimecode, t!("소스 타임코드"));
+                    ui.radio_value(&mut draft.mode, Mode::SequenceTime, t!("시퀀스 시간"));
                     if matches!(draft.mode, Mode::SourceTimecode | Mode::SequenceTime) {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("타임코드:").color(theme::TEXT_DIM));
+                            ui.label(RichText::new(t!("타임코드:")).color(theme::text_dim()));
                             let r = ui.add(egui::TextEdit::singleline(&mut draft.timecode).desired_width(120.0));
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "타임코드"));
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("타임코드")));
                         });
                     }
                 });

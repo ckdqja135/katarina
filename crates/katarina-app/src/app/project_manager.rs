@@ -17,6 +17,7 @@ use std::time::Duration;
 use eframe::egui::{self, RichText};
 use katarina_core::{AssetId, ManagedFile, ManagerPlan, MediaAsset, Moved, Project, RenderPlan, SeqFrame};
 use katarina_export::{ExportJob, ExportSettings, ExportStatus, Format, ProResProfile};
+use katarina_i18n::{t, t_dyn, tf, tn};
 use katarina_media::FfmpegTools;
 
 use super::{KatarinaApp, MessageKind};
@@ -31,17 +32,17 @@ struct Preset {
 
 const PRESETS: [Preset; 3] = [
     Preset {
-        label: "ProRes 422 LT(원래 크기)",
+        label: tn!("ProRes 422 LT(원래 크기)"),
         format: Format::ProRes,
         prores: ProResProfile::Lt,
     },
     Preset {
-        label: "ProRes 422 HQ(원래 크기)",
+        label: tn!("ProRes 422 HQ(원래 크기)"),
         format: Format::ProRes,
         prores: ProResProfile::Hq,
     },
     Preset {
-        label: "H.264(원래 크기)",
+        label: tn!("H.264(원래 크기)"),
         format: Format::H264,
         prores: ProResProfile::Lt,
     },
@@ -174,7 +175,7 @@ impl KatarinaApp {
             .as_deref()
             .and_then(|p| Some((p.parent()?, p.file_stem()?)))
             .map(|(dir, stem)| {
-                dir.join(format!("{}(사본)", stem.to_string_lossy()))
+                dir.join(tf!("{name}(사본)", name = stem.to_string_lossy()))
                     .to_string_lossy()
                     .into_owned()
             })
@@ -256,12 +257,12 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(
-                    RichText::new("프로젝트 관리자")
+                    RichText::new(t!("프로젝트 관리자"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(6.0);
-                ui.label(RichText::new("시퀀스").strong());
+                ui.label(RichText::new(t!("시퀀스")).strong());
                 egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                     for (id, name) in &sequences {
                         let mut on = draft.sequences.contains(id);
@@ -275,49 +276,54 @@ impl KatarinaApp {
                     }
                 });
                 ui.separator();
-                ui.label(RichText::new("결과 프로젝트").strong());
-                ui.radio_value(&mut draft.consolidate, false, "파일 수집 후 새 위치로 복사");
-                ui.radio_value(&mut draft.consolidate, true, "통합 및 트랜스코딩");
+                ui.label(RichText::new(t!("결과 프로젝트")).strong());
+                ui.radio_value(&mut draft.consolidate, false, t!("파일 수집 후 새 위치로 복사"));
+                ui.radio_value(&mut draft.consolidate, true, t!("통합 및 트랜스코딩"));
                 if draft.consolidate {
                     ui.indent("project-manager-presets", |ui| {
                         for (i, preset) in PRESETS.iter().enumerate() {
-                            ui.radio_value(&mut draft.preset, i, preset.label);
+                            ui.radio_value(&mut draft.preset, i, t_dyn(preset.label));
                         }
                     });
                 }
                 ui.separator();
-                ui.label(RichText::new("옵션").strong());
-                ui.checkbox(&mut draft.exclude_unused, "사용하지 않는 클립 제외");
+                ui.label(RichText::new(t!("옵션")).strong());
+                ui.checkbox(&mut draft.exclude_unused, t!("사용하지 않는 클립 제외"));
                 ui.add_enabled_ui(draft.consolidate, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("핸들 포함:");
+                        ui.label(t!("핸들 포함:"));
                         let field = ui.add(
                             egui::DragValue::new(&mut draft.handles)
                                 .range(0..=600)
-                                .suffix(" 프레임"),
+                                .suffix(t!(" 프레임")),
                         );
-                        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "핸들 포함"));
+                        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("핸들 포함")));
                     });
                 });
                 ui.add_enabled_ui(!draft.consolidate, |ui| {
-                    ui.checkbox(&mut draft.include_proxies, "프록시 포함");
+                    ui.checkbox(&mut draft.include_proxies, t!("프록시 포함"));
                 });
                 ui.separator();
-                ui.label(RichText::new("대상 경로").strong());
+                ui.label(RichText::new(t!("대상 경로")).strong());
                 ui.horizontal(|ui| {
                     let field = ui.add(egui::TextEdit::singleline(&mut draft.destination).desired_width(340.0));
-                    field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "대상 경로"));
-                    browse = ui.button("찾아보기…").clicked();
+                    field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("대상 경로")));
+                    browse = ui.button(t!("찾아보기…")).clicked();
                 });
                 ui.horizontal(|ui| {
                     let text = match draft.estimate {
                         Some((a, b, n)) => {
-                            format!("디스크 공간: 원본 {} · 결과 {}(파일 {n}개)", megabytes(a), megabytes(b))
+                            tf!(
+                                "디스크 공간: 원본 {original} · 결과 {result}(파일 {n}개)",
+                                original = megabytes(a),
+                                result = megabytes(b),
+                                n
+                            )
                         }
-                        None => "디스크 공간: —".into(),
+                        None => t!("디스크 공간: —").into(),
                     };
                     ui.label(text);
-                    calculate = ui.button("계산").clicked();
+                    calculate = ui.button(t!("계산")).clicked();
                 });
                 if !draft.message.is_empty() {
                     ui.colored_label(theme::RENDER_RED, &draft.message);
@@ -371,16 +377,16 @@ impl KatarinaApp {
         let tools = self
             .tools
             .clone()
-            .map_err(|_| "FFmpeg를 찾을 수 없습니다.".to_string())?;
+            .map_err(|_| t!("FFmpeg를 찾을 수 없습니다.").to_string())?;
         let dest = PathBuf::from(draft.destination.trim());
         let name = self
             .project_path
             .as_deref()
             .and_then(Path::file_stem)
-            .map_or_else(|| "제목 없음".to_string(), |s| s.to_string_lossy().into_owned());
+            .map_or_else(|| t!("제목 없음").to_string(), |s| s.to_string_lossy().into_owned());
         let project_file = dest.join(format!("{name}.{}", crate::project_file::EXTENSION));
         if std::fs::symlink_metadata(&project_file).is_ok() {
-            return Err(format!("{}이(가) 이미 있습니다.", project_file.display()));
+            return Err(tf!("{path}이(가) 이미 있습니다.", path = project_file.display()));
         }
         let plan = self.manager_plan(draft);
         let preset = &PRESETS[draft.preset.min(PRESETS.len() - 1)];
@@ -463,7 +469,7 @@ impl KatarinaApp {
     pub(super) fn project_manager_status(&self) -> Option<String> {
         let job = self.project_manager.job.as_ref()?;
         let at = (job.done.load(Ordering::Relaxed) + 1).min(job.total);
-        Some(format!("프로젝트 관리자: {at}/{}", job.total))
+        Some(tf!("프로젝트 관리자: {at}/{total}", at, total = job.total))
     }
 
     pub(super) fn pump_project_manager(&mut self) {
@@ -479,10 +485,13 @@ impl KatarinaApp {
         match outcome {
             Ok(path) => self.say(
                 MessageKind::Success,
-                format!("프로젝트 관리자: 새 프로젝트를 만들었습니다({}).", path.display()),
+                tf!(
+                    "프로젝트 관리자: 새 프로젝트를 만들었습니다({path}).",
+                    path = path.display()
+                ),
             ),
-            Err(error) if error.is_empty() => self.say(MessageKind::Info, "프로젝트 관리자를 취소했습니다."),
-            Err(error) => self.say(MessageKind::Error, format!("프로젝트 관리자: {error}")),
+            Err(error) if error.is_empty() => self.say(MessageKind::Info, t!("프로젝트 관리자를 취소했습니다.")),
+            Err(error) => self.say(MessageKind::Error, tf!("프로젝트 관리자: {error}", error)),
         }
     }
 
@@ -527,7 +536,8 @@ fn run(
         let consolidated = match task.transcode {
             None => {
                 written.push(task.to.clone());
-                std::fs::copy(&task.from, &task.to).map_err(|e| format!("{name}을(를) 복사하지 못했습니다: {e}"))?;
+                std::fs::copy(&task.from, &task.to)
+                    .map_err(|e| tf!("{name}을(를) 복사하지 못했습니다: {e}", name, e))?;
                 None
             }
             Some((plan, settings, start)) => {

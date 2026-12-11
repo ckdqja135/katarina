@@ -20,6 +20,7 @@ use katarina_export::{
     AudioCodec, BitrateMode, DnxhrProfile, ExportSettings, ExrCompression, Format, Metadata, Mux, PixelAspect,
     ProResProfile, Profile, SampleSize, Scaling, find_preset, preset_key, presets,
 };
+use katarina_i18n::{t, tf, tn};
 use serde::{Deserialize, Serialize};
 
 /// 파일 형식의 이름.
@@ -27,7 +28,7 @@ pub const FILE_FORMAT: &str = "katarina.export-presets";
 /// 설정 폴더 안의 사용자 사전 설정 파일 이름.
 pub const FILE_NAME: &str = "export-presets.json";
 /// 사용자 사전 설정의 분류.
-pub const USER_CATEGORY: &str = "사용자";
+pub const USER_CATEGORY: &str = tn!("사용자");
 
 /// 목록에 보이는 사전 설정(내장이나 사용자).
 #[derive(Clone, Debug, PartialEq)]
@@ -74,9 +75,9 @@ impl PresetLibrary {
     fn persist(&self) -> Result<(), String> {
         let Some(path) = &self.file else { return Ok(()) };
         if self.keep_file {
-            return Err(format!(
-                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {}",
-                path.display()
+            return Err(tf!(
+                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {path}",
+                path = path.display()
             ));
         }
         let write = || -> std::io::Result<()> {
@@ -87,7 +88,7 @@ impl PresetLibrary {
             fs::write(&temp, file_bytes(&self.user, &self.favorites))?;
             fs::rename(&temp, path)
         };
-        write().map_err(|e| format!("사전 설정 파일을 쓰지 못했습니다: {e}"))
+        write().map_err(|e| tf!("사전 설정 파일을 쓰지 못했습니다: {e}", e))
     }
 
     /// 내장과 사용자 사전 설정(목록 순서, 사용자 사전 설정은 끝에). 같은 이름의 사용자 사전 설정이 내장을 가린다.
@@ -122,15 +123,15 @@ impl PresetLibrary {
     pub fn save(&mut self, name: &str, settings: &ExportSettings) -> Result<String, String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err("사전 설정 이름을 입력하세요.".into());
+            return Err(t!("사전 설정 이름을 입력하세요.").into());
         }
         if find_preset(name).is_some() {
-            return Err(format!("‘{name}’은(는) 내장 사전 설정입니다. 다른 이름을 고르세요."));
+            return Err(tf!("‘{name}’은(는) 내장 사전 설정입니다. 다른 이름을 고르세요.", name));
         }
         let preset = ExportPreset {
             name: name.to_string(),
             category: USER_CATEGORY.into(),
-            description: format!("{} (사용자 정의)", settings.format.label()),
+            description: tf!("{format} (사용자 정의)", format = settings.format.label()),
             settings: stored_settings(settings),
             builtin: false,
         };
@@ -150,9 +151,9 @@ impl PresetLibrary {
         self.user.retain(|p| preset_key(&p.name) != key);
         if self.user.len() == before {
             return Err(if find_preset(name).is_some() {
-                format!("‘{name}’은(는) 내장 사전 설정이라 지울 수 없습니다.")
+                tf!("‘{name}’은(는) 내장 사전 설정이라 지울 수 없습니다.", name)
             } else {
-                format!("‘{name}’ 사용자 사전 설정이 없습니다.")
+                tf!("‘{name}’ 사용자 사전 설정이 없습니다.", name)
             });
         }
         self.favorites.retain(|f| preset_key(f) != key);
@@ -163,7 +164,7 @@ impl PresetLibrary {
     pub fn toggle_favorite(&mut self, name: &str) -> Result<bool, String> {
         let preset = self
             .find(name)
-            .ok_or_else(|| format!("‘{name}’ 사전 설정이 없습니다."))?;
+            .ok_or_else(|| tf!("‘{name}’ 사전 설정이 없습니다.", name))?;
         let on = !self.is_favorite(&preset.name);
         let key = preset_key(&preset.name);
         self.favorites.retain(|f| preset_key(f) != key);
@@ -176,12 +177,12 @@ impl PresetLibrary {
 
     /// 파일의 사전 설정을 더하고(같은 이름은 바꾼다) 더한 이름들을 돌려준다.
     pub fn import(&mut self, path: &Path) -> Result<Vec<String>, String> {
-        let bytes = fs::read(path).map_err(|e| format!("파일을 읽을 수 없습니다: {e}"))?;
+        let bytes = fs::read(path).map_err(|e| tf!("파일을 읽을 수 없습니다: {e}", e))?;
         let read = parse_file(&bytes)?;
         let mut names = Vec::new();
         for mut preset in read.presets {
             if find_preset(&preset.name).is_some() {
-                preset.name = format!("{} (가져옴)", preset.name);
+                preset.name = tf!("{name} (가져옴)", name = preset.name);
             }
             let key = preset_key(&preset.name);
             names.push(preset.name.clone());
@@ -198,7 +199,10 @@ impl PresetLibrary {
     pub fn export(&self, path: &Path, names: &[String]) -> Result<usize, String> {
         let list: Vec<ExportPreset> = names
             .iter()
-            .map(|n| self.find(n).ok_or_else(|| format!("‘{n}’ 사전 설정이 없습니다.")))
+            .map(|n| {
+                self.find(n)
+                    .ok_or_else(|| tf!("‘{name}’ 사전 설정이 없습니다.", name = n))
+            })
             .collect::<Result<_, _>>()?;
         let favorites: Vec<String> = self
             .favorites
@@ -206,7 +210,7 @@ impl PresetLibrary {
             .filter(|f| list.iter().any(|p| preset_key(&p.name) == preset_key(f)))
             .cloned()
             .collect();
-        fs::write(path, file_bytes(&list, &favorites)).map_err(|e| format!("파일을 쓸 수 없습니다: {e}"))?;
+        fs::write(path, file_bytes(&list, &favorites)).map_err(|e| tf!("파일을 쓸 수 없습니다: {e}", e))?;
         Ok(list.len())
     }
 }
@@ -242,18 +246,21 @@ struct Read {
 
 fn parse_file(bytes: &[u8]) -> Result<Read, String> {
     let file: PresetFile =
-        serde_json::from_slice(bytes).map_err(|e| format!("내보내기 사전 설정 파일이 아닙니다: {e}"))?;
+        serde_json::from_slice(bytes).map_err(|e| tf!("내보내기 사전 설정 파일이 아닙니다: {e}", e))?;
     if file.format != FILE_FORMAT {
-        return Err(format!("내보내기 사전 설정 파일이 아닙니다(형식 ‘{}’).", file.format));
+        return Err(tf!(
+            "내보내기 사전 설정 파일이 아닙니다(형식 ‘{format}’).",
+            format = file.format
+        ));
     }
     if file.version > 1 {
-        return Err(format!(
-            "이 Katarina보다 새 버전(버전 {})의 사전 설정 파일입니다.",
-            file.version
+        return Err(tf!(
+            "이 Katarina보다 새 버전(버전 {version})의 사전 설정 파일입니다.",
+            version = file.version
         ));
     }
     if file.presets.iter().any(|p| p.name.trim().is_empty()) {
-        return Err("이름 없는 사전 설정이 있습니다.".into());
+        return Err(t!("이름 없는 사전 설정이 있습니다.").into());
     }
     Ok(Read {
         presets: file

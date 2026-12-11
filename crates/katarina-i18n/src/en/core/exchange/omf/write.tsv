@@ -1,0 +1,3 @@
+# core/exchange/omf/write.rs
+OMF의 32비트 위치에 들지 않는 시간은 잘랐습니다.	Times that don't fit OMF's 32-bit positions were cut.
+표본·프레임에 놓이지 않은 시간은 반올림했습니다.	Times not on a sample or frame were rounded.

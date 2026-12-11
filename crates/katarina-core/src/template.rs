@@ -14,6 +14,7 @@
 //! 놓을 때는 시퀀스 화면에 맞춘다(비율을 지키고 가운데로): 위치·배율·고정 간격만 바꾸고 글자 크기 같은 나머지는
 //! 배율로 따라간다.
 
+use katarina_i18n::{t, t_dyn, tc, tf, tn};
 use serde::{Deserialize, Serialize};
 
 use crate::graphic::{Content, Graphic, GraphicLayer, Rgba, ShapeKind, ShapeLayer, TextAlign, TextLayer};
@@ -27,7 +28,7 @@ pub const FORMAT: &str = "katarina.graphicsTemplate";
 /// 이 판이 읽고 쓰는 형식 버전.
 pub const VERSION: u32 = 1;
 /// 사용자 템플릿의 기본 범주.
-pub const MY_TEMPLATES: &str = "내 템플릿";
+pub const MY_TEMPLATES: &str = tn!("내 템플릿");
 
 /// 컨트롤의 모양.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,7 +101,7 @@ impl Default for GraphicTemplate {
             version: VERSION,
             id: String::new(),
             name: String::new(),
-            category: MY_TEMPLATES.into(),
+            category: t_dyn(MY_TEMPLATES).into(),
             description: String::new(),
             author: String::new(),
             license: String::new(),
@@ -288,34 +289,36 @@ pub fn slug(name: &str) -> String {
 
 /// 파일을 읽을 때의 잘못.
 fn not_ours(why: impl std::fmt::Display) -> String {
-    format!("Katarina 그래픽 템플릿이 아닙니다: {why}")
+    tf!("Katarina 그래픽 템플릿이 아닙니다: {why}", why)
 }
 
 fn invalid(why: impl std::fmt::Display) -> String {
-    format!("잘못된 그래픽 템플릿: {why}")
+    tf!("잘못된 그래픽 템플릿: {why}", why)
 }
 
 impl GraphicTemplate {
     /// 파일 내용을 읽고 검사한다.
     pub fn from_bytes(bytes: &[u8]) -> Result<GraphicTemplate, String> {
         if bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06") {
-            return Err(
+            return Err(t!(
                 "이 파일은 ZIP 압축 파일입니다(Adobe .mogrt 같은 다른 앱의 패키지?). Katarina는 다른 앱의 \
                         모션 그래픽 템플릿은 읽지 않고 자기 그래픽 템플릿(.kgt)만 읽습니다."
-                    .into(),
-            );
+            )
+            .into());
         }
-        let text = std::str::from_utf8(bytes).map_err(|_| not_ours("UTF-8 글이 아닙니다"))?;
+        let text = std::str::from_utf8(bytes).map_err(|_| not_ours(t!("UTF-8 글이 아닙니다")))?;
         let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         let value: serde_json::Value = serde_json::from_str(text).map_err(not_ours)?;
         if value.get("format").and_then(|f| f.as_str()) != Some(FORMAT) {
-            return Err(not_ours(format!("format이 \"{FORMAT}\"가 아닙니다")));
+            return Err(not_ours(tf!("format이 \"{format}\"가 아닙니다", format = FORMAT)));
         }
         match value.get("version").and_then(serde_json::Value::as_u64) {
-            None | Some(0) => return Err(invalid("version이 없습니다")),
+            None | Some(0) => return Err(invalid(t!("version이 없습니다"))),
             Some(v) if v > u64::from(VERSION) => {
-                return Err(format!(
-                    "더 새로운 Katarina가 만든 그래픽 템플릿입니다(형식 버전 {v}, 이 판은 {VERSION}까지 읽습니다)"
+                return Err(tf!(
+                    "더 새로운 Katarina가 만든 그래픽 템플릿입니다(형식 버전 {v}, 이 판은 {version}까지 읽습니다)",
+                    v,
+                    version = VERSION
                 ));
             }
             Some(_) => {}
@@ -333,26 +336,29 @@ impl GraphicTemplate {
     /// 쓸 수 있는 템플릿인지 검사한다.
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
-            return Err(invalid("이름이 없습니다"));
+            return Err(invalid(t!("이름이 없습니다")));
         }
         if self.layers.is_empty() {
-            return Err(invalid("레이어가 없습니다"));
+            return Err(invalid(t!("레이어가 없습니다")));
         }
         let (w, h) = self.canvas;
         if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) {
-            return Err(invalid(format!("화면 크기가 잘못되었습니다 [{w}, {h}]")));
+            return Err(invalid(tf!("화면 크기가 잘못되었습니다 [{w}, {h}]", w, h)));
         }
         for (i, l) in self.layers.iter().enumerate() {
             if l.uid == 0 || self.layers.iter().filter(|o| o.uid == l.uid).count() > 1 {
-                return Err(invalid(format!("레이어 {i}의 번호(uid)가 하나뿐이 아닙니다")));
+                return Err(invalid(tf!("레이어 {i}의 번호(uid)가 하나뿐이 아닙니다", i)));
             }
         }
         for (i, c) in self.controls.iter().enumerate() {
             if c.id.is_empty() || self.controls[..i].iter().any(|o| o.id == c.id) {
-                return Err(invalid(format!("속성 `{}`의 이름표가 하나뿐이 아닙니다", c.name)));
+                return Err(invalid(tf!(
+                    "속성 `{name}`의 이름표가 하나뿐이 아닙니다",
+                    name = c.name
+                )));
             }
             let Some(layer) = self.layers.iter().find(|l| l.uid == c.layer) else {
-                return Err(invalid(format!("속성 `{}`의 레이어가 없습니다", c.name)));
+                return Err(invalid(tf!("속성 `{name}`의 레이어가 없습니다", name = c.name)));
             };
             let known = match c.param.as_str() {
                 "enabled" => true,
@@ -360,9 +366,10 @@ impl GraphicTemplate {
                 p => param_of(p, layer).is_some_and(|p| layer.get(p, self.canvas).is_some()),
             };
             if !known {
-                return Err(invalid(format!(
-                    "속성 `{}`: 레이어에 `{}` 매개변수가 없습니다",
-                    c.name, c.param
+                return Err(invalid(tf!(
+                    "속성 `{name}`: 레이어에 `{param}` 매개변수가 없습니다",
+                    name = c.name,
+                    param = c.param
                 )));
             }
         }
@@ -543,126 +550,156 @@ fn builtin(
 
 /// 내장 템플릿 8개(FilmCraft와 같은 디자인), 이 순서로.
 pub fn builtins() -> Vec<GraphicTemplate> {
-    const LOWER: &str = "하단 자막";
-    const TITLES: &str = "제목";
-    const CREDITS: &str = "엔딩 크레딧";
-    const CALLOUTS: &str = "콜아웃";
+    let (lower, titles, ending, callouts) = (
+        t!("하단 자막"),
+        tc!("category", "제목"),
+        t!("엔딩 크레딧"),
+        t!("콜아웃"),
+    );
     let mut out = Vec::new();
 
     // 1. 하단 자막 – 판: 이름에 따라 넓어지는 판.
-    let mut slab = shape(1, "판", ShapeKind::Rectangle, (400.0, 900.0), (560.0, 150.0), 0x1d4ed8);
+    let mut slab = shape(
+        1,
+        tc!("template", "판"),
+        ShapeKind::Rectangle,
+        (400.0, 900.0),
+        (560.0, 150.0),
+        0x1d4ed8,
+    );
     slab.transform.opacity = tenths(92.0);
     slab.pin = pin_to(2, [true, false, true, false], [-40.0, 0.0, 48.0, 0.0]);
-    let mut accent = shape(4, "강조", ShapeKind::Rectangle, (130.0, 900.0), (12.0, 150.0), 0xfacc15);
+    let mut accent = shape(
+        4,
+        tc!("template", "강조"),
+        ShapeKind::Rectangle,
+        (130.0, 900.0),
+        (12.0, 150.0),
+        0xfacc15,
+    );
     accent.pin = pin_to(1, [true, false, false, false], [-12.0, 0.0, 0.0, 0.0]);
-    let name = text(2, "이름", "Alex Morgan", (160.0, 895.0), 62.0, "SemiBold");
-    let mut role = text(3, "직함", "Field Producer", (162.0, 950.0), 36.0, "Regular");
+    let name = text(2, t!("이름"), "Alex Morgan", (160.0, 895.0), 62.0, "SemiBold");
+    let mut role = text(3, t!("직함"), "Field Producer", (162.0, 950.0), 36.0, "Regular");
     role.look.fill_color = hex(0xdbeafe);
     out.push(builtin(
         "lower-third-slab",
-        "하단 자막 – 판",
-        LOWER,
-        "이름에 따라 넓어지는 색상 판 위의 이름과 직함.",
+        t!("하단 자막 – 판"),
+        lower,
+        t!("이름에 따라 넓어지는 색상 판 위의 이름과 직함."),
         6,
         vec![slab, accent, name, role],
         Roll::default(),
         vec![
-            control("name", "이름", 2, "text"),
-            control("role", "직함", 3, "text"),
-            control("slab_color", "판 색상", 1, "fill_color"),
-            control("accent_color", "강조 색상", 4, "fill_color"),
-            control("text_color", "이름 색상", 2, "fill_color"),
-            control("show_role", "직함 표시", 3, "enabled"),
-            control("font", "글꼴", 2, "font"),
+            control("name", t!("이름"), 2, "text"),
+            control("role", t!("직함"), 3, "text"),
+            control("slab_color", t!("판 색상"), 1, "fill_color"),
+            control("accent_color", t!("강조 색상"), 4, "fill_color"),
+            control("text_color", t!("이름 색상"), 2, "fill_color"),
+            control("show_role", t!("직함 표시"), 3, "enabled"),
+            control("font", t!("글꼴"), 2, "font"),
         ],
     ));
 
     // 2. 하단 자막 – 선: 이름 너비에 맞는 가는 선.
-    let mut name = text(1, "이름", "Sam Rivera", (140.0, 900.0), 58.0, "Bold");
+    let mut name = text(1, t!("이름"), "Sam Rivera", (140.0, 900.0), 58.0, "Bold");
     shadow(&mut name, 3.0, 12.0, 60.0);
-    let mut rule = shape(2, "선", ShapeKind::Rectangle, (300.0, 920.0), (320.0, 5.0), 0x22d3ee);
+    let mut rule = shape(
+        2,
+        tc!("template", "선"),
+        ShapeKind::Rectangle,
+        (300.0, 920.0),
+        (320.0, 5.0),
+        0x22d3ee,
+    );
     rule.pin = pin_to(1, [true, false, true, false], [0.0; 4]);
-    let mut role = text(3, "직함", "Lead Engineer", (140.0, 966.0), 34.0, "Medium");
+    let mut role = text(3, t!("직함"), "Lead Engineer", (140.0, 966.0), 34.0, "Medium");
     set_text(&mut role, |t| t.tracking = tenths(40.0));
     shadow(&mut role, 3.0, 12.0, 60.0);
     out.push(builtin(
         "lower-third-rule",
-        "하단 자막 – 선",
-        LOWER,
-        "이름 너비에 항상 맞는 가는 선 위의 이름.",
+        t!("하단 자막 – 선"),
+        lower,
+        t!("이름 너비에 항상 맞는 가는 선 위의 이름."),
         6,
         vec![name, rule, role],
         Roll::default(),
         vec![
-            control("name", "이름", 1, "text"),
-            control("role", "직함", 3, "text"),
-            control("rule_color", "선 색상", 2, "fill_color"),
-            control("font", "글꼴", 1, "font"),
-            slider("name_size", "이름 크기", 1, "size", 24, 140),
+            control("name", t!("이름"), 1, "text"),
+            control("role", t!("직함"), 3, "text"),
+            control("rule_color", tc!("template", "선 색상"), 2, "fill_color"),
+            control("font", t!("글꼴"), 1, "font"),
+            slider("name_size", t!("이름 크기"), 1, "size", 24, 140),
         ],
     ));
 
     // 3. 제목 – 가운데.
-    let mut title = text(1, "제목", "THE LONG WAY HOME", (960.0, 520.0), 112.0, "Bold");
+    let mut title = text(1, t!("제목"), "THE LONG WAY HOME", (960.0, 520.0), 112.0, "Bold");
     set_text(&mut title, |t| {
         t.align = TextAlign::Center;
         t.tracking = tenths(60.0);
     });
-    let mut rule = shape(2, "선", ShapeKind::Rectangle, (960.0, 556.0), (220.0, 4.0), 0xf97316);
+    let mut rule = shape(
+        2,
+        tc!("template", "선"),
+        ShapeKind::Rectangle,
+        (960.0, 556.0),
+        (220.0, 4.0),
+        0xf97316,
+    );
     rule.transform.opacity = tenths(90.0);
-    let mut subtitle = text(3, "부제", "a story in three parts", (960.0, 628.0), 44.0, "Italic");
+    let mut subtitle = text(3, t!("부제"), "a story in three parts", (960.0, 628.0), 44.0, "Italic");
     set_text(&mut subtitle, |t| t.align = TextAlign::Center);
     subtitle.look.fill_color = hex(0xe5e7eb);
     out.push(builtin(
         "title-centered",
-        "제목 – 가운데",
-        TITLES,
-        "큰 가운데 제목, 강조선, 부제목.",
+        t!("제목 – 가운데"),
+        titles,
+        t!("큰 가운데 제목, 강조선, 부제목."),
         5,
         vec![title, rule, subtitle],
         Roll::default(),
         vec![
-            control("title", "제목", 1, "text"),
-            control("subtitle", "부제", 3, "text"),
-            slider("title_size", "제목 크기", 1, "size", 40, 240),
-            control("title_color", "제목 색상", 1, "fill_color"),
-            control("accent", "강조 색상", 2, "fill_color"),
-            control("font", "글꼴", 1, "font"),
+            control("title", t!("제목"), 1, "text"),
+            control("subtitle", t!("부제"), 3, "text"),
+            slider("title_size", t!("제목 크기"), 1, "size", 40, 240),
+            control("title_color", t!("제목 색상"), 1, "fill_color"),
+            control("accent", t!("강조 색상"), 2, "fill_color"),
+            control("font", t!("글꼴"), 1, "font"),
         ],
     ));
 
     // 4. 제목 – 상자.
-    let mut title = text(1, "제목", "Chapter One", (960.0, 560.0), 96.0, "SemiBold");
+    let mut title = text(1, t!("제목"), "Chapter One", (960.0, 560.0), 96.0, "SemiBold");
     set_text(&mut title, |t| t.align = TextAlign::Center);
     title.look.fill_color = hex(0x111827);
     background(&mut title, 0xfef3c7, 100.0, 36.0, 10.0);
     shadow(&mut title, 8.0, 30.0, 45.0);
     out.push(builtin(
         "title-boxed",
-        "제목 – 상자",
-        TITLES,
-        "부드러운 그림자가 있는 둥근 카드 위 제목.",
+        t!("제목 – 상자"),
+        titles,
+        t!("부드러운 그림자가 있는 둥근 카드 위 제목."),
         5,
         vec![title],
         Roll::default(),
         vec![
-            control("title", "제목", 1, "text"),
-            control("text_color", "텍스트 색상", 1, "fill_color"),
-            control("box_color", "상자 색상", 1, "background_color"),
-            slider("box_opacity", "상자 불투명도", 1, "background_opacity", 0, 100),
-            control("position", "위치", 1, "position"),
+            control("title", t!("제목"), 1, "text"),
+            control("text_color", t!("텍스트 색상"), 1, "fill_color"),
+            control("box_color", t!("상자 색상"), 1, "background_color"),
+            slider("box_opacity", t!("상자 불투명도"), 1, "background_opacity", 0, 100),
+            control("position", tc!("property", "위치"), 1, "position"),
         ],
     ));
 
     // 5. 엔딩 크레딧 – 롤.
-    let mut heading = text(1, "머리글", "CREDITS", (960.0, 160.0), 72.0, "Bold");
+    let mut heading = text(1, t!("머리글"), "CREDITS", (960.0, 160.0), 72.0, "Bold");
     set_text(&mut heading, |t| {
         t.align = TextAlign::Center;
         t.tracking = tenths(120.0);
     });
     let mut credits = text(
         2,
-        "크레딧",
+        t!("크레딧"),
         "Directed by\nJordan Lee\n\nWritten by\nPriya Natarajan\n\nEdited by\nMarco Bianchi\n\nMusic by\nHana \
          Kobayashi\n\nMade with Katarina",
         (960.0, 300.0),
@@ -681,75 +718,96 @@ pub fn builtins() -> Vec<GraphicTemplate> {
     };
     out.push(builtin(
         "end-credits-roll",
-        "엔딩 크레딧 – 롤",
-        CREDITS,
-        "프레임 아래에서 올라와 위로 사라지는 가운데 크레딧.",
+        t!("엔딩 크레딧 – 롤"),
+        ending,
+        t!("프레임 아래에서 올라와 위로 사라지는 가운데 크레딧."),
         12,
         vec![heading, credits],
         roll,
         vec![
-            control("heading", "머리글", 1, "text"),
-            control("credits", "크레딧", 2, "text"),
-            control("font", "글꼴", 2, "font"),
-            control("color", "텍스트 색상", 2, "fill_color"),
+            control("heading", t!("머리글"), 1, "text"),
+            control("credits", t!("크레딧"), 2, "text"),
+            control("font", t!("글꼴"), 2, "font"),
+            control("color", t!("텍스트 색상"), 2, "fill_color"),
         ],
     ));
 
     // 6. 콜아웃 – 포인터: 레이블을 옮기면 포인터가 따라간다.
-    let mut pointer = shape(2, "포인터", ShapeKind::Ellipse, (1200.0, 470.0), (34.0, 34.0), 0xdc2626);
+    let mut pointer = shape(
+        2,
+        t!("포인터"),
+        ShapeKind::Ellipse,
+        (1200.0, 470.0),
+        (34.0, 34.0),
+        0xdc2626,
+    );
     pointer.look.stroke.on = true;
     pointer.look.stroke.color = hex(0xffffff);
     pointer.look.stroke.width = tenths(5.0);
     pointer.pin = pin_to(1, [true, true, false, false], [-60.0, 55.0, 0.0, 0.0]);
-    let mut label = text(1, "레이블", "Look here", (1260.0, 380.0), 48.0, "SemiBold");
+    let mut label = text(1, t!("레이블"), "Look here", (1260.0, 380.0), 48.0, "SemiBold");
     background(&mut label, 0xdc2626, 100.0, 18.0, 6.0);
     out.push(builtin(
         "callout-pointer",
-        "콜아웃 – 포인터",
-        CALLOUTS,
-        "둥근 포인터가 있는 상자 레이블. 레이블을 옮기면 포인터가 따라갑니다.",
+        t!("콜아웃 – 포인터"),
+        callouts,
+        t!("둥근 포인터가 있는 상자 레이블. 레이블을 옮기면 포인터가 따라갑니다."),
         4,
         vec![pointer, label],
         Roll::default(),
         vec![
-            control("label", "레이블", 1, "text"),
-            control("color", "색상", 1, "background_color"),
-            control("pointer", "포인터 색상", 2, "fill_color"),
-            control("position", "위치", 1, "position"),
+            control("label", t!("레이블"), 1, "text"),
+            control("color", t!("색상"), 1, "background_color"),
+            control("pointer", t!("포인터 색상"), 2, "fill_color"),
+            control("position", tc!("property", "위치"), 1, "position"),
         ],
     ));
 
     // 7. 콜아웃 – 태그: 글에 맞는 둥근 태그.
-    let mut tag = shape(1, "태그", ShapeKind::Rectangle, (300.0, 140.0), (300.0, 70.0), 0x0f172a);
+    let mut tag = shape(
+        1,
+        t!("태그"),
+        ShapeKind::Rectangle,
+        (300.0, 140.0),
+        (300.0, 70.0),
+        0x0f172a,
+    );
     if let Content::Shape(s) = &mut tag.content {
         s.corner_radius = tenths(35.0);
     }
     tag.transform.opacity = tenths(88.0);
     tag.pin = pin_to(2, [true; 4], [-70.0, -18.0, 30.0, 18.0]);
-    let mut dot = shape(3, "점", ShapeKind::Ellipse, (190.0, 140.0), (22.0, 22.0), 0x22c55e);
+    let mut dot = shape(
+        3,
+        tc!("template", "점"),
+        ShapeKind::Ellipse,
+        (190.0, 140.0),
+        (22.0, 22.0),
+        0x22c55e,
+    );
     dot.pin = pin_to(2, [true, false, false, false], [-44.0, 0.0, 0.0, 0.0]);
-    let mut live = text(2, "텍스트", "LIVE", (220.0, 155.0), 40.0, "Bold");
+    let mut live = text(2, t!("텍스트"), "LIVE", (220.0, 155.0), 40.0, "Bold");
     set_text(&mut live, |t| t.tracking = tenths(80.0));
     out.push(builtin(
         "callout-tag",
-        "콜아웃 – 태그",
-        CALLOUTS,
-        "텍스트에 맞는 둥근 태그와 상태 점.",
+        t!("콜아웃 – 태그"),
+        callouts,
+        t!("텍스트에 맞는 둥근 태그와 상태 점."),
         4,
         vec![tag, dot, live],
         Roll::default(),
         vec![
-            control("text", "텍스트", 2, "text"),
-            control("tag_color", "태그 색상", 1, "fill_color"),
-            control("dot_color", "점 색상", 3, "fill_color"),
-            control("show_dot", "점 표시", 3, "enabled"),
+            control("text", t!("텍스트"), 2, "text"),
+            control("tag_color", t!("태그 색상"), 1, "fill_color"),
+            control("dot_color", t!("점 색상"), 3, "fill_color"),
+            control("show_dot", t!("점 표시"), 3, "enabled"),
         ],
     ));
 
     // 8. 티커 – 크롤.
     let mut ticker = text(
         1,
-        "티커",
+        t!("티커"),
         "Breaking: the river festival moves to Saturday  •  Roads close at 6 pm  •  Shuttle buses run every 15 \
          minutes",
         (40.0, 1010.0),
@@ -765,16 +823,16 @@ pub fn builtins() -> Vec<GraphicTemplate> {
     };
     out.push(builtin(
         "ticker-crawl",
-        "티커 – 크롤",
-        LOWER,
-        "오른쪽에서 흘러 들어와 왼쪽으로 사라지는 뉴스형 자막.",
+        t!("티커 – 크롤"),
+        lower,
+        t!("오른쪽에서 흘러 들어와 왼쪽으로 사라지는 뉴스형 자막."),
         15,
         vec![ticker],
         crawl,
         vec![
-            control("text", "텍스트", 1, "text"),
-            control("text_color", "텍스트 색상", 1, "fill_color"),
-            control("bar_color", "막대 색상", 1, "background_color"),
+            control("text", t!("텍스트"), 1, "text"),
+            control("text_color", t!("텍스트 색상"), 1, "fill_color"),
+            control("bar_color", t!("막대 색상"), 1, "background_color"),
         ],
     ));
     out

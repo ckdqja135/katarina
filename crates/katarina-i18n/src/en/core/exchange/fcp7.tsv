@@ -1,0 +1,6 @@
+# core/exchange/fcp7.rs
+Final Cut Pro XML(xmeml)이 아닙니다.	Not Final Cut Pro XML (xmeml).
+XML에 시퀀스가 없습니다.	The XML has no sequence.
+파일이 아닌 클립(생성기, 중첩 시퀀스) {unsupported}개는 가져오지 않았습니다.	Clips that are not files (generators, nested sequences) were not imported: {unsupported}.
+Time Remap 말고 다른 필터는 가져오지 않았습니다.	Filters other than Time Remap were not imported.
+가변 속도(Time Remap 키프레임)는 고른 속도로 가져왔습니다.	Variable speed (Time Remap keyframes) was imported as constant speed.

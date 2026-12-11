@@ -1,0 +1,14 @@
+# core/relink.rs
+파일 이름이 다릅니다({nn}, 원래 {on})	The file name is different ({nn}, was {on})
+확장자가 다릅니다(.{ne}, 원래 .{oe})	The extension is different (.{ne}, was .{oe})
+{path}을(를) 읽을 수 없습니다: {e}	Can't read {path}: {e}
+같은 파일이 아닙니다: {new}바이트, 원래 {old}바이트	Not the same file: {new} bytes, was {old} bytes
+같은 파일이 아닙니다: 내용 지문이 다릅니다	Not the same file: the content fingerprint differs
+{path}을(를) 열 수 없습니다: {e}	Can't open {path}: {e}
+종류가 다릅니다(동영상·소리 파일·사진)	The kind is different (video, audio file, still)
+길이가 다릅니다({new}초, 원래 {old}초)	The duration is different ({new} s, was {old} s)
+미디어 시작이 다릅니다({new}, 원래 {old})	The media start is different ({new}, was {old})
+영상이 다릅니다({new}, 원래 {old})	The video is different ({new}, was {old})
+영상 스트림이 있고 없음이 다릅니다	One has a video stream and the other doesn't
+오디오 채널 수가 다릅니다({new}, 원래 {old})	The number of audio channels is different ({new}, was {old})
+시퀀스에서 쓰는 구간보다 짧습니다	Shorter than the range the sequence uses

@@ -6,6 +6,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use katarina_i18n::{t, t_dyn, tn};
+
 use super::bento::Container;
 use crate::exchange::comp::{
     CClip, CItem, CKind, CTrack, CTransition, Composition, Document, MAX_TIME, Source, units_to_ticks, warn,
@@ -23,7 +25,7 @@ const MAX_CLIP_SEARCH_VISITS: usize = 100_000;
 const MAX_CLIP_SEARCH_PENDING: usize = 1_000_000;
 /// 한 문서의 원본 클립 찾기 모두가 함께 쓸 수 있는 일.
 const MAX_DOCUMENT_SEARCH_WORK: usize = 2_000_000;
-const BUDGET_WARNING: &str = "OMF 시퀀스가 너무 커서 일부만 가져왔습니다(나머지는 버렸습니다).";
+const BUDGET_WARNING: &str = tn!("OMF 시퀀스가 너무 커서 일부만 가져왔습니다(나머지는 버렸습니다).");
 
 /// 원본 클립 찾기가 한도에 닿았다(답을 모른다).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,7 +61,7 @@ fn read_with_budget(bytes: &[u8], base: &Path, warnings: &mut Vec<String>, budge
     let head = c
         .object_ids()
         .find(|&o| class_of(o) == Some(*b"HEAD"))
-        .ok_or("OMF 머리 객체가 없습니다")?;
+        .ok_or(t!("OMF 머리 객체가 없습니다"))?;
     let be = c
         .get(head, "OMFI:HEAD:ByteOrder")
         .is_none_or(|v| v.first() != Some(&0x49));
@@ -131,7 +133,7 @@ fn read_with_budget(bytes: &[u8], base: &Path, warnings: &mut Vec<String>, budge
     for m in top {
         // 구성 하나도 한도를 쓴다: 같은 것을 65,535번 적은 목록이 그만큼 구성을 만들지 않게.
         if r.budget == 0 && !r.doc.compositions.is_empty() {
-            warn(r.warnings, BUDGET_WARNING);
+            warn(r.warnings, t_dyn(BUDGET_WARNING));
             break;
         }
         let comp = r.composition(m);
@@ -139,7 +141,7 @@ fn read_with_budget(bytes: &[u8], base: &Path, warnings: &mut Vec<String>, budge
         r.budget = r.budget.saturating_sub(1);
     }
     if r.doc.compositions.is_empty() {
-        return Err("파일에 시퀀스가 없습니다".into());
+        return Err(t!("파일에 시퀀스가 없습니다").into());
     }
     Ok(r.doc)
 }
@@ -287,7 +289,7 @@ impl R<'_, '_> {
         let mut na = 0;
         for s in self.refs(m, "OMFI:MOBJ:Slots") {
             if self.budget == 0 {
-                warn(self.warnings, BUDGET_WARNING);
+                warn(self.warnings, t_dyn(BUDGET_WARNING));
                 break;
             }
             // 건너뛰는 슬롯도 한도를 쓴다.
@@ -315,7 +317,7 @@ impl R<'_, '_> {
                 "omfi:data:Picture" | "omfi:data:PictureWithMatte" => {
                     warn(
                         self.warnings,
-                        "OMF의 비디오 트랙은 가져오지 않았습니다(소리만 가져옵니다).",
+                        t!("OMF의 비디오 트랙은 가져오지 않았습니다(소리만 가져옵니다)."),
                     );
                     continue;
                 }
@@ -355,7 +357,7 @@ impl R<'_, '_> {
         let len = units_to_ticks(self.len(seg), rate.0, rate.1);
         // 깊이만으로는 같은 컴포넌트를 층마다 여러 번 가리키는 그래프를 막지 못해서, 방문마다 문서의 한도를 쓴다.
         if self.budget == 0 {
-            warn(self.warnings, BUDGET_WARNING);
+            warn(self.warnings, t_dyn(BUDGET_WARNING));
             return vec![CItem::Filler(len)];
         }
         self.budget -= 1;
@@ -369,7 +371,7 @@ impl R<'_, '_> {
                 for c in self.refs(seg, "OMFI:SEQU:Components") {
                     if self.budget == 0 {
                         // 나머지는 빈 곳 하나로 길이를 지킨다.
-                        warn(self.warnings, BUDGET_WARNING);
+                        warn(self.warnings, t_dyn(BUDGET_WARNING));
                         let rest = self.len(seg).saturating_sub(expanded);
                         if rest > 0 {
                             out.push(CItem::Filler(units_to_ticks(rest, rate.0, rate.1)));
@@ -420,7 +422,7 @@ impl R<'_, '_> {
                 } else {
                     warn(
                         self.warnings,
-                        "OMF의 오디오 게인이 아닌 효과는 가져오지 않았습니다(입력만 썼습니다).",
+                        t!("OMF의 오디오 게인이 아닌 효과는 가져오지 않았습니다(입력만 썼습니다)."),
                     );
                     None
                 };
@@ -431,7 +433,7 @@ impl R<'_, '_> {
                 items
             }
             _ => {
-                warn(self.warnings, "읽지 못하는 OMF 조각은 빈 곳으로 가져왔습니다.");
+                warn(self.warnings, t!("읽지 못하는 OMF 조각은 빈 곳으로 가져왔습니다."));
                 vec![CItem::Filler(len)]
             }
         }
@@ -599,7 +601,7 @@ impl R<'_, '_> {
         let Some(&mob) = self.mobs.get(&id) else {
             warn(
                 self.warnings,
-                "파일에 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다.",
+                t!("파일에 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다."),
             );
             return None;
         };
@@ -614,7 +616,7 @@ impl R<'_, '_> {
                     Err(SearchLimit) => {
                         warn(
                             self.warnings,
-                            "원본 클립을 찾기에 너무 큰 마스터 몹은 빈 곳으로 가져왔습니다.",
+                            t!("원본 클립을 찾기에 너무 큰 마스터 몹은 빈 곳으로 가져왔습니다."),
                         );
                         return None;
                     }
@@ -710,7 +712,7 @@ impl R<'_, '_> {
                             s.sample_rate = sr;
                             s.bits = b;
                         }
-                        None => warn(self.warnings, "읽지 못하는 형식의 OMF 안 소리는 건너뛰었습니다."),
+                        None => warn(self.warnings, t!("읽지 못하는 형식의 OMF 안 소리는 건너뛰었습니다.")),
                     }
                 }
                 let i = self.doc.sources.len();
@@ -719,7 +721,7 @@ impl R<'_, '_> {
                 Some((i, start))
             }
             _ => {
-                warn(self.warnings, "OMF의 중첩 시퀀스는 빈 곳으로 가져왔습니다.");
+                warn(self.warnings, t!("OMF의 중첩 시퀀스는 빈 곳으로 가져왔습니다."));
                 None
             }
         }

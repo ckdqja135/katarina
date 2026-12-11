@@ -445,6 +445,107 @@ fn bins_are_saved_and_a_damaged_bin_list_is_caught() {
 }
 
 #[test]
+fn a_search_bin_is_a_saved_query_that_undo_and_the_file_keep() {
+    use katarina_core::{FindOp, FindQuery, FindRow};
+    let mut p = loaded();
+    let query = |text: &str| FindQuery {
+        rows: vec![FindRow {
+            column: "name".into(),
+            op: FindOp::Contains,
+            text: text.into(),
+        }],
+        match_all: true,
+        case_sensitive: false,
+    };
+    // 찾을 글자가 없으면 만들지 않는다.
+    assert_eq!(
+        p.apply(EditCommand::NewSearchBin {
+            name: "빈 이름".into(),
+            query: query(""),
+        }),
+        Err(EditError::EmptySearch)
+    );
+    // 이름이 비면 찾을 글자가 이름이다.
+    p.apply(EditCommand::NewSearchBin {
+        name: " ".into(),
+        query: query("해변"),
+    })
+    .unwrap();
+    p.apply(EditCommand::NewSearchBin {
+        name: "인터뷰 모음".into(),
+        query: query("인터뷰"),
+    })
+    .unwrap();
+    let names: Vec<&str> = p.search_bins().iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(names, ["해변", "인터뷰 모음"]);
+    let first = p.search_bins()[0].clone();
+    assert_eq!(first.query, query("해변"));
+    // 검색 빈은 빈이 아니다: 항목을 그 안으로 옮길 수 없다.
+    let file = p.assets()[0].id;
+    assert!(
+        p.apply(EditCommand::MoveToBin {
+            items: vec![file],
+            bin: Some(first.id),
+        })
+        .is_err()
+    );
+    // 파일에 남고, 새 번호는 겹치지 않는다.
+    let mut opened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(opened.search_bins(), p.search_bins());
+    let bin = new_bin(&mut opened);
+    assert!(p.search_bins().iter().all(|b| b.id != bin));
+
+    p.apply(EditCommand::DeleteSearchBin { bin: first.id }).unwrap();
+    assert_eq!(p.search_bins().len(), 1);
+    assert_eq!(
+        p.apply(EditCommand::DeleteSearchBin { bin: first.id }),
+        Err(EditError::UnknownAsset(first.id))
+    );
+    assert_eq!(p.undo(), Some("검색 빈 삭제"));
+    assert_eq!(p.search_bins()[0], first);
+    assert_eq!(p.undo(), Some("새 검색 빈"));
+    assert_eq!(p.search_bins(), [first]);
+}
+
+#[test]
+fn project_settings_change_as_one_undoable_step_and_stay_in_the_file() {
+    use katarina_core::{IngestAction, ProjectSettings, TimeDisplay};
+    let mut p = loaded();
+    assert_eq!(*p.settings(), ProjectSettings::default());
+    let mut settings = ProjectSettings {
+        video_display: TimeDisplay::Frames,
+        title_safe: (75.0, 15.0),
+        ..ProjectSettings::default()
+    };
+    settings.scratch.video_previews = Some("/빠른 디스크/미리 보기".into());
+    settings.ingest.enabled = true;
+    settings.ingest.action = IngestAction::Copy;
+    p.apply(EditCommand::SetProjectSettings {
+        settings: Box::new(settings.clone()),
+    })
+    .unwrap();
+    // 받을 수 없는 값은 맞춘다(세이프 영역은 50 %까지).
+    assert_eq!(p.settings().title_safe, (50.0, 15.0));
+    assert_eq!(p.settings().video_display, TimeDisplay::Frames);
+    // 같은 값이면 편집이 아니다.
+    assert_eq!(
+        p.apply(EditCommand::SetProjectSettings {
+            settings: Box::new(p.settings().clone()),
+        }),
+        Err(EditError::Unchanged)
+    );
+    let opened = Project::from_json(&p.to_json()).unwrap();
+    assert_eq!(opened.settings(), p.settings());
+    assert_eq!(p.undo(), Some("프로젝트 설정"));
+    assert_eq!(*p.settings(), ProjectSettings::default());
+    // 설정이 없는 예전 파일은 기본값으로 읽는다.
+    let mut json: serde_json::Value = serde_json::from_str(&opened.to_json()).unwrap();
+    json["document"].as_object_mut().unwrap().remove("settings");
+    let old = Project::from_json(&json.to_string()).unwrap();
+    assert_eq!(*old.settings(), ProjectSettings::default());
+}
+
+#[test]
 fn labels_go_on_items_and_clips_and_clips_fall_back_to_their_item() {
     use katarina_core::Label;
     let mut p = loaded();

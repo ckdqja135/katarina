@@ -1,0 +1,21 @@
+# core/exchange/xml.rs
+XML 요소 밖에 글자가 있습니다.	There is text outside the XML elements.
+XML 처리 지시가 닫히지 않았습니다.	An XML processing instruction is not closed.
+XML 주석이 닫히지 않았습니다.	An XML comment is not closed.
+CDATA가 닫히지 않았습니다.	A CDATA section is not closed.
+DOCTYPE이 닫히지 않았습니다.	The DOCTYPE is not closed.
+개체를 정의하는 DTD가 있는 XML은 읽지 않습니다.	XML with a DTD that defines entities is not read.
+닫는 태그가 끝나지 않았습니다.	A closing tag doesn't end.
+여는 태그 없이 닫는 태그가 있습니다.	A closing tag has no opening tag.
+<{open}>이(가) </{name}>로 닫혔습니다.	<{open}> was closed by </{name}>.
+XML 뿌리 요소가 둘 이상입니다.	The XML has more than one root element.
+XML이 너무 깊습니다.	The XML is nested too deeply.
+<{name}>이(가) 닫히지 않았습니다.	<{name}> is not closed.
+XML 요소가 없습니다.	There is no XML element.
+태그가 끝나지 않았습니다.	A tag doesn't end.
+이름 없는 태그가 있습니다.	A tag has no name.
+속성에 값이 없습니다.	An attribute has no value.
+속성 값에 따옴표가 없습니다.	An attribute value has no quotes.
+속성 값이 닫히지 않았습니다.	An attribute value is not closed.
+XML 개체 참조가 끝나지 않았습니다.	An XML entity reference doesn't end.
+XML 개체 &{entity};을(를) 모릅니다.	Unknown XML entity &{entity};.

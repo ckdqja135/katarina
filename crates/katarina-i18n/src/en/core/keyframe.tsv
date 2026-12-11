@@ -1,0 +1,8 @@
+# core/keyframe.rs
+선형	Linear
+홀드	Hold
+베지어	Bezier
+자동 베지어	Auto Bezier
+연속 베지어	Continuous Bezier
+천천히 들어가기	Ease In
+천천히 나오기	Ease Out

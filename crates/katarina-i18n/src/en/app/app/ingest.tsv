@@ -1,0 +1,10 @@
+# app/app/ingest.rs
+복사본이 원본과 다릅니다.	The copy doesn't match the original.
+수집: 이 컴퓨터에서 고르지 않은 대상 위치라 수집하지 않았습니다. 프로젝트 설정 ▸ 수집 설정에서 대상 위치를 다시 고르세요.	Ingest: the destination wasn't chosen on this computer, so nothing was ingested. Choose the destination again in Project Settings ▸ Ingest Settings.
+수집: 앞의 복사가 끝난 뒤 다시 가져오세요.	Ingest: import again after the current copy finishes.
+수집: 파일 복사 중… ({at}/{total})	Ingest: copying files… ({at}/{total})
+수집: 복사하지 못한 파일이 있습니다. {errors}	Ingest: some files couldn't be copied. {errors}
+수집: 복사를 취소했습니다. 다 복사한 {linked}개는 복사본을 씁니다.	Ingest: copying canceled. Files already copied ({linked}) use the copies.
+수집: 파일 {linked}개를 복사해 연결했습니다.	Ingest: files copied and linked: {linked}.
+수집: 파일 {linked}개를 트랜스코딩해 연결했습니다.	Ingest: files transcoded and linked: {linked}.
+수집: 트랜스코딩한 파일을 쓰지 못했습니다. {errors}	Ingest: couldn't use the transcoded files. {errors}

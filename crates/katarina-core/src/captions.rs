@@ -8,6 +8,8 @@
 //! - **리플**: 동기화 잠금된 자막 트랙은 삽입·리플 삭제·구간 삭제(간격 닫기)·간격 닫기·리플
 //!   다듬기 때 영상과 함께 밀리고 당겨진다. 지운 구간 안의 자막은 지우거나 잘라 낸다.
 
+use katarina_i18n::tn;
+
 use crate::edit::{Edge, EditError};
 use crate::model::{CaptionId, TrackId};
 use crate::time::{FrameRate, SeqFrame};
@@ -93,7 +95,7 @@ pub type CaptionSpan = (i64, i64, Vec<(String, CaptionStyle)>);
 /// 재생 헤드에 추가하는 자막의 길이(초).
 pub const CAPTION_SECONDS: i64 = 3;
 /// 새 자막의 글(FilmCraft의 "New caption").
-pub const NEW_CAPTION_TEXT: &str = "새 자막";
+pub const NEW_CAPTION_TEXT: &str = tn!("새 자막");
 
 impl Sequence {
     /// 새 자막 트랙(C1, C2…)을 맨 아래 자막 트랙 뒤에 더한다.

@@ -1,0 +1,25 @@
+# crates/katarina-app/src/app/sequence_dialog.rs — 새 시퀀스, 시퀀스 설정. 형식: crates/katarina-i18n/src/table.rs
+Katarina에서 아직 지원되지 않음	Not supported in Katarina yet
+새 시퀀스	New Sequence
+시퀀스 설정	Sequence Settings
+{rate}프레임/초	{rate} frames/second
+편집 모드:	Editing Mode:
+사용자 정의	Custom
+시간 기준:	Timebase:
+시간 기준	Timebase
+프레임 크기:	Frame Size:
+프레임 크기 가로	Frame Width
+프레임 크기 세로	Frame Height
+프레임 크기는 16–8192의 짝수여야 합니다.	The frame size must be an even number from 16 to 8192.
+픽셀 종횡비:	Pixel Aspect Ratio:
+정사각형 픽셀 (1.0)	Square Pixels (1.0)
+필드:	Fields:
+필드 없음 (프로그레시브 스캔)	No Fields (Progressive Scan)
+샘플 레이트:	Sample Rate:
+샘플 레이트	Sample Rate
+프레임 크기 변경 시 모션 효과 비율 맞춤	Scale motion effects proportionally when changing frame size
+색상 관리	Color Management
+작업 색 공간:	Working Color Space:
+미디어 자동 톤 매핑 (HDR 및 로그를 SDR로)	Auto Tone Map Media (HDR and log into SDR)
+HLG를 SDR로:	HLG to SDR:
+HLG를 SDR로	HLG to SDR

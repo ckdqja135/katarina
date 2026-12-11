@@ -1,0 +1,8 @@
+# crates/katarina-app/src/header.rs — 상단 바. 형식: crates/katarina-i18n/src/table.rs
+홈	Home
+가져오기	Import
+편집	Edit
+내보내기	Export
+전체 화면	Full Screen
+작업 영역	Workspaces
+빠른 내보내기	Quick Export

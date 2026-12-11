@@ -1,0 +1,4 @@
+# crates/katarina-app/src/timeline/captions.rs — 자막 트랙. 형식: crates/katarina-i18n/src/table.rs
+자막 {n}	Caption {n}
+트랙 잠금	Lock Track
+트랙 출력	Track Output

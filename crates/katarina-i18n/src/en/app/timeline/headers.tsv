@@ -1,0 +1,23 @@
+# crates/katarina-app/src/timeline/headers.rs — 트랙 헤더의 단추와 메뉴. 형식: crates/katarina-i18n/src/table.rs
+# 단추 이름(화면 읽기용 "V1 트랙 잠금")과 도구 설명
+소스 패치	Source Patching
+트랙 잠금	Lock Track
+트랙 잠금 전환	Toggle Track Lock
+트랙 대상	Track Targeting
+트랙 대상 전환	Toggle Track Targeting
+동기화 잠금	Sync Lock
+동기화 잠금 전환	Toggle Sync Lock
+트랙 출력	Track Output
+트랙 출력 전환	Toggle Track Output
+음소거	Mute
+트랙 음소거	Mute Track
+솔로	Solo
+트랙 솔로	Solo Track
+보이스오버 녹음	Voice-Over Record
+보이스오버 녹음(오른쪽 클릭: 보이스오버 녹음 설정…)	Voice-over record (right-click: Voice-Over Record Settings…)
+키프레임 표시	Show Keyframes
+클립 키프레임	Clip Keyframes
+트랙 키프레임	Track Keyframes
+# 트랙 헤더 메뉴: 이 트랙 뒤에 한 트랙 추가, 이 트랙 삭제(트랙 추가…·트랙 삭제…는 메뉴 명령)
+track_menu	트랙 추가	Add Track
+track_menu	트랙 삭제	Delete Track

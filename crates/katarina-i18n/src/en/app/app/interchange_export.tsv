@@ -1,0 +1,26 @@
+# crates/katarina-app/src/app/interchange_export.rs — AAF·OMF 내보내기. 형식: crates/katarina-i18n/src/table.rs
+{kind} 내보내기 설정	{kind} Export Settings
+캡슐화	Encapsulate
+오디오 분리	Separate Audio
+audio_mode	포함	Embed
+파일 분리	Separate Files
+미디어에 연결	Link to Media
+오디오 파일 형식:	Audio File Format:
+샘플당 비트:	Bits per Sample:
+렌더링:	Rendering:
+오디오 파일 트림	Trim audio files
+핸들 프레임:	Handle Frames:
+핸들 프레임	Handle Frames
+512바이트 섹터(오래된 프로그램용)	512-byte sectors (for older applications)
+같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다. 다른 이름을 선택하세요: {name}	A file with the same name already exists and wasn't overwritten. Choose a different name: {name}
+FFmpeg를 찾을 수 없어 소리를 읽을 수 없습니다.	FFmpeg wasn't found, so the audio can't be read.
+{kind} 내보내기: {error}	{kind} export: {error}
+{kind} 내보내는 중 {at}/{total}	Exporting {kind} {at}/{total}
+{path} 내보냄	Exported {path}
+ · 경고 {n}개: {warnings}	 · Warnings ({n}): {warnings}
+{kind} 내보내기를 취소했습니다.	{kind} export canceled.
+{name}의 소리를 읽을 수 없어 원래 파일을 가리킵니다.	Can't read the audio of {name}, so it points to the original file.
+FFmpeg를 찾을 수 없습니다.	FFmpeg wasn't found.
+{name}의 소리를 읽지 못해 원래 파일을 가리킵니다: {error}	Couldn't read the audio of {name}, so it points to the original file: {error}
+{name}의 소리가 4GB를 넘어 한 파일에 쓸 수 없습니다.	The audio of {name} is over 4 GB and can't be written to one file.
+OMF 파일이 2GB를 넘습니다. 오디오를 분리하거나 오디오 파일 트림을 켜세요.	The OMF file is over 2 GB. Separate the audio or turn on Trim audio files.

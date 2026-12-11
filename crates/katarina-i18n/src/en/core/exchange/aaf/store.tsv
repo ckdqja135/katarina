@@ -1,0 +1,21 @@
+# core/exchange/aaf/store.rs
+속성 {pid}이(가) {n}바이트입니다(65535까지)	Property {pid} is {n} bytes (up to 65535)
+저장소나 스트림 "{name}"이(가) 없습니다	No storage or stream "{name}"
+AAF 스트림이 메모리 한계를 넘습니다	The AAF stream exceeds the memory limit
+약한 참조 경로가 메모리 한계를 넘습니다	The weak reference path exceeds the memory limit
+객체가 너무 깊이 들어 있습니다	Objects are nested too deeply
+저장소 하나를 두 참조가 가집니다	Two references own one storage
+객체가 너무 많습니다	Too many objects
+잘못된 디렉터리 항목	Invalid directory entry
+"{name}"은(는) 저장소가 아닙니다	"{name}" is not a storage
+짧은 properties 스트림	Short properties stream
+빅 엔디언 AAF 파일은 읽지 못합니다	Big-endian AAF files can't be read
+잘린 속성 색인	Truncated property index
+같은 속성 ID가 두 번 나옵니다	The same property ID appears twice
+잘린 속성 값	Truncated property value
+짧은 모음 색인	Short collection index
+짧은 벡터 색인	Short vector index
+짧은 집합 색인	Short set index
+짧은 약한 참조	Short weak reference
+짧은 약한 모음 색인	Short weak collection index
+크기가 0인 약한 모음 키	Weak collection key of size 0

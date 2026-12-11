@@ -1,0 +1,11 @@
+# crates/katarina-app/src/app/scopes_panel.rs — Lumetri 스코프 패널. 형식: crates/katarina-i18n/src/table.rs
+퍼레이드({kind})	Parade ({kind})
+파형({kind})	Waveform ({kind})
+스코프 설정	Scope Settings
+신호 제한	Clamp Signal
+신호 배율	Signal Scale
+퍼레이드 유형	Parade Type
+파형 유형	Waveform Type
+벡터스코프 표적	Vectorscope Targets
+색 공간	Color Space
+밝기	Brightness

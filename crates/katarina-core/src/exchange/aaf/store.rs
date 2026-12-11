@@ -22,6 +22,8 @@
 
 use std::collections::HashSet;
 
+use katarina_i18n::{t, tf};
+
 use crate::exchange::cfb::{CompoundFile, EntryKind, NodeId, Version, Writer};
 
 pub(crate) type Auid = [u8; 16];
@@ -348,7 +350,11 @@ impl W {
                 }
             };
             if value.len() > usize::from(u16::MAX) {
-                return Err(format!("속성 {pid:#06x}이(가) {}바이트입니다(65535까지)", value.len()));
+                return Err(tf!(
+                    "속성 {pid}이(가) {n}바이트입니다(65535까지)",
+                    pid = format!("{pid:#06x}"),
+                    n = value.len()
+                ));
             }
             entries.push((pid, sf, value));
         }
@@ -432,7 +438,7 @@ impl R<'_> {
     fn child(&self, parent: usize, name: &str) -> Result<usize, String> {
         self.cf
             .child(parent, name)
-            .ok_or_else(|| format!("저장소나 스트림 \"{name}\"이(가) 없습니다"))
+            .ok_or_else(|| tf!("저장소나 스트림 \"{name}\"이(가) 없습니다", name))
     }
 
     fn stream(&mut self, parent: usize, name: &str) -> Result<Vec<u8>, String> {
@@ -442,7 +448,7 @@ impl R<'_> {
             .stream_bytes
             .checked_add(data.len())
             .filter(|&n| n <= MAX_STREAM_BYTES)
-            .ok_or("AAF 스트림이 메모리 한계를 넘습니다")?;
+            .ok_or(t!("AAF 스트림이 메모리 한계를 넘습니다"))?;
         Ok(data)
     }
 
@@ -450,45 +456,45 @@ impl R<'_> {
         let path = self.paths.get(usize::from(tag)).cloned().unwrap_or_default();
         self.path_bytes = self.path_bytes.saturating_add(path.len() * 2);
         if self.path_bytes > MAX_PATH_BYTES {
-            return Err("약한 참조 경로가 메모리 한계를 넘습니다".into());
+            return Err(t!("약한 참조 경로가 메모리 한계를 넘습니다").into());
         }
         Ok(path)
     }
 
     fn obj(&mut self, entry: usize, depth: usize) -> Result<Obj, String> {
         if depth > MAX_DEPTH {
-            return Err("객체가 너무 깊이 들어 있습니다".into());
+            return Err(t!("객체가 너무 깊이 들어 있습니다").into());
         }
         if !self.owned.insert(entry) {
-            return Err("저장소 하나를 두 참조가 가집니다".into());
+            return Err(t!("저장소 하나를 두 참조가 가집니다").into());
         }
         self.objects += 1;
         if self.objects > MAX_OBJECTS {
-            return Err("객체가 너무 많습니다".into());
+            return Err(t!("객체가 너무 많습니다").into());
         }
-        let e = self.cf.entry(entry).ok_or("잘못된 디렉터리 항목")?;
+        let e = self.cf.entry(entry).ok_or(t!("잘못된 디렉터리 항목"))?;
         if !matches!(e.kind, EntryKind::Root | EntryKind::Storage) {
-            return Err(format!("\"{}\"은(는) 저장소가 아닙니다", e.name));
+            return Err(tf!("\"{name}\"은(는) 저장소가 아닙니다", name = e.name));
         }
         let mut o = Obj::new(e.clsid);
         let props = self.stream(entry, "properties")?;
         let [order, _, lo, hi, tail @ ..] = props.as_slice() else {
-            return Err("짧은 properties 스트림".into());
+            return Err(t!("짧은 properties 스트림").into());
         };
         if *order != BYTE_ORDER_LE {
-            return Err("빅 엔디언 AAF 파일은 읽지 못합니다".into());
+            return Err(t!("빅 엔디언 AAF 파일은 읽지 못합니다").into());
         }
         let count = usize::from(u16::from_le_bytes([*lo, *hi]));
-        let (headers, mut payload) = tail.split_at_checked(count * 6).ok_or("잘린 속성 색인")?;
+        let (headers, mut payload) = tail.split_at_checked(count * 6).ok_or(t!("잘린 속성 색인"))?;
         let mut seen = HashSet::with_capacity(count);
         for h in headers.as_chunks::<6>().0 {
             let pid = u16::from_le_bytes([h[0], h[1]]);
             let sf = u16::from_le_bytes([h[2], h[3]]);
             let len = usize::from(u16::from_le_bytes([h[4], h[5]]));
             if !seen.insert(pid) {
-                return Err("같은 속성 ID가 두 번 나옵니다".into());
+                return Err(t!("같은 속성 ID가 두 번 나옵니다").into());
             }
-            let (v, rest) = payload.split_at_checked(len).ok_or("잘린 속성 값")?;
+            let (v, rest) = payload.split_at_checked(len).ok_or(t!("잘린 속성 값"))?;
             payload = rest;
             let value = match sf {
                 SF_STRONG => {
@@ -498,21 +504,21 @@ impl R<'_> {
                 SF_STRONG_VECTOR | SF_STRONG_SET => {
                     let name = utf16_of(v);
                     let idx = self.stream(entry, &format!("{name} index"))?;
-                    let count = rd_u32(&idx, 0).ok_or("짧은 모음 색인")? as usize;
+                    let count = rd_u32(&idx, 0).ok_or(t!("짧은 모음 색인"))? as usize;
                     let mut items = Vec::new();
                     if sf == SF_STRONG_VECTOR {
                         for k in 0..count {
-                            let key = rd_u32(&idx, 12 + k * 4).ok_or("짧은 벡터 색인")?;
+                            let key = rd_u32(&idx, 12 + k * 4).ok_or(t!("짧은 벡터 색인"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
                             items.push(self.obj(c, depth + 1)?);
                         }
                         Value::StrongVec(items)
                     } else {
-                        let key_pid = rd_u16(&idx, 12).ok_or("짧은 집합 색인")?;
-                        let key_size = usize::from(*idx.get(14).ok_or("짧은 집합 색인")?);
+                        let key_pid = rd_u16(&idx, 12).ok_or(t!("짧은 집합 색인"))?;
+                        let key_size = usize::from(*idx.get(14).ok_or(t!("짧은 집합 색인"))?);
                         let stride = 8 + key_size;
                         for k in 0..count {
-                            let key = rd_u32(&idx, 15 + k * stride).ok_or("짧은 집합 색인")?;
+                            let key = rd_u32(&idx, 15 + k * stride).ok_or(t!("짧은 집합 색인"))?;
                             let c = self.child(entry, &format!("{name}{{{key:x}}}"))?;
                             items.push(self.obj(c, depth + 1)?);
                         }
@@ -521,9 +527,9 @@ impl R<'_> {
                 }
                 SF_WEAK => {
                     let (Some(tag), Some(key_pid), Some(&size)) = (rd_u16(v, 0), rd_u16(v, 2), v.get(4)) else {
-                        return Err("짧은 약한 참조".into());
+                        return Err(t!("짧은 약한 참조").into());
                     };
-                    let key = v.get(5..5 + usize::from(size)).ok_or("짧은 약한 참조")?.to_vec();
+                    let key = v.get(5..5 + usize::from(size)).ok_or(t!("짧은 약한 참조"))?.to_vec();
                     Value::Weak(self.path(tag)?, key_pid, key)
                 }
                 SF_WEAK_VECTOR | SF_WEAK_SET => {
@@ -532,11 +538,11 @@ impl R<'_> {
                     let (Some(count), Some(tag), Some(key_pid), Some(&size)) =
                         (rd_u32(&idx, 0), rd_u16(&idx, 4), rd_u16(&idx, 6), idx.get(8))
                     else {
-                        return Err("짧은 약한 모음 색인".into());
+                        return Err(t!("짧은 약한 모음 색인").into());
                     };
                     let size = usize::from(size);
                     if count > 0 && size == 0 {
-                        return Err("크기가 0인 약한 모음 키".into());
+                        return Err(t!("크기가 0인 약한 모음 키").into());
                     }
                     // 키는 모두 색인 안에 있어야 하므로 수가 아니라 색인 길이가 반복을 묶는다.
                     if (count as usize)
@@ -544,7 +550,7 @@ impl R<'_> {
                         .and_then(|n| n.checked_add(9))
                         .is_none_or(|end| end > idx.len())
                     {
-                        return Err("짧은 약한 모음 색인".into());
+                        return Err(t!("짧은 약한 모음 색인").into());
                     }
                     let keys = (0..count as usize)
                         .map(|k| idx[9 + k * size..9 + (k + 1) * size].to_vec())

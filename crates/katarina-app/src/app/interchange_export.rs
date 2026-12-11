@@ -22,6 +22,7 @@ use eframe::egui::{self, RichText};
 use katarina_core::TICKS_PER_SECOND;
 use katarina_core::exchange::comp::{self, AudioNeed, Essence, EssenceData, ExportOptions};
 use katarina_core::exchange::{Timeline, aaf, omf, pcm};
+use katarina_i18n::{t, tc, tf};
 use katarina_media::{FfmpegTools, PcmRequest};
 
 use super::file_export::{stem, write_new};
@@ -156,24 +157,27 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(
-                    RichText::new(format!("{} 내보내기 설정", name(draft.omf)))
+                    RichText::new(tf!("{kind} 내보내기 설정", kind = name(draft.omf)))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(6.0);
                 egui::Grid::new("interchange-export-grid")
                     .num_columns(2)
                     .spacing([12.0, 8.0])
                     .show(ui, |ui| {
-                        ui.label("오디오:");
+                        ui.label(t!("오디오:"));
                         ui.horizontal(|ui| {
                             let modes: &[(AudioMode, &str)] = if draft.omf {
-                                &[(AudioMode::Embedded, "캡슐화"), (AudioMode::Separate, "오디오 분리")]
+                                &[
+                                    (AudioMode::Embedded, t!("캡슐화")),
+                                    (AudioMode::Separate, t!("오디오 분리")),
+                                ]
                             } else {
                                 &[
-                                    (AudioMode::Embedded, "포함"),
-                                    (AudioMode::Separate, "파일 분리"),
-                                    (AudioMode::Linked, "미디어에 연결"),
+                                    (AudioMode::Embedded, tc!("audio_mode", "포함")),
+                                    (AudioMode::Separate, t!("파일 분리")),
+                                    (AudioMode::Linked, t!("미디어에 연결")),
                                 ]
                             };
                             for &(mode, label) in modes {
@@ -181,7 +185,7 @@ impl KatarinaApp {
                             }
                         });
                         ui.end_row();
-                        ui.label("오디오 파일 형식:");
+                        ui.label(t!("오디오 파일 형식:"));
                         ui.add_enabled_ui(draft.audio == AudioMode::Separate, |ui| {
                             ui.horizontal(|ui| {
                                 ui.radio_value(&mut draft.aiff, false, "WAV");
@@ -190,7 +194,7 @@ impl KatarinaApp {
                         });
                         ui.end_row();
                         let linked = draft.audio == AudioMode::Linked;
-                        ui.label("샘플 레이트:");
+                        ui.label(t!("샘플 레이트:"));
                         ui.add_enabled_ui(!linked, |ui| {
                             ui.horizontal(|ui| {
                                 for rate in RATES {
@@ -199,7 +203,7 @@ impl KatarinaApp {
                             });
                         });
                         ui.end_row();
-                        ui.label("샘플당 비트:");
+                        ui.label(t!("샘플당 비트:"));
                         ui.add_enabled_ui(!linked, |ui| {
                             ui.horizontal(|ui| {
                                 for bits in [16u16, 24] {
@@ -208,22 +212,23 @@ impl KatarinaApp {
                             });
                         });
                         ui.end_row();
-                        ui.label("렌더링:");
-                        ui.add_enabled(!linked, egui::Checkbox::new(&mut draft.trim, "오디오 파일 트림"));
+                        ui.label(t!("렌더링:"));
+                        ui.add_enabled(!linked, egui::Checkbox::new(&mut draft.trim, t!("오디오 파일 트림")));
                         ui.end_row();
-                        ui.label("핸들 프레임:");
+                        ui.label(t!("핸들 프레임:"));
                         let field = ui.add_enabled(
                             draft.trim && !linked,
                             egui::DragValue::new(&mut draft.handles).range(0..=10_000),
                         );
-                        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "핸들 프레임"));
+                        field
+                            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("핸들 프레임")));
                         ui.end_row();
                         ui.label("");
-                        ui.checkbox(&mut draft.breakout, "모노로 분리");
+                        ui.checkbox(&mut draft.breakout, t!("모노로 분리"));
                         ui.end_row();
                         if !draft.omf {
                             ui.label("");
-                            ui.checkbox(&mut draft.small_sectors, "512바이트 섹터(오래된 프로그램용)");
+                            ui.checkbox(&mut draft.small_sectors, t!("512바이트 섹터(오래된 프로그램용)"));
                             ui.end_row();
                         }
                     });
@@ -256,16 +261,16 @@ impl KatarinaApp {
         if std::fs::symlink_metadata(&path).is_ok() {
             self.say(
                 MessageKind::Error,
-                format!(
-                    "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다. 다른 이름을 선택하세요: {}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
+                tf!(
+                    "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다. 다른 이름을 선택하세요: {name}",
+                    name = path.file_name().unwrap_or_default().to_string_lossy()
                 ),
             );
             return;
         }
         let tools = self.tools.clone().ok();
         if draft.audio != AudioMode::Linked && tools.is_none() {
-            self.say(MessageKind::Error, "FFmpeg를 찾을 수 없어 소리를 읽을 수 없습니다.");
+            self.say(MessageKind::Error, t!("FFmpeg를 찾을 수 없어 소리를 읽을 수 없습니다."));
             return;
         }
         // 문서의 오디오 레이트는 고른 레이트다(연결하면 원래 파일의 레이트로 가리킨다).
@@ -345,7 +350,7 @@ impl KatarinaApp {
                     thread: Some(thread),
                 });
             }
-            Err(error) => self.say(MessageKind::Error, format!("{kind} 내보내기: {error}")),
+            Err(error) => self.say(MessageKind::Error, tf!("{kind} 내보내기: {error}", kind, error)),
         }
     }
 
@@ -353,7 +358,12 @@ impl KatarinaApp {
     pub(super) fn interchange_export_status(&self) -> Option<String> {
         let job = self.interchange_export.job.as_ref()?;
         let at = (job.done.load(Ordering::Relaxed) + 1).min(job.total);
-        Some(format!("{} 내보내는 중 {at}/{}", name(job.omf), job.total))
+        Some(tf!(
+            "{kind} 내보내는 중 {at}/{total}",
+            kind = name(job.omf),
+            at,
+            total = job.total
+        ))
     }
 
     pub(super) fn pump_interchange_export(&mut self) {
@@ -368,14 +378,18 @@ impl KatarinaApp {
         let kind = self.interchange_export.job.take().map_or("AAF", |job| name(job.omf));
         match outcome {
             Ok((path, warnings)) => {
-                let mut text = format!("{} 내보냄", path.display());
+                let mut text = tf!("{path} 내보냄", path = path.display());
                 if !warnings.is_empty() {
-                    text.push_str(&format!(" · 경고 {}개: {}", warnings.len(), warnings.join(" ")));
+                    text.push_str(&tf!(
+                        " · 경고 {n}개: {warnings}",
+                        n = warnings.len(),
+                        warnings = warnings.join(" ")
+                    ));
                 }
                 self.say(MessageKind::Success, text);
             }
-            Err(error) if error.is_empty() => self.say(MessageKind::Info, format!("{kind} 내보내기를 취소했습니다.")),
-            Err(error) => self.say(MessageKind::Error, format!("{kind} 내보내기: {error}")),
+            Err(error) if error.is_empty() => self.say(MessageKind::Info, tf!("{kind} 내보내기를 취소했습니다.", kind)),
+            Err(error) => self.say(MessageKind::Error, tf!("{kind} 내보내기: {error}", kind, error)),
         }
     }
 
@@ -433,11 +447,14 @@ fn run(
         }
         let media = &timeline.media[need.media];
         let Some(stream) = streams.get(need.media).copied().flatten() else {
-            warnings.push(format!("{}의 소리를 읽을 수 없어 원래 파일을 가리킵니다.", media.name));
+            warnings.push(tf!(
+                "{name}의 소리를 읽을 수 없어 원래 파일을 가리킵니다.",
+                name = media.name
+            ));
             done.fetch_add(1, Ordering::Relaxed);
             continue;
         };
-        let tools = tools.ok_or("FFmpeg를 찾을 수 없습니다.")?;
+        let tools = tools.ok_or(t!("FFmpeg를 찾을 수 없습니다."))?;
         let channels = media.sound.map_or(2, |s| s.1).max(1);
         // 표본 경계로: 처음은 내리고 끝은 올린다.
         let first = (i128::from(need.start.max(0)) * rate / tps) as u64;
@@ -454,9 +471,10 @@ fn run(
             Ok(data) => data,
             Err(_) if cancelled() => return Err(String::new()),
             Err(error) => {
-                warnings.push(format!(
-                    "{}의 소리를 읽지 못해 원래 파일을 가리킵니다: {error}",
-                    media.name
+                warnings.push(tf!(
+                    "{name}의 소리를 읽지 못해 원래 파일을 가리킵니다: {error}",
+                    name = media.name,
+                    error
                 ));
                 done.fetch_add(1, Ordering::Relaxed);
                 continue;
@@ -477,7 +495,10 @@ fn run(
                 AudioMode::Embedded | AudioMode::Linked => EssenceData::Embedded(pcm_data),
                 AudioMode::Separate => {
                     if u32::try_from(pcm_data.len().saturating_add(64)).is_err() {
-                        return Err(format!("{}의 소리가 4GB를 넘어 한 파일에 쓸 수 없습니다.", media.name));
+                        return Err(tf!(
+                            "{name}의 소리가 4GB를 넘어 한 파일에 쓸 수 없습니다.",
+                            name = media.name
+                        ));
                     }
                     if folder.is_none() && !media_dir.is_dir() {
                         std::fs::create_dir(&media_dir).map_err(|e| format!("{}: {e}", media_dir.display()))?;
@@ -535,7 +556,7 @@ fn run(
         aaf::write(&doc, draft.small_sectors, &mut warnings)?
     };
     if draft.omf && i32::try_from(bytes.len()).is_err() {
-        return Err("OMF 파일이 2GB를 넘습니다. 오디오를 분리하거나 오디오 파일 트림을 켜세요.".into());
+        return Err(t!("OMF 파일이 2GB를 넘습니다. 오디오를 분리하거나 오디오 파일 트림을 켜세요.").into());
     }
     if cancelled() {
         return Err(String::new());

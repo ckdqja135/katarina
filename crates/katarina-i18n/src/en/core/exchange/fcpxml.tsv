@@ -1,0 +1,9 @@
+# core/exchange/fcpxml.rs
+FCPXML이 아닙니다.	Not FCPXML.
+FCPXML에 프로젝트가 없습니다.	The FCPXML has no project.
+FCPXML 프로젝트에 시퀀스가 없습니다.	The FCPXML project has no sequence.
+FCPXML 시퀀스에 스토리라인이 없습니다.	The FCPXML sequence has no storyline.
+레인 {n}개를 넘는 연결 클립은 가져오지 않았습니다.	Connected clips beyond {n} lanes were not imported.
+파일 클립이 아닌 것(복합·동기화 클립, 멀티캠, 타이틀, 생성기) {n}개는 가져오지 않았습니다.	Items that are not file clips (compound and sync clips, multicam, titles, generators) were not imported: {n}.
+가변 속도(timeMap 여러 점)는 고른 속도로 가져왔습니다.	Variable speed (several timeMap points) was imported as constant speed.
+보조 스토리라인의 전환은 가져오지 않았습니다.	Transitions in secondary storylines were not imported.

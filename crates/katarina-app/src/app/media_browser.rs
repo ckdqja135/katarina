@@ -19,6 +19,7 @@ use eframe::egui::{self, Align2, Rect, RichText, Sense, Ui, pos2, vec2};
 use katarina_core::exchange::Format;
 use katarina_core::image_sequence::STILL_EXTENSIONS;
 use katarina_core::{EditCommand, ImportFolder, MediaInfo};
+use katarina_i18n::{t, t_dyn, tf, tn};
 use katarina_media::FfmpegTools;
 
 use super::timeline_import::Binary;
@@ -43,21 +44,21 @@ const NAME_MIN: f32 = 140.0;
 
 /// 표시할 파일 형식(FilmCraft의 `FILE_TYPES`): 설정 값과 이름.
 const FILE_TYPES: [(&str, &str); 6] = [
-    ("", "지원하는 모든 파일"),
-    ("video", "비디오 파일"),
-    ("audio", "오디오 파일"),
-    ("image", "스틸 이미지"),
-    ("project", "프로젝트 및 교환 파일"),
-    ("caption", "자막"),
+    ("", tn!("지원하는 모든 파일")),
+    ("video", tn!("비디오 파일")),
+    ("audio", tn!("오디오 파일")),
+    ("image", tn!("스틸 이미지")),
+    ("project", tn!("프로젝트 및 교환 파일")),
+    ("caption", tn!("자막")),
 ];
 
 /// 목록의 칸(FilmCraft의 기본 칸): 이름과 너비.
 const COLUMNS: [(&str, f32); 5] = [
-    ("이름", 0.0),
-    ("프레임 속도", 80.0),
-    ("미디어 지속 시간", 110.0),
-    ("비디오 정보", 90.0),
-    ("크기", 70.0),
+    (tn!("이름"), 0.0),
+    (tn!("프레임 속도"), 80.0),
+    (tn!("미디어 지속 시간"), 110.0),
+    (tn!("비디오 정보"), 90.0),
+    (tn!("크기"), 70.0),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -304,7 +305,7 @@ fn read_batch(tools: &FfmpegTools, paths: &[PathBuf], cancel: &AtomicBool) -> Op
                 Some(folder) => folders.push(reader.folder(folder)?),
                 None => reader
                     .errors
-                    .push(format!("{}: 가져올 미디어 파일이 없습니다.", base_name(path))),
+                    .push(tf!("{name}: 가져올 미디어 파일이 없습니다.", name = base_name(path))),
             }
         } else if kind_of(path).is_some_and(Kind::media) {
             files.extend(reader.probe(path)?);
@@ -393,6 +394,9 @@ enum Do {
     Favorite(PathBuf, bool),
     ClearRecent,
     Reveal(PathBuf),
+    /// 수집을 켜거나 끈다(프로젝트 설정 ▸ 수집 설정).
+    Ingest(bool),
+    IngestSettings,
 }
 
 impl MediaBrowser {
@@ -497,7 +501,11 @@ impl KatarinaApp {
         let count = files.len() + folders.len();
         if count > 0 {
             let had_sequence = self.project.sequence().is_some();
+            let known = self.project.assets().len();
             if self.applied(EditCommand::ImportMedia { files, folders }, false) {
+                let imported: Vec<_> = self.project.assets()[known..].iter().map(|a| a.id).collect();
+                self.queue_auto_transcription(&imported);
+                self.ingest(&imported);
                 self.mode = super::Mode::Edit;
                 if !had_sequence {
                     self.timeline.fit();
@@ -508,12 +516,15 @@ impl KatarinaApp {
         match (count, errors.is_empty()) {
             (0, _) => self.say(
                 MessageKind::Error,
-                format!("가져올 미디어가 없습니다. {}", errors.join(" ")),
+                tf!("가져올 미디어가 없습니다. {errors}", errors = errors.join(" ")),
             ),
-            (_, true) => self.say(MessageKind::Success, "미디어 브라우저에서 가져왔습니다."),
+            (_, true) => self.say(MessageKind::Success, t!("미디어 브라우저에서 가져왔습니다.")),
             (_, false) => self.say(
                 MessageKind::Info,
-                format!("가져왔습니다. 일부는 읽지 못했습니다: {}", errors.join(" ")),
+                tf!(
+                    "가져왔습니다. 일부는 읽지 못했습니다: {errors}",
+                    errors = errors.join(" ")
+                ),
             ),
         }
     }
@@ -585,6 +596,20 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui) {
     );
     let ui = &mut child;
     toolbar(app, ui, &mut todo);
+    // 둘째 줄: 수집과 수집 설정 열기(FilmCraft와 같다).
+    ui.horizontal(|ui| {
+        let mut on = app.project.settings().ingest.enabled;
+        if ui.checkbox(&mut on, t!("수집")).changed() {
+            todo.push(Do::Ingest(on));
+        }
+        let gear = ui
+            .add(egui::Button::new(RichText::new("⚙").size(12.0)).frame(false))
+            .on_hover_text(t!("수집 설정 열기"));
+        gear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("수집 설정 열기")));
+        if gear.clicked() {
+            todo.push(Do::IngestSettings);
+        }
+    });
     ui.add_space(4.0);
     let body = ui.available_rect_before_wrap();
     let tree = Rect::from_min_size(body.min, vec2(TREE_WIDTH.min(body.width() * 0.3), body.height()));
@@ -610,6 +635,14 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui) {
 
 fn run(app: &mut KatarinaApp, action: Do) {
     match action {
+        Do::Ingest(on) => {
+            let mut settings = app.project.settings().clone();
+            settings.ingest.enabled = on;
+            app.edit(katarina_core::EditCommand::SetProjectSettings {
+                settings: Box::new(settings),
+            });
+        }
+        Do::IngestSettings => app.open_project_settings(super::project_settings::Tab::Ingest),
         Do::Go(dir) => app.browse_to(dir, true),
         Do::Back => {
             if let Some(dir) = app.media_browser.back.pop() {
@@ -709,10 +742,10 @@ fn toolbar(app: &mut KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
     ui.horizontal(|ui| {
         let has_parent = browser.dir.as_deref().and_then(Path::parent).is_some();
         for (label, tip, enabled, action) in [
-            ("←", "뒤로", !browser.back.is_empty(), Do::Back),
-            ("→", "앞으로", !browser.forward.is_empty(), Do::Forward),
-            ("↑", "한 단계 위로", has_parent, Do::Up),
-            ("⟳", "새로 고침", browser.dir.is_some(), Do::Refresh),
+            ("←", t!("뒤로"), !browser.back.is_empty(), Do::Back),
+            ("→", t!("앞으로"), !browser.forward.is_empty(), Do::Forward),
+            ("↑", t!("한 단계 위로"), has_parent, Do::Up),
+            ("⟳", t!("새로 고침"), browser.dir.is_some(), Do::Refresh),
         ] {
             let button = ui.add_enabled(enabled, egui::Button::new(label).small());
             button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tip));
@@ -728,7 +761,7 @@ fn toolbar(app: &mut KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
         let mut text = browser.path_edit.clone().unwrap_or(shown);
         let width = (ui.available_width() - 170.0).max(80.0);
         let field = ui.add(egui::TextEdit::singleline(&mut text).desired_width(width));
-        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "경로"));
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("경로")));
         if field.changed() {
             browser.path_edit = Some(text.clone());
         }
@@ -745,13 +778,13 @@ fn toolbar(app: &mut KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
         let label = FILE_TYPES
             .iter()
             .find(|(key, _)| *key == filter)
-            .map_or_else(|| format!(".{filter}"), |(_, name)| (*name).to_string());
+            .map_or_else(|| format!(".{filter}"), |(_, name)| t_dyn(name).to_string());
         let combo = egui::ComboBox::from_id_salt("media-browser-types")
             .selected_text(label)
             .width(150.0)
             .show_ui(ui, |ui| {
                 for (key, name) in FILE_TYPES {
-                    if ui.selectable_label(filter == key, name).clicked() {
+                    if ui.selectable_label(filter == key, t_dyn(name)).clicked() {
                         todo.push(Do::Filter(key.to_string()));
                     }
                 }
@@ -764,7 +797,7 @@ fn toolbar(app: &mut KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
             });
         combo
             .response
-            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "표시할 파일 형식"));
+            .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("표시할 파일 형식")));
     });
 }
 
@@ -786,9 +819,9 @@ fn places(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
                 row.context_menu(|ui| {
                     theme::menu_style(ui.style_mut());
                     let label = if favorite {
-                        "즐겨찾기에서 제거"
+                        t!("즐겨찾기에서 제거")
                     } else {
-                        "즐겨찾기에 추가"
+                        t!("즐겨찾기에 추가")
                     };
                     if ui.button(label).clicked() {
                         todo.push(Do::Favorite(path.to_path_buf(), !favorite));
@@ -796,21 +829,21 @@ fn places(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
                     }
                 });
             };
-            heading(ui, "즐겨찾기");
+            heading(ui, t!("즐겨찾기"));
             for dir in favorites {
                 place(ui, todo, base_name(dir), dir);
             }
             if let Some(home) = home_dir() {
-                place(ui, todo, "홈".into(), &home);
+                place(ui, todo, t!("홈").into(), &home);
             }
-            heading(ui, "로컬 드라이브");
+            heading(ui, t!("로컬 드라이브"));
             for (name, path) in volumes() {
                 place(ui, todo, name, &path);
             }
-            let recent = heading(ui, "최근 디렉터리");
+            let recent = heading(ui, t!("최근 디렉터리"));
             recent.context_menu(|ui| {
                 theme::menu_style(ui.style_mut());
-                if ui.button("최근 디렉터리 지우기").clicked() {
+                if ui.button(t!("최근 디렉터리 지우기")).clicked() {
                     todo.push(Do::ClearRecent);
                     ui.close();
                 }
@@ -824,7 +857,7 @@ fn places(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
 fn heading(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add_space(4.0);
     let response =
-        ui.add(egui::Label::new(RichText::new(text).size(11.0).color(theme::TEXT_DIM)).sense(Sense::click()));
+        ui.add(egui::Label::new(RichText::new(text).size(11.0).color(theme::text_dim())).sense(Sense::click()));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     response
 }
@@ -835,7 +868,7 @@ fn file_list(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
     let entries = match &browser.listed {
         Some((_, _, Ok(entries))) => entries.as_slice(),
         Some((_, _, Err(error))) => {
-            ui.label(RichText::new(format!("폴더를 읽을 수 없습니다: {error}")).color(theme::TEXT_DIM));
+            ui.label(RichText::new(tf!("폴더를 읽을 수 없습니다: {error}", error)).color(theme::text_dim()));
             return;
         }
         None => &[],
@@ -857,14 +890,14 @@ fn file_list(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
         painter.text(
             pos2(x + if i == 0 { 20.0 } else { 0.0 }, header.center().y),
             Align2::LEFT_CENTER,
-            *name,
+            t_dyn(name),
             theme::ui(11.0),
-            theme::TEXT_DIM,
+            theme::text_dim(),
         );
         x += widths[i];
     }
     if entries.is_empty() {
-        ui.label(RichText::new("표시할 파일이 없습니다.").color(theme::TEXT_DIM));
+        ui.label(RichText::new(t!("표시할 파일이 없습니다.")).color(theme::text_dim()));
         return;
     }
     egui::ScrollArea::vertical()
@@ -878,16 +911,16 @@ fn file_list(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::ListItem, true, selected, &entry.name));
                 let painter = ui.painter_at(row);
                 if selected {
-                    painter.rect_filled(row, 3.0, theme::ACCENT.gamma_multiply(0.45));
+                    painter.rect_filled(row, 3.0, theme::accent().gamma_multiply(0.45));
                 } else if response.hovered() {
-                    painter.rect_filled(row, 3.0, theme::HOVER);
+                    painter.rect_filled(row, 3.0, theme::hover());
                 }
                 let icon = Rect::from_center_size(pos2(row.left() + 12.0, row.center().y), vec2(14.0, 14.0));
                 match entry.kind {
-                    Kind::Folder => icons::paint(&painter, icon, Icon::Folder, theme::TEXT_DIM),
-                    Kind::Audio => icons::paint(&painter, icon, Icon::Audio, theme::TEXT_DIM),
-                    Kind::Video | Kind::Image => icons::paint(&painter, icon, Icon::Film, theme::TEXT_DIM),
-                    Kind::Project | Kind::Caption => icons::paint(&painter, icon, Icon::Sequence, theme::TEXT_DIM),
+                    Kind::Folder => icons::paint(&painter, icon, Icon::Folder, theme::text_dim()),
+                    Kind::Audio => icons::paint(&painter, icon, Icon::Audio, theme::text_dim()),
+                    Kind::Video | Kind::Image => icons::paint(&painter, icon, Icon::Film, theme::text_dim()),
+                    Kind::Project | Kind::Caption => icons::paint(&painter, icon, Icon::Sequence, theme::text_dim()),
                 }
                 let info = browser.probes.get(&entry.path).and_then(Option::as_ref);
                 let mut x = row.left() + 4.0;
@@ -900,7 +933,7 @@ fn file_list(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
                         Align2::LEFT_CENTER,
                         text,
                         theme::ui(11.5),
-                        if c == 0 { theme::TEXT } else { theme::TEXT_DIM },
+                        if c == 0 { theme::text() } else { theme::text_dim() },
                     );
                     x += w;
                 }
@@ -916,19 +949,19 @@ fn file_list(app: &KatarinaApp, ui: &mut Ui, todo: &mut Vec<Do>) {
                 let favorite = app.prefs.media_browser.favorites.contains(&path);
                 response.context_menu(|ui| {
                     theme::menu_style(ui.style_mut());
-                    if ui.button("가져오기").clicked() {
+                    if ui.button(t!("가져오기")).clicked() {
                         todo.push(Do::Import);
                         ui.close();
                     }
-                    if !folder && entry.kind.media() && ui.button("소스 모니터에서 열기").clicked() {
+                    if !folder && entry.kind.media() && ui.button(t!("소스 모니터에서 열기")).clicked() {
                         todo.push(Do::OpenInSource);
                         ui.close();
                     }
                     if folder {
                         let label = if favorite {
-                            "즐겨찾기에서 제거"
+                            t!("즐겨찾기에서 제거")
                         } else {
-                            "즐겨찾기에 추가"
+                            t!("즐겨찾기에 추가")
                         };
                         if ui.button(label).clicked() {
                             todo.push(Do::Favorite(path.clone(), !favorite));

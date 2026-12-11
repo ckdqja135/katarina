@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{Automate, EditCommand};
+use katarina_i18n::{t, tc, tf};
 
 use super::KatarinaApp;
 use crate::theme;
@@ -51,40 +52,40 @@ impl KatarinaApp {
                 ui.set_width(300.0);
                 let o = &mut draft.options;
                 let heading = |ui: &mut egui::Ui, text: &str| {
-                    ui.label(RichText::new(text).font(theme::semibold(12.0)).color(theme::TEXT));
+                    ui.label(RichText::new(text).font(theme::semibold(12.0)).color(theme::text()));
                 };
                 ui.label(
-                    RichText::new("시퀀스로 자동화")
+                    RichText::new(t!("시퀀스로 자동화"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
-                ui.label(RichText::new(format!("{name}(으)로")).color(theme::TEXT_DIM));
+                ui.label(RichText::new(tf!("{name}(으)로", name)).color(theme::text_dim()));
                 ui.add_space(8.0);
-                heading(ui, "정렬:");
-                ui.radio_value(&mut draft.sort_order, true, "정렬 순서");
-                ui.radio_value(&mut draft.sort_order, false, "선택 순서");
-                heading(ui, "배치:");
-                ui.radio_value(&mut o.at_markers, false, "순차적으로");
-                ui.radio_value(&mut o.at_markers, true, "번호 없는 마커에");
-                heading(ui, "방법:");
-                ui.radio_value(&mut o.insert, true, "삽입 편집");
-                ui.radio_value(&mut o.insert, false, "덮어쓰기 편집");
+                heading(ui, t!("정렬:"));
+                ui.radio_value(&mut draft.sort_order, true, t!("정렬 순서"));
+                ui.radio_value(&mut draft.sort_order, false, t!("선택 순서"));
+                heading(ui, t!("배치:"));
+                ui.radio_value(&mut o.at_markers, false, t!("순차적으로"));
+                ui.radio_value(&mut o.at_markers, true, t!("번호 없는 마커에"));
+                heading(ui, t!("방법:"));
+                ui.radio_value(&mut o.insert, true, t!("삽입 편집"));
+                ui.radio_value(&mut o.insert, false, t!("덮어쓰기 편집"));
                 for (label, value, range) in [
-                    ("클립 겹침:", &mut o.overlap, 0..=600),
-                    ("스틸당 프레임:", &mut draft.still_frames, 1..=100_000),
+                    (t!("클립 겹침:"), &mut o.overlap, 0..=600),
+                    (t!("스틸당 프레임:"), &mut draft.still_frames, 1..=100_000),
                 ] {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(label).color(theme::TEXT_DIM));
-                        let r = ui.add(egui::DragValue::new(value).range(range).suffix(" 프레임"));
+                        ui.label(RichText::new(label).color(theme::text_dim()));
+                        let r = ui.add(egui::DragValue::new(value).range(range).suffix(t!(" 프레임")));
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, label));
                     });
                 }
-                heading(ui, "전환");
-                ui.checkbox(&mut o.audio_transition, "기본 오디오 전환 적용");
-                ui.checkbox(&mut o.video_transition, "기본 비디오 전환 적용");
-                heading(ui, "무시 옵션");
-                ui.checkbox(&mut o.ignore_audio, "오디오 무시");
-                ui.checkbox(&mut o.ignore_video, "비디오 무시");
+                heading(ui, tc!("automate", "전환"));
+                ui.checkbox(&mut o.audio_transition, t!("기본 오디오 전환 적용"));
+                ui.checkbox(&mut o.video_transition, t!("기본 비디오 전환 적용"));
+                heading(ui, t!("무시 옵션"));
+                ui.checkbox(&mut o.ignore_audio, t!("오디오 무시"));
+                ui.checkbox(&mut o.ignore_video, t!("비디오 무시"));
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, true) {
                     done = Some(pressed);
                 }

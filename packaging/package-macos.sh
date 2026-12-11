@@ -26,6 +26,7 @@ chmod +x "$app/Contents/MacOS/"*
 cp -R "$ffmpeg/licenses" "$app/Contents/Resources/licenses"
 # 앱에 넣은 글꼴(Inter, JetBrains Mono)의 라이선스.
 cp "$root"/crates/katarina-app/assets/fonts/OFL-*.txt "$app/Contents/Resources/licenses/"
+# NSMicrophoneUsageDescription: 보이스오버 녹음. 이 글이 없으면 macOS가 마이크를 열지 못하게 한다.
 cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -49,6 +50,8 @@ cat > "$app/Contents/Info.plist" <<EOF
   <string>11.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>타임라인에 보이스오버를 녹음할 때 마이크를 씁니다.</string>
 </dict>
 </plist>
 EOF

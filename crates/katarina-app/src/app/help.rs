@@ -3,6 +3,7 @@
 //! 형식을 보여 주고, 로그는 그 보고서와 이번 작업 내역을 설정 폴더의 Logs에 써서 그 폴더를 연다.
 
 use eframe::egui::{self, RichText};
+use katarina_i18n::{t, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::theme;
@@ -20,30 +21,31 @@ impl KatarinaApp {
             .iter()
             .map(|f| {
                 let missing = matches!(&self.encoders, Some(Ok(e)) if !e.has(f.encoder()));
-                format!("{}{}", f.label(), if missing { " (사용 불가)" } else { "" })
+                format!("{}{}", f.label(), if missing { t!(" (사용 불가)") } else { "" })
             })
             .collect();
         vec![
             format!("Katarina {}", env!("CARGO_PKG_VERSION")),
             check(
                 true,
-                "운영체제",
+                t!("운영체제"),
                 format!("{} ({})", std::env::consts::OS, std::env::consts::ARCH),
             ),
             check(
                 cpus >= 4,
                 "CPU",
-                format!(
-                    "하드웨어 스레드 {cpus}개{}",
-                    if cpus < 4 {
-                        " — 1080p 재생에는 4개 이상을 권장합니다"
+                tf!(
+                    "하드웨어 스레드 {cpus}개{note}",
+                    cpus,
+                    note = if cpus < 4 {
+                        t!(" — 1080p 재생에는 4개 이상을 권장합니다")
                     } else {
                         ""
                     }
                 ),
             ),
             ffmpeg,
-            format!("내보내기 형식: {}", formats.join(", ")),
+            tf!("내보내기 형식: {formats}", formats = formats.join(", ")),
         ]
     }
 
@@ -59,13 +61,13 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(420.0);
                 ui.label(
-                    RichText::new("시스템 호환성 보고서")
+                    RichText::new(t!("시스템 호환성 보고서"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 for (i, line) in lines.iter().enumerate() {
-                    let text = RichText::new(line).color(theme::TEXT);
+                    let text = RichText::new(line).color(theme::text());
                     ui.label(if i == 0 { text.strong() } else { text });
                     if i + 2 == lines.len() {
                         ui.separator();
@@ -73,7 +75,7 @@ impl KatarinaApp {
                 }
                 ui.add_space(8.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    close = ui.button("닫기").clicked();
+                    close = ui.button(t!("닫기")).clicked();
                 });
             });
         if close || modal.should_close() {
@@ -94,17 +96,20 @@ impl KatarinaApp {
         let dir = self.logs_dir();
         let path = dir.join(format!("session-{}.log", std::process::id()));
         let mut text = self.system_report().join("\n");
-        text.push_str("\n\n작업 내역:\n");
+        text.push_str(t!("\n\n작업 내역:\n"));
         for entry in self.project.history() {
             text.push_str(entry.label);
-            text.push_str(if entry.applied { "\n" } else { " (되돌림)\n" });
+            text.push_str(if entry.applied { "\n" } else { t!(" (되돌림)\n") });
         }
         match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, text)) {
             Ok(()) => {
                 (self.services.open_path)(&dir);
-                self.say(MessageKind::Info, format!("로그를 저장했습니다: {}", path.display()));
+                self.say(
+                    MessageKind::Info,
+                    tf!("로그를 저장했습니다: {path}", path = path.display()),
+                );
             }
-            Err(error) => self.say(MessageKind::Error, format!("로그를 쓸 수 없습니다: {error}")),
+            Err(error) => self.say(MessageKind::Error, tf!("로그를 쓸 수 없습니다: {error}", error)),
         }
     }
 }

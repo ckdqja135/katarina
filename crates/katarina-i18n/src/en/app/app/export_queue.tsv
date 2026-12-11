@@ -1,0 +1,21 @@
+# crates/katarina-app/src/app/export_queue.rs — 내보내기 대기열. 형식: crates/katarina-i18n/src/table.rs
+{s}초	{s} s
+ · {eta} 남음	 · {eta} left
+내보내기 대기열에 추가됨	Added to the export queue
+FFmpeg를 찾지 못했습니다.	FFmpeg was not found.
+내보내기 대기열 완료	Export queue finished
+내보내기 대기열 완료 ({failed}개 실패)	Export queue finished (failed: {failed})
+대기열({n})	Queue ({n})
+대기열로 보내기로 내보내기를 추가한 뒤 대기열을 시작하세요.	Send exports here with Send to Queue, then start the queue.
+위로	Up
+아래로	Down
+다시 시도	Retry
+제거	Remove
+대기열 시작	Start Queue
+중지	Stop
+완료 항목 지우기	Clear Finished
+준비됨	Ready
+인코딩 {progress}	Encoding {progress}
+완료	Done
+실패: {error}	Failed: {error}
+취소됨	Cancelled

@@ -27,6 +27,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use katarina_core::{Project, ProjectSnapshot};
+use katarina_i18n::{t, t_dyn, tf, tn};
 use serde::{Deserialize, Serialize};
 
 use crate::prefs::AutoSavePrefs;
@@ -38,7 +39,7 @@ const LOCK: &str = "lock";
 const RECOVERY_DIR: &str = "Recovery";
 /// 작업 스레드가 멈췄을 때 알리는 말.
 const WORKER_STOPPED: &str =
-    "자동 저장이 멈춰 자동 저장과 복구 사본을 쓸 수 없습니다. 파일 ▸ 저장으로 변경 사항을 저장하세요.";
+    tn!("자동 저장이 멈춰 자동 저장과 복구 사본을 쓸 수 없습니다. 파일 ▸ 저장으로 변경 사항을 저장하세요.");
 
 pub fn unix_now() -> i64 {
     SystemTime::now()
@@ -224,6 +225,8 @@ struct Snapshot {
     project: ProjectSnapshot,
     version: Version,
     path: Option<PathBuf>,
+    /// 프로젝트 설정 ▸ 스크래치 디스크 ▸ 프로젝트 자동 저장(쓸 수 있는 폴더일 때만). 없으면 프로젝트 옆.
+    auto_save_dir: Option<PathBuf>,
     /// 사본을 뜰 때까지 화면 스레드가 프로젝트 파일을 쓴 횟수([`Persistence::write_project`]).
     project_writes: u64,
 }
@@ -255,6 +258,7 @@ struct Sent {
     revision: u64,
     unsaved: bool,
     path: Option<PathBuf>,
+    auto_save_dir: Option<PathBuf>,
 }
 
 /// 한 세션의 자동 저장과 복구 사본.
@@ -269,6 +273,8 @@ pub struct Persistence {
     /// 지금 문서의 번호([`Self::resync`]마다 바뀐다).
     document: u64,
     last_sent: Option<Sent>,
+    /// [`Self::set_auto_save_dir`].
+    auto_save_dir: Option<PathBuf>,
     /// 화면 스레드가 프로젝트 파일을 쓴 횟수. 작업 스레드는 이것을 잡은 채로 프로젝트 파일을 바꾼다.
     project_writes: Arc<Mutex<u64>>,
     lock: Option<File>,
@@ -339,7 +345,7 @@ impl Persistence {
             .spawn(move || {
                 // 작업 스레드의 버그가 앱을 끝내지 않게 하고, 멈췄다고 한 번 알린다.
                 if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(rx))).is_err() {
-                    let _ = events_tx.send(WorkerEvent::Error(WORKER_STOPPED.into()));
+                    let _ = events_tx.send(WorkerEvent::Error(t_dyn(WORKER_STOPPED).into()));
                     notify();
                 }
             })?;
@@ -351,6 +357,7 @@ impl Persistence {
             status: Status::default(),
             document: 0,
             last_sent: None,
+            auto_save_dir: None,
             project_writes,
             lock: Some(lock),
             tx,
@@ -363,11 +370,12 @@ impl Persistence {
     /// `unsaved`가 아니면 복구 사본을 지운다.
     pub fn sync(&mut self, project: &Project, path: Option<&Path>, unsaved: bool) {
         let revision = project.revision();
-        if self
-            .last_sent
-            .as_ref()
-            .is_some_and(|s| s.revision == revision && s.unsaved == unsaved && s.path.as_deref() == path)
-        {
+        if self.last_sent.as_ref().is_some_and(|s| {
+            s.revision == revision
+                && s.unsaved == unsaved
+                && s.path.as_deref() == path
+                && s.auto_save_dir == self.auto_save_dir
+        }) {
             return;
         }
         let path = path.map(Path::to_path_buf);
@@ -376,6 +384,7 @@ impl Persistence {
                 project: project.snapshot(),
                 version: (self.document, revision),
                 path: path.clone(),
+                auto_save_dir: self.auto_save_dir.clone(),
                 project_writes: *lock(&self.project_writes),
             }))
         } else {
@@ -385,7 +394,14 @@ impl Persistence {
             revision,
             unsaved,
             path,
+            auto_save_dir: self.auto_save_dir.clone(),
         });
+    }
+
+    /// 자동 저장본을 둘 폴더(프로젝트 설정 ▸ 스크래치 디스크 ▸ 프로젝트 자동 저장). `None`이면 프로젝트 옆
+    /// `Auto-Save`(저장하지 않았으면 데이터 폴더). 다음 [`Self::sync`]부터 쓴다.
+    pub fn set_auto_save_dir(&mut self, dir: Option<PathBuf>) {
+        self.auto_save_dir = dir;
     }
 
     /// 다른 프로젝트로 바꿨다: 다음 [`Self::sync`]는 상태 번호가 같아도 새 문서로 알린다.
@@ -416,10 +432,12 @@ impl Persistence {
     /// 않은 변경이 없다. 복구 사본 유지가 꺼져 있거나 쓰지 못하면 오류다.
     pub fn flush(&self) -> Result<bool, String> {
         let (tx, rx) = channel();
-        self.tx.send(Msg::Flush(tx)).map_err(|_| WORKER_STOPPED.to_string())?;
+        self.tx
+            .send(Msg::Flush(tx))
+            .map_err(|_| t_dyn(WORKER_STOPPED).to_string())?;
         rx.recv_timeout(Duration::from_secs(30)).map_err(|e| match e {
-            RecvTimeoutError::Timeout => "복구 사본을 쓰는 데 시간이 너무 오래 걸립니다.".to_string(),
-            RecvTimeoutError::Disconnected => WORKER_STOPPED.to_string(),
+            RecvTimeoutError::Timeout => t!("복구 사본을 쓰는 데 시간이 너무 오래 걸립니다.").to_string(),
+            RecvTimeoutError::Disconnected => t_dyn(WORKER_STOPPED).to_string(),
         })?
     }
 
@@ -577,7 +595,7 @@ impl Worker {
                     let result = match &self.latest {
                         None => Ok(false),
                         Some(_) if !self.prefs.recovery_journal => {
-                            Err("저장 안 된 변경 사항의 복구본 유지가 꺼져 있습니다.".to_string())
+                            Err(t!("저장 안 된 변경 사항의 복구본 유지가 꺼져 있습니다.").to_string())
                         }
                         Some(latest) if self.journaled == Some(latest.version) => Ok(true),
                         Some(_) => self.write_journal().map(|()| true),
@@ -642,7 +660,7 @@ impl Worker {
                 let now = Instant::now();
                 self.first_pending = Some(now);
                 self.last_change = now;
-                let message = format!("복구 사본을 쓰지 못했습니다: {e}");
+                let message = tf!("복구 사본을 쓰지 못했습니다: {error}", error = e);
                 self.error(message.clone());
                 Err(message)
             }
@@ -658,9 +676,10 @@ impl Worker {
     fn auto_save(&mut self) {
         let Some(latest) = &self.latest else { return };
         let name = latest.name();
-        let dir = match &latest.path {
-            Some(path) => names::auto_save_dir(path),
-            None => self.data_dir.join(names::AUTO_SAVE_DIR),
+        let dir = match (&latest.auto_save_dir, &latest.path) {
+            (Some(dir), _) => dir.clone(),
+            (None, Some(path)) => names::auto_save_dir(path),
+            (None, None) => self.data_dir.join(names::AUTO_SAVE_DIR),
         };
         let json = latest.project.to_json();
         let unix = unix_now();
@@ -679,11 +698,19 @@ impl Worker {
                         }),
                         // 사본을 뜬 뒤에 화면 스레드가 저장했다: 그쪽이 더 새 상태다.
                         Ok(false) => {}
-                        Err(e) => self.error(format!("저장하지 못했습니다: {}: {e}", project.display())),
+                        Err(e) => self.error(tf!(
+                            "저장하지 못했습니다: {path}: {error}",
+                            path = project.display(),
+                            error = e
+                        )),
                     }
                 }
             }
-            Err(e) => self.error(format!("자동 저장하지 못했습니다: {}: {e}", dir.display())),
+            Err(e) => self.error(tf!(
+                "자동 저장하지 못했습니다: {path}: {error}",
+                path = dir.display(),
+                error = e
+            )),
         }
     }
 

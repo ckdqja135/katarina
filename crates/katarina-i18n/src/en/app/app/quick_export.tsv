@@ -1,0 +1,4 @@
+# crates/katarina-app/src/app/quick_export.rs — 빠른 내보내기 창. 형식: crates/katarina-i18n/src/table.rs
+빠른 내보내기: 먼저 시퀀스를 여세요	Quick Export: open a sequence first
+파일 이름 및 위치	File Name & Location
+빠른 내보내기: {path}	Quick Export: {path}

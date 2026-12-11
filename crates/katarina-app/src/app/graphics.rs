@@ -6,9 +6,12 @@
 //!   도구). 메뉴의 새 레이어는 언제나 새 클립을 만든다.
 //! - 좌표: 캔버스 px(그래픽의 크기) → 클립의 모션 → 시퀀스 px → 모니터의 화면.
 
+use std::cell::RefCell;
+
 use eframe::egui::{Pos2, Rect, pos2};
 use katarina_core::graphic::{GraphicEdit, ShapeKind, ShapeLayer, TextLayer};
 use katarina_core::{Clip, ClipId, EditCommand, GraphicLayer, SeqFrame};
+use katarina_i18n::t;
 use katarina_text::raster::Affine;
 
 use super::{Action, KatarinaApp};
@@ -230,20 +233,20 @@ pub(super) fn set_text_type(
         .sequence()
         .and_then(|s| s.clip(clip))
         .map(|(_, c)| c.clone())
-        .ok_or("그래픽 클립이 없습니다.")?;
-    let g = c.graphic.as_ref().ok_or("그래픽 클립이 없습니다.")?;
-    let stored = g.layers.get(index).ok_or("레이어가 없습니다.")?;
+        .ok_or(t!("그래픽 클립이 없습니다."))?;
+    let g = c.graphic.as_ref().ok_or(t!("그래픽 클립이 없습니다."))?;
+    let stored = g.layers.get(index).ok_or(t!("레이어가 없습니다."))?;
     let t = time_of(app, &c);
     let shown = stored.evaluated(t);
-    let tp = shown.as_text().ok_or("글자 레이어가 아닙니다.")?.clone();
+    let tp = shown.as_text().ok_or(t!("글자 레이어가 아닙니다."))?.clone();
     if (tp.box_width > 0) == paragraph {
         return Ok(None);
     }
     if tp.vertical {
-        return Err("세로 텍스트는 언제나 포인트 텍스트입니다.");
+        return Err(t!("세로 텍스트는 언제나 포인트 텍스트입니다."));
     }
     let layout = |l: &GraphicLayer| {
-        katarina_text::draw::text_layout(&katarina_media::graphic::content(l)).ok_or("글자 레이어가 아닙니다.")
+        katarina_text::draw::text_layout(&katarina_media::graphic::content(l)).ok_or(t!("글자 레이어가 아닙니다."))
     };
     let with_text = |f: &dyn Fn(&mut katarina_core::graphic::TextLayer)| {
         let mut l = shown.clone();
@@ -485,12 +488,27 @@ fn frame_size(app: &KatarinaApp) -> (u32, u32) {
         .map_or((1920, 1080), |s| (s.output().width, s.output().height))
 }
 
-/// 새 글자 레이어: 흰 Inter, `size_px` 크기.
+thread_local! {
+    /// 설정 ▸ 그래픽 ▸ 텍스트에서 새 글자 레이어가 받는 (기본 글꼴, 합자). 글꼴이 비면 [`TextLayer`]의 기본 글꼴.
+    static TEXT_DEFAULTS: RefCell<(String, bool)> = const { RefCell::new((String::new(), true)) };
+}
+
+/// 설정 ▸ 그래픽 ▸ 텍스트의 "기본 자막 및 텍스트 글꼴"과 "합자"를 이 스레드가 만드는 새 글자 레이어에 쓴다(FilmCraft와
+/// 같이 이미 있는 레이어는 그대로다).
+pub(super) fn set_text_defaults(prefs: &crate::prefs::GraphicsPrefs) {
+    TEXT_DEFAULTS.with(|d| *d.borrow_mut() = (prefs.default_font.trim().to_string(), prefs.ligatures));
+}
+
+/// 새 글자 레이어: 흰 글자(설정 ▸ 그래픽의 기본 글꼴, 기본은 Inter), `size_px` 크기.
 pub(super) fn new_text(text: &str, size_px: f32, position: (f32, f32)) -> GraphicLayer {
+    let (font, ligatures) = TEXT_DEFAULTS.with(|d| d.borrow().clone());
+    let base = TextLayer::default();
     let mut layer = GraphicLayer::text(TextLayer {
         text: text.into(),
         size: (size_px * 10.0).round() as i32,
-        ..TextLayer::default()
+        font: if font.is_empty() { base.font.clone() } else { font },
+        ligatures,
+        ..base
     });
     layer.transform.position = Some(tenths2(position));
     layer
@@ -531,8 +549,8 @@ pub(super) fn menu_new(app: &KatarinaApp, what: NewLayer) -> Option<Action> {
     let (w, h) = frame_size(app);
     let centre = (w as f32 / 2.0, h as f32 / 2.0);
     let layer = match what {
-        NewLayer::Text => new_text("새 텍스트", 100.0, centre),
-        NewLayer::VerticalText => new_vertical_text("새 텍스트", 100.0, centre),
+        NewLayer::Text => new_text(t!("새 텍스트"), 100.0, centre),
+        NewLayer::VerticalText => new_vertical_text(t!("새 텍스트"), 100.0, centre),
         NewLayer::FromFile => return None,
         NewLayer::Rectangle => new_shape(ShapeKind::Rectangle, (400.0, 200.0), centre),
         NewLayer::Ellipse => new_shape(ShapeKind::Ellipse, (400.0, 200.0), centre),

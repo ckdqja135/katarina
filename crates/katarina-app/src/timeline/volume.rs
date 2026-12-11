@@ -413,8 +413,8 @@ pub(super) fn tooltip_text(ui: &Ui, p: Pos2, text: &str) {
         eframe::egui::Order::Tooltip,
         eframe::egui::Id::unique("volume-tooltip"),
     ));
-    let galley = painter.layout_no_wrap(text.to_string(), eframe::egui::FontId::monospace(12.0), theme::TEXT);
+    let galley = painter.layout_no_wrap(text.to_string(), eframe::egui::FontId::monospace(12.0), theme::text());
     let rect = Rect::from_min_size(p + vec2(12.0, -24.0), galley.size() + vec2(10.0, 6.0));
-    painter.rect_filled(rect, 3.0, theme::PANEL_BG);
-    painter.galley(rect.min + vec2(5.0, 3.0), galley, theme::TEXT);
+    painter.rect_filled(rect, 3.0, theme::panel_bg());
+    painter.galley(rect.min + vec2(5.0, 3.0), galley, theme::text());
 }

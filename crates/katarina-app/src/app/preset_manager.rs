@@ -6,6 +6,7 @@
 
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, RichText, Sense, Shape, Stroke, Ui, vec2};
 use katarina_export::preset_key;
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::theme;
@@ -67,7 +68,7 @@ impl KatarinaApp {
         let mut open = true;
         let mut close = false;
         let mut todo = None;
-        egui::Window::new("사전 설정 관리자")
+        egui::Window::new(t!("사전 설정 관리자"))
             .id(egui::Id::unique("preset-manager"))
             .open(&mut open)
             .collapsible(false)
@@ -79,11 +80,11 @@ impl KatarinaApp {
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut m.query)
-                            .hint_text("사전 설정 검색")
+                            .hint_text(t!("사전 설정 검색"))
                             .desired_width(300.0),
                     );
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, "사전 설정 검색"));
-                    ui.checkbox(&mut m.favorites_only, "즐겨찾기만");
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SearchInput, true, t!("사전 설정 검색")));
+                    ui.checkbox(&mut m.favorites_only, t!("즐겨찾기만"));
                 });
                 ui.separator();
                 egui::ScrollArea::vertical()
@@ -92,23 +93,28 @@ impl KatarinaApp {
                     .show(ui, |ui| {
                         let mut category = "";
                         for p in all.iter().filter(|p| {
-                            (matches(&p.name) || matches(&p.description) || matches(&p.category))
+                            (matches(t_dyn(&p.name)) || matches(t_dyn(&p.description)) || matches(t_dyn(&p.category)))
                                 && (!m.favorites_only || self.presets.is_favorite(&p.name))
                         }) {
                             if p.category != category {
                                 category = &p.category;
                                 ui.add_space(4.0);
-                                ui.label(RichText::new(category).strong().size(11.5).color(theme::TEXT_DIM));
+                                ui.label(
+                                    RichText::new(t_dyn(category))
+                                        .strong()
+                                        .size(11.5)
+                                        .color(theme::text_dim()),
+                                );
                             }
                             ui.horizontal(|ui| {
                                 let favorite = self.presets.is_favorite(&p.name);
-                                if star(ui, favorite, &p.name) {
+                                if star(ui, favorite, t_dyn(&p.name)) {
                                     todo = Some(Do::Favorite(p.name.clone()));
                                 }
                                 let chosen = preset_key(&m.selected) == preset_key(&p.name);
                                 let r = ui
-                                    .add(egui::Button::selectable(chosen, p.name.as_str()).min_size(vec2(300.0, 0.0)))
-                                    .on_hover_text(&p.description);
+                                    .add(egui::Button::selectable(chosen, t_dyn(&p.name)).min_size(vec2(300.0, 0.0)))
+                                    .on_hover_text(t_dyn(&p.description));
                                 if r.clicked() {
                                     m.selected = p.name.clone();
                                 }
@@ -118,52 +124,55 @@ impl KatarinaApp {
                                 ui.label(
                                     RichText::new(p.settings.format.label())
                                         .size(11.0)
-                                        .color(theme::TEXT_DIM),
+                                        .color(theme::text_dim()),
                                 );
                                 if !p.builtin {
-                                    ui.label(RichText::new("사용자").size(10.5).color(theme::ACCENT));
+                                    ui.label(RichText::new(t!("사용자")).size(10.5).color(theme::accent()));
                                 }
                             });
                         }
                     });
                 ui.separator();
                 if let Some(p) = &selected {
-                    ui.label(RichText::new(&p.description).size(11.5).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t_dyn(&p.description)).size(11.5).color(theme::text_dim()));
                 }
                 ui.horizontal(|ui| {
-                    ui.label("현재 설정 저장 이름:");
+                    ui.label(t!("현재 설정 저장 이름:"));
                     let r = ui.add(
                         egui::TextEdit::singleline(&mut m.save_name)
-                            .hint_text("사전 설정 이름")
+                            .hint_text(t!("사전 설정 이름"))
                             .desired_width(200.0),
                     );
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "사전 설정 이름"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("사전 설정 이름")));
                     if ui
-                        .add_enabled(!m.save_name.trim().is_empty(), egui::Button::new("저장"))
+                        .add_enabled(!m.save_name.trim().is_empty(), egui::Button::new(t!("저장")))
                         .clicked()
                     {
                         todo = Some(Do::Save);
                     }
                 });
                 ui.horizontal(|ui| {
-                    if ui.button("가져오기…").clicked() {
+                    if ui.button(t!("가져오기…")).clicked() {
                         todo = Some(Do::Import);
                     }
                     if ui
-                        .add_enabled(selected.is_some(), egui::Button::new("내보내기…"))
+                        .add_enabled(selected.is_some(), egui::Button::new(t!("내보내기…")))
                         .clicked()
                     {
                         todo = Some(Do::Export);
                     }
                     let user = selected.as_ref().is_some_and(|p| !p.builtin);
-                    if ui.add_enabled(user, egui::Button::new("삭제")).clicked() {
+                    if ui.add_enabled(user, egui::Button::new(t!("삭제"))).clicked() {
                         todo = Some(Do::Delete);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(selected.is_some(), egui::Button::new("확인")).clicked() {
+                        if ui
+                            .add_enabled(selected.is_some(), egui::Button::new(t!("확인")))
+                            .clicked()
+                        {
                             todo = Some(Do::Apply(m.selected.clone()));
                         }
-                        close |= ui.button("취소").clicked();
+                        close |= ui.button(t!("취소")).clicked();
                     });
                 });
             });
@@ -181,24 +190,24 @@ impl KatarinaApp {
             Do::Save => self.presets.save(&m.save_name, &self.export_form.settings).map(|name| {
                 m.selected = name.clone();
                 m.save_name.clear();
-                Some(format!("사전 설정 ‘{name}’을(를) 저장했습니다."))
+                Some(tf!("사전 설정 ‘{name}’을(를) 저장했습니다.", name))
             }),
             Do::Delete => self.presets.delete(&m.selected).map(|()| {
                 let name = std::mem::take(&mut m.selected);
-                Some(format!("사전 설정 ‘{name}’을(를) 지웠습니다."))
+                Some(tf!("사전 설정 ‘{name}’을(를) 지웠습니다.", name))
             }),
             Do::Import => match (self.services.pick_preset_import)() {
                 Some(path) => self
                     .presets
                     .import(&path)
-                    .map(|names| Some(format!("사전 설정 {}개를 가져왔습니다.", names.len()))),
+                    .map(|names| Some(tf!("사전 설정 {n}개를 가져왔습니다.", n = names.len()))),
                 None => Ok(None),
             },
             Do::Export => match (self.services.pick_preset_export)(&format!("{}.json", m.selected)) {
                 Some(path) => self
                     .presets
                     .export(&path, std::slice::from_ref(&m.selected))
-                    .map(|_| Some(format!("사전 설정을 내보냈습니다: {}", path.display()))),
+                    .map(|_| Some(tf!("사전 설정을 내보냈습니다: {path}", path = path.display()))),
                 None => Ok(None),
             },
             Do::Apply(name) => {
@@ -221,10 +230,10 @@ impl KatarinaApp {
 /// 즐겨찾기 별(누르면 켜고 끈다). 눌렀으면 `true`.
 fn star(ui: &mut Ui, on: bool, name: &str) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
-    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, format!("{name} 즐겨찾기")));
-    let color = if on { STAR } else { theme::TEXT_FAINT };
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, tf!("{name} 즐겨찾기", name)));
+    let color = if on { STAR } else { theme::text_faint() };
     paint_star(ui.painter(), rect.shrink(2.0), on, color);
-    response.on_hover_text("사전 설정 메뉴에 표시").clicked()
+    response.on_hover_text(t!("사전 설정 메뉴에 표시")).clicked()
 }
 
 /// 다섯 꼭짓점 별. 채울 때는 가운데 오각형과 꼭짓점 삼각형 다섯 개로 나눠 칠한다(볼록한 조각만 칠할 수 있다).

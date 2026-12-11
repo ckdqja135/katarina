@@ -1,0 +1,24 @@
+# crates/katarina-app/src/app/transcript_tab.rs — 텍스트 패널의 대본 탭과 화자 이름 바꾸기 창. 형식: crates/katarina-i18n/src/table.rs
+대본	Transcript
+자막	Captions
+기록을 보려면 시퀀스를 여세요	Open a sequence to see its transcript
+받아쓰는 중…	Transcribing…
+이 시퀀스에는 대본이 없습니다.	This sequence has no transcript.
+시퀀스 받아쓰기	Transcribe Sequence
+검색	Search
+대본 검색	Search Transcript
+search	없음	No results
+삭제(간격 닫기)	Extract
+선택한 텍스트 구간 삭제 (간격 닫기)	Extract selected text
+삭제(간격 유지)	Lift
+선택한 텍스트 구간 삭제 (간격 유지)	Lift selected text
+추임새 제거	Remove Filler Words
+대본 탭: 추임새 제거	Transcript tab: Remove Filler Words
+자막 만들기	Create Captions
+대본 탭: 자막 만들기	Transcript tab: Create Captions
+# 화자 이름 바꾸기
+화자 이름 바꾸기	Rename Speaker
+화자 이름 바꾸기: {name}	Rename Speaker: {name}
+화자 이름	Speaker name
+rename	바꾸기	Rename
+취소	Cancel

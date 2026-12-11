@@ -1,0 +1,5 @@
+# crates/katarina-app/src/timeline/speed.rs — 시간 다시 매기기 속도 선을 끄는 동안의 값. 형식: crates/katarina-i18n/src/table.rs
+{ramp} 프레임	{ramp} frames
+정지 {frames} 프레임	Hold {frames} frames
+거꾸로 {frames} 프레임	Reverse {frames} frames
+곡선 {ease}%	Curve {ease}%

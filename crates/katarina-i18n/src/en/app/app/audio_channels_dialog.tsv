@@ -1,0 +1,10 @@
+# app/app/audio_channels_dialog.rs
+클립 수정: 오디오 채널	Modify Clip: Audio Channels
+클립 채널 형식:	Clip Channel Format:
+오디오 클립 수:	Number of Audio Clips:
+미디어 소스 채널	Media Source Channels
+클립 {n}	Clip {n}
+선택한 오디오 클립이 재생할 소스 채널:	Source channels the selected audio clips play:
+오디오 클립마다 채널 1–{n} 가운데 하나 이상을 고르세요.	Choose at least one of channels 1–{n} for each audio clip.
+오디오 클립 수	Number of Audio Clips
+클립 {clip} 채널 {channel}	Clip {clip} Channel {channel}

@@ -1,0 +1,11 @@
+# app/app/workspaces.rs
+제목 없는 작업 영역	Untitled Workspace
+새 작업 영역	New Workspace
+작업 영역 편집	Edit Workspaces
+원래대로 복원	Restore Original
+작업 영역을 저장하지 못했습니다: {error}	Couldn't save the workspaces: {error}
+작업 영역 ‘{name}’에 변경 사항을 저장했습니다.	Saved the changes to the workspace ‘{name}’.
+작업 영역 이름을 입력하세요.	Enter a workspace name.
+‘{name}’ 작업 영역이 이미 있습니다.	A workspace named ‘{name}’ already exists.
+작업 영역 이름	Workspace Name
+새 작업 영역 ‘{name}’을(를) 저장했습니다.	Saved the new workspace ‘{name}’.

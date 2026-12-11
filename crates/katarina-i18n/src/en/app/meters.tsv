@@ -1,0 +1,7 @@
+# app/meters.rs
+최저점 표시	Show Valley
+색 그라디언트 표시	Show Color Gradient
+최고점 움직임	Dynamic Peaks
+최고점 고정	Static Peaks
+표시 초기화	Reset Indicators
+{range} dB 범위	{range} dB Range

@@ -13,7 +13,116 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
+use cpal::{FromSample, SampleFormat, SizedSample, SupportedBufferSize, SupportedStreamConfig};
+
+/// 설정 ▸ 오디오 하드웨어: 소리를 낼 장치와 여는 방법(FilmCraft `apps/filmcraft/src/audio.rs`). 장치를 새로 열 때
+/// 읽는다([`set_output_config`], [`crate::Player::reopen_audio`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputConfig {
+    /// 오디오 호스트 이름(`CoreAudio`, `WASAPI`, `ALSA`…). 비었거나 없으면 시스템 기본 호스트.
+    pub host: String,
+    /// 출력 장치 이름. 비었거나 없으면 그 호스트의 기본 장치.
+    pub device: String,
+    /// 버퍼 크기(샘플). 0이거나 장치가 받지 않으면 장치의 기본값.
+    pub buffer_size: u32,
+    /// 샘플 레이트(Hz). 0이거나 장치가 받지 않으면 장치의 기본값.
+    pub sample_rate: u32,
+    /// 프로그램의 왼쪽과 오른쪽을 보낼 장치 채널(0부터). 장치에 없는 채널이면 첫째·둘째 채널로 보낸다.
+    pub map: [u16; 2],
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            device: String::new(),
+            buffer_size: 0,
+            sample_rate: 0,
+            map: [0, 1],
+        }
+    }
+}
+
+static OUTPUT_CONFIG: Mutex<Option<OutputConfig>> = Mutex::new(None);
+
+/// 앞으로 여는 출력 장치의 설정을 바꾼다(이미 연 장치는 그대로다).
+pub fn set_output_config(config: OutputConfig) {
+    *OUTPUT_CONFIG.lock().unwrap() = Some(config);
+}
+
+fn output_config() -> OutputConfig {
+    OUTPUT_CONFIG.lock().unwrap().clone().unwrap_or_default()
+}
+
+/// 고를 수 있는 오디오 장치(설정 ▸ 오디오 하드웨어의 목록).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AudioDevices {
+    /// 이 운영체제의 오디오 호스트.
+    pub hosts: Vec<String>,
+    /// 호스트 `host`의 입력과 출력 장치.
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
+    /// 출력 장치 `output`의 채널 수(모르면 0).
+    pub output_channels: u16,
+}
+
+/// 오디오 호스트 `host`(비면 기본 호스트)의 장치들과 출력 장치 `output`(비면 기본 장치)의 채널 수.
+pub fn audio_devices(host: &str, output: &str) -> AudioDevices {
+    fn names<E>(devices: Result<impl Iterator<Item = cpal::Device>, E>) -> Vec<String> {
+        let mut names: Vec<String> = devices.map(|d| d.map(|d| d.to_string()).collect()).unwrap_or_default();
+        names.dedup();
+        names
+    }
+    let host = pick_host(host);
+    let output_channels = pick_device(&host, output)
+        .and_then(|d| d.default_output_config().ok())
+        .map_or(0, |c| c.channels());
+    AudioDevices {
+        hosts: cpal::available_hosts().iter().map(|h| h.name().to_string()).collect(),
+        inputs: names(host.input_devices()),
+        outputs: names(host.output_devices()),
+        output_channels,
+    }
+}
+
+/// 이름이 `name`인 오디오 호스트. 없거나 열 수 없으면 시스템 기본 호스트.
+fn pick_host(name: &str) -> cpal::Host {
+    cpal::available_hosts()
+        .into_iter()
+        .find(|id| !name.is_empty() && id.name() == name)
+        .and_then(|id| cpal::host_from_id(id).ok())
+        .unwrap_or_else(cpal::default_host)
+}
+
+/// 이름이 `name`인 출력 장치. 비었거나 없으면 그 호스트의 기본 출력 장치.
+fn pick_device(host: &cpal::Host, name: &str) -> Option<cpal::Device> {
+    let named = (!name.is_empty())
+        .then(|| host.output_devices().ok()?.find(|d| d.to_string() == name))
+        .flatten();
+    named.or_else(|| host.default_output_device())
+}
+
+/// 샘플 레이트 `want`로 열 설정. 장치의 기본값이거나 받지 않는 값이면 기본 설정이다. 받는 설정 가운데 기본 채널 수,
+/// F32, 기본 샘플 형식을 먼저 고른다.
+fn stream_config(device: &cpal::Device, default: SupportedStreamConfig, want: u32) -> SupportedStreamConfig {
+    if want == 0 || want == default.sample_rate() {
+        return default;
+    }
+    let Ok(ranges) = device.supported_output_configs() else {
+        return default;
+    };
+    ranges
+        .filter(|r| r.channels() > 0 && (r.min_sample_rate()..=r.max_sample_rate()).contains(&want))
+        .max_by_key(|r| {
+            (
+                r.channels() == default.channels(),
+                r.sample_format() == SampleFormat::F32,
+                r.sample_format() == default.sample_format(),
+            )
+        })
+        .and_then(|r| r.try_with_sample_rate(want))
+        .unwrap_or(default)
+}
 
 /// 재생 세션 하나의 오디오 시계. 디코딩 스레드, 오디오 콜백, 플레이어가 공유한다.
 #[derive(Default)]
@@ -207,23 +316,29 @@ impl Control {
 }
 
 impl AudioOutput {
-    /// 시스템 기본 출력 장치를 연다.
+    /// 출력 설정([`set_output_config`], 기본은 시스템 기본 장치)대로 장치를 연다.
     pub fn open_device() -> Result<Self, String> {
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or("no default output device")?;
-        let supported = device.default_output_config().map_err(|e| e.to_string())?;
-        let config = supported.config();
+        let wanted = output_config();
+        let device = pick_device(&pick_host(&wanted.host), &wanted.device).ok_or("no default output device")?;
+        let default = device.default_output_config().map_err(|e| e.to_string())?;
+        let supported = stream_config(&device, default, wanted.sample_rate);
+        let mut config = supported.config();
+        if let SupportedBufferSize::Range { min, max } = *supported.buffer_size()
+            && (min..=max).contains(&wanted.buffer_size)
+        {
+            config.buffer_size = cpal::BufferSize::Fixed(wanted.buffer_size);
+        }
+        let map = wanted.map.map(usize::from);
         let (control, renderer, meter) = channels();
         let failed = Arc::new(AtomicBool::new(false));
         let stream = match supported.sample_format() {
-            SampleFormat::F32 => build::<f32>(&device, config, renderer, failed.clone()),
-            SampleFormat::I16 => build::<i16>(&device, config, renderer, failed.clone()),
-            SampleFormat::U16 => build::<u16>(&device, config, renderer, failed.clone()),
-            SampleFormat::I32 => build::<i32>(&device, config, renderer, failed.clone()),
-            SampleFormat::I8 => build::<i8>(&device, config, renderer, failed.clone()),
-            SampleFormat::U8 => build::<u8>(&device, config, renderer, failed.clone()),
-            SampleFormat::F64 => build::<f64>(&device, config, renderer, failed.clone()),
+            SampleFormat::F32 => build::<f32>(&device, config, map, renderer, failed.clone()),
+            SampleFormat::I16 => build::<i16>(&device, config, map, renderer, failed.clone()),
+            SampleFormat::U16 => build::<u16>(&device, config, map, renderer, failed.clone()),
+            SampleFormat::I32 => build::<i32>(&device, config, map, renderer, failed.clone()),
+            SampleFormat::I8 => build::<i8>(&device, config, map, renderer, failed.clone()),
+            SampleFormat::U8 => build::<u8>(&device, config, map, renderer, failed.clone()),
+            SampleFormat::F64 => build::<f64>(&device, config, map, renderer, failed.clone()),
             other => return Err(format!("unsupported sample format {other}")),
         }
         .map_err(|e| e.to_string())?;
@@ -357,9 +472,12 @@ fn channels() -> (Control, Renderer, rtrb::Consumer<f32>) {
     )
 }
 
+/// 장치 출력 스트림. 스테레오를 `map`(왼쪽, 오른쪽을 보낼 장치 채널)대로 놓고 나머지 채널은 무음이다. 장치에
+/// 없는 채널이면 첫째·둘째 채널로, 두 쪽이 한 채널이면 더해서, 모노 장치면 평균으로 보낸다.
 fn build<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
+    map: [usize; 2],
     mut renderer: Renderer,
     failed: Arc<AtomicBool>,
 ) -> Result<cpal::Stream, cpal::Error>
@@ -367,6 +485,8 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = usize::from(config.channels.max(1));
+    let pick = |m: usize, fallback: usize| if m < channels { m } else { fallback };
+    let (left, right) = (pick(map[0], 0), pick(map[1], 1));
     // 콜백 안에서 할당하지 않도록 미리 잡아 둔다. 요청이 더 크면 나눠서 처리한다.
     let mut scratch = vec![0.0f32; 2 * 8192];
     device.build_output_stream(
@@ -381,10 +501,13 @@ where
                 for (frame, lr) in block.chunks_mut(channels).zip(stereo.chunks(2)) {
                     if channels == 1 {
                         frame[0] = T::from_sample((lr[0] + lr[1]) * 0.5);
+                    } else if left == right {
+                        frame.fill(T::EQUILIBRIUM);
+                        frame[left] = T::from_sample((lr[0] + lr[1]).clamp(-1.0, 1.0));
                     } else {
-                        frame[0] = T::from_sample(lr[0]);
-                        frame[1] = T::from_sample(lr[1]);
-                        frame[2..].fill(T::EQUILIBRIUM);
+                        frame.fill(T::EQUILIBRIUM);
+                        frame[left] = T::from_sample(lr[0]);
+                        frame[right] = T::from_sample(lr[1]);
                     }
                 }
             }

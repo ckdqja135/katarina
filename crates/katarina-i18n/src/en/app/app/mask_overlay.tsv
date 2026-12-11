@@ -1,0 +1,6 @@
+# crates/katarina-app/src/app/mask_overlay.rs — 프로그램 모니터의 마스크 편집. 형식: crates/katarina-i18n/src/table.rs
+프로그램 모니터를 클릭해 마스크 점 배치(드래그 시 곡선), 첫 점 클릭 또는 Enter로 닫기	Click in the Program monitor to place mask points (drag for curves); click the first point or press Enter to close
+마스크 편집	Mask Editing
+드래그: 이동 · Alt-클릭: 부드럽게/모서리 · Cmd-클릭: 삭제	Drag: move · Alt-click: smooth/corner · Cmd-click: delete
+드래그: 이동 · Alt-클릭: 부드럽게/모서리 · Ctrl-클릭: 삭제	Drag: move · Alt-click: smooth/corner · Ctrl-click: delete
+마스크 펜	Mask Pen

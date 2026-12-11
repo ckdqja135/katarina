@@ -14,6 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 use katarina_core::{AssetId, EditCommand, MediaInfo, MediaKind};
+use katarina_i18n::{t, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::dock::Panel;
@@ -29,8 +30,8 @@ pub(super) struct Extraction {
 fn free_path(dir: &Path, stem: &str) -> PathBuf {
     (1..)
         .map(|n| match n {
-            1 => dir.join(format!("{stem} 오디오 추출.wav")),
-            n => dir.join(format!("{stem} 오디오 추출 {n}.wav")),
+            1 => dir.join(tf!("{stem} 오디오 추출.wav", stem)),
+            n => dir.join(tf!("{stem} 오디오 추출 {n}.wav", stem, n)),
         })
         .find(|p| !p.exists())
         .expect("some name is free")
@@ -198,14 +199,14 @@ impl KatarinaApp {
                     self.choose(self.project.assets().last().map(|a| a.id));
                     self.say(
                         MessageKind::Success,
-                        format!("오디오를 추출했습니다: {}", names.join(", ")),
+                        tf!("오디오를 추출했습니다: {names}", names = names.join(", ")),
                     );
                 }
             }
-            Err(_) if cancelled => self.say(MessageKind::Info, "오디오 추출을 취소했습니다."),
+            Err(_) if cancelled => self.say(MessageKind::Info, t!("오디오 추출을 취소했습니다.")),
             Err(error) => {
                 log::warn!("could not extract the audio: {error}");
-                self.say(MessageKind::Error, "오디오를 추출하지 못했습니다.");
+                self.say(MessageKind::Error, t!("오디오를 추출하지 못했습니다."));
             }
         }
     }

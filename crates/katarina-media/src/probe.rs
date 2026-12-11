@@ -10,6 +10,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
@@ -41,8 +42,16 @@ const CONTAINERS: &[&str] = &[
 const STILL_CONTAINERS: &[&str] = &["png_pipe", "jpeg_pipe", "tiff_pipe", "bmp_pipe", "webp_pipe", "image2"];
 /// 받는 사진 코덱(PNG, JPEG, TIFF, BMP, WebP, GIF). FilmCraft가 읽는 것과 같다.
 const STILL_CODECS: &[&str] = &["png", "mjpeg", "tiff", "bmp", "webp", "gif"];
-/// 사진의 프레임 레이트. FilmCraft의 Indeterminate Media Timebase 기본값(29.97)이다.
-const STILL_RATE: (u32, u32) = (30_000, 1001);
+/// 사진과 이미지 시퀀스의 프레임 레이트(설정 ▸ 미디어 ▸ 불확정 미디어 타임베이스, [`set_still_rate`]). 기본값은
+/// FilmCraft와 같은 29.97이다.
+static STILL_RATE: Mutex<(u32, u32)> = Mutex::new((30_000, 1001));
+
+/// 앞으로 검사하는 사진과 이미지 시퀀스의 프레임 레이트(`num/den`)를 정한다(이미 가져온 것은 그대로다).
+pub fn set_still_rate(num: u32, den: u32) {
+    if num > 0 && den > 0 {
+        *STILL_RATE.lock().unwrap() = (num, den);
+    }
+}
 /// 받는 영상 코덱. FilmCraft가 디코딩하는 것과 같다(움직이는 GIF 포함).
 const VIDEO_CODECS: &[&str] = &[
     "gif",
@@ -227,7 +236,7 @@ fn probe_with_timeout(
 
 /// 번호 붙은 사진 `path`부터의 이미지 시퀀스를 검사한다(파일 ▸ 이미지 시퀀스 가져오기…, FilmCraft와 같다): 같은 폴더에서
 /// 가장 큰 번호까지가 장이고, 빠진 번호는 앞 장을 보여 준다. 크기와 형식은 첫 장의 것이고, 프레임 레이트는 사진과 같은
-/// 29.97이다(FilmCraft의 Indeterminate Media Timebase 기본값).
+/// 불확정 미디어 타임베이스다([`set_still_rate`], 기본 29.97).
 pub fn probe_image_sequence(tools: &FfmpegTools, path: &Path, cancel: &AtomicBool) -> Result<MediaInfo, ProbeError> {
     use katarina_core::image_sequence::{self, ImageSequence, Numbered};
     let not_numbered = || ProbeError::Unsupported(vec![Unsupported::NotNumbered]);
@@ -522,7 +531,8 @@ fn read_video(
         pixel_aspect,
     };
     if still {
-        return (info, FrameRate::new(STILL_RATE.0, STILL_RATE.1), 0);
+        let (num, den) = *STILL_RATE.lock().unwrap();
+        return (info, FrameRate::new(num, den), 0);
     }
 
     let frame_rate = frame_rate(video, interlaced, problems, notices);

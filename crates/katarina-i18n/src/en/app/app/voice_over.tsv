@@ -1,0 +1,35 @@
+# crates/katarina-app/src/app/voice_over.rs — 보이스오버 녹음과 보이스오버 녹음 설정 창. 형식: crates/katarina-i18n/src/table.rs
+# (녹음 이름의 기본값 "보이스오버"는 설정 파일과 녹음 파일 이름에 남아 옮기지 않는다: allowlist.tsv)
+보이스오버 녹음 중지됨(녹음 내용 없음)	Voice-over recording stopped (nothing recorded)
+오디오 입력이 멈춰 보이스오버 녹음을 버렸습니다({error}). 보이스오버 녹음 설정에서 소스를 확인한 뒤 다시 녹음하세요.	The audio input stopped, so the voice-over recording was discarded ({error}). Check the source in Voice-Over Record Settings and record again.
+앞의 보이스오버 녹음을 저장하는 중입니다.	The previous voice-over recording is still being saved.
+FFmpeg를 찾지 못해 녹음한 파일을 가져올 수 없습니다.	FFmpeg wasn't found, so the recorded file can't be imported.
+시퀀스에 오디오 트랙이 없습니다.	The sequence has no audio tracks.
+녹음할 트랙이 잠겨 있습니다.	The track to record on is locked.
+입력 장치가 알 수 없는 형식을 보냈습니다.	The input device sent an unknown format.
+녹음할 입력 장치(마이크)가 없습니다. 마이크를 연결한 뒤 다시 녹음하세요.	There's no input device (microphone) to record from. Connect a microphone and record again.
+입력 장치를 열 수 없습니다({error}). 보이스오버 녹음 설정에서 소스를 확인하고, 시스템 설정에서 마이크 사용을 허용했는지 확인하세요.	The input device can't be opened ({error}). Check the source in Voice-Over Record Settings, and check that microphone access is allowed in System Settings.
+보이스오버 녹음 중…	Recording voice-over…
+보이스오버를 저장하지 못했습니다: {error}	Couldn't save the voice-over: {error}
+녹음한 시퀀스가 보이지 않아 클립을 놓지 못했습니다. 녹음 파일: {path}	The recorded sequence isn't open, so the clip wasn't placed. Recorded file: {path}
+보이스오버 녹음됨: {path}	Voice-over recorded: {path}
+녹음한 트랙이 지워졌거나 잠겨 클립을 놓지 못했습니다. 녹음 파일: {path}	The recorded track was deleted or locked, so the clip wasn't placed. Recorded file: {path}
+# 보이스오버 녹음 설정 창
+보이스오버 녹음 설정	Voice-Over Record Settings
+재생 헤드(또는 시작 표시(In)) 앞 프리롤부터 재생합니다. 시작/끝이 지정되면 그 구간에서 펀치 인/아웃 녹음합니다.	Playback starts the pre-roll before the playhead (or the In point); with In/Out marked, recording punches in and out there.
+테이크 삭제	Discard Take
+보이스오버 테이크 삭제됨	Voice-over take discarded
+이름을 입력하세요.	Enter a name.
+이름:	Name:
+이름	Name
+소스:	Source:
+기본 입력	Default Input
+소스	Source
+입력:	Input:
+채널 {n}	Channel {n}
+입력	Input
+프리롤	Preroll
+포스트롤	Postroll
+ 초	 seconds
+# 녹음 중 화면 위의 표시
+● 녹음 중	● Recording

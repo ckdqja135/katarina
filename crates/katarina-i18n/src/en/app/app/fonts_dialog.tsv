@@ -1,0 +1,9 @@
+# crates/katarina-app/src/app/fonts_dialog.rs — 프로젝트의 글꼴 바꾸기. 형식: crates/katarina-i18n/src/table.rs
+프로젝트의 글꼴 바꾸기	Replace Fonts in Projects
+프로젝트에 사용된 글꼴:	Fonts used in the project:
+{family}(누락)	{family} (missing)
+바꾸기:	Replace:
+바꿀 글꼴	Font to Replace
+사용:	with:
+새 글꼴	New Font
+글꼴 사용 {n}곳 바꿈	Replaced {n} font uses

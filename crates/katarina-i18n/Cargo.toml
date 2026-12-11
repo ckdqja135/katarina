@@ -1,0 +1,7 @@
+[package]
+name = "katarina-i18n"
+description = "Katarina 화면 글자의 번역: 지금 언어, 한국어 원문을 열쇠로 하는 번역 표, t!·tf! 매크로."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true

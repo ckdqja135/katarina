@@ -1,0 +1,18 @@
+# crates/katarina-app/src/app/frame_export.rs — 프레임 내보내기 창. 형식: crates/katarina-i18n/src/table.rs
+내보낼 프레임이 없습니다.	There is no frame to export.
+프레임을 내보냈습니다: {path}	Frame exported: {path}
+프레임을 내보냈지만 다른 파일을 가져오는 중이라 프로젝트로 가져오지 못했습니다.	The frame was exported, but it couldn't be imported into the project because another import is in progress.
+프레임 시간: {time}	Frame time: {time}
+이미 있는 파일입니다: {path}	The file already exists: {path}
+바꾸기	Replace
+기존 파일 유지	Keep Existing File
+내보내는 중…	Exporting…
+이름:	Name:
+이름	Name
+형식:	Format:
+비트 심도:	Bit Depth:
+16비트	16 bit
+16비트는 PNG와 TIFF만 씁니다	16 bit is available for PNG and TIFF only
+비트 심도	Bit Depth
+location	위치:	Location:
+프로젝트로 가져오기	Import into project

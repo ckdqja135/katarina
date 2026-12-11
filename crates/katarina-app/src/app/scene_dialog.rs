@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{AssetId, ClipId, EditCommand, SeqFrame, TrackKind};
+use katarina_i18n::{t, tf};
 use katarina_media::scene::{SceneError, SceneOptions};
 
 use super::{KatarinaApp, MessageKind};
@@ -78,19 +79,19 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(380.0);
                 ui.label(
-                    RichText::new("장면 편집 감지")
+                    RichText::new(t!("장면 편집 감지"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.checkbox(&mut draft.cuts, "감지된 각 컷 지점에서 자르기");
-                ui.checkbox(&mut draft.subclips, "감지된 각 컷 지점으로 하위 클립 빈 만들기");
-                ui.checkbox(&mut draft.markers, "감지된 각 컷 지점에 클립 마커 만들기");
+                ui.checkbox(&mut draft.cuts, t!("감지된 각 컷 지점에서 자르기"));
+                ui.checkbox(&mut draft.subclips, t!("감지된 각 컷 지점으로 하위 클립 빈 만들기"));
+                ui.checkbox(&mut draft.markers, t!("감지된 각 컷 지점에 클립 마커 만들기"));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("감도:");
+                    ui.label(t!("감도:"));
                     let r = ui.add(egui::Slider::new(&mut draft.sensitivity, 0.0..=100.0));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, "감도"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, t!("감도")));
                 });
                 done = super::tracks_dialog::buttons(ui, draft.cuts || draft.subclips || draft.markers);
             });
@@ -115,12 +116,12 @@ impl KatarinaApp {
         let Ok(tools) = self.tools.clone() else {
             self.say(
                 MessageKind::Error,
-                "FFmpeg를 찾지 못해 장면 편집 감지를 할 수 없습니다.",
+                t!("FFmpeg를 찾지 못해 장면 편집 감지를 할 수 없습니다."),
             );
             return;
         };
         if self.scene_job.is_some() {
-            self.say(MessageKind::Info, "장면 편집 감지가 이미 진행 중입니다.");
+            self.say(MessageKind::Info, t!("장면 편집 감지가 이미 진행 중입니다."));
             return;
         }
         let clips = self.scene_clips();
@@ -133,7 +134,7 @@ impl KatarinaApp {
                 log::warn!("could not plan the sequence for scene edit detection: {error:?}");
                 self.say(
                     MessageKind::Error,
-                    "시퀀스를 읽지 못해 장면 편집 감지를 시작하지 못했습니다.",
+                    t!("시퀀스를 읽지 못해 장면 편집 감지를 시작하지 못했습니다."),
                 );
                 return;
             }
@@ -178,11 +179,11 @@ impl KatarinaApp {
             Ok(scenes) => {
                 let found: usize = scenes.iter().map(|(_, at)| at.len()).sum();
                 if found == 0 {
-                    self.say(MessageKind::Info, "장면 편집 감지에서 컷 지점을 찾지 못했습니다.");
+                    self.say(MessageKind::Info, t!("장면 편집 감지에서 컷 지점을 찾지 못했습니다."));
                 } else if self.project.sequence().map(|s| s.id()) != Some(job.sequence) {
                     self.say(
                         MessageKind::Error,
-                        "분석한 시퀀스가 열려 있지 않아 장면 편집 감지를 적용하지 않았습니다.",
+                        t!("분석한 시퀀스가 열려 있지 않아 장면 편집 감지를 적용하지 않았습니다."),
                     );
                 } else {
                     let steps = self.project.history().len();
@@ -193,19 +194,19 @@ impl KatarinaApp {
                         markers: job.draft.markers,
                     });
                     if self.project.history().len() != steps {
-                        self.say(MessageKind::Success, format!("장면 편집 감지: 컷 지점 {found}개"));
+                        self.say(MessageKind::Success, tf!("장면 편집 감지: 컷 지점 {found}개", found));
                     }
                 }
             }
             Err(SceneError::Stopped) => self.say(
                 MessageKind::Info,
-                "장면 편집 감지를 취소했습니다. 아무것도 바뀌지 않았습니다.",
+                t!("장면 편집 감지를 취소했습니다. 아무것도 바뀌지 않았습니다."),
             ),
             Err(SceneError::Read(error)) => {
                 log::warn!("could not read a clip for scene edit detection: {error}");
                 self.say(
                     MessageKind::Error,
-                    "클립을 읽지 못해 장면 편집 감지를 끝내지 못했습니다.",
+                    t!("클립을 읽지 못해 장면 편집 감지를 끝내지 못했습니다."),
                 );
             }
         }

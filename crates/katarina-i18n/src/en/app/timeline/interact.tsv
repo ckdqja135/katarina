@@ -1,0 +1,5 @@
+# crates/katarina-app/src/timeline/interact.rs — 클립 메뉴와 눈금자 마커 메뉴. 형식: crates/katarina-i18n/src/table.rs
+연결 해제	Unlink
+소스 모니터의 클립으로 바꾸기	Replace With Clip From Source Monitor
+마커 편집…	Edit Marker…
+마커 삭제	Delete Marker

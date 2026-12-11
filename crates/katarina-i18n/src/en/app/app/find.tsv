@@ -1,0 +1,23 @@
+# crates/katarina-app/src/app/find.rs — 찾기. 형식: crates/katarina-i18n/src/table.rs
+find_op	포함	Contains
+일치	Matches
+다음으로 시작	Begins With
+다음으로 끝남	Ends With
+포함 안 함	Does Not Contain
+찾을 글자를 넣으세요.	Enter the text to find.
+{total}개 중 {n}번째 일치	Match {n} of {total}
+일치하는 항목이 없습니다.	No matches found.
+찾기	Find
+찾을 위치:	Find in:
+찾기:	Find:
+찾을 글자	Text to Find
+검색:	Search:
+클립 이름 및 마커	Clip Names and Markers
+모두	All
+두 번째 찾을 글자	Second Text to Find
+일치:	Match:
+하나 이상	Any
+대소문자 구분	Case Sensitive
+검색 빈 만들기	Create Search Bin
+검색 빈 이름	Search Bin Name
+찾을 글자를 입력하세요.	Enter text to search for.

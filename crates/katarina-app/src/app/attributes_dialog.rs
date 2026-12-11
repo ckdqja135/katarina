@@ -9,6 +9,7 @@
 use eframe::egui::{self, Key, RichText};
 use katarina_core::attributes::{Attributes, is_attribute_effect};
 use katarina_core::{Clip, EditCommand, FxKind, TrackKind};
+use katarina_i18n::{t, t_dyn};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -91,39 +92,39 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(300.0);
                 let title = if draft.remove {
-                    "속성 제거"
+                    t!("속성 제거")
                 } else {
-                    "속성 붙여넣기"
+                    t!("속성 붙여넣기")
                 };
-                ui.label(RichText::new(title).font(theme::semibold(14.0)).color(theme::TEXT));
+                ui.label(RichText::new(title).font(theme::semibold(14.0)).color(theme::text()));
                 ui.add_space(8.0);
                 // 확인란을 켜면 "남긴다"가 아니라 "지운다"는 뜻이다(FilmCraft와 같다).
                 if draft.remove {
-                    ui.label(RichText::new("선택한 클립에서 체크한 속성이 제거됩니다.").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("선택한 클립에서 체크한 속성이 제거됩니다.")).color(theme::text_dim()));
                 }
                 let heading = |ui: &mut egui::Ui, text: &str| {
-                    ui.label(RichText::new(text).font(theme::semibold(12.0)).color(theme::TEXT));
+                    ui.label(RichText::new(text).font(theme::semibold(12.0)).color(theme::text()));
                 };
                 let what = &mut draft.what;
-                heading(ui, "비디오 속성");
+                heading(ui, t!("비디오 속성"));
                 ui.add_enabled_ui(draft.video, |ui| {
-                    ui.checkbox(&mut what.motion, "모션");
-                    ui.checkbox(&mut what.opacity, "불투명도");
-                    ui.checkbox(&mut what.time_remap, "시간 재매핑");
+                    ui.checkbox(&mut what.motion, t!("모션"));
+                    ui.checkbox(&mut what.opacity, t!("불투명도"));
+                    ui.checkbox(&mut what.time_remap, t!("시간 재매핑"));
                 });
-                heading(ui, "오디오 속성");
+                heading(ui, t!("오디오 속성"));
                 ui.add_enabled_ui(draft.audio, |ui| {
-                    ui.checkbox(&mut what.volume, "볼륨");
-                    ui.checkbox(&mut what.channel_volume, "채널 볼륨");
-                    ui.checkbox(&mut what.panner, "패너");
+                    ui.checkbox(&mut what.volume, t!("볼륨"));
+                    ui.checkbox(&mut what.channel_volume, t!("채널 볼륨"));
+                    ui.checkbox(&mut what.panner, t!("패너"));
                 });
-                heading(ui, "효과");
+                heading(ui, t!("효과"));
                 if draft.offered.is_empty() {
-                    ui.label(RichText::new("효과 없음").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("효과 없음")).color(theme::text_dim()));
                 }
                 for kind in &draft.offered {
                     let mut on = what.effects.contains(kind);
-                    if ui.checkbox(&mut on, kind.name()).changed() {
+                    if ui.checkbox(&mut on, t_dyn(kind.name())).changed() {
                         what.effects.retain(|k| k != kind);
                         if on {
                             what.effects.push(*kind);
@@ -132,7 +133,7 @@ impl KatarinaApp {
                 }
                 if !draft.remove {
                     ui.separator();
-                    ui.checkbox(&mut draft.scale_times, "속성 시간 비율 조정");
+                    ui.checkbox(&mut draft.scale_times, t!("속성 시간 비율 조정"));
                 }
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, true) {
                     done = Some(pressed);

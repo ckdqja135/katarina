@@ -1,0 +1,5 @@
+# app/app/subclip_dialog.rs
+하위 클립: {name}	Subclip: {name}
+끝:	End:
+트림을 하위 클립 경계로 제한	Restrict Trims To Subclip Boundaries
+시작:	In:

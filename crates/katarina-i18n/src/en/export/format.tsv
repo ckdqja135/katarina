@@ -1,0 +1,16 @@
+# export/format.rs
+애니메이션 GIF	Animated GIF
+파형 오디오	Waveform Audio
+AAC 오디오	AAC Audio
+정사각형 픽셀 (1.0)	Square Pixels (1.0)
+HD 아나모픽 1080(1.333)	HD Anamorphic 1080 (1.333)
+아나모픽 2:1(2.0)	Anamorphic 2:1 (2.0)
+ZIP (스캔 라인 1개)	ZIP (1 scan line)
+ZIP (스캔 라인 16개)	ZIP (16 scan lines)
+비압축(PCM)	Uncompressed (PCM)
+FLAC(무손실)	FLAC (lossless)
+16비트	16 bit
+24비트	24 bit
+32비트	32 bit
+32비트 부동 소수점	32 bit float
+DNxHR HQX (10비트)	DNxHR HQX (10-bit)

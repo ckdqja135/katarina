@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use katarina_i18n::{t_dyn, tf, tn};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
@@ -32,10 +33,8 @@ use crate::synthetic::SyntheticItem;
 use crate::time::{SeqFrame, Tick};
 use crate::timeline::{Ids, LinkMap, Marks, Sequence, TrackKind};
 
-/// 복제한 항목 이름에 붙는 말(FilmCraft "Copy").
-const COPY_SUFFIX: &str = "복사본";
 /// 새 빈의 이름(FilmCraft "New Bin").
-pub const NEW_BIN_NAME: &str = "새 빈";
+pub const NEW_BIN_NAME: &str = tn!("새 빈");
 
 /// 프로젝트 패널의 빈(폴더).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,7 +120,7 @@ impl Items<'_> {
         let id = AssetId(self.ids.fresh());
         self.bins.push(Bin {
             id,
-            name: NEW_BIN_NAME.to_string(),
+            name: t_dyn(NEW_BIN_NAME).to_string(),
         });
     }
 
@@ -186,9 +185,10 @@ impl Items<'_> {
         }
         let mut made = Vec::new();
         for &item in items {
-            let name = format!(
-                "{} {COPY_SUFFIX}",
-                self.item_name(item).ok_or(EditError::UnknownAsset(item))?
+            // 복제한 항목 이름 뒤에 붙는 말(FilmCraft "Copy").
+            let name = tf!(
+                "{name} 복사본",
+                name = self.item_name(item).ok_or(EditError::UnknownAsset(item))?
             );
             let id = if let Some(asset) = self.assets.iter().find(|a| a.id == item) {
                 let copy = MediaAsset {

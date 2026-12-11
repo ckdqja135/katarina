@@ -12,6 +12,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{AssetId, AudioChannels, ChannelMap, ClipId, EditCommand, MediaKind, TrackKind};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::{Action, KatarinaApp};
 use crate::dock::Panel;
@@ -111,7 +112,7 @@ impl KatarinaApp {
                     format: draft.format,
                     clips: draft.clips.clone(),
                 };
-                (!map.fits(n)).then(|| format!("오디오 클립마다 채널 1–{n} 가운데 하나 이상을 고르세요."))
+                (!map.fits(n)).then(|| tf!("오디오 클립마다 채널 1–{n} 가운데 하나 이상을 고르세요.", n))
             }
             ChannelsTarget::Clips(_) => None,
         };
@@ -121,9 +122,9 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.label(
-                    RichText::new("클립 수정: 오디오 채널")
+                    RichText::new(t!("클립 수정: 오디오 채널"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 match draft.target {
@@ -186,11 +187,16 @@ fn channel_box(ui: &mut egui::Ui, channels: &mut Vec<u16>, c: u16, text: &str, n
 /// 프로젝트 항목: 클립 채널 형식, 오디오 클립 수, 미디어 소스 채널 표.
 fn item_form(ui: &mut egui::Ui, draft: &mut ChannelsDraft, n: u16) {
     ui.horizontal(|ui| {
-        ui.label("클립 채널 형식:");
+        ui.label(t!("클립 채널 형식:"));
         for format in AudioChannels::ALL {
-            let r = ui.radio(draft.format == format, format.name());
+            let r = ui.radio(draft.format == format, t_dyn(format.name()));
             r.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::RadioButton, true, draft.format == format, format.name())
+                egui::WidgetInfo::selected(
+                    egui::Role::RadioButton,
+                    true,
+                    draft.format == format,
+                    t_dyn(format.name()),
+                )
             });
             if r.clicked() {
                 draft.format = format;
@@ -199,10 +205,10 @@ fn item_form(ui: &mut egui::Ui, draft: &mut ChannelsDraft, n: u16) {
         }
     });
     ui.horizontal(|ui| {
-        ui.label("오디오 클립 수:");
+        ui.label(t!("오디오 클립 수:"));
         let mut count = draft.clips.len() as u32;
         let r = ui.add(egui::DragValue::new(&mut count).range(1..=u32::from(n.max(1))));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "오디오 클립 수"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("오디오 클립 수")));
         if r.changed() {
             let count = count.max(1) as usize;
             // 새 클립은 다음 채널 하나(마지막 채널을 넘지 않는다).
@@ -214,17 +220,18 @@ fn item_form(ui: &mut egui::Ui, draft: &mut ChannelsDraft, n: u16) {
         }
     });
     ui.add_space(4.0);
-    ui.label(RichText::new("미디어 소스 채널").strong());
+    ui.label(RichText::new(t!("미디어 소스 채널")).strong());
     egui::Grid::new("audio-channel-matrix").striped(true).show(ui, |ui| {
         ui.label("");
         for c in 0..n {
-            ui.label(format!("채널 {}", c + 1));
+            ui.label(tf!("채널 {n}", n = c + 1));
         }
         ui.end_row();
         for (ci, channels) in draft.clips.iter_mut().enumerate() {
-            ui.label(format!("클립 {}", ci + 1));
+            ui.label(tf!("클립 {n}", n = ci + 1));
             for c in 0..n {
-                channel_box(ui, channels, c, "", &format!("클립 {} 채널 {}", ci + 1, c + 1));
+                let name = tf!("클립 {clip} 채널 {channel}", clip = ci + 1, channel = c + 1);
+                channel_box(ui, channels, c, "", &name);
             }
             ui.end_row();
         }
@@ -233,13 +240,13 @@ fn item_form(ui: &mut egui::Ui, draft: &mut ChannelsDraft, n: u16) {
 
 /// 타임라인 클립: 재생할 소스 채널(채널 1·2).
 fn clips_form(ui: &mut egui::Ui, draft: &mut ChannelsDraft) {
-    ui.label("선택한 오디오 클립이 재생할 소스 채널:");
+    ui.label(t!("선택한 오디오 클립이 재생할 소스 채널:"));
     if draft.clips.is_empty() {
         draft.clips.push(Vec::new());
     }
     ui.horizontal(|ui| {
         for c in 0..2 {
-            let text = format!("채널 {}", c + 1);
+            let text = tf!("채널 {n}", n = c + 1);
             channel_box(ui, &mut draft.clips[0], c, &text, &text);
         }
     });

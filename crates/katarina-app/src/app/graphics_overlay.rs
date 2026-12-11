@@ -16,6 +16,7 @@
 use eframe::egui::{self, Color32, CursorIcon, Event, Id, Key, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use katarina_core::graphic::{Content, GraphicEdit, ShapeKind};
 use katarina_core::{ClipId, GraphicLayer};
+use katarina_i18n::t;
 use katarina_text::raster::Affine;
 
 use super::graphics::{self, GraphicAction, LayerView, TextEdit};
@@ -162,7 +163,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
                 .as_ref()
                 .is_some_and(|e| e.clip == v.clip && e.index == v.index);
             let q = v.quad();
-            let colour = if editing { DANGER } else { theme::ACCENT };
+            let colour = if editing { DANGER } else { theme::accent() };
             painter.add(Shape::closed_line(q.to_vec(), Stroke::new(1.0, colour)));
             if editing {
                 continue;
@@ -185,24 +186,24 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
                 let r = Rect::from_center_size(h, vec2(size, size));
                 painter.rect_filled(r, 0.0, Color32::WHITE);
                 if n < 4 {
-                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside);
                 }
             }
             if let Some(corners) = corner_points(v) {
                 for c in corners {
                     painter.circle_filled(c, 3.0, Color32::WHITE);
-                    painter.circle_stroke(c, 3.0, Stroke::new(1.0, theme::ACCENT));
+                    painter.circle_stroke(c, 3.0, Stroke::new(1.0, theme::accent()));
                 }
             }
             let a = anchor_point(v);
-            painter.circle_stroke(a, 4.0, Stroke::new(1.0, theme::ACCENT));
+            painter.circle_stroke(a, 4.0, Stroke::new(1.0, theme::accent()));
             painter.line_segment(
                 [a - vec2(6.0, 0.0), a + vec2(6.0, 0.0)],
-                Stroke::new(1.0, theme::ACCENT),
+                Stroke::new(1.0, theme::accent()),
             );
             painter.line_segment(
                 [a - vec2(0.0, 6.0), a + vec2(0.0, 6.0)],
-                Stroke::new(1.0, theme::ACCENT),
+                Stroke::new(1.0, theme::accent()),
             );
         }
         if let Some(v) = &editing_view {
@@ -246,7 +247,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, picture: Rect, area: Rect
         return false;
     }
     let response = ui.interact(area, Id::unique("graphics-overlay"), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "그래픽 편집"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, t!("그래픽 편집")));
     // 포인터 모양.
     if let Some(p) = hover {
         let icon = match tool {
@@ -924,15 +925,15 @@ fn close_pen(app: &mut KatarinaApp, picture: Rect, actions: &mut Vec<Action>) {
 
 fn draw_pen(app: &KatarinaApp, painter: &egui::Painter, picture: Rect, hover: Option<Pos2>) {
     let pts: Vec<Pos2> = app.graphics.pen.iter().map(|p| pen_screen(app, picture, *p)).collect();
-    painter.add(Shape::line(pts.clone(), Stroke::new(1.0, theme::ACCENT)));
+    painter.add(Shape::line(pts.clone(), Stroke::new(1.0, theme::accent())));
     if let (Some(last), Some(h)) = (pts.last(), hover) {
-        painter.line_segment([*last, h], Stroke::new(1.0, theme::ACCENT.gamma_multiply(0.5)));
+        painter.line_segment([*last, h], Stroke::new(1.0, theme::accent().gamma_multiply(0.5)));
     }
     for (i, p) in pts.iter().enumerate() {
         painter.rect_filled(
             Rect::from_center_size(*p, vec2(6.0, 6.0)),
             0.0,
-            if i == 0 { theme::ACCENT } else { Color32::WHITE },
+            if i == 0 { theme::accent() } else { Color32::WHITE },
         );
     }
 }

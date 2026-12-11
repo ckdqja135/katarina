@@ -3,6 +3,8 @@
 //! 목록 순서, 이름, 확장자, 기본값은 FilmCraft(`crates/export/src/format.rs`, `settings.rs`)와 같다. FilmCraft에
 //! 있지만 번들 FFmpeg에 인코더가 없는 형식(H.265, AV1, APV, MP3)과 MXF는 아직 없다.
 
+use katarina_i18n::t;
+
 /// 내보내기 형식(형식 목록의 순서).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Format {
@@ -63,10 +65,10 @@ impl Format {
             Format::Targa => "Targa",
             Format::Dpx => "DPX",
             Format::OpenExr => "OpenEXR",
-            Format::Gif => "애니메이션 GIF",
-            Format::Wav => "파형 오디오",
+            Format::Gif => t!("애니메이션 GIF"),
+            Format::Wav => t!("파형 오디오"),
             Format::Aiff => "AIFF",
-            Format::Aac => "AAC 오디오",
+            Format::Aac => t!("AAC 오디오"),
             Format::Flac => "FLAC",
         }
     }
@@ -208,12 +210,12 @@ impl PixelAspect {
 
     pub fn label(self) -> &'static str {
         match self {
-            PixelAspect::Square => "정사각형 픽셀 (1.0)",
+            PixelAspect::Square => t!("정사각형 픽셀 (1.0)"),
             PixelAspect::D1Ntsc => "D1/DV NTSC(0.9091)",
             PixelAspect::D1Pal => "D1/DV PAL(1.0940)",
-            PixelAspect::HdAnamorphic => "HD 아나모픽 1080(1.333)",
+            PixelAspect::HdAnamorphic => t!("HD 아나모픽 1080(1.333)"),
             PixelAspect::DvcproHd => "DVCPRO HD(1.5)",
-            PixelAspect::Anamorphic2 => "아나모픽 2:1(2.0)",
+            PixelAspect::Anamorphic2 => t!("아나모픽 2:1(2.0)"),
         }
     }
 
@@ -312,7 +314,7 @@ impl DnxhrProfile {
             DnxhrProfile::Lb => "DNxHR LB",
             DnxhrProfile::Sq => "DNxHR SQ",
             DnxhrProfile::Hq => "DNxHR HQ",
-            DnxhrProfile::Hqx => "DNxHR HQX (10비트)",
+            DnxhrProfile::Hqx => t!("DNxHR HQX (10비트)"),
         }
     }
 
@@ -358,10 +360,10 @@ impl ExrCompression {
 
     pub fn label(self) -> &'static str {
         match self {
-            ExrCompression::None => "없음",
+            ExrCompression::None => t!("없음"),
             ExrCompression::Rle => "RLE",
-            ExrCompression::Zip1 => "ZIP (스캔 라인 1개)",
-            ExrCompression::Zip16 => "ZIP (스캔 라인 16개)",
+            ExrCompression::Zip1 => t!("ZIP (스캔 라인 1개)"),
+            ExrCompression::Zip16 => t!("ZIP (스캔 라인 16개)"),
         }
     }
 
@@ -393,8 +395,8 @@ impl AudioCodec {
     pub fn label(self) -> &'static str {
         match self {
             AudioCodec::Aac => "AAC",
-            AudioCodec::Pcm => "비압축(PCM)",
-            AudioCodec::Flac => "FLAC(무손실)",
+            AudioCodec::Pcm => t!("비압축(PCM)"),
+            AudioCodec::Flac => t!("FLAC(무손실)"),
         }
     }
 }
@@ -419,10 +421,10 @@ impl SampleSize {
 
     pub fn label(self) -> &'static str {
         match self {
-            SampleSize::Int16 => "16비트",
-            SampleSize::Int24 => "24비트",
-            SampleSize::Int32 => "32비트",
-            SampleSize::Float32 => "32비트 부동 소수점",
+            SampleSize::Int16 => t!("16비트"),
+            SampleSize::Int24 => t!("24비트"),
+            SampleSize::Int32 => t!("32비트"),
+            SampleSize::Float32 => t!("32비트 부동 소수점"),
         }
     }
 

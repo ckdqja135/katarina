@@ -103,6 +103,9 @@ jobs:
           ffmpeg-work/dist/ffmpeg -hide_banner -decoders | grep libdav1d
 
       - name: Build app
+        # 같은 버전 번호로 다시 낸 릴리스를 앱이 알아보도록 커밋을 넣는다(update.rs).
+        env:
+          KATARINA_BUILD_COMMIT: ${{ github.sha }}
         run: cargo build --release -p katarina-app --locked
 
       # 앱에 넣을 FFmpeg로 전체 테스트를 돌린다(프레임 순서·길이·A/V 싱크 포함).

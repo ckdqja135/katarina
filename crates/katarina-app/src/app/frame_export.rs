@@ -14,6 +14,7 @@ use std::thread::JoinHandle;
 use eframe::egui::{self, ComboBox, RichText, Ui};
 use katarina_core::{FrameRate, MediaKind, RenderPlan, SeqFrame};
 use katarina_export::{ExportError, Still, StillFormat, export_still, transparent_plan};
+use katarina_i18n::{t, tc, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::monitor::MonitorKind;
@@ -159,7 +160,7 @@ impl KatarinaApp {
 
     /// 잡은 프레임 하나의 계획과 얹을 자막(번인 그림 폴더와 함께).
     fn frame_plan(&self, d: &FrameDialog) -> Result<(RenderPlan, Option<(PathBuf, katarina_export::Overlay)>), String> {
-        let empty = || "내보낼 프레임이 없습니다.".to_string();
+        let empty = || t!("내보낼 프레임이 없습니다.").to_string();
         let at = SeqFrame(d.frame);
         match d.target {
             MonitorKind::Program => {
@@ -171,7 +172,7 @@ impl KatarinaApp {
                 }
                 let captions = self
                     .burn_captions(at, SeqFrame(at.0 + 1))
-                    .map_err(|e| format!("자막을 그리지 못했습니다: {e}"))?;
+                    .map_err(|e| tf!("자막을 그리지 못했습니다: {e}", e))?;
                 Ok((plan.slice(at, SeqFrame(at.0 + 1)), captions))
             }
             MonitorKind::Source => {
@@ -234,12 +235,12 @@ impl KatarinaApp {
         d.writer = None;
         match result {
             Ok(path) => {
-                let done = format!("프레임을 내보냈습니다: {}", path.display());
+                let done = tf!("프레임을 내보냈습니다: {path}", path = path.display());
                 self.say(MessageKind::Success, done.clone());
                 if d.import && !self.probe_import(path, Some(done)) {
                     self.say(
                         MessageKind::Error,
-                        "프레임을 내보냈지만 다른 파일을 가져오는 중이라 프로젝트로 가져오지 못했습니다.",
+                        t!("프레임을 내보냈지만 다른 파일을 가져오는 중이라 프로젝트로 가져오지 못했습니다."),
                     );
                 }
                 None
@@ -275,9 +276,9 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(440.0);
                 ui.label(
-                    RichText::new("프레임 내보내기")
+                    RichText::new(t!("프레임 내보내기"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 ui.add_enabled_ui(!writing && d.exists.is_none(), |ui| {
@@ -290,29 +291,29 @@ impl KatarinaApp {
                 // 어느 모니터의 무엇인지와 프레임 시각.
                 ui.add_space(6.0);
                 let monitor = match d.target {
-                    MonitorKind::Program => "프로그램",
-                    MonitorKind::Source => "소스",
+                    MonitorKind::Program => t!("프로그램"),
+                    MonitorKind::Source => t!("소스"),
                 };
-                let dim = |text: String| RichText::new(text).size(11.0).color(theme::TEXT_DIM);
+                let dim = |text: String| RichText::new(text).size(11.0).color(theme::text_dim());
                 ui.label(dim(format!("{monitor} — {} × {}", d.size.0, d.size.1)));
                 ui.add(egui::Label::new(dim(d.item.clone())).truncate());
-                ui.label(dim(format!("프레임 시간: {}", smpte(d.frame, d.rate))));
+                ui.label(dim(tf!("프레임 시간: {time}", time = smpte(d.frame, d.rate))));
                 // 확인·취소는 오른쪽 끝에서 아래쪽 남은 자리를 모두 차지하므로 맨 끝에 둔다.
                 if let Some(path) = &d.exists {
                     ui.add_space(6.0);
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("이미 있는 파일입니다: {}", path.display()))
+                            RichText::new(tf!("이미 있는 파일입니다: {path}", path = path.display()))
                                 .size(11.5)
                                 .color(theme::WARNING),
                         )
                         .wrap(),
                     );
                     ui.horizontal(|ui| {
-                        if ui.button("바꾸기").clicked() {
+                        if ui.button(t!("바꾸기")).clicked() {
                             done = Some(Choice::Replace);
                         }
-                        if ui.button("기존 파일 유지").clicked() {
+                        if ui.button(t!("기존 파일 유지")).clicked() {
                             done = Some(Choice::Keep);
                         }
                     });
@@ -320,8 +321,8 @@ impl KatarinaApp {
                     ui.add_space(10.0);
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("내보내는 중…").color(theme::TEXT_DIM));
-                        if ui.button("취소").clicked()
+                        ui.label(RichText::new(t!("내보내는 중…")).color(theme::text_dim()));
+                        if ui.button(t!("취소")).clicked()
                             && let Some((cancel, _)) = &d.writer
                         {
                             cancel.store(true, Ordering::Release);
@@ -363,15 +364,15 @@ impl KatarinaApp {
 fn fields(ui: &mut Ui, d: &mut FrameDialog, browse: &mut bool) {
     let row = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
         ui.horizontal(|ui| {
-            super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::TEXT_DIM));
+            super::panels::cell(ui, LABEL_W, RichText::new(name).color(theme::text_dim()));
             add(ui);
         });
     };
-    row(ui, "이름:", &mut |ui| {
+    row(ui, t!("이름:"), &mut |ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(f32::INFINITY));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "이름"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("이름")));
     });
-    row(ui, "형식:", &mut |ui| {
+    row(ui, t!("형식:"), &mut |ui| {
         let r = ComboBox::from_id_salt("frame-format")
             .selected_text(d.still.format.label())
             .show_ui(ui, |ui| {
@@ -380,14 +381,14 @@ fn fields(ui: &mut Ui, d: &mut FrameDialog, browse: &mut bool) {
                 }
             })
             .response;
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "형식"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("형식")));
     });
     // JPEG·BMP는 8비트만 쓴다.
     if !d.still.format.allows_16_bit() {
         d.still.sixteen_bit = false;
     }
-    row(ui, "비트 심도:", &mut |ui| {
-        let label = |sixteen: bool| if sixteen { "16비트" } else { "8비트" };
+    row(ui, t!("비트 심도:"), &mut |ui| {
+        let label = |sixteen: bool| if sixteen { t!("16비트") } else { t!("8비트") };
         let deep = d.still.format.allows_16_bit();
         let r = ComboBox::from_id_salt("frame-depth")
             .selected_text(label(d.still.sixteen_bit))
@@ -395,19 +396,19 @@ fn fields(ui: &mut Ui, d: &mut FrameDialog, browse: &mut bool) {
                 ui.selectable_value(&mut d.still.sixteen_bit, false, label(false));
                 ui.add_enabled_ui(deep, |ui| {
                     ui.selectable_value(&mut d.still.sixteen_bit, true, label(true))
-                        .on_disabled_hover_text("16비트는 PNG와 TIFF만 씁니다");
+                        .on_disabled_hover_text(t!("16비트는 PNG와 TIFF만 씁니다"));
                 });
             })
             .response;
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "비트 심도"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("비트 심도")));
     });
-    row(ui, "위치:", &mut |ui| {
-        *browse |= ui.button("찾아보기…").clicked();
+    row(ui, tc!("location", "위치:"), &mut |ui| {
+        *browse |= ui.button(t!("찾아보기…")).clicked();
         let r = ui.add(egui::TextEdit::singleline(&mut d.folder).desired_width(f32::INFINITY));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "위치"));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("위치")));
     });
     row(ui, "", &mut |ui| {
-        ui.checkbox(&mut d.import, "프로젝트로 가져오기");
+        ui.checkbox(&mut d.import, t!("프로젝트로 가져오기"));
     });
 }
 

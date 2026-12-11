@@ -1,0 +1,29 @@
+# crates/katarina-app/src/app/media_browser.rs — 미디어 브라우저. 형식: crates/katarina-i18n/src/table.rs
+# 표시할 파일 형식과 목록의 칸
+지원하는 모든 파일	All Supported Files
+비디오 파일	Video Files
+오디오 파일	Audio Files
+스틸 이미지	Still Images
+프로젝트 및 교환 파일	Project and Interchange Files
+크기	Size
+표시할 파일 형식	File Types Displayed
+# 가져오기
+{name}: 가져올 미디어 파일이 없습니다.	{name}: No media files to import.
+가져올 미디어가 없습니다. {errors}	There is no media to import. {errors}
+미디어 브라우저에서 가져왔습니다.	Imported from the Media Browser.
+가져왔습니다. 일부는 읽지 못했습니다: {errors}	Imported. Some files couldn't be read: {errors}
+# 도구줄과 장소
+뒤로	Go Back
+앞으로	Go Forward
+새로 고침	Refresh
+경로	Path
+즐겨찾기에서 제거	Remove from Favorites
+즐겨찾기에 추가	Add to Favorites
+즐겨찾기	Favorites
+로컬 드라이브	Local Drives
+최근 디렉터리	Recent Directories
+최근 디렉터리 지우기	Clear Recent Directories
+폴더를 읽을 수 없습니다: {error}	Can't read the folder: {error}
+표시할 파일이 없습니다.	No files to display.
+수집	Ingest
+수집 설정 열기	Open Ingest Settings

@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use eframe::egui::{self, Color32, Key, RichText};
 use katarina_core::relink::{self, Candidate, MatchOptions};
 use katarina_core::{AssetId, EditCommand, MediaInfo, Tick};
+use katarina_i18n::{t, tc, tf};
 
 use super::{KatarinaApp, MessageKind};
 use crate::{text, theme};
@@ -94,7 +95,7 @@ impl KatarinaApp {
         let offline = self.project.offline_media();
         if missing.is_empty() && (on_open || offline.is_empty()) {
             if !on_open {
-                self.say(MessageKind::Info, "연결이 끊긴 미디어가 없습니다.");
+                self.say(MessageKind::Info, t!("연결이 끊긴 미디어가 없습니다."));
             }
             return;
         }
@@ -143,14 +144,14 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.label(
-                    RichText::new("미디어 연결")
+                    RichText::new(t!("미디어 연결"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(6.0);
-                ui.label(format!(
-                    "클립 {}개의 미디어를 찾을 수 없습니다. 찾기, 폴더 검색 또는 오프라인 유지를 선택하세요.",
-                    rows.len()
+                ui.label(tf!(
+                    "클립 {n}개의 미디어를 찾을 수 없습니다. 찾기, 폴더 검색 또는 오프라인 유지를 선택하세요.",
+                    n = rows.len()
                 ));
                 ui.add_space(6.0);
                 egui::ScrollArea::both()
@@ -163,7 +164,7 @@ impl KatarinaApp {
                             .striped(true)
                             .spacing([14.0, 4.0])
                             .show(ui, |ui| {
-                                for h in ["클립 이름", "파일 이름", "파일 경로", "상태"] {
+                                for h in [t!("클립 이름"), t!("파일 이름"), t!("파일 경로"), t!("상태")] {
                                     ui.label(RichText::new(h).strong());
                                 }
                                 ui.end_row();
@@ -177,7 +178,11 @@ impl KatarinaApp {
                                     }
                                     ui.label(relink::file_name(&asset.info.path));
                                     ui.label(RichText::new(asset.info.path.display().to_string()).small());
-                                    let status = if asset.offline { "오프라인" } else { "없음" };
+                                    let status = if asset.offline {
+                                        t!("오프라인")
+                                    } else {
+                                        tc!("media", "없음")
+                                    };
                                     ui.label(RichText::new(status).color(MISSING));
                                     ui.end_row();
                                 }
@@ -185,37 +190,37 @@ impl KatarinaApp {
                     });
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("일치시킬 파일 속성:");
+                    ui.label(t!("일치시킬 파일 속성:"));
                     let o = &mut d.options;
-                    ui.checkbox(&mut o.file_name, "파일 이름");
-                    ui.checkbox(&mut o.extension, "파일 확장자");
-                    ui.checkbox(&mut o.clip_id, "클립 ID(지문)");
-                    ui.checkbox(&mut o.duration, "길이");
-                    ui.checkbox(&mut o.media_start, "미디어 시작");
-                    ui.checkbox(&mut o.metadata, "프레임 크기/속도");
+                    ui.checkbox(&mut o.file_name, t!("파일 이름"));
+                    ui.checkbox(&mut o.extension, t!("파일 확장자"));
+                    ui.checkbox(&mut o.clip_id, t!("클립 ID(지문)"));
+                    ui.checkbox(&mut o.duration, t!("길이"));
+                    ui.checkbox(&mut o.media_start, t!("미디어 시작"));
+                    ui.checkbox(&mut o.metadata, t!("프레임 크기/속도"));
                 });
-                ui.checkbox(&mut d.options.relink_others, "나머지 자동 재연결");
+                ui.checkbox(&mut d.options.relink_others, t!("나머지 자동 재연결"));
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("검색 위치:");
+                    ui.label(t!("검색 위치:"));
                     let edit = egui::TextEdit::singleline(&mut d.folder)
                         .desired_width((ui.available_width() * 0.5).min(360.0))
-                        .hint_text("폴더");
+                        .hint_text(t!("폴더"));
                     ui.add(edit)
-                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "폴더"));
-                    if ui.button("찾아보기…").clicked() {
+                        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("폴더")));
+                    if ui.button(t!("찾아보기…")).clicked() {
                         action = Some("browse");
                     }
-                    ui.checkbox(&mut d.exact_name, "정확한 이름만 일치");
+                    ui.checkbox(&mut d.exact_name, t!("정확한 이름만 일치"));
                     if ui
-                        .add_enabled(!busy && !d.folder.trim().is_empty(), egui::Button::new("검색"))
+                        .add_enabled(!busy && !d.folder.trim().is_empty(), egui::Button::new(t!("검색")))
                         .clicked()
                     {
                         action = Some("search");
                     }
                 });
                 if d.candidates.is_empty() && !busy {
-                    ui.label(RichText::new("후보 없음 — 폴더를 검색하거나 파일을 찾으세요.").weak());
+                    ui.label(RichText::new(t!("후보 없음 — 폴더를 검색하거나 파일을 찾으세요.")).weak());
                 }
                 egui::ScrollArea::vertical()
                     .id_salt("link-media-candidates")
@@ -224,9 +229,9 @@ impl KatarinaApp {
                     .show(ui, |ui| {
                         for (k, c) in d.candidates.iter().enumerate() {
                             let mark = match (c.ok, c.same_file) {
-                                (true, Some(true)) => "✔ 같은 파일",
-                                (true, _) => "✔ 일치",
-                                (false, Some(false)) => "✖ 다른 파일",
+                                (true, Some(true)) => t!("✔ 같은 파일"),
+                                (true, _) => t!("✔ 일치"),
+                                (false, Some(false)) => t!("✖ 다른 파일"),
                                 _ => "✖",
                             };
                             let line = format!("{mark}  {}", c.path.display());
@@ -245,7 +250,7 @@ impl KatarinaApp {
                 if busy {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("파일을 확인하는 중…");
+                        ui.label(t!("파일을 확인하는 중…"));
                     });
                 }
                 if !d.message.is_empty() {
@@ -254,17 +259,17 @@ impl KatarinaApp {
                 ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
                     for (id, label) in [
-                        ("offlineAll", "모두 오프라인"),
-                        ("offline", "오프라인"),
-                        ("cancel", "취소"),
-                        ("locate", "찾기…"),
+                        ("offlineAll", t!("모두 오프라인")),
+                        ("offline", t!("오프라인")),
+                        ("cancel", t!("취소")),
+                        ("locate", tc!("link_media", "찾기…")),
                     ] {
                         let enabled = id == "cancel" || !busy;
                         if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                             action = Some(id);
                         }
                     }
-                    let link = egui::Button::new(RichText::new("연결").color(Color32::WHITE)).fill(theme::ACCENT);
+                    let link = egui::Button::new(RichText::new(t!("연결")).color(Color32::WHITE)).fill(theme::accent());
                     if ui.add_enabled(!busy && d.candidate.is_some(), link).clicked() {
                         action = Some("link");
                     }
@@ -394,7 +399,7 @@ impl KatarinaApp {
             return;
         }
         let Ok(tools) = self.tools.clone() else {
-            self.say(MessageKind::Error, "FFmpeg를 찾지 못해 파일을 확인할 수 없습니다.");
+            self.say(MessageKind::Error, t!("FFmpeg를 찾지 못해 파일을 확인할 수 없습니다."));
             return;
         };
         let (tx, result) = mpsc::channel();
@@ -431,7 +436,7 @@ impl KatarinaApp {
                 if rows.get(d.row) == Some(&asset) {
                     d.candidate = candidates.iter().position(|c| c.ok);
                     d.message = if candidates.is_empty() {
-                        "해당 이름을 찾을 수 없습니다.".to_string()
+                        t!("해당 이름을 찾을 수 없습니다.").to_string()
                     } else {
                         String::new()
                     };
@@ -446,10 +451,11 @@ impl KatarinaApp {
                         .asset(asset)
                         .map(|a| relink::file_name(&a.info.path))
                         .unwrap_or_default();
-                    d.message = format!(
-                        "{}이(가) {old}와(과) 맞지 않습니다: {}",
-                        relink::file_name(&found.path),
-                        found.problems.join("; ")
+                    d.message = tf!(
+                        "{new}이(가) {old}와(과) 맞지 않습니다: {problems}",
+                        new = relink::file_name(&found.path),
+                        old,
+                        problems = found.problems.join("; ")
                     );
                     self.link_draft = Some(d);
                     return;
@@ -461,8 +467,8 @@ impl KatarinaApp {
                     self.say(
                         MessageKind::Success,
                         match n {
-                            1 => "미디어를 다시 연결했습니다.".to_string(),
-                            n => format!("미디어 {n}개를 다시 연결했습니다."),
+                            1 => t!("미디어를 다시 연결했습니다.").to_string(),
+                            n => tf!("미디어 {n}개를 다시 연결했습니다.", n),
                         },
                     );
                 }
@@ -519,18 +525,18 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(400.0);
                 ui.label(
-                    RichText::new("오프라인으로 만들기")
+                    RichText::new(t!("오프라인으로 만들기"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.label(format!(
-                    "선택한 클립 {}개를 오프라인으로 만듭니다. 다시 연결할 때까지 오프라인 슬레이트가 표시됩니다.",
-                    d.items.len()
+                ui.label(tf!(
+                    "선택한 클립 {n}개를 오프라인으로 만듭니다. 다시 연결할 때까지 오프라인 슬레이트가 표시됩니다.",
+                    n = d.items.len()
                 ));
                 ui.add_space(6.0);
-                ui.radio_value(&mut d.delete, false, "미디어 파일을 디스크에 유지");
-                ui.radio_value(&mut d.delete, true, "미디어 파일 삭제");
+                ui.radio_value(&mut d.delete, false, t!("미디어 파일을 디스크에 유지"));
+                ui.radio_value(&mut d.delete, true, t!("미디어 파일 삭제"));
                 done = super::tracks_dialog::buttons(ui, true);
             });
         if ctx.input(|i| i.key_pressed(Key::Enter)) {
@@ -566,7 +572,7 @@ impl KatarinaApp {
         if !self.applied(EditCommand::MakeOffline { items: d.items.clone() }, false) {
             return;
         }
-        let mut text = format!("항목 {}개를 오프라인으로 만들었습니다.", d.items.len());
+        let mut text = tf!("항목 {n}개를 오프라인으로 만들었습니다.", n = d.items.len());
         if d.delete {
             let (mut deleted, mut kept, mut busy) = (0, 0, 0);
             let mut seen: Vec<&Path> = Vec::new();
@@ -587,15 +593,16 @@ impl KatarinaApp {
                 }
             }
             if deleted > 0 {
-                text.push_str(&format!(" 미디어 파일 {deleted}개를 지웠습니다."));
+                text.push_str(&tf!(" 미디어 파일 {deleted}개를 지웠습니다.", deleted));
             }
             if kept > 0 {
-                text.push_str(&format!(
-                    " {kept}개는 가져온 파일과 같은지 확인할 수 없거나 이미지 시퀀스라 지우지 않았습니다."
+                text.push_str(&tf!(
+                    " {kept}개는 가져온 파일과 같은지 확인할 수 없거나 이미지 시퀀스라 지우지 않았습니다.",
+                    kept
                 ));
             }
             if busy > 0 {
-                text.push_str(&format!(" {busy}개는 다른 프로그램이 쓰고 있어 지우지 못했습니다."));
+                text.push_str(&tf!(" {busy}개는 다른 프로그램이 쓰고 있어 지우지 못했습니다.", busy));
             }
         }
         self.say(MessageKind::Success, text);

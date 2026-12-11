@@ -16,6 +16,7 @@ use std::thread;
 
 use eframe::egui::{self, DragValue, RichText};
 use katarina_core::{ClipId, EditCommand, GainMode, MediaKind, TrackKind};
+use katarina_i18n::{t, tf};
 use katarina_media::peak::{PeakRange, source_peak};
 
 use super::{Action, KatarinaApp};
@@ -169,9 +170,9 @@ impl KatarinaApp {
             .frame(frame)
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("오디오 게인")
+                    RichText::new(t!("오디오 게인"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(6.0);
                 egui::Grid::new("audio-gain")
@@ -179,10 +180,10 @@ impl KatarinaApp {
                     .spacing([12.0, 10.0])
                     .show(ui, |ui| {
                         for (i, (choice, label)) in [
-                            (Row::Set, "게인 설정:"),
-                            (Row::Adjust, "게인 조정:"),
-                            (Row::NormalizeMax, "최대 피크 정규화:"),
-                            (Row::NormalizeAll, "모든 피크 정규화:"),
+                            (Row::Set, t!("게인 설정:")),
+                            (Row::Adjust, t!("게인 조정:")),
+                            (Row::NormalizeMax, t!("최대 피크 정규화:")),
+                            (Row::NormalizeAll, t!("모든 피크 정규화:")),
                         ]
                         .into_iter()
                         .enumerate()
@@ -215,7 +216,7 @@ impl KatarinaApp {
                     });
                 ui.add_space(8.0);
                 let peak = readout.map_or("—".to_string(), |p| format!("{p:.1} dB"));
-                ui.label(RichText::new(format!("피크 진폭: {peak}")).color(theme::TEXT_DIM));
+                ui.label(RichText::new(tf!("피크 진폭: {peak}", peak)).color(theme::text_dim()));
                 ui.add_space(8.0);
                 // 정규화는 피크를 잰 뒤에 한다.
                 let ready = !normalize || known.as_ref().is_some_and(|k| !k.is_empty());

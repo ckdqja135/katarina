@@ -5,6 +5,8 @@
 
 use eframe::egui::{self, Key, RichText};
 
+use katarina_i18n::t;
+
 use super::KatarinaApp;
 use crate::guides::{Guide, GuideTemplate};
 use crate::monitor::{MonitorKind, MonitorView};
@@ -60,7 +62,7 @@ impl KatarinaApp {
         let kind = self.viewed_monitor().0;
         self.guide_dialog = Some(GuideDialog::Save {
             kind,
-            name: "안내선".into(),
+            name: t!("안내선").into(),
         });
     }
 
@@ -76,28 +78,28 @@ impl KatarinaApp {
         let names: Vec<String> = self.prefs.guide_templates.iter().map(|t| t.name.clone()).collect();
         let (mut act, mut close) = (None, false);
         let title = match dialog {
-            GuideDialog::Add { .. } => "안내선 추가",
-            GuideDialog::Save { .. } => "안내선을 템플릿으로 저장",
-            GuideDialog::Manage { .. } => "안내선 관리",
+            GuideDialog::Add { .. } => t!("안내선 추가"),
+            GuideDialog::Save { .. } => t!("안내선을 템플릿으로 저장"),
+            GuideDialog::Manage { .. } => t!("안내선 관리"),
         };
         let modal = egui::Modal::new(egui::Id::unique("guide dialog"))
             .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18)))
             .show(ctx, |ui| {
                 ui.set_width(260.0);
-                ui.label(RichText::new(title).font(theme::semibold(14.0)).color(theme::TEXT));
+                ui.label(RichText::new(title).font(theme::semibold(14.0)).color(theme::text()));
                 ui.add_space(8.0);
-                let dim = |text: &str| RichText::new(text).color(theme::TEXT_DIM);
+                let dim = |text: &str| RichText::new(text).color(theme::text_dim());
                 match &mut dialog {
                     GuideDialog::Add { kind, guide } => {
                         ui.horizontal(|ui| {
-                            ui.label(dim("방향:"));
-                            ui.radio_value(&mut guide.vertical, true, "세로");
-                            ui.radio_value(&mut guide.vertical, false, "가로");
+                            ui.label(dim(t!("방향:")));
+                            ui.radio_value(&mut guide.vertical, true, t!("세로"));
+                            ui.radio_value(&mut guide.vertical, false, t!("가로"));
                         });
                         ui.horizontal(|ui| {
-                            ui.label(dim("위치:"));
+                            ui.label(dim(t!("위치:")));
                             let r = ui.add(egui::DragValue::new(&mut guide.position).speed(1.0).suffix(" px"));
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "위치:"));
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("위치:")));
                         });
                         match super::tracks_dialog::buttons(ui, true) {
                             Some(true) => act = Some(Act::Add(*kind, *guide)),
@@ -107,9 +109,9 @@ impl KatarinaApp {
                     }
                     GuideDialog::Save { kind, name } => {
                         ui.horizontal(|ui| {
-                            ui.label(dim("이름:"));
+                            ui.label(dim(t!("이름:")));
                             let r = ui.text_edit_singleline(name);
-                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "이름:"));
+                            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("이름:")));
                         });
                         let ok = !name.trim().is_empty();
                         match super::tracks_dialog::buttons(ui, ok) {
@@ -120,7 +122,7 @@ impl KatarinaApp {
                     }
                     GuideDialog::Manage { kind, selected } => {
                         if names.is_empty() {
-                            ui.label(dim("저장된 안내선 템플릿 없음."));
+                            ui.label(dim(t!("저장된 안내선 템플릿 없음.")));
                         }
                         for (i, name) in names.iter().enumerate() {
                             if ui.selectable_label(*selected == Some(i), name).clicked() {
@@ -130,18 +132,22 @@ impl KatarinaApp {
                         ui.separator();
                         ui.horizontal(|ui| {
                             let chosen = selected.filter(|i| *i < names.len());
-                            if ui.add_enabled(chosen.is_some(), egui::Button::new("적용")).clicked()
+                            if ui
+                                .add_enabled(chosen.is_some(), egui::Button::new(t!("적용")))
+                                .clicked()
                                 && let Some(i) = chosen
                             {
                                 act = Some(Act::Apply(*kind, i));
                             }
-                            if ui.add_enabled(chosen.is_some(), egui::Button::new("삭제")).clicked()
+                            if ui
+                                .add_enabled(chosen.is_some(), egui::Button::new(t!("삭제")))
+                                .clicked()
                                 && let Some(i) = chosen
                             {
                                 act = Some(Act::Delete(i));
                                 *selected = None;
                             }
-                            close |= ui.button("닫기").clicked();
+                            close |= ui.button(t!("닫기")).clicked();
                         });
                     }
                 }

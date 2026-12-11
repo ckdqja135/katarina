@@ -5,6 +5,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::EditCommand;
+use katarina_i18n::t;
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -21,15 +22,15 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(
-                    RichText::new("중첩 시퀀스 이름")
+                    RichText::new(t!("중첩 시퀀스 이름"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("이름:").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("이름:")).color(theme::text_dim()));
                     let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "중첩 시퀀스 이름"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("중첩 시퀀스 이름")));
                     // 열리면 바로 이름을 고칠 수 있다(Enter는 확인).
                     if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         done = Some(true);

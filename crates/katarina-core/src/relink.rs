@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use katarina_i18n::{t, tf};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{MediaInfo, MediaKind};
@@ -151,16 +152,16 @@ pub fn check(
     let name_ok = on.eq_ignore_ascii_case(nn);
     let ext_ok = oe.eq_ignore_ascii_case(ne);
     if options.file_name && !name_ok {
-        c.problems.push(format!("파일 이름이 다릅니다({nn}, 원래 {on})"));
+        c.problems.push(tf!("파일 이름이 다릅니다({nn}, 원래 {on})", nn, on));
     }
     if options.extension && !ext_ok {
-        c.problems.push(format!("확장자가 다릅니다(.{ne}, 원래 .{oe})"));
+        c.problems.push(tf!("확장자가 다릅니다(.{ne}, 원래 .{oe})", ne, oe));
     }
     let identity = match identity_of(path) {
         Ok(id) => id,
         Err(e) => {
             c.problems
-                .push(format!("{}을(를) 읽을 수 없습니다: {e}", path.display()));
+                .push(tf!("{path}을(를) 읽을 수 없습니다: {e}", path = path.display(), e));
             c.score = u32::from(name_ok) * 4 + u32::from(ext_ok) * 2;
             return c;
         }
@@ -170,12 +171,13 @@ pub fn check(
         c.same_file = Some(same);
         if options.clip_id && !same {
             c.problems.push(if want.size != identity.size {
-                format!(
-                    "같은 파일이 아닙니다: {}바이트, 원래 {}바이트",
-                    identity.size, want.size
+                tf!(
+                    "같은 파일이 아닙니다: {new}바이트, 원래 {old}바이트",
+                    new = identity.size,
+                    old = want.size
                 )
             } else {
-                "같은 파일이 아닙니다: 내용 지문이 다릅니다".to_string()
+                t!("같은 파일이 아닙니다: 내용 지문이 다릅니다").to_string()
             });
         }
     }
@@ -186,7 +188,9 @@ pub fn check(
                 compare(old, &info, used, options, &mut c.problems);
                 c.info = Some(info);
             }
-            Err(e) => c.problems.push(format!("{}을(를) 열 수 없습니다: {e}", path.display())),
+            Err(e) => c
+                .problems
+                .push(tf!("{path}을(를) 열 수 없습니다: {e}", path = path.display(), e)),
         }
     }
     c.ok = c.problems.is_empty();
@@ -199,7 +203,7 @@ pub fn check(
 fn compare(old: &MediaInfo, new: &MediaInfo, used: Option<Tick>, options: &MatchOptions, problems: &mut Vec<String>) {
     // 사진과 동영상은 길이를 다루는 법이 달라 바꿔 넣을 수 없다.
     if old.kind != new.kind {
-        problems.push("종류가 다릅니다(동영상·소리 파일·사진)".to_string());
+        problems.push(t!("종류가 다릅니다(동영상·소리 파일·사진)").to_string());
         return;
     }
     let timed = matches!(old.kind, MediaKind::Movie | MediaKind::AudioOnly);
@@ -207,50 +211,47 @@ fn compare(old: &MediaInfo, new: &MediaInfo, used: Option<Tick>, options: &Match
         let one = old.frame_rate.frame_to_tick(1).0;
         let (a, b) = (new.duration(), old.duration());
         if (a.0 - b.0).abs() > one {
-            problems.push(format!(
-                "길이가 다릅니다({:.3}초, 원래 {:.3}초)",
-                a.0 as f64 / crate::TICKS_PER_SECOND as f64,
-                b.0 as f64 / crate::TICKS_PER_SECOND as f64
+            problems.push(tf!(
+                "길이가 다릅니다({new}초, 원래 {old}초)",
+                new = format!("{:.3}", a.0 as f64 / crate::TICKS_PER_SECOND as f64),
+                old = format!("{:.3}", b.0 as f64 / crate::TICKS_PER_SECOND as f64)
             ));
         }
     }
     if options.media_start && new.timecode != old.timecode {
-        let show = |t: &Option<String>| t.clone().unwrap_or_else(|| "없음".to_string());
-        problems.push(format!(
-            "미디어 시작이 다릅니다({}, 원래 {})",
-            show(&new.timecode),
-            show(&old.timecode)
+        let show = |t: &Option<String>| t.clone().unwrap_or_else(|| t!("없음").to_string());
+        problems.push(tf!(
+            "미디어 시작이 다릅니다({new}, 원래 {old})",
+            new = show(&new.timecode),
+            old = show(&old.timecode)
         ));
     }
     if options.metadata {
         if let (Some(a), Some(b)) = (&new.video, &old.video)
             && ((a.width, a.height) != (b.width, b.height) || (timed && new.frame_rate != old.frame_rate))
         {
-            problems.push(format!(
-                "영상이 다릅니다({}×{} {:.3}fps, 원래 {}×{} {:.3}fps)",
-                a.width,
-                a.height,
-                new.frame_rate.as_f64(),
-                b.width,
-                b.height,
-                old.frame_rate.as_f64()
+            problems.push(tf!(
+                "영상이 다릅니다({new}, 원래 {old})",
+                new = format!("{}×{} {:.3}fps", a.width, a.height, new.frame_rate.as_f64()),
+                old = format!("{}×{} {:.3}fps", b.width, b.height, old.frame_rate.as_f64())
             ));
         }
         if new.video.is_some() != old.video.is_some() {
-            problems.push("영상 스트림이 있고 없음이 다릅니다".to_string());
+            problems.push(t!("영상 스트림이 있고 없음이 다릅니다").to_string());
         }
         if let (Some(a), Some(b)) = (&new.audio, &old.audio)
             && a.channels != b.channels
         {
-            problems.push(format!(
-                "오디오 채널 수가 다릅니다({}, 원래 {})",
-                a.channels, b.channels
+            problems.push(tf!(
+                "오디오 채널 수가 다릅니다({new}, 원래 {old})",
+                new = a.channels,
+                old = b.channels
             ));
         }
     }
     // 시퀀스가 쓰는 구간이 새 파일 밖으로 나가면 클립이 깨진다(Katarina는 켜고 끌 수 없다).
     if timed && used.is_some_and(|end| end > new.duration()) {
-        problems.push("시퀀스에서 쓰는 구간보다 짧습니다".to_string());
+        problems.push(t!("시퀀스에서 쓰는 구간보다 짧습니다").to_string());
     }
 }
 

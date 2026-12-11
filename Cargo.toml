@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/katarina-i18n",
     "crates/katarina-core",
     "crates/katarina-text",
     "crates/katarina-media",
@@ -16,11 +17,15 @@ rust-version = "1.95"
 publish = false
 
 [workspace.dependencies]
+katarina-i18n = { path = "crates/katarina-i18n" }
 katarina-core = { path = "crates/katarina-core" }
 katarina-text = { path = "crates/katarina-text" }
 katarina-media = { path = "crates/katarina-media" }
 katarina-export = { path = "crates/katarina-export" }
 katarina-testkit = { path = "crates/katarina-testkit" }
+# AI 설정의 API 키를 운영체제 키체인(macOS 키체인, Windows 자격 증명 관리자)에 둔다. 기능을 켜지 않으면
+# 아무 말 없이 메모리에만 두므로 두 기능을 함께 켠다(각각 그 운영체제에서만 쓰인다).
+keyring = { version = "3.6", features = ["apple-native", "windows-native"] }
 
 # 미리보기는 디버그 빌드에서도 프레임 복사가 느려지지 않도록 의존성만 최적화한다.
 [profile.dev.package."*"]

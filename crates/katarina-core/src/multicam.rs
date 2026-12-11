@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use katarina_i18n::tf;
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{EditError, SourceRange};
@@ -604,7 +605,7 @@ pub(crate) fn create(
     let rate = settings.frame_rate;
     let starts = starts(&chosen, marks, markers, (sync, offset), rate)?;
     let name = match name.trim() {
-        "" => format!("{} 멀티캠", chosen[0].name()),
+        "" => tf!("{name} 멀티캠", name = chosen[0].name()),
         name => name.to_string(),
     };
     let mut seq = Sequence::new(name, settings, sample_rate, ids);
@@ -725,7 +726,7 @@ pub(crate) fn merge(
     let rate = settings.frame_rate;
     let starts = starts(&chosen, marks, markers, (sync, offset), rate)?;
     let name = match name.trim() {
-        "" => format!("{} - 병합됨", chosen[0].name()),
+        "" => tf!("{name} - 병합됨", name = chosen[0].name()),
         name => name.to_string(),
     };
     let mut seq = Sequence::new(name, settings, sample_rate, ids);

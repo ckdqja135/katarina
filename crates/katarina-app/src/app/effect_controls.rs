@@ -26,6 +26,7 @@ use katarina_core::{
     BALANCE_RANGE, Blend, CHANNEL_RANGE, Clip, ClipId, EditCommand, EffectEdit, Effects, Extra, Form, FrameRate, Fx,
     OPACITY_RANGE, POSITION_RANGE, Property, ROTATION_RANGE, SCALE_RANGE, SeqFrame, TrackKind, VOLUME_RANGE,
 };
+use katarina_i18n::{t, t_dyn, tc, tf};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -106,7 +107,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         let selected = app.motion_box == Some(clip.id);
         heading(
             ui,
-            "모션",
+            t!("모션"),
             Some(selected),
             !locked && moved(&e) != e,
             clip.id,
@@ -115,8 +116,8 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         );
         property_line(ui, &line, Property::Position, actions, |ui, actions| {
             let (mut x, mut y) = (cx, cy);
-            let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", "위치 X");
-            let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", "위치 Y");
+            let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", t!("위치 X"));
+            let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", t!("위치 Y"));
             let moved = Effects {
                 position: Some((tenths(x), tenths(y))),
                 ..e
@@ -126,7 +127,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         });
         property_line(ui, &line, Property::Scale, actions, |ui, actions| {
             let mut scale = f64::from(e.scale) / 10.0;
-            let r = number(ui, &mut scale, 0.5, SCALE_RANGE, "", "비율");
+            let r = number(ui, &mut scale, 0.5, SCALE_RANGE, "", tc!("motion", "비율"));
             let scaled = Effects {
                 scale: tenths(scale),
                 ..e
@@ -137,7 +138,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         ui.add_enabled_ui(!e.uniform_scale, |ui| {
             property_line(ui, &line, Property::ScaleWidth, actions, |ui, actions| {
                 let mut width = f64::from(e.scale_width) / 10.0;
-                let r = number(ui, &mut width, 0.5, SCALE_RANGE, "", "비율 너비");
+                let r = number(ui, &mut width, 0.5, SCALE_RANGE, "", t!("비율 너비"));
                 let widened = Effects {
                     scale_width: tenths(width),
                     ..e
@@ -148,8 +149,8 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         check_line(
             ui,
             *locked,
-            "균일 비율",
-            "균일 비율",
+            t!("균일 비율"),
+            t!("균일 비율"),
             e.uniform_scale,
             actions,
             |on| Action::SetEffects {
@@ -161,7 +162,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         );
         property_line(ui, &line, Property::Rotation, actions, |ui, actions| {
             let mut rotation = f64::from(e.rotation) / 10.0;
-            let r = number(ui, &mut rotation, 0.5, ROTATION_RANGE, "°", "회전");
+            let r = number(ui, &mut rotation, 0.5, ROTATION_RANGE, "°", t!("회전"));
             let turned = Effects {
                 rotation: tenths(rotation),
                 ..e
@@ -173,8 +174,8 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         let half = ((source.0 * 5) as i32, (source.1 * 5) as i32);
         property_line(ui, &line, Property::Anchor, actions, |ui, actions| {
             let (mut x, mut y) = e.anchor_px(source);
-            let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", "기준점 X");
-            let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", "기준점 Y");
+            let rx = number(ui, &mut x, 1.0, POSITION_RANGE, "", t!("기준점 X"));
+            let ry = number(ui, &mut y, 1.0, POSITION_RANGE, "", t!("기준점 Y"));
             let moved = Effects {
                 anchor: (tenths(x) - half.0, tenths(y) - half.1),
                 ..e
@@ -192,7 +193,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
                     .fixed_decimals(2),
             );
             let enabled = ui.is_enabled();
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "깜박임 방지 필터"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, t!("깜박임 방지 필터")));
             let calmed = Effects {
                 anti_flicker: (value * 100.0).round() as i32,
                 ..e
@@ -205,10 +206,10 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             blend: Blend::Normal,
             ..e
         };
-        heading(ui, "불투명도", None, !locked && reset != e, clip.id, reset, actions);
+        heading(ui, t!("불투명도"), None, !locked && reset != e, clip.id, reset, actions);
         property_line(ui, &line, Property::Opacity, actions, |ui, actions| {
             let mut opacity = f64::from(e.opacity) / 10.0;
-            let r = number(ui, &mut opacity, 0.5, OPACITY_RANGE, " %", "불투명도");
+            let r = number(ui, &mut opacity, 0.5, OPACITY_RANGE, " %", t!("불투명도"));
             let faded = Effects {
                 opacity: tenths(opacity),
                 ..e
@@ -238,8 +239,8 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             volume_bypass: false,
             ..e
         };
-        heading(ui, "볼륨", None, !locked && reset != e, clip.id, reset, actions);
-        bypass_line(ui, *locked, "볼륨 바이패스", e.volume_bypass, actions, |on| {
+        heading(ui, t!("볼륨"), None, !locked && reset != e, clip.id, reset, actions);
+        bypass_line(ui, *locked, t!("볼륨 바이패스"), e.volume_bypass, actions, |on| {
             Action::SetEffects {
                 clip: clip.id,
                 effects: Effects { volume_bypass: on, ..e },
@@ -249,7 +250,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         });
         property_line(ui, &line, Property::Volume, actions, |ui, actions| {
             let mut level = f64::from(e.volume) / 10.0;
-            let r = number(ui, &mut level, 0.1, VOLUME_RANGE, " dB", "레벨");
+            let r = number(ui, &mut level, 0.1, VOLUME_RANGE, " dB", t!("레벨"));
             let louder = Effects {
                 volume: tenths(level),
                 ..e
@@ -262,11 +263,19 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             channel_bypass: false,
             ..e
         };
-        heading(ui, "채널 볼륨", None, !locked && reset != e, clip.id, reset, actions);
+        heading(
+            ui,
+            t!("채널 볼륨"),
+            None,
+            !locked && reset != e,
+            clip.id,
+            reset,
+            actions,
+        );
         bypass_line(
             ui,
             *locked,
-            "채널 볼륨 바이패스",
+            t!("채널 볼륨 바이패스"),
             e.channel_bypass,
             actions,
             |on| Action::SetEffects {
@@ -282,7 +291,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         for (property, side) in [(Property::ChannelLeft, 0), (Property::ChannelRight, 1)] {
             property_line(ui, &line, property, actions, |ui, actions| {
                 let mut db = f64::from(if side == 0 { e.channel.0 } else { e.channel.1 }) / 10.0;
-                let r = number(ui, &mut db, 0.165, CHANNEL_RANGE, " dB", property.name());
+                let r = number(ui, &mut db, 0.165, CHANNEL_RANGE, " dB", t_dyn(property.name()));
                 let mut channel = e.channel;
                 *(if side == 0 { &mut channel.0 } else { &mut channel.1 }) = tenths(db);
                 report(
@@ -296,10 +305,10 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         }
         // 패너: 밸런스(바이패스가 없다).
         let reset = Effects { balance: 0, ..e };
-        heading(ui, "패너", None, !locked && reset != e, clip.id, reset, actions);
+        heading(ui, t!("패너"), None, !locked && reset != e, clip.id, reset, actions);
         property_line(ui, &line, Property::Balance, actions, |ui, actions| {
             let mut balance = f64::from(e.balance) / 10.0;
-            let r = number(ui, &mut balance, 0.5, BALANCE_RANGE, "", "밸런스");
+            let r = number(ui, &mut balance, 0.5, BALANCE_RANGE, "", t!("밸런스"));
             let panned = Effects {
                 balance: tenths(balance),
                 ..e
@@ -321,33 +330,33 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
     let here = clip.key_time(playhead, rate);
     for (index, keyed) in clip.fx.iter().enumerate() {
         let fx = &keyed.at(here);
-        let name = fx.kind.name();
+        let name = t_dyn(fx.kind.name());
         let edit = |command| Action::Edit(Box::new(command));
         ui.add_space(6.0);
         ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 // fx 단추: 켜져 있으면 밝고, 끄면 흐리고 빗금이 그어진다(FilmCraft와 같다).
                 let label = RichText::new("fx").font(theme::semibold(11.0)).color(if fx.enabled {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::TEXT_FAINT
+                    theme::text_faint()
                 });
                 let toggle = ui
                     .add(egui::Button::new(label).frame(false).min_size(vec2(ICON + 4.0, ICON)))
-                    .on_hover_text("효과 켜기/끄기");
+                    .on_hover_text(t!("효과 켜기/끄기"));
                 let enabled = ui.is_enabled();
                 toggle.widget_info(|| {
-                    egui::WidgetInfo::selected(egui::Role::Button, enabled, fx.enabled, format!("{name} 켜기/끄기"))
+                    egui::WidgetInfo::selected(egui::Role::Button, enabled, fx.enabled, tf!("{name} 켜기/끄기", name))
                 });
                 if !fx.enabled {
                     let r = toggle.rect.shrink2(vec2(3.0, 3.0));
                     ui.painter()
-                        .line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, theme::TEXT_FAINT));
+                        .line_segment([r.left_bottom(), r.right_top()], Stroke::new(1.0, theme::text_faint()));
                 }
                 if toggle.clicked() {
                     actions.push(edit(EditCommand::ToggleFx { clip: clip.id, index }));
                 }
-                let color = if fx.enabled { theme::TEXT } else { theme::TEXT_FAINT };
+                let color = if fx.enabled { theme::text() } else { theme::text_faint() };
                 // 이름의 오른쪽 클릭 메뉴: 지우기(FilmCraft와 같다).
                 let title = ui.add(
                     egui::Label::new(RichText::new(name).font(theme::semibold(12.0)).color(color))
@@ -355,7 +364,7 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                 );
                 title.context_menu(|ui| {
                     theme::menu_style(ui.style_mut());
-                    if ui.button("지우기").clicked() {
+                    if ui.button(t!("지우기")).clicked() {
                         actions.push(edit(EditCommand::RemoveFx { clip: clip.id, index }));
                         ui.close();
                     }
@@ -365,9 +374,9 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                     let can_reset = ui.is_enabled() && !keyed.is_default();
                     let reset = ui
                         .add_enabled(can_reset, egui::Button::new("↺").frame(false))
-                        .on_hover_text("효과 재설정");
+                        .on_hover_text(t!("효과 재설정"));
                     reset.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, can_reset, format!("{name} 재설정"))
+                        egui::WidgetInfo::labeled(egui::Role::Button, can_reset, tf!("{name} 재설정", name))
                     });
                     if reset.clicked() {
                         let defaults = Fx::new(fx.kind).values;
@@ -382,7 +391,7 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                 });
             });
             for (p, param) in fx.kind.params().iter().enumerate() {
-                let label = format!("{name} {}", param.name);
+                let label = format!("{name} {}", t_dyn(param.name));
                 let animated = keyed.is_animated(p);
                 // 숫자 매개변수에 키프레임이 있으면 그래프를 열 수 있다.
                 let graphed = animated && matches!(param.form, Form::Number { .. });
@@ -398,11 +407,11 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                                 egui::Role::Button,
                                 enabled,
                                 animated,
-                                format!("{label} 애니메이션 전환"),
+                                tf!("{label} 애니메이션 전환", label),
                             )
                         });
                         stopwatch(ui, rect, animated, watch.hovered());
-                        if watch.on_hover_text("애니메이션 전환").clicked() {
+                        if watch.on_hover_text(t!("애니메이션 전환")).clicked() {
                             actions.push(edit(EditCommand::ToggleFxAnimation {
                                 clip: clip.id,
                                 index,
@@ -414,7 +423,7 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                     super::panels::cell(
                         ui,
                         FX_NAME_W - TWIRL_W - ui.spacing().item_spacing.x,
-                        RichText::new(param.name).color(theme::TEXT_DIM),
+                        RichText::new(t_dyn(param.name)).color(theme::text_dim()),
                     );
                     // 곡선·휠·LUT은 색 보정 패널에서 바꾸고, 여기서는 상태만 보인다(FilmCraft와 같다).
                     let summary = match param.form {
@@ -426,20 +435,20 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                                 points == Fx::new(fx.kind).curve(p)
                             };
                             Some(if plain {
-                                "기본값".to_string()
+                                t!("기본값").to_string()
                             } else {
-                                format!("사용자 정의(점 {}개)", points.len())
+                                tf!("사용자 정의(점 {n}개)", n = points.len())
                             })
                         }
                         Form::Wheel => {
                             let (x, y) = fx.point(p);
                             Some(format!("{:.2}, {:.2}", f64::from(x) / 1000.0, f64::from(y) / 1000.0))
                         }
-                        Form::Lut => Some(fx.lut(p).map_or("없음".to_string(), |(name, _)| name.to_string())),
+                        Form::Lut => Some(fx.lut(p).map_or(t!("없음").to_string(), |(name, _)| name.to_string())),
                         _ => None,
                     };
                     if let Some(text) = summary {
-                        let r = ui.label(RichText::new(text).color(theme::TEXT_DIM));
+                        let r = ui.label(RichText::new(text).color(theme::text_dim()));
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &label));
                         return;
                     }
@@ -551,7 +560,7 @@ fn parameter(ui: &mut Ui, form: Form, value: &mut i32, label: &str) -> (egui::Re
                     .range(f64::from(min) / scale..=f64::from(max) / scale)
                     .speed((span / 400.0).max(1.0 / scale))
                     .fixed_decimals(usize::from(decimals))
-                    .suffix(unit),
+                    .suffix(t_dyn(unit)),
             );
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, label));
             *value = (real * scale).round() as i32;
@@ -577,8 +586,8 @@ fn parameter(ui: &mut Ui, form: Form, value: &mut i32, label: &str) -> (egui::Re
         Form::Choice(names) => {
             let mut chosen = *value as usize;
             let response = egui::ComboBox::from_id_salt(("fx-choice", label))
-                .selected_text(names.get(chosen).copied().unwrap_or_default())
-                .show_index(ui, &mut chosen, names.len(), |i| names[i]);
+                .selected_text(names.get(chosen).copied().map(t_dyn).unwrap_or_default())
+                .show_index(ui, &mut chosen, names.len(), |i| t_dyn(names[i]));
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, label));
             *value = chosen as i32;
             let changed = response.changed();
@@ -598,7 +607,7 @@ fn bypass_line(
     actions: &mut Vec<Action>,
     make: impl FnOnce(bool) -> Action,
 ) {
-    check_line(ui, locked, "바이패스", label, on, actions, make);
+    check_line(ui, locked, t!("바이패스"), label, on, actions, make);
 }
 
 /// 혼합 모드 줄: 이름과 고르기(27개, 키프레임이 없다).
@@ -610,20 +619,20 @@ fn blend_line(ui: &mut Ui, locked: bool, clip: ClipId, e: Effects, actions: &mut
             super::panels::cell(
                 ui,
                 NAME_W - ICON - gap,
-                RichText::new("혼합 모드").color(theme::TEXT_DIM),
+                RichText::new(t!("혼합 모드")).color(theme::text_dim()),
             );
             let mut chosen = e.blend;
             let enabled = ui.is_enabled();
             let response = egui::ComboBox::from_id_salt(("blend-mode", clip))
                 .width(130.0)
-                .selected_text(chosen.name())
+                .selected_text(t_dyn(chosen.name()))
                 .show_ui(ui, |ui| {
                     for b in Blend::ALL {
-                        ui.selectable_value(&mut chosen, b, b.name());
+                        ui.selectable_value(&mut chosen, b, t_dyn(b.name()));
                     }
                 })
                 .response;
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, "혼합 모드"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, t!("혼합 모드")));
             if chosen != e.blend {
                 actions.push(Action::SetEffects {
                     clip,
@@ -651,7 +660,7 @@ fn check_line(
         ui.horizontal(|ui| {
             let gap = ui.spacing().item_spacing.x;
             ui.add_space(ICON + gap);
-            super::panels::cell(ui, NAME_W - ICON - gap, RichText::new(text).color(theme::TEXT_DIM));
+            super::panels::cell(ui, NAME_W - ICON - gap, RichText::new(text).color(theme::text_dim()));
             let mut value = on;
             let response = ui.checkbox(&mut value, "");
             let enabled = ui.is_enabled();
@@ -672,7 +681,7 @@ fn property_line(
     values: impl FnOnce(&mut Ui, &mut Vec<Action>),
 ) {
     let (clip, rate, playhead) = (line.clip, line.rate, line.playhead);
-    let name = property.name();
+    let name = t_dyn(property.name());
     let keys: Vec<i64> = clip
         .keyframes
         .of(property)
@@ -690,10 +699,15 @@ fn property_line(
             let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
             let enabled = ui.is_enabled();
             watch.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, enabled, animated, format!("{name} 애니메이션 전환"))
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    enabled,
+                    animated,
+                    tf!("{name} 애니메이션 전환", name),
+                )
             });
             stopwatch(ui, rect, animated, watch.hovered());
-            if watch.on_hover_text("애니메이션 전환").clicked() {
+            if watch.on_hover_text(t!("애니메이션 전환")).clicked() {
                 actions.push(edit(EditCommand::ToggleAnimation {
                     clip: clip.id,
                     property,
@@ -703,7 +717,7 @@ fn property_line(
             super::panels::cell(
                 ui,
                 NAME_W - ICON - ui.spacing().item_spacing.x,
-                RichText::new(name).color(theme::TEXT_DIM),
+                RichText::new(name).color(theme::text_dim()),
             );
             ui.allocate_ui_with_layout(
                 vec2(VALUES_W, ICON + 4.0),
@@ -753,16 +767,16 @@ fn property_line(
 
 /// 시간 다시 매기기의 이름과 속도·속도 전환 줄(접근성 이름은 "시간 다시 매기기 속도", "속도 전환").
 fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
-    const NAME: &str = "시간 다시 매기기 속도";
+    let name = t!("시간 다시 매기기 속도");
     let (clip, rate, playhead) = (line.clip, line.rate, line.playhead);
     // 이름은 다른 효과의 이름(고를 수 있는 글자)과 같은 자리에서 시작한다.
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.add_space(ui.spacing().button_padding.x);
         ui.label(
-            RichText::new("시간 다시 매기기")
+            RichText::new(t!("시간 다시 매기기"))
                 .font(theme::semibold(12.0))
-                .color(theme::TEXT),
+                .color(theme::text()),
         );
     });
     let remap = clip.remap.as_ref();
@@ -781,13 +795,18 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             let (rect, watch) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
             let enabled = ui.is_enabled();
             watch.widget_info(|| {
-                egui::WidgetInfo::selected(egui::Role::Button, enabled, animated, format!("{NAME} 애니메이션 전환"))
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    enabled,
+                    animated,
+                    tf!("{name} 애니메이션 전환", name),
+                )
             });
             stopwatch(ui, rect, animated, watch.hovered());
             let hint = if clip.pace.is_normal() {
-                "애니메이션 전환"
+                t!("애니메이션 전환")
             } else {
-                "속도/지속 시간을 바꾼 클립에는 쓸 수 없습니다"
+                t!("속도/지속 시간을 바꾼 클립에는 쓸 수 없습니다")
             };
             if watch.on_hover_text(hint).clicked() {
                 actions.push(edit(EditCommand::ToggleRemap {
@@ -798,7 +817,7 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             super::panels::cell(
                 ui,
                 NAME_W - ICON - ui.spacing().item_spacing.x,
-                RichText::new("속도").color(theme::TEXT_DIM),
+                RichText::new(t!("속도")).color(theme::text_dim()),
             );
             ui.allocate_ui_with_layout(
                 vec2(VALUES_W, ICON + 4.0),
@@ -817,7 +836,7 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                             .suffix(" %"),
                     );
                     let enabled = ui.is_enabled() && animated;
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, NAME));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, name));
                     // 끄는 동안은 끌기를 시작한 구간을 바꾼다(길이가 바뀌어 재생 헤드가 다른 구간에 들어가도).
                     let id = egui::Id::unique(("remap-segment", clip.id));
                     if r.drag_started() {
@@ -846,7 +865,7 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             }
             let previous = keys.iter().rev().find(|&&f| f < playhead.0).copied();
             let next = keys.iter().find(|&&f| f > playhead.0).copied();
-            match navigator(ui, NAME, previous, on_key.is_some(), next) {
+            match navigator(ui, name, previous, on_key.is_some(), next) {
                 Some(Some(frame)) => actions.push(Action::Seek(SeqFrame(frame))),
                 Some(None) => actions.push(edit(EditCommand::ToggleRemapKey {
                     clip: clip.id,
@@ -867,17 +886,17 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
             super::panels::cell(
                 ui,
                 NAME_W - ICON - ui.spacing().item_spacing.x,
-                RichText::new("속도 전환").color(theme::TEXT_DIM),
+                RichText::new(t!("속도 전환")).color(theme::text_dim()),
             );
             let mut ramp = on_key.map_or(0, |k| k.ramp);
             let r = ui.add(
                 DragValue::new(&mut ramp)
                     .speed(0.5)
                     .range(0..=katarina_core::MAX_RAMP)
-                    .suffix(" 프레임"),
+                    .suffix(t!(" 프레임")),
             );
             let enabled = ui.is_enabled();
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, "속도 전환"));
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, enabled, t!("속도 전환")));
             if r.drag_started() {
                 actions.push(Action::EffectsDragStarted);
             }
@@ -899,38 +918,38 @@ fn remap_lines(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
     let reverse_limit = remap.zip(key).map_or(0, |(r, key)| r.reverse_limit(key, rate));
     let rows = [
         (
-            "전환 곡선",
+            t!("전환 곡선"),
             on_key.map_or(0, |k| i64::from(k.ease)),
             100,
             " %",
             (|v| RemapKeyChange::Ease(v as u8)) as fn(i64) -> RemapKeyChange,
         ),
         (
-            "정지 구간",
+            t!("정지 구간"),
             on_key.map_or(0, |k| k.hold),
             katarina_core::MAX_PAUSE,
-            " 프레임",
+            t!(" 프레임"),
             RemapKeyChange::Hold,
         ),
         // 거꾸로 재생은 앞 키프레임과 원본의 처음을 넘지 않는다.
         (
-            "거꾸로 재생",
+            t!("거꾸로 재생"),
             on_key.map_or(0, |k| k.reverse).min(reverse_limit),
             reverse_limit,
-            " 프레임",
+            t!(" 프레임"),
             RemapKeyChange::Reverse,
         ),
     ];
-    for (name, mut value, most, suffix, change) in rows {
-        // 곡선은 속도 전환이 있어야 쓴다.
-        let on = usable && key.is_some() && (name != "전환 곡선" || on_key.is_some_and(|k| k.ramp > 0));
+    for (k, (name, mut value, most, suffix, change)) in rows.into_iter().enumerate() {
+        // 곡선(첫 줄)은 속도 전환이 있어야 쓴다.
+        let on = usable && key.is_some() && (k > 0 || on_key.is_some_and(|k| k.ramp > 0));
         ui.add_enabled_ui(on, |ui| {
             ui.horizontal(|ui| {
                 ui.allocate_exact_size(vec2(lead, ICON), Sense::hover());
                 super::panels::cell(
                     ui,
                     NAME_W - ICON - ui.spacing().item_spacing.x,
-                    RichText::new(name).color(theme::TEXT_DIM),
+                    RichText::new(name).color(theme::text_dim()),
                 );
                 let r = ui.add(DragValue::new(&mut value).speed(0.5).range(0..=most).suffix(suffix));
                 let enabled = ui.is_enabled();
@@ -965,7 +984,7 @@ fn graph_twirl(ui: &mut Ui, shown: bool, clip: ClipId, target: KeyTarget, name: 
     let open = super::effect_controls_graph::is_open(ui.ctx(), clip, target);
     let enabled = ui.is_enabled();
     response
-        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, format!("{name} 그래프 표시")));
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, open, tf!("{name} 그래프 표시", name)));
     let c = twirl.center();
     let points = if open {
         vec![c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)]
@@ -977,7 +996,7 @@ fn graph_twirl(ui: &mut Ui, shown: bool, clip: ClipId, target: KeyTarget, name: 
         tint(enabled, response.hovered()),
         Stroke::NONE,
     ));
-    if response.on_hover_text("그래프 표시").clicked() {
+    if response.on_hover_text(t!("그래프 표시")).clicked() {
         super::effect_controls_graph::toggle(ui.ctx(), clip, target);
     }
 }
@@ -993,9 +1012,9 @@ pub(super) fn navigator(
 ) -> Option<Option<i64>> {
     let mut clicked = None;
     for (what, target, shape) in [
-        ("이전 키프레임", previous, Glyph::Left),
-        ("키프레임 추가/제거", None, Glyph::Diamond(on_key)),
-        ("다음 키프레임", next, Glyph::Right),
+        (t!("이전 키프레임"), previous, Glyph::Left),
+        (t!("키프레임 추가/제거"), None, Glyph::Diamond(on_key)),
+        (t!("다음 키프레임"), next, Glyph::Right),
     ] {
         let can = matches!(shape, Glyph::Diamond(_)) || target.is_some();
         let (rect, response) = ui.allocate_exact_size(vec2(ICON, ICON), Sense::click());
@@ -1019,9 +1038,9 @@ enum Glyph {
 
 fn tint(enabled: bool, hovered: bool) -> Color32 {
     match (enabled, hovered) {
-        (false, _) => theme::TEXT_FAINT,
-        (true, true) => theme::TEXT,
-        (true, false) => theme::TEXT_DIM,
+        (false, _) => theme::text_faint(),
+        (true, true) => theme::text(),
+        (true, false) => theme::text_dim(),
     }
 }
 
@@ -1029,7 +1048,7 @@ fn tint(enabled: bool, hovered: bool) -> Color32 {
 pub(super) fn stopwatch(ui: &Ui, rect: Rect, on: bool, hovered: bool) {
     let painter = ui.painter();
     let color = if on {
-        theme::ACCENT
+        theme::accent()
     } else {
         tint(ui.is_enabled(), hovered)
     };
@@ -1103,7 +1122,7 @@ fn heading(
 ) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        let text = RichText::new(title).font(theme::semibold(12.0)).color(theme::TEXT);
+        let text = RichText::new(title).font(theme::semibold(12.0)).color(theme::text());
         if ui.selectable_label(motion == Some(true), text).clicked() {
             actions.push(Action::SelectMotion((motion == Some(false)).then_some(clip)));
         }
@@ -1112,8 +1131,9 @@ fn heading(
             ui.add_space(SCROLL_BAR_SPACE);
             let button = ui
                 .add_enabled(can_reset, egui::Button::new("↺").frame(false))
-                .on_hover_text("효과 재설정");
-            button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_reset, format!("{title} 재설정")));
+                .on_hover_text(t!("효과 재설정"));
+            button
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can_reset, tf!("{title} 재설정", title)));
             if button.clicked() {
                 actions.push(Action::SetEffects {
                     clip,

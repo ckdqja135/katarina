@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use katarina_i18n::t;
+
 use super::bento;
 use crate::exchange::comp::{CItem, CKind, Document, Source, fnv, ticks_to_units, timecode_base, track_length, warn};
 use crate::exchange::{Gain, path_to_url, pcm};
@@ -55,7 +57,7 @@ impl W<'_> {
     }
     fn i32(&mut self, o: u32, p: &str, ty: &str, v: i64) {
         if v > i64::from(i32::MAX) || v < i64::from(i32::MIN) {
-            warn(self.warnings, "OMF의 32비트 위치에 들지 않는 시간은 잘랐습니다.");
+            warn(self.warnings, t!("OMF의 32비트 위치에 들지 않는 시간은 잘랐습니다."));
         }
         let v = v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
         self.b.set(o, p, ty, &v.to_be_bytes());
@@ -187,7 +189,7 @@ pub(crate) fn write(
     version: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<u8>, String> {
-    let comp = doc.compositions.first().ok_or("쓸 시퀀스가 없습니다")?;
+    let comp = doc.compositions.first().ok_or(t!("쓸 시퀀스가 없습니다"))?;
     let mut w = W {
         b: bento::Writer::new(),
         refs: HashMap::new(),
@@ -340,7 +342,7 @@ pub(crate) fn write(
     let cmob = w.mob(b"CMOB", new_uid(), &comp.name, &slots);
     mobs.insert(0, cmob);
     if w.inexact {
-        warn(w.warnings, "표본·프레임에 놓이지 않은 시간은 반올림했습니다.");
+        warn(w.warnings, t!("표본·프레임에 놓이지 않은 시간은 반올림했습니다."));
     }
     let ident = w.obj(b"IDNT");
     w.str(ident, "OMFI:IDNT:CompanyName", product);

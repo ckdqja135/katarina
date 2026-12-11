@@ -1,4 +1,5 @@
-//! 텍스트 패널: 자막 목록(FilmCraft의 텍스트 패널 자막 탭, `crates/ui-egui/src/panels/text.rs`).
+//! 텍스트 패널: 대본 탭([`super::transcript_tab`])과 자막 목록(FilmCraft의 텍스트 패널 자막 탭,
+//! `crates/ui-egui/src/panels/text.rs`).
 //!
 //! 자막마다 트랙과 시작·끝 시각, 글을 보여 주고 글을 바로 고친다. 입력란에서 나오면 한 번의 편집
 //! (자막 텍스트 편집)으로 남는다. 시각을 누르면 재생 헤드가 그 자막으로 가고 자막이 골라진다. 위의
@@ -10,6 +11,7 @@
 
 use eframe::egui::{self, Id, RichText, Ui, vec2};
 use katarina_core::{CaptionAlign, CaptionAnchor, CaptionId, CaptionStyle, EditCommand, Sequence, TrackId};
+use katarina_i18n::{t, tc, tf};
 
 use super::{Action, KatarinaApp};
 use crate::menu::Command;
@@ -18,6 +20,24 @@ use crate::theme;
 
 pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>) {
     let rect = ui.max_rect().shrink2(vec2(8.0, 6.0));
+    // 맨 위: 대본·자막 탭(FilmCraft와 같다).
+    let bar = egui::Rect::from_min_size(rect.min, vec2(rect.width(), 22.0));
+    let mut tabs = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(bar)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    super::transcript_tab::tabs(app, &mut tabs);
+    let rect = egui::Rect::from_min_max(egui::pos2(rect.left(), bar.bottom() + 6.0), rect.max);
+    if app.ai.tab.showing_transcript() {
+        let mut inner = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        super::transcript_tab::show(app, &mut inner, actions);
+        return;
+    }
     // 아래: 자막 트랙의 스타일 줄(목록은 그 위까지).
     let styled = app.project.sequence().is_some_and(|s| !s.caption_tracks().is_empty());
     let list = if styled {
@@ -41,7 +61,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     );
     let ui = &mut inner;
     let Some(sequence) = app.project.sequence() else {
-        ui.label(RichText::new("시퀀스가 없습니다").color(theme::TEXT_FAINT));
+        ui.label(RichText::new(t!("시퀀스가 없습니다")).color(theme::text_faint()));
         return;
     };
     let rate = sequence.frame_rate();
@@ -58,11 +78,10 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     rows.sort_by_key(|r| (r.2, r.1.clone()));
     let playhead = app.project.playhead();
     ui.horizontal(|ui| {
-        ui.label(RichText::new("자막").font(theme::semibold(12.0)));
         let add = Command::AddCaption;
         let enabled = app.enabled(add);
         if ui
-            .add_enabled(enabled, egui::Button::new("+ 자막 추가"))
+            .add_enabled(enabled, egui::Button::new(t!("+ 자막 추가")))
             .on_hover_text(format!("{} (⌘⌥C)", add.label()))
             .clicked()
         {
@@ -71,7 +90,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     });
     ui.add_space(6.0);
     if rows.is_empty() {
-        ui.label(RichText::new("재생 헤드 위치에 자막을 추가하세요(⌘⌥C)").color(theme::TEXT_FAINT));
+        ui.label(RichText::new(t!("재생 헤드 위치에 자막을 추가하세요(⌘⌥C)")).color(theme::text_faint()));
         return;
     }
     let selected = app.project.selected_captions().to_vec();
@@ -83,7 +102,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
                 let stamp = format!("{track}  {} – {}", smpte(start, rate), smpte(end, rate));
                 let label = RichText::new(stamp)
                     .size(11.0)
-                    .color(if on { theme::ACCENT } else { theme::TEXT_DIM });
+                    .color(if on { theme::accent() } else { theme::text_dim() });
                 if ui.add(egui::Button::new(label).frame(false)).clicked() {
                     actions.push(Action::Seek(katarina_core::SeqFrame(start)));
                     actions.push(Action::SelectCaption(id, false));
@@ -100,7 +119,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
                 .desired_width(ui.available_width());
             let response = ui.add(field);
             response
-                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, format!("자막 글 {}", id.0)));
+                .widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tf!("자막 글 {id}", id = id.0)));
             if focus == Some(id) {
                 response.request_focus();
                 response.scroll_to_me(Some(egui::Align::Center));
@@ -142,15 +161,15 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
     let mut next = style.clone();
     let copied = Id::unique("caption-style-copied");
     // 스타일 메뉴.
-    let menu = ui.menu_button("스타일", |ui| {
+    let menu = ui.menu_button(t!("스타일"), |ui| {
         theme::menu_style(ui.style_mut());
-        if ui.button("트랙 스타일 복사").clicked() {
+        if ui.button(t!("트랙 스타일 복사")).clicked() {
             ui.ctx().data_mut(|d| d.insert_temp(copied, style.clone()));
             ui.close();
         }
         let saved: Option<CaptionStyle> = ui.ctx().data(|d| d.get_temp(copied));
         if ui
-            .add_enabled(saved.is_some(), egui::Button::new("트랙 스타일 붙여넣기"))
+            .add_enabled(saved.is_some(), egui::Button::new(t!("트랙 스타일 붙여넣기")))
             .clicked()
         {
             if let Some(s) = saved {
@@ -160,7 +179,7 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
         }
     });
     menu.response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "자막 스타일 메뉴"));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("자막 스타일 메뉴")));
     // 트랙이 여럿이면 고른다.
     if sequence.caption_tracks().len() > 1 {
         let key = Id::unique("caption-style-track");
@@ -194,7 +213,7 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
             }
         });
     font.response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "자막 글꼴"));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("자막 글꼴")));
     let font_style = egui::ComboBox::from_id_salt("caption-font-style")
         .width(100.0)
         .height(300.0)
@@ -209,7 +228,7 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
         });
     font_style
         .response
-        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "자막 글꼴 스타일"));
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, t!("자막 글꼴 스타일")));
     // 크기: 끄는 동안은 고쳐 두었다가 놓을 때 바꾼다.
     let draft_key = Id::unique(("caption-size-draft", track.0));
     let draft: Option<f64> = ui.data(|d| d.get_temp(draft_key));
@@ -220,7 +239,7 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
             .speed(0.5)
             .suffix(" px"),
     );
-    size_field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, "자막 크기"));
+    size_field.widget_info(|| egui::WidgetInfo::labeled(egui::Role::SpinButton, true, t!("자막 크기")));
     if size_field.changed() {
         ui.data_mut(|d| d.insert_temp(draft_key, size));
     }
@@ -230,14 +249,14 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
     }
     let mut rgb = [next.color[0], next.color[1], next.color[2]];
     let swatch = egui::color_picker::color_edit_button_srgb(ui, &mut rgb);
-    swatch.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, "자막 글자 색"));
+    swatch.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ColorWell, true, t!("자막 글자 색")));
     next.color[..3].copy_from_slice(&rgb);
-    ui.checkbox(&mut next.background, "상자");
-    ui.label(RichText::new("정렬").color(theme::TEXT_DIM));
+    ui.checkbox(&mut next.background, t!("상자"));
+    ui.label(RichText::new(tc!("align", "정렬")).color(theme::text_dim()));
     for (align, letter, tip) in [
-        (CaptionAlign::Left, "L", "왼쪽 정렬"),
-        (CaptionAlign::Center, "C", "가운데 정렬"),
-        (CaptionAlign::Right, "R", "오른쪽 정렬"),
+        (CaptionAlign::Left, "L", t!("왼쪽 정렬")),
+        (CaptionAlign::Center, "C", t!("가운데 정렬")),
+        (CaptionAlign::Right, "R", t!("오른쪽 정렬")),
     ] {
         let r = ui.selectable_label(next.align == align, letter).on_hover_text(tip);
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, next.align == align, tip));
@@ -245,11 +264,11 @@ fn style_strip(ui: &mut Ui, sequence: &Sequence, actions: &mut Vec<Action>) {
             next.align = align;
         }
     }
-    ui.label(RichText::new("위치").color(theme::TEXT_DIM));
+    ui.label(RichText::new(tc!("position", "위치")).color(theme::text_dim()));
     for (anchor, letter, tip) in [
-        (CaptionAnchor::Top, "T", "위치: 위"),
-        (CaptionAnchor::Middle, "M", "위치: 가운데"),
-        (CaptionAnchor::Bottom, "B", "위치: 아래"),
+        (CaptionAnchor::Top, "T", t!("위치: 위")),
+        (CaptionAnchor::Middle, "M", t!("위치: 가운데")),
+        (CaptionAnchor::Bottom, "B", t!("위치: 아래")),
     ] {
         let r = ui.selectable_label(next.anchor == anchor, letter).on_hover_text(tip);
         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, next.anchor == anchor, tip));

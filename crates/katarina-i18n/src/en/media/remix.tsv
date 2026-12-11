@@ -1,0 +1,7 @@
+# media/remix.rs
+리믹스할 수 없는 샘플 레이트입니다.	The sample rate can't be remixed.
+음악이 너무 길어 리믹스할 수 없습니다(10분까지).	The music is too long to remix (up to 10 minutes).
+박자가 너무 많아 리믹스할 수 없습니다.	There are too many beats to remix.
+소리에서 박자를 찾지 못했습니다.	No beats were found in the sound.
+음악이 너무 짧아 리믹스할 수 없습니다.	The music is too short to remix.
+목표 길이가 이 음악에는 너무 짧습니다.	The target duration is too short for this music.

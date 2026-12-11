@@ -1,0 +1,13 @@
+# app/app/scene_dialog.rs
+감지된 각 컷 지점에서 자르기	Apply a cut at each detected cut point
+감지된 각 컷 지점으로 하위 클립 빈 만들기	Create a bin of subclips from each detected cut point
+감지된 각 컷 지점에 클립 마커 만들기	Create a clip marker at each detected cut point
+감도:	Sensitivity:
+FFmpeg를 찾지 못해 장면 편집 감지를 할 수 없습니다.	FFmpeg was not found, so Scene Edit Detection can't run.
+장면 편집 감지가 이미 진행 중입니다.	Scene Edit Detection is already running.
+시퀀스를 읽지 못해 장면 편집 감지를 시작하지 못했습니다.	Couldn't read the sequence, so Scene Edit Detection didn't start.
+장면 편집 감지에서 컷 지점을 찾지 못했습니다.	Scene Edit Detection found no cut points.
+분석한 시퀀스가 열려 있지 않아 장면 편집 감지를 적용하지 않았습니다.	The analyzed sequence is not open, so Scene Edit Detection wasn't applied.
+장면 편집 감지: 컷 지점 {found}개	Scene Edit Detection: cut points found: {found}
+장면 편집 감지를 취소했습니다. 아무것도 바뀌지 않았습니다.	Scene Edit Detection canceled. Nothing changed.
+클립을 읽지 못해 장면 편집 감지를 끝내지 못했습니다.	Couldn't read a clip, so Scene Edit Detection didn't finish.

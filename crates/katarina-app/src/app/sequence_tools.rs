@@ -4,6 +4,7 @@
 use eframe::egui::{self, Key, RichText};
 use katarina_core::simplify::{Keep, Simplify};
 use katarina_core::{ClipId, EditCommand, SeqFrame};
+use katarina_i18n::{t, tc, tf};
 
 use super::KatarinaApp;
 use crate::dock::Panel;
@@ -32,7 +33,7 @@ impl KatarinaApp {
             Some(frame) => self.seek(frame),
             None => self.say(
                 super::MessageKind::Error,
-                "소스 모니터의 프레임이 이 시퀀스에 쓰이지 않았습니다.",
+                t!("소스 모니터의 프레임이 이 시퀀스에 쓰이지 않았습니다."),
             ),
         }
     }
@@ -95,7 +96,7 @@ impl KatarinaApp {
     pub(super) fn open_simplify(&mut self) {
         if let Some(seq) = self.project.sequence() {
             self.simplify = Some(Simplify {
-                name: format!("{}(단순화)", seq.name),
+                name: tf!("{name}(단순화)", name = seq.name),
                 ..Simplify::default()
             });
         }
@@ -113,33 +114,33 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(
-                    RichText::new("시퀀스 단순화")
+                    RichText::new(t!("시퀀스 단순화"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("시퀀스 이름:").color(theme::TEXT_DIM));
+                    ui.label(RichText::new(t!("시퀀스 이름:")).color(theme::text_dim()));
                     let r = ui.add(egui::TextEdit::singleline(&mut draft.name).desired_width(200.0));
-                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, "시퀀스 이름"));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, t!("시퀀스 이름")));
                 });
                 let heading = |ui: &mut egui::Ui, text: &str| {
-                    ui.label(RichText::new(text).font(theme::semibold(12.0)).color(theme::TEXT));
+                    ui.label(RichText::new(text).font(theme::semibold(12.0)).color(theme::text()));
                 };
-                heading(ui, "제거");
-                ui.checkbox(&mut draft.remove_disabled, "비활성 클립");
-                ui.checkbox(&mut draft.remove_empty_tracks, "빈 트랙");
-                ui.checkbox(&mut draft.close_gaps, "간격");
-                ui.checkbox(&mut draft.remove_video_effects, "비디오 효과");
-                ui.checkbox(&mut draft.remove_audio_effects, "오디오 효과");
-                ui.checkbox(&mut draft.remove_text, "텍스트(그래픽 및 자막)");
-                heading(ui, "클립");
-                ui.checkbox(&mut draft.move_clips_down, "클립을 가능한 가장 낮은 트랙으로 이동");
+                heading(ui, t!("제거"));
+                ui.checkbox(&mut draft.remove_disabled, t!("비활성 클립"));
+                ui.checkbox(&mut draft.remove_empty_tracks, t!("빈 트랙"));
+                ui.checkbox(&mut draft.close_gaps, tc!("simplify", "간격"));
+                ui.checkbox(&mut draft.remove_video_effects, t!("비디오 효과"));
+                ui.checkbox(&mut draft.remove_audio_effects, t!("오디오 효과"));
+                ui.checkbox(&mut draft.remove_text, t!("텍스트(그래픽 및 자막)"));
+                heading(ui, tc!("simplify", "클립"));
+                ui.checkbox(&mut draft.move_clips_down, t!("클립을 가능한 가장 낮은 트랙으로 이동"));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("유지:").color(theme::TEXT_DIM));
-                    ui.radio_value(&mut draft.keep, Keep::Both, "비디오 및 오디오");
-                    ui.radio_value(&mut draft.keep, Keep::Video, "비디오만");
-                    ui.radio_value(&mut draft.keep, Keep::Audio, "오디오만");
+                    ui.label(RichText::new(t!("유지:")).color(theme::text_dim()));
+                    ui.radio_value(&mut draft.keep, Keep::Both, t!("비디오 및 오디오"));
+                    ui.radio_value(&mut draft.keep, Keep::Video, t!("비디오만"));
+                    ui.radio_value(&mut draft.keep, Keep::Audio, t!("오디오만"));
                 });
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, true) {
                     done = Some(pressed);

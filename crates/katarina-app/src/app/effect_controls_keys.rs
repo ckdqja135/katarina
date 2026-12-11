@@ -23,6 +23,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, ve
 use katarina_core::keyframe::Interp;
 use katarina_core::keyframe_edit::{KeyRef, KeyTarget};
 use katarina_core::{Clip, EditCommand, FrameRate, Project, SeqFrame, Tick};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::Action;
 use crate::theme;
@@ -203,7 +204,7 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
             egui::Align2::LEFT_CENTER,
             name,
             theme::ui(10.0),
-            theme::TEXT,
+            theme::text(),
         );
     }
 
@@ -212,7 +213,7 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
     with_state(ui.ctx(), |s| s.selected.retain(|k| alive.contains(k)));
 
     let response = ui.interact(area, egui::Id::unique("effect-controls-lane"), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, "키프레임 영역"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Canvas, true, t!("키프레임 영역")));
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let shift = ui.input(|i| i.modifiers.shift);
     let hit = |p: Pos2| {
@@ -370,8 +371,8 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
         Some(Gesture::Marquee { from, add }) => {
             if let Some(p) = pointer {
                 let rect = Rect::from_two_pos(from, p).intersect(keys_area);
-                painter.rect_filled(rect, 0.0, theme::ACCENT.gamma_multiply(0.15));
-                painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::ACCENT), egui::StrokeKind::Inside);
+                painter.rect_filled(rect, 0.0, theme::accent().gamma_multiply(0.15));
+                painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::accent()), egui::StrokeKind::Inside);
                 let inside: Vec<KeyRef> = shown
                     .iter()
                     .filter(|s| rect.contains(pos2(lane.x_of(s.frame as f64), s.y)))
@@ -430,7 +431,7 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
             continue;
         }
         // 접근성 이름만 단다(누르기는 영역이 받는다).
-        let label = format!("{} 키프레임 {}", s.name, s.nth);
+        let label = tf!("{name} 키프레임 {n}", name = s.name, n = s.nth);
         ui.interact(
             Rect::from_center_size(c, vec2(15.0, 15.0)),
             egui::Id::unique(("lane-key", s.key.clip, s.key.target, s.key.at)),
@@ -447,7 +448,7 @@ pub(super) fn finish(ui: &mut Ui, project: &Project, clips: &[&Clip], bottom: f3
         let c = pos2(lane.x_of(frame as f64), y);
         if keys_area.expand(8.0).contains(c) {
             // 접근성 이름만 단다(누르기는 영역이 받는다).
-            let label = format!("시간 다시 매기기 속도 키프레임 {}", key + 1);
+            let label = tf!("시간 다시 매기기 속도 키프레임 {n}", n = key + 1);
             ui.interact(
                 Rect::from_center_size(c, vec2(15.0, 15.0)),
                 egui::Id::unique(("lane-mark", clip, key)),
@@ -575,7 +576,7 @@ pub(super) fn menu_body(ui: &mut Ui, key: KeyRef, current: Option<Interp>, actio
     theme::menu_style(ui.style_mut());
     let (selected, can_paste) = with_state(ui.ctx(), |s| (s.selected.clone(), s.can_paste));
     let keys = if selected.contains(&key) { selected } else { vec![key] };
-    for (label, cut) in [("잘라내기", true), ("복사", false)] {
+    for (label, cut) in [(t!("잘라내기"), true), (t!("복사"), false)] {
         if ui.button(label).clicked() {
             actions.push(Action::CopyKeys {
                 keys: keys.clone(),
@@ -584,11 +585,11 @@ pub(super) fn menu_body(ui: &mut Ui, key: KeyRef, current: Option<Interp>, actio
             ui.close();
         }
     }
-    if ui.add_enabled(can_paste, egui::Button::new("붙여넣기")).clicked() {
+    if ui.add_enabled(can_paste, egui::Button::new(t!("붙여넣기"))).clicked() {
         actions.push(Action::PasteKeys);
         ui.close();
     }
-    if ui.button("지우기").clicked() {
+    if ui.button(t!("지우기")).clicked() {
         actions.push(Action::Edit(Box::new(EditCommand::DeleteKeyframes {
             keys: keys.clone(),
         })));
@@ -599,7 +600,10 @@ pub(super) fn menu_body(ui: &mut Ui, key: KeyRef, current: Option<Interp>, actio
         if n == 5 {
             ui.separator();
         }
-        if ui.selectable_label(current == Some(interp), interp.name()).clicked() {
+        if ui
+            .selectable_label(current == Some(interp), t_dyn(interp.name()))
+            .clicked()
+        {
             actions.push(Action::Edit(Box::new(EditCommand::SetInterpolation {
                 keys: keys.clone(),
                 interp,

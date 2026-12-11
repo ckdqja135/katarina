@@ -1,0 +1,7 @@
+# crates/katarina-app/src/prefs.rs — 오디오 미터 막대 모양. 형식: crates/katarina-i18n/src/table.rs
+# 보이스오버 녹음 이름의 기본값 "보이스오버"는 설정 파일에 한국어로 남고, 쓸 때 t_dyn으로 옮긴다.
+매끄러운 막대	Smooth Bars
+LED 칸	LED Segments
+가는 막대	Thin Bars
+둥근 막대	Rounded Bars
+보이스오버	Voice-over

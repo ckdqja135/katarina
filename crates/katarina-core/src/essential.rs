@@ -19,6 +19,7 @@
 //!
 //! 값은 다른 Katarina 값처럼 0.1 단위 정수다. 양 0–10은 0–100, dB·LUFS·감도·팬은 0.1 단위, 페이드는 ms다.
 
+use katarina_i18n::{t, tc, tn};
 use serde::{Deserialize, Serialize};
 
 use crate::edit::EditError;
@@ -51,10 +52,10 @@ impl AudioType {
     /// 이름(FilmCraft 한국어).
     pub fn name(self) -> &'static str {
         match self {
-            AudioType::Dialogue => "대화",
-            AudioType::Music => "음악",
-            AudioType::Sfx => "효과음",
-            AudioType::Ambience => "앰비언스",
+            AudioType::Dialogue => t!("대화"),
+            AudioType::Music => t!("음악"),
+            AudioType::Sfx => t!("효과음"),
+            AudioType::Ambience => t!("앰비언스"),
         }
     }
 
@@ -85,10 +86,10 @@ impl AudioType {
     /// 유형 지정의 작업 내역 이름(FilmCraft "Set Audio Type to {type}", 한국어가 없어 새로 지었다).
     pub fn assign_label(self) -> &'static str {
         match self {
-            AudioType::Dialogue => "오디오 유형을 대화로 지정",
-            AudioType::Music => "오디오 유형을 음악으로 지정",
-            AudioType::Sfx => "오디오 유형을 효과음으로 지정",
-            AudioType::Ambience => "오디오 유형을 앰비언스로 지정",
+            AudioType::Dialogue => t!("오디오 유형을 대화로 지정"),
+            AudioType::Music => t!("오디오 유형을 음악으로 지정"),
+            AudioType::Sfx => t!("오디오 유형을 효과음으로 지정"),
+            AudioType::Ambience => t!("오디오 유형을 앰비언스로 지정"),
         }
     }
 }
@@ -108,13 +109,13 @@ pub enum Section {
 impl Section {
     pub fn name(self) -> &'static str {
         match self {
-            Section::Loudness => "라우드니스",
-            Section::Repair => "복구",
-            Section::Clarity => "명료도",
-            Section::Creative => "크리에이티브",
-            Section::Ducking => "더킹",
-            Section::Duration => "길이",
-            Section::Pan => "팬",
+            Section::Loudness => t!("라우드니스"),
+            Section::Repair => tc!("essential", "복구"),
+            Section::Clarity => t!("명료도"),
+            Section::Creative => t!("크리에이티브"),
+            Section::Ducking => t!("더킹"),
+            Section::Duration => tc!("essential", "길이"),
+            Section::Pan => t!("팬"),
         }
     }
 
@@ -168,16 +169,16 @@ pub enum SlotId {
 impl SlotId {
     pub fn name(self) -> &'static str {
         match self {
-            SlotId::Noise => "노이즈 감소",
-            SlotId::Rumble => "럼블 감소",
-            SlotId::DeHum => "험 제거",
-            SlotId::DeEss => "치찰음 제거",
-            SlotId::DeReverb => "잔향 감소",
-            SlotId::Dynamics => "다이내믹",
+            SlotId::Noise => t!("노이즈 감소"),
+            SlotId::Rumble => t!("럼블 감소"),
+            SlotId::DeHum => t!("험 제거"),
+            SlotId::DeEss => t!("치찰음 제거"),
+            SlotId::DeReverb => t!("잔향 감소"),
+            SlotId::Dynamics => t!("다이내믹"),
             SlotId::Eq => "EQ",
-            SlotId::Enhance => "음성 향상",
-            SlotId::Reverb => "잔향",
-            SlotId::Width => "스테레오 폭",
+            SlotId::Enhance => t!("음성 향상"),
+            SlotId::Reverb => t!("잔향"),
+            SlotId::Width => t!("스테레오 폭"),
         }
     }
 }
@@ -355,8 +356,8 @@ pub struct EssentialSound {
     pub mute: bool,
 }
 
-/// 기본값 사전 설정의 이름.
-pub const DEFAULT_PRESET: &str = "(기본값)";
+/// 기본값 사전 설정의 이름(한국어 그대로, 보일 때 옮긴다).
+pub const DEFAULT_PRESET: &str = tn!("(기본값)");
 
 /// 기본 사운드 설정 하나의 변경(패널의 컨트롤 하나).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -809,6 +810,7 @@ impl Clip {
 /// 명료도 ▸ EQ의 사전 설정: 밴드마다 (주파수 Hz, 양 10에서의 게인 dB). 로우·하이는 셸프, 가운데는 Q가 있는 피크다.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EqPreset {
+    /// 한국어 그대로인 이름(클립 설정에 남고 이름으로 찾는다). 보일 때 `katarina_i18n::t_dyn`으로 옮긴다.
     pub name: &'static str,
     pub low: (f64, f64),
     pub mid: (f64, f64),
@@ -818,56 +820,56 @@ pub struct EqPreset {
 
 pub const EQ_PRESETS: &[EqPreset] = &[
     EqPreset {
-        name: "균형 잡힌 음성",
+        name: tn!("균형 잡힌 음성"),
         low: (120.0, -3.0),
         mid: (3000.0, 3.0),
         mid_q: 1.0,
         high: (10000.0, 2.0),
     },
     EqPreset {
-        name: "프레즌스 리프트",
+        name: tn!("프레즌스 리프트"),
         low: (100.0, 0.0),
         mid: (4000.0, 5.0),
         mid_q: 0.8,
         high: (12000.0, 1.0),
     },
     EqPreset {
-        name: "따뜻한 음성",
+        name: tn!("따뜻한 음성"),
         low: (200.0, 3.0),
         mid: (3500.0, 1.5),
         mid_q: 1.0,
         high: (9000.0, -2.0),
     },
     EqPreset {
-        name: "탁한 소리 제거",
+        name: tn!("탁한 소리 제거"),
         low: (100.0, -2.0),
         mid: (300.0, -6.0),
         mid_q: 1.4,
         high: (10000.0, 1.0),
     },
     EqPreset {
-        name: "거친 소리 완화",
+        name: tn!("거친 소리 완화"),
         low: (100.0, 0.0),
         mid: (3200.0, -5.0),
         mid_q: 1.2,
         high: (9000.0, -2.0),
     },
     EqPreset {
-        name: "밝은 공간",
+        name: tn!("밝은 공간"),
         low: (100.0, 0.0),
         mid: (3000.0, 1.0),
         mid_q: 1.0,
         high: (8000.0, 6.0),
     },
     EqPreset {
-        name: "라디오 음성",
+        name: tn!("라디오 음성"),
         low: (150.0, -10.0),
         mid: (2500.0, 6.0),
         mid_q: 1.0,
         high: (6000.0, -8.0),
     },
     EqPreset {
-        name: "전화",
+        name: tn!("전화"),
         low: (400.0, -18.0),
         mid: (1500.0, 6.0),
         mid_q: 0.7,
@@ -882,6 +884,7 @@ pub fn eq_preset(name: &str) -> Option<&'static EqPreset> {
 /// 크리에이티브 ▸ 잔향의 사전 설정: 스튜디오 리버브의 공간 크기·감쇠·고주파 감쇠(%).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReverbPreset {
+    /// 한국어 그대로인 이름([`EqPreset::name`]과 같다).
     pub name: &'static str,
     pub room: f64,
     pub decay: f64,
@@ -890,43 +893,43 @@ pub struct ReverbPreset {
 
 pub const REVERB_PRESETS: &[ReverbPreset] = &[
     ReverbPreset {
-        name: "작은 방",
+        name: tn!("작은 방"),
         room: 25.0,
         decay: 25.0,
         damping: 60.0,
     },
     ReverbPreset {
-        name: "따뜻한 방",
+        name: tn!("따뜻한 방"),
         room: 40.0,
         decay: 35.0,
         damping: 80.0,
     },
     ReverbPreset {
-        name: "중형 룸",
+        name: tn!("중형 룸"),
         room: 50.0,
         decay: 45.0,
         damping: 50.0,
     },
     ReverbPreset {
-        name: "밝은 스튜디오",
+        name: tn!("밝은 스튜디오"),
         room: 45.0,
         decay: 40.0,
         damping: 15.0,
     },
     ReverbPreset {
-        name: "대형 홀",
+        name: tn!("대형 홀"),
         room: 85.0,
         decay: 70.0,
         damping: 40.0,
     },
     ReverbPreset {
-        name: "석조 교회",
+        name: tn!("석조 교회"),
         room: 100.0,
         decay: 92.0,
         damping: 30.0,
     },
     ReverbPreset {
-        name: "야외",
+        name: tn!("야외"),
         room: 90.0,
         decay: 15.0,
         damping: 70.0,
@@ -940,6 +943,7 @@ pub fn reverb_preset(name: &str) -> Option<&'static ReverbPreset> {
 /// 한 유형의 이름 붙은 기본 사운드 설정.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SoundPreset {
+    /// 이름. 내장 사전 설정은 한국어 그대로다(클립 설정에 남는다). 보일 때 `katarina_i18n::t_dyn`으로 옮긴다.
     pub name: String,
     /// 설정(유형은 `settings.kind`).
     pub settings: EssentialSound,
@@ -962,87 +966,87 @@ pub fn builtin_presets() -> Vec<SoundPreset> {
     };
     vec![
         mk(Dialogue, DEFAULT_PRESET, &|_| {}),
-        mk(Dialogue, "균형 잡힌 음성", &|s| {
+        mk(Dialogue, tn!("균형 잡힌 음성"), &|s| {
             s.repair.rumble = Slot::at(40);
             s.clarity.dynamics = Slot::at(40);
             s.clarity.eq = Slot::at(50);
-            s.clarity.eq_preset = "균형 잡힌 음성".into();
+            s.clarity.eq_preset = tn!("균형 잡힌 음성").into();
         }),
-        mk(Dialogue, "잡음 섞인 대화 정리", &|s| {
+        mk(Dialogue, tn!("잡음 섞인 대화 정리"), &|s| {
             s.repair.noise = Slot::at(60);
             s.repair.rumble = Slot::at(50);
             s.repair.dehum = Slot::at(50);
             s.clarity.dynamics = Slot::at(30);
         }),
-        mk(Dialogue, "팟캐스트 음성", &|s| {
+        mk(Dialogue, tn!("팟캐스트 음성"), &|s| {
             s.repair.rumble = Slot::at(50);
             s.repair.deess = Slot::at(40);
             s.clarity.dynamics = Slot::at(60);
             s.clarity.eq = Slot::at(60);
-            s.clarity.eq_preset = "프레즌스 리프트".into();
+            s.clarity.eq_preset = tn!("프레즌스 리프트").into();
             s.clarity.enhance = Slot::at(70);
         }),
-        mk(Dialogue, "울리는 목소리 건조하게", &|s| {
+        mk(Dialogue, tn!("울리는 목소리 건조하게"), &|s| {
             s.repair.reverb = Slot::at(60);
             s.repair.rumble = Slot::at(40);
             s.clarity.eq = Slot::at(40);
-            s.clarity.eq_preset = "탁한 소리 제거".into();
+            s.clarity.eq_preset = tn!("탁한 소리 제거").into();
         }),
-        mk(Dialogue, "전화 통화", &|s| {
+        mk(Dialogue, tn!("전화 통화"), &|s| {
             s.clarity.eq = Slot::at(100);
-            s.clarity.eq_preset = "전화".into();
+            s.clarity.eq_preset = tn!("전화").into();
             s.clarity.dynamics = Slot::at(50);
         }),
-        mk(Dialogue, "라디오 아나운서", &|s| {
+        mk(Dialogue, tn!("라디오 아나운서"), &|s| {
             s.clarity.eq = Slot::at(80);
-            s.clarity.eq_preset = "라디오 음성".into();
+            s.clarity.eq_preset = tn!("라디오 음성").into();
             s.clarity.dynamics = Slot::at(80);
             s.repair.deess = Slot::at(50);
         }),
-        mk(Dialogue, "홀 속 음성", &|s| {
+        mk(Dialogue, tn!("홀 속 음성"), &|s| {
             s.creative.reverb = Slot::at(50);
-            s.creative.reverb_preset = "대형 홀".into();
+            s.creative.reverb_preset = tn!("대형 홀").into();
         }),
         mk(Music, DEFAULT_PRESET, &|_| {}),
-        mk(Music, "대화 아래로 더킹", &|s| {
+        mk(Music, tn!("대화 아래로 더킹"), &|s| {
             s.ducking.enabled = true;
         }),
-        mk(Music, "대화 아래로 깊게 더킹", &|s| {
+        mk(Music, tn!("대화 아래로 깊게 더킹"), &|s| {
             s.ducking.enabled = true;
             s.ducking.reduce = -240;
             s.ducking.fade = 1200;
         }),
-        mk(Music, "음성 및 효과 아래로 더킹", &|s| {
+        mk(Music, tn!("음성 및 효과 아래로 더킹"), &|s| {
             s.ducking.enabled = true;
             s.ducking.against = vec![Dialogue, Sfx];
             s.ducking.reduce = -120;
         }),
         mk(Sfx, DEFAULT_PRESET, &|_| {}),
-        mk(Sfx, "왼쪽에서", &|s| {
+        mk(Sfx, tn!("왼쪽에서"), &|s| {
             s.pan.enabled = true;
             s.pan.value = -600;
         }),
-        mk(Sfx, "오른쪽에서", &|s| {
+        mk(Sfx, tn!("오른쪽에서"), &|s| {
             s.pan.enabled = true;
             s.pan.value = 600;
         }),
-        mk(Sfx, "방 안", &|s| {
+        mk(Sfx, tn!("방 안"), &|s| {
             s.creative.reverb = Slot::at(40);
-            s.creative.reverb_preset = "작은 방".into();
+            s.creative.reverb_preset = tn!("작은 방").into();
         }),
-        mk(Sfx, "먼 거리", &|s| {
+        mk(Sfx, tn!("먼 거리"), &|s| {
             s.creative.reverb = Slot::at(80);
-            s.creative.reverb_preset = "야외".into();
+            s.creative.reverb_preset = tn!("야외").into();
         }),
         mk(Ambience, DEFAULT_PRESET, &|_| {}),
-        mk(Ambience, "넓은 야외", &|s| {
+        mk(Ambience, tn!("넓은 야외"), &|s| {
             s.creative.width = Slot::at(70);
         }),
-        mk(Ambience, "실내 룸톤", &|s| {
+        mk(Ambience, tn!("실내 룸톤"), &|s| {
             s.creative.reverb = Slot::at(30);
-            s.creative.reverb_preset = "따뜻한 방".into();
+            s.creative.reverb_preset = tn!("따뜻한 방").into();
         }),
-        mk(Ambience, "대화 아래로 더킹", &|s| {
+        mk(Ambience, tn!("대화 아래로 더킹"), &|s| {
             s.ducking.enabled = true;
         }),
     ]

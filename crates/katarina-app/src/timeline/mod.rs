@@ -17,6 +17,7 @@ use eframe::egui::{Align2, Pos2, Rect, Sense, Ui, pos2};
 use katarina_core::{
     AssetId, CaptionId, ClipId, EditCommand, Lane, Project, SeqFrame, Sequence, Tick, TrackId, TrackKind, TransitionId,
 };
+use katarina_i18n::t;
 
 use crate::icons::Icon;
 use crate::menu::Command;
@@ -55,6 +56,10 @@ pub enum Tool {
     TrackSelectBackward,
     Ripple,
     Rolling,
+    /// 속도 조정 도구: 클립 끝을 끌면 새 길이에 맞게 속도가 바뀐다.
+    RateStretch,
+    /// 리믹스 도구: 음악 클립의 끝을 끌면 박자에 맞춰 새 길이로 리믹스한다.
+    Remix,
     Razor,
     Slip,
     Slide,
@@ -73,7 +78,7 @@ impl Tool {
     pub const GROUPS: &[&[Tool]] = &[
         &[Tool::Selection],
         &[Tool::TrackSelectForward, Tool::TrackSelectBackward],
-        &[Tool::Ripple, Tool::Rolling],
+        &[Tool::Ripple, Tool::Rolling, Tool::RateStretch, Tool::Remix],
         &[Tool::Razor],
         &[Tool::Slip, Tool::Slide],
         &[Tool::Pen, Tool::Rectangle, Tool::Ellipse],
@@ -101,6 +106,8 @@ impl Tool {
             Tool::TrackSelectBackward => Icon::TrackSelectBackward,
             Tool::Ripple => Icon::Ripple,
             Tool::Rolling => Icon::Rolling,
+            Tool::RateStretch => Icon::RateStretch,
+            Tool::Remix => Icon::Remix,
             Tool::Razor => Icon::Razor,
             Tool::Slip => Icon::Slip,
             Tool::Slide => Icon::Slide,
@@ -122,21 +129,23 @@ impl Tool {
     /// FilmCraft의 한국어 이름.
     pub fn name(self) -> &'static str {
         match self {
-            Tool::Selection => "선택 도구",
-            Tool::TrackSelectForward => "앞으로 트랙 선택 도구",
-            Tool::TrackSelectBackward => "뒤로 트랙 선택 도구",
-            Tool::Ripple => "잔물결 편집 도구",
-            Tool::Rolling => "롤링 편집 도구",
-            Tool::Razor => "자르기 도구",
-            Tool::Slip => "밀어넣기 도구",
-            Tool::Slide => "밀기 도구",
-            Tool::Hand => "손 도구",
-            Tool::Zoom => "확대/축소 도구",
-            Tool::Pen => "펜 도구",
-            Tool::Rectangle => "사각형 도구",
-            Tool::Ellipse => "타원 도구",
-            Tool::Type => "문자 도구",
-            Tool::VerticalType => "세로 문자 도구",
+            Tool::Selection => t!("선택 도구"),
+            Tool::TrackSelectForward => t!("앞으로 트랙 선택 도구"),
+            Tool::TrackSelectBackward => t!("뒤로 트랙 선택 도구"),
+            Tool::Ripple => t!("잔물결 편집 도구"),
+            Tool::Rolling => t!("롤링 편집 도구"),
+            Tool::RateStretch => t!("속도 조정 도구"),
+            Tool::Remix => t!("리믹스 도구"),
+            Tool::Razor => t!("자르기 도구"),
+            Tool::Slip => t!("밀어넣기 도구"),
+            Tool::Slide => t!("밀기 도구"),
+            Tool::Hand => t!("손 도구"),
+            Tool::Zoom => t!("확대/축소 도구"),
+            Tool::Pen => t!("펜 도구"),
+            Tool::Rectangle => t!("사각형 도구"),
+            Tool::Ellipse => t!("타원 도구"),
+            Tool::Type => t!("문자 도구"),
+            Tool::VerticalType => t!("세로 문자 도구"),
         }
     }
 
@@ -144,27 +153,39 @@ impl Tool {
     pub fn hint(self) -> &'static str {
         match self {
             Tool::Selection => {
-                "선택 도구: 클립을 눌러 선택하고 끌어서 옮깁니다. 끝을 끌면 다듬고, ⌘는 리플, ⌘⇧는 롤링, ⌥는 복사입니다."
+                t!(
+                    "선택 도구: 클립을 눌러 선택하고 끌어서 옮깁니다. 끝을 끌면 다듬고, ⌘는 리플, ⌘⇧는 롤링, ⌥는 복사입니다."
+                )
             }
             Tool::TrackSelectForward => {
-                "앞으로 트랙 선택 도구: 누른 자리부터 뒤쪽 클립을 모두 고릅니다. ⇧는 그 트랙만."
+                t!("앞으로 트랙 선택 도구: 누른 자리부터 뒤쪽 클립을 모두 고릅니다. ⇧는 그 트랙만.")
             }
-            Tool::TrackSelectBackward => "뒤로 트랙 선택 도구: 누른 자리까지 앞쪽 클립을 모두 고릅니다. ⇧는 그 트랙만.",
-            Tool::Ripple => "잔물결 편집 도구: 클립 끝을 끌면 뒤쪽 클립이 따라 움직입니다.",
-            Tool::Rolling => "롤링 편집 도구: 붙은 두 클립 사이 편집점을 옮깁니다.",
-            Tool::Razor => "자르기 도구: 클립을 누른 자리에서 자릅니다. ⇧는 모든 트랙을 자릅니다.",
-            Tool::Slip => "밀어넣기 도구: 자리는 그대로 두고 클립에 보이는 구간을 옮깁니다.",
-            Tool::Slide => "밀기 도구: 클립을 옮기고 앞뒤 클립 길이를 맞춥니다.",
-            Tool::Hand => "손 도구: 끌어서 타임라인을 옆으로 옮깁니다.",
-            Tool::Zoom => "확대/축소 도구: 누르면 확대하고, ⌥를 누르고 누르면 축소합니다.",
-            Tool::Pen => "펜 도구: 프로그램 모니터를 눌러 점을 찍고, 첫 점을 다시 누르거나 Return으로 도형을 닫습니다.",
-            Tool::Rectangle => "사각형 도구: 프로그램 모니터에서 끌어 사각형을 그립니다.",
-            Tool::Ellipse => "타원 도구: 프로그램 모니터에서 끌어 타원을 그립니다.",
+            Tool::TrackSelectBackward => {
+                t!("뒤로 트랙 선택 도구: 누른 자리까지 앞쪽 클립을 모두 고릅니다. ⇧는 그 트랙만.")
+            }
+            Tool::Ripple => t!("잔물결 편집 도구: 클립 끝을 끌면 뒤쪽 클립이 따라 움직입니다."),
+            Tool::Rolling => t!("롤링 편집 도구: 붙은 두 클립 사이 편집점을 옮깁니다."),
+            Tool::RateStretch => {
+                t!("속도 조정 도구: 클립 끝을 끌면 새 길이에 맞게 속도가 바뀝니다. ⌥는 연결 클립을 빼고 바꿉니다.")
+            }
+            Tool::Remix => t!("리믹스 도구: 음악 클립의 오른쪽 끝을 끌면 박자에 맞춰 새 길이로 리믹스합니다."),
+            Tool::Razor => t!("자르기 도구: 클립을 누른 자리에서 자릅니다. ⇧는 모든 트랙을 자릅니다."),
+            Tool::Slip => t!("밀어넣기 도구: 자리는 그대로 두고 클립에 보이는 구간을 옮깁니다."),
+            Tool::Slide => t!("밀기 도구: 클립을 옮기고 앞뒤 클립 길이를 맞춥니다."),
+            Tool::Hand => t!("손 도구: 끌어서 타임라인을 옆으로 옮깁니다."),
+            Tool::Zoom => t!("확대/축소 도구: 누르면 확대하고, ⌥를 누르고 누르면 축소합니다."),
+            Tool::Pen => {
+                t!("펜 도구: 프로그램 모니터를 눌러 점을 찍고, 첫 점을 다시 누르거나 Return으로 도형을 닫습니다.")
+            }
+            Tool::Rectangle => t!("사각형 도구: 프로그램 모니터에서 끌어 사각형을 그립니다."),
+            Tool::Ellipse => t!("타원 도구: 프로그램 모니터에서 끌어 타원을 그립니다."),
             Tool::Type => {
-                "문자 도구: 프로그램 모니터를 누르면 포인트 텍스트, 끌면 단락 텍스트를 만듭니다. 글자를 누르면 고칩니다."
+                t!(
+                    "문자 도구: 프로그램 모니터를 누르면 포인트 텍스트, 끌면 단락 텍스트를 만듭니다. 글자를 누르면 고칩니다."
+                )
             }
             Tool::VerticalType => {
-                "세로 문자 도구: 프로그램 모니터를 누르면 세로 텍스트를 만듭니다. 글자를 누르면 고칩니다."
+                t!("세로 문자 도구: 프로그램 모니터를 누르면 세로 텍스트를 만듭니다. 글자를 누르면 고칩니다.")
             }
         }
     }
@@ -200,6 +221,10 @@ pub enum TimelineEvent {
     DropTemplate(SeqFrame, Option<TrackId>),
     /// 시퀀스 마커의 마커 편집을 연다(눈금자의 마커를 두 번 누름, 마커 메뉴).
     EditMarker(katarina_core::MarkerId),
+    /// 오디오 트랙 헤더의 마이크: 그 트랙에 보이스오버 녹음을 시작하거나 녹음 중인 것을 멈춘다.
+    RecordVoiceOver(TrackId),
+    /// 리믹스 도구로 끈 음악 클립을 이 길이(프레임)로 리믹스한다.
+    Remix(ClipId, i64),
 }
 
 /// 타임라인에 그릴 내용.
@@ -226,6 +251,46 @@ pub struct TimelineInput<'a> {
     pub edit_points: &'a [katarina_core::EditPoint],
     /// 눈금자 아래 렌더 막대.
     pub render_bar: &'a [BarSpan],
+    /// 보이스오버를 녹음하는 트랙: 헤더의 마이크가 빨갛다.
+    pub recording: Option<TrackId>,
+    /// 설정 ▸ 타임라인과 설정 ▸ 트림에서 타임라인이 따르는 것.
+    pub behaviour: Behaviour,
+}
+
+/// 타임라인이 따르는 설정(FilmCraft 설정 ▸ 타임라인, 설정 ▸ 트림).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Behaviour {
+    /// 타임라인 재생 자동 스크롤.
+    pub auto_scroll: AutoScroll,
+    /// 타임라인 마우스 스크롤이 가로: 휠이 시간을 넘기고 ⌘ 휠이 트랙을 넘긴다(세로는 그 반대).
+    pub wheel_sideways: bool,
+    /// 스냅 사용 시 타임라인에서 재생 헤드 스냅(끄면 ⇧를 누를 때만 붙는다).
+    pub snap_playhead: bool,
+    /// 수정 키 없이 선택 도구로 롤 및 리플 트림 선택 허용.
+    pub roll_ripple: bool,
+}
+
+/// 재생 중 재생 헤드를 따라가는 방법.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoScroll {
+    /// 따라가지 않는다.
+    Off,
+    /// 오른쪽 끝(폭의 95%)에 닿으면 재생 헤드가 왼쪽 5%에 오게 한 쪽씩 넘긴다.
+    Page,
+    /// 가운데에 닿으면 재생 헤드를 가운데에 두고 계속 넘긴다.
+    Smooth,
+}
+
+impl Default for Behaviour {
+    /// FilmCraft의 기본값.
+    fn default() -> Self {
+        Self {
+            auto_scroll: AutoScroll::Page,
+            wheel_sideways: false,
+            snap_playhead: true,
+            roll_ripple: false,
+        }
+    }
 }
 
 /// 렌더 막대의 한 칸(시퀀스 프레임 `[start, end)`).
@@ -301,6 +366,8 @@ pub struct TimelineView {
     duration_seconds: f64,
     /// 마지막으로 그린 배치.
     layout: Option<Layout>,
+    /// 이번에 그릴 때 따르는 설정([`TimelineInput::behaviour`]).
+    behaviour: Behaviour,
 }
 
 /// 시퀀스마다 기억하는 보기: 확대, 스크롤, 비디오·오디오 칸의 세로 스크롤과 나눔.
@@ -340,6 +407,7 @@ impl Default for TimelineView {
             last_playhead: SeqFrame(0),
             duration_seconds: 0.0,
             layout: None,
+            behaviour: Behaviour::default(),
         }
     }
 }
@@ -554,25 +622,26 @@ impl TimelineView {
 
     /// 타임라인 패널을 그리고 입력을 해석한다.
     pub fn show(&mut self, ui: &mut Ui, input: TimelineInput<'_>) -> Vec<TimelineEvent> {
+        self.behaviour = input.behaviour;
         let mut events = Vec::new();
         let panel = ui.max_rect();
         let painter = ui.painter().clone();
-        painter.rect_filled(panel, 0.0, theme::PANEL_BG);
+        painter.rect_filled(panel, 0.0, theme::panel_bg());
         let Some(sequence) = input.project.sequence() else {
             self.layout = None;
             self.drag = None;
             // 시퀀스가 있는데 열린 것이 없으면 여는 법을 알린다(FilmCraft와 같다).
             let hint = if input.project.sequences().next().is_some() {
-                "프로젝트 패널에서 시퀀스를 더블클릭해 여기에 여세요."
+                t!("프로젝트 패널에서 시퀀스를 더블클릭해 여기에 여세요.")
             } else {
-                "미디어를 가져오면 시퀀스가 만들어집니다"
+                t!("미디어를 가져오면 시퀀스가 만들어집니다")
             };
             painter.text(
                 panel.center(),
                 Align2::CENTER_CENTER,
                 hint,
                 theme::ui(12.0),
-                theme::TEXT_FAINT,
+                theme::text_faint(),
             );
             return events;
         };
@@ -667,12 +736,20 @@ impl TimelineView {
             layout.scroll = self.scroll;
             self.reflow(&mut layout);
         }
-        // 재생 중이면 재생 헤드를 따라 한 쪽씩 넘긴다.
-        if input.playing {
+        // 재생 중이면 재생 헤드를 따라 넘긴다(설정 ▸ 타임라인 ▸ 타임라인 재생 자동 스크롤, FilmCraft와 같다): 한 쪽씩은
+        // 오른쪽 끝(95%)에 닿으면 재생 헤드를 왼쪽 5%로, 부드럽게는 가운데에 닿은 뒤로 재생 헤드를 가운데에 둔다.
+        let follow = match self.behaviour.auto_scroll {
+            AutoScroll::Off => None,
+            AutoScroll::Page => Some((0.95, 0.05)),
+            AutoScroll::Smooth => Some((0.5, 0.5)),
+        };
+        if input.playing
+            && let Some((edge, at)) = follow
+        {
             let x = layout.x_of(input.project.playhead().0 as f64);
             let width = content.width();
-            if x > content.left() + width * 0.95 || x < content.left() {
-                self.scroll = input.project.playhead().0 as f64 / rate.as_f64() - f64::from(width * 0.05) / self.pps;
+            if x > content.left() + width * edge || x < content.left() {
+                self.scroll = input.project.playhead().0 as f64 / rate.as_f64() - f64::from(width * at) / self.pps;
                 self.fitted = false;
                 self.clamp_scroll(width);
                 layout.scroll = self.scroll;
@@ -729,7 +806,7 @@ impl TimelineView {
         volume::draw(&painter, &layout, shown, self);
         speed::draw(&painter, &layout, shown, self);
         automation::show(self, ui, &layout, shown, input.tool, &mut events);
-        headers::show(ui, &layout, shown, &mut events, &mut self.track_lanes);
+        headers::show(ui, &layout, shown, input.recording, &mut events, &mut self.track_lanes);
         captions::show(ui, self, &layout, shown, input.project, &mut events);
         draw::divider(ui, self, &layout);
         automation::mix_row(self, ui, &layout, sequence, input.project.playhead(), &mut events);

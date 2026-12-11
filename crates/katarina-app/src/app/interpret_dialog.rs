@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Key, RichText};
 use katarina_core::{AssetId, ColorSpace, EditCommand, MediaKind};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::KatarinaApp;
 use crate::dock::Panel;
@@ -69,31 +70,31 @@ impl KatarinaApp {
             .first()
             .and_then(|id| self.project.asset(*id))
             .and_then(|a| a.info.video.as_ref())
-            .map_or("—", |v| ColorSpace::of_file(v).label());
+            .map_or("—", |v| t_dyn(ColorSpace::of_file(v).label()));
         let mut done = None;
         let modal = egui::Modal::new(egui::Id::unique("interpret footage"))
             .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(egui::Margin::same(18)))
             .show(ctx, |ui| {
                 ui.set_width(340.0);
                 ui.label(
-                    RichText::new("푸티지 해석")
+                    RichText::new(t!("푸티지 해석"))
                         .font(theme::semibold(14.0))
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 );
                 ui.add_space(8.0);
-                ui.label(
-                    RichText::new(format!("색상 관리 · {}개 항목", draft.items.len()))
-                        .font(theme::semibold(12.5))
-                        .color(theme::TEXT),
-                );
-                let dim = |text: String| RichText::new(text).color(theme::TEXT_DIM);
-                ui.label(dim(format!("미디어 색 공간(파일 메타데이터): {detected}")));
+                let heading = match draft.items.len() {
+                    1 => t!("색상 관리 · 1개 항목").to_string(),
+                    n => tf!("색상 관리 · {n}개 항목", n),
+                };
+                ui.label(RichText::new(heading).font(theme::semibold(12.5)).color(theme::text()));
+                let dim = |text: String| RichText::new(text).color(theme::text_dim());
+                ui.label(dim(tf!("미디어 색 공간(파일 메타데이터): {detected}", detected)));
                 ui.add_space(4.0);
-                ui.label(dim("미디어 색 공간 재정의:".to_string()));
-                ui.radio_value(&mut draft.choice, None, "파일 메타데이터 사용");
+                ui.label(dim(t!("미디어 색 공간 재정의:").to_string()));
+                ui.radio_value(&mut draft.choice, None, t!("파일 메타데이터 사용"));
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for space in ColorSpace::ALL {
-                        ui.radio_value(&mut draft.choice, Some(space), space.label());
+                        ui.radio_value(&mut draft.choice, Some(space), t_dyn(space.label()));
                     }
                 });
                 if let Some(pressed) = super::tracks_dialog::buttons(ui, true) {

@@ -7,9 +7,32 @@ use eframe::egui;
 use egui_kittest::Harness;
 use katarina_app::{KatarinaApp, Services};
 use katarina_export::ExportSettings;
-use katarina_media::AudioBackend;
+use katarina_media::{AudioBackend, AudioInput, InputFormat};
 
-/// 대화상자는 모두 취소하고, 소리는 내지 않고, 업데이트는 확인하지 않는 기본값.
+/// 입력 장치가 하나도 없는 컴퓨터(마이크 없음).
+pub struct NoInput;
+
+impl AudioInput for NoInput {
+    fn devices(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn channels(&self, _device: &str) -> u16 {
+        0
+    }
+    fn start(&mut self, _device: &str, _sample_rate: u32) -> Result<InputFormat, String> {
+        Err("no input device".into())
+    }
+    fn read(&mut self) -> Vec<Vec<f32>> {
+        Vec::new()
+    }
+    fn discard(&mut self) {}
+    fn error(&self) -> Option<String> {
+        None
+    }
+    fn stop(&mut self) {}
+}
+
+/// 대화상자는 모두 취소하고, 소리는 내지 않고(마이크도 없고), 업데이트는 확인하지 않는 기본값.
 /// 테스트마다 필요한 것만 바꿔 쓴다.
 pub fn services() -> Services {
     Services {
@@ -24,13 +47,33 @@ pub fn services() -> Services {
         pick_save_file: Box::new(|_: &str, _: &str, _: &str| None),
         templates: None,
         audio: AudioBackend::Disabled,
+        audio_input: Box::new(NoInput),
         export: ExportSettings::default(),
         // 내보내는 테스트는 임시 폴더를 준다. 없으면 현재 폴더에 쓴다.
         export_folder: None,
         check_update: |_| None,
+        update_interval: std::time::Duration::from_secs(3600),
         native_menu: false,
         preferences: None,
         open_path: Box::new(|_: &Path| {}),
+        // 실제 키체인과 네트워크는 쓰지 않는다.
+        keys: Arc::new(katarina_app::ai::MemoryKeys::default()),
+        http: Arc::new(NoNetwork),
+        // 설정이 시스템 언어(기본값)여도 이 컴퓨터의 언어와 상관없이 한국어로 돈다.
+        system_languages: || vec!["ko-KR".to_string()],
+    }
+}
+
+/// 요청을 보내지 않는 전송: AI 테스트는 정해 둔 응답을 주는 전송을 따로 쓴다.
+struct NoNetwork;
+
+impl katarina_app::ai::Http for NoNetwork {
+    fn send(
+        &self,
+        _: &katarina_app::ai::Request,
+        _: &std::sync::atomic::AtomicBool,
+    ) -> Result<katarina_app::ai::Response, katarina_app::ai::HttpError> {
+        Err(katarina_app::ai::HttpError::Failed("no network in tests".into()))
     }
 }
 

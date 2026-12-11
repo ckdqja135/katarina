@@ -1,0 +1,3 @@
+# crates/katarina-app/src/native_menu.rs — macOS 메뉴 막대의 Katarina 메뉴. 형식: crates/katarina-i18n/src/table.rs
+Katarina 가리기	Hide Katarina
+기타 가리기	Hide Others

@@ -1,0 +1,21 @@
+# core/mask.rs
+추가	Add
+위치 및 회전	Position & Rotation
+위치, 비율 및 회전	Position, Scale & Rotation
+마스크 삭제	Delete Mask
+마스크 변경	Change Mask
+mask	교차	Intersect
+마스크 패스	Mask Path
+마스크 페더	Mask Feather
+마스크 불투명도	Mask Opacity
+마스크 확장	Mask Expansion
+마스크 만들기	Create Mask
+효과 매개변수 변경	Change Effect Parameter
+마스크 꼭짓점 이동	Move Mask Vertex
+마스크 이동	Move Mask
+마스크 꼭짓점 추가	Add Mask Vertex
+마스크 꼭짓점 삭제	Delete Mask Vertex
+마스크 꼭짓점 변환	Convert Mask Vertex
+마스크 모서리 둥글게	Round Mask Corners
+마스크 추적	Track Mask
+마스크 ({n})	Mask ({n})

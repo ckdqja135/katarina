@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Rect, RichText, Ui, pos2};
 use katarina_export::{ExportJob, ExportStatus};
+use katarina_i18n::{t, t_dyn, tf};
 
 use super::export_page::Prepared;
 use super::{KatarinaApp, MessageKind};
@@ -137,7 +138,7 @@ impl Pace {
 pub(super) fn format_eta(left: Duration) -> String {
     let s = left.as_secs() + u64::from(left.subsec_nanos() > 0);
     match s {
-        0..=59 => format!("{s}초"),
+        0..=59 => tf!("{s}초", s),
         60..=3599 => format!("{}:{:02}", s / 60, s % 60),
         _ => format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60),
     }
@@ -147,7 +148,7 @@ pub(super) fn format_eta(left: Duration) -> String {
 pub(super) fn progress_text(progress: f32, eta: Option<Duration>) -> String {
     let mut text = format!("{:.0}%", progress * 100.0);
     if let Some(left) = eta {
-        text.push_str(&format!(" · {} 남음", format_eta(left)));
+        text.push_str(&tf!(" · {eta} 남음", eta = format_eta(left)));
     }
     text
 }
@@ -167,7 +168,7 @@ impl KatarinaApp {
                     job,
                     status: QueueStatus::Ready,
                 });
-                self.say(MessageKind::Info, "내보내기 대기열에 추가됨");
+                self.say(MessageKind::Info, t!("내보내기 대기열에 추가됨"));
             }
             Err(error) => self.say(MessageKind::Error, error),
         }
@@ -230,7 +231,7 @@ impl KatarinaApp {
                 break;
             };
             let Ok(tools) = self.tools.clone() else {
-                item.status = QueueStatus::Failed("FFmpeg를 찾지 못했습니다.".into());
+                item.status = QueueStatus::Failed(t!("FFmpeg를 찾지 못했습니다.").into());
                 self.queue.failed += 1;
                 continue;
             };
@@ -256,9 +257,12 @@ impl KatarinaApp {
     fn queue_finished(&mut self) {
         let failed = std::mem::take(&mut self.queue.failed);
         if failed == 0 {
-            self.say(MessageKind::Success, "내보내기 대기열 완료");
+            self.say(MessageKind::Success, t!("내보내기 대기열 완료"));
         } else {
-            self.say(MessageKind::Error, format!("내보내기 대기열 완료 ({failed}개 실패)"));
+            self.say(
+                MessageKind::Error,
+                tf!("내보내기 대기열 완료 ({failed}개 실패)", failed),
+            );
         }
     }
 
@@ -306,9 +310,9 @@ impl KatarinaApp {
         painter.text(
             pos2(rect.left() + 16.0, rect.top() + 18.0),
             Align2::LEFT_CENTER,
-            format!("대기열({n})"),
+            tf!("대기열({n})", n),
             theme::semibold(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         let body = Rect::from_min_max(
             pos2(rect.left() + 8.0, rect.top() + 32.0),
@@ -324,9 +328,9 @@ impl KatarinaApp {
                 if n == 0 {
                     ui.add(
                         egui::Label::new(
-                            RichText::new("대기열로 보내기로 내보내기를 추가한 뒤 대기열을 시작하세요.")
+                            RichText::new(t!("대기열로 보내기로 내보내기를 추가한 뒤 대기열을 시작하세요."))
                                 .size(11.5)
-                                .color(theme::TEXT_DIM),
+                                .color(theme::text_dim()),
                         )
                         .wrap(),
                     );
@@ -336,7 +340,7 @@ impl KatarinaApp {
                     let progress = if encoding { self.queue.progress() } else { None };
                     egui::Frame::new()
                         .fill(if i % 2 == 0 {
-                            theme::FIELD_BG
+                            theme::field_bg()
                         } else {
                             egui::Color32::TRANSPARENT
                         })
@@ -353,22 +357,22 @@ impl KatarinaApp {
                                 egui::Label::new(
                                     RichText::new(format!("{} → {file}", item.job.sequence))
                                         .size(12.0)
-                                        .color(theme::TEXT),
+                                        .color(theme::text()),
                                 )
                                 .truncate(),
                             );
-                            let preset = item.job.preset.as_deref().unwrap_or("사용자 정의");
+                            let preset = item.job.preset.as_deref().map_or(t!("사용자 정의"), t_dyn);
                             let status = status_text(&item.status, progress.map(|p| (p, eta)));
                             let color = match item.status {
-                                QueueStatus::Ready => theme::TEXT_DIM,
-                                QueueStatus::Encoding => theme::ACCENT,
+                                QueueStatus::Ready => theme::text_dim(),
+                                QueueStatus::Encoding => theme::accent(),
                                 QueueStatus::Done => theme::SUCCESS,
                                 QueueStatus::Failed(_) => theme::DANGER,
-                                QueueStatus::Cancelled => theme::TEXT_FAINT,
+                                QueueStatus::Cancelled => theme::text_faint(),
                             };
                             if encoding {
                                 // 진행률과 남은 시간은 따로 한 줄(좁은 칸에서 줄이 꺾이지 않게).
-                                ui.label(RichText::new(preset).size(11.0).color(theme::TEXT_DIM));
+                                ui.label(RichText::new(preset).size(11.0).color(theme::text_dim()));
                                 ui.label(RichText::new(status).size(11.0).color(color));
                                 ui.add(egui::ProgressBar::new(progress.unwrap_or(0.0)).desired_height(6.0));
                             } else {
@@ -386,14 +390,14 @@ impl KatarinaApp {
                                         action = Some(then);
                                     }
                                 };
-                                button(ui, "위로", i > 0 && !encoding, QueueAction::Move(item.id, -1));
-                                button(ui, "아래로", i + 1 < n, QueueAction::Move(item.id, 1));
+                                button(ui, t!("위로"), i > 0 && !encoding, QueueAction::Move(item.id, -1));
+                                button(ui, t!("아래로"), i + 1 < n, QueueAction::Move(item.id, 1));
                                 if matches!(item.status, QueueStatus::Ready | QueueStatus::Encoding) {
-                                    button(ui, "취소", true, QueueAction::Cancel(item.id));
+                                    button(ui, t!("취소"), true, QueueAction::Cancel(item.id));
                                 } else {
-                                    button(ui, "다시 시도", true, QueueAction::Retry(item.id));
+                                    button(ui, t!("다시 시도"), true, QueueAction::Retry(item.id));
                                 }
-                                button(ui, "제거", !encoding, QueueAction::Remove(item.id));
+                                button(ui, t!("제거"), !encoding, QueueAction::Remove(item.id));
                             });
                         });
                 }
@@ -411,16 +415,19 @@ impl KatarinaApp {
         let finished = self.queue.items.iter().any(|i| i.status.finished());
         let idle = !self.queue.running && self.export.is_none();
         if row
-            .add_enabled(idle && ready, egui::Button::new("대기열 시작"))
+            .add_enabled(idle && ready, egui::Button::new(t!("대기열 시작")))
             .clicked()
         {
             action = Some(QueueAction::Start);
         }
-        if row.add_enabled(self.queue.running, egui::Button::new("중지")).clicked() {
+        if row
+            .add_enabled(self.queue.running, egui::Button::new(t!("중지")))
+            .clicked()
+        {
             action = Some(QueueAction::Stop);
         }
         if row
-            .add_enabled(finished, egui::Button::new("완료 항목 지우기"))
+            .add_enabled(finished, egui::Button::new(t!("완료 항목 지우기")))
             .clicked()
         {
             action = Some(QueueAction::ClearFinished);
@@ -434,14 +441,14 @@ impl KatarinaApp {
 /// 항목 상태의 말. 인코딩 중이면 진행률과 남은 시간.
 fn status_text(status: &QueueStatus, progress: Option<(f32, Option<Duration>)>) -> String {
     match status {
-        QueueStatus::Ready => "준비됨".into(),
+        QueueStatus::Ready => t!("준비됨").into(),
         QueueStatus::Encoding => {
             let (p, eta) = progress.unwrap_or((0.0, None));
-            format!("인코딩 {}", progress_text(p, eta))
+            tf!("인코딩 {progress}", progress = progress_text(p, eta))
         }
-        QueueStatus::Done => "완료".into(),
-        QueueStatus::Failed(error) => format!("실패: {error}"),
-        QueueStatus::Cancelled => "취소됨".into(),
+        QueueStatus::Done => t!("완료").into(),
+        QueueStatus::Failed(error) => tf!("실패: {error}", error),
+        QueueStatus::Cancelled => t!("취소됨").into(),
     }
 }
 

@@ -1,0 +1,8 @@
+# core/exchange/comp.rs
+OMF에는 소리만 씁니다. 비디오 트랙은 빠졌습니다.	OMF holds sound only. Video tracks were left out.
+속도·역방향·프레임 고정은 쓰지 않았습니다(클립은 100%로 재생합니다).	Speed, reverse and frame hold were not written (clips play at 100%).
+클립이 잘라 낸 에센스보다 앞의 미디어를 씁니다.	A clip uses media before the trimmed essence.
+와이프 전환은 교차 디졸브로 가져왔습니다.	Wipe transitions were imported as cross dissolves.
+시퀀스 {n}개 가운데 첫 시퀀스만 가져왔습니다.	Only the first of {n} sequences was imported.
+파일도 데이터도 없는 미디어를 가리키는 클립은 빈 곳으로 가져왔습니다.	Clips pointing to media with neither a file nor data were imported as gaps.
+프레임 경계에 놓이지 않은 시간은 가까운 프레임으로 맞췄습니다.	Times not on a frame boundary were moved to the nearest frame.

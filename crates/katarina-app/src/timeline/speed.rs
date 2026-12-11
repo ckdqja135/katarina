@@ -25,6 +25,7 @@ use katarina_core::{
     Clip, ClipId, EditCommand, FULL_SPEED, FrameRate, MAX_PAUSE, MAX_RAMP, RemapKeyChange, SeqFrame, Sequence,
     TrackKind,
 };
+use katarina_i18n::tf;
 
 use super::layout::Layout;
 use super::{TimelineEvent, TimelineView};
@@ -493,7 +494,7 @@ pub(super) fn handle(
             if ramp != k.ramp {
                 edit(EditCommand::SetRemapRamp { clip, at, ramp }, &mut sent, events);
             }
-            super::volume::tooltip_text(ui, p, &format!("{ramp} 프레임"));
+            super::volume::tooltip_text(ui, p, &tf!("{ramp} 프레임", ramp));
             view.speed_drag = Some(SpeedDrag::Ramp { clip, key, grab, sent });
             true
         }
@@ -528,8 +529,12 @@ pub(super) fn handle(
                 edit(EditCommand::SetRemapKey { clip, key, change }, &mut sent, events);
             }
             if sent {
-                let what = if hold { "정지" } else { "거꾸로" };
-                super::volume::tooltip_text(ui, p, &format!("{what} {frames} 프레임"));
+                let text = if hold {
+                    tf!("정지 {frames} 프레임", frames)
+                } else {
+                    tf!("거꾸로 {frames} 프레임", frames)
+                };
+                super::volume::tooltip_text(ui, p, &text);
             }
             view.speed_drag = Some(SpeedDrag::Pause {
                 clip,
@@ -555,7 +560,7 @@ pub(super) fn handle(
                 let change = RemapKeyChange::Ease(ease);
                 edit(EditCommand::SetRemapKey { clip, key, change }, &mut sent, events);
             }
-            super::volume::tooltip_text(ui, p, &format!("곡선 {ease}%"));
+            super::volume::tooltip_text(ui, p, &tf!("곡선 {ease}%", ease));
             view.speed_drag = Some(SpeedDrag::Ease {
                 clip,
                 key,

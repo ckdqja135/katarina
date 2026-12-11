@@ -10,6 +10,7 @@
 //! 값이다. 시각은 원본 시각이라 클립을 자르거나 옮겨도 키프레임은 영상 내용에 붙어 따라간다. 시계가
 //! 켜진 속성의 값을 바꾸면 재생 헤드 자리(클립 안으로 맞춘다)의 키프레임을 만들거나 고친다.
 
+use katarina_i18n::{t, tc};
 use serde::{Deserialize, Serialize};
 
 use crate::keyframe::Interp;
@@ -119,9 +120,9 @@ impl TimeInterpolation {
 
     pub fn label(self) -> &'static str {
         match self {
-            TimeInterpolation::FrameSampling => "프레임 샘플링",
-            TimeInterpolation::FrameBlending => "프레임 혼합",
-            TimeInterpolation::OpticalFlow => "광학 흐름",
+            TimeInterpolation::FrameSampling => t!("프레임 샘플링"),
+            TimeInterpolation::FrameBlending => t!("프레임 혼합"),
+            TimeInterpolation::OpticalFlow => t!("광학 흐름"),
         }
     }
 
@@ -314,12 +315,12 @@ pub enum EffectEdit {
 impl EffectEdit {
     pub fn label(self) -> &'static str {
         match self {
-            EffectEdit::Motion => "모션 변경",
-            EffectEdit::Opacity => "불투명도 변경",
-            EffectEdit::Volume => "볼륨 변경",
-            EffectEdit::ChannelVolume => "채널 볼륨 변경",
-            EffectEdit::Panner => "패너 변경",
-            EffectEdit::Reset => "효과 재설정",
+            EffectEdit::Motion => t!("모션 변경"),
+            EffectEdit::Opacity => t!("불투명도 변경"),
+            EffectEdit::Volume => t!("볼륨 변경"),
+            EffectEdit::ChannelVolume => t!("채널 볼륨 변경"),
+            EffectEdit::Panner => t!("패너 변경"),
+            EffectEdit::Reset => t!("효과 재설정"),
         }
     }
 }
@@ -363,17 +364,17 @@ impl Property {
     /// 효과 컨트롤의 이름.
     pub fn name(self) -> &'static str {
         match self {
-            Property::Position => "위치",
-            Property::Scale => "비율",
-            Property::Rotation => "회전",
-            Property::Opacity => "불투명도",
-            Property::Volume => "레벨",
-            Property::ChannelLeft => "왼쪽",
-            Property::ChannelRight => "오른쪽",
-            Property::Balance => "밸런스",
-            Property::ScaleWidth => "비율 너비",
-            Property::Anchor => "기준점",
-            Property::AntiFlicker => "깜박임 방지 필터",
+            Property::Position => tc!("property", "위치"),
+            Property::Scale => tc!("property", "비율"),
+            Property::Rotation => t!("회전"),
+            Property::Opacity => t!("불투명도"),
+            Property::Volume => t!("레벨"),
+            Property::ChannelLeft => t!("왼쪽"),
+            Property::ChannelRight => t!("오른쪽"),
+            Property::Balance => t!("밸런스"),
+            Property::ScaleWidth => t!("비율 너비"),
+            Property::Anchor => t!("기준점"),
+            Property::AntiFlicker => t!("깜박임 방지 필터"),
         }
     }
 
