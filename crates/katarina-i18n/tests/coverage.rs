@@ -315,7 +315,8 @@ fn closing(tokens: &[Token], open: usize) -> usize {
 }
 
 fn scan(src: &str) -> Scan {
-    let tokens = lex(src);
+    // Windows에서 받은 소스는 줄 끝이 CRLF다. 러스트 컴파일러처럼 LF로 읽어야 줄 끝의 \ 가 같은 글자가 된다.
+    let tokens = lex(&src.replace("\r\n", "\n"));
     let mut result = Scan::default();
     // 건너뛸 토큰(테스트 코드, 속성 안, 조용한 매크로 인자)과 번역 매크로의 글자.
     let mut skip = vec![false; tokens.len()];
@@ -618,4 +619,13 @@ mod more_tests;
         ]
     );
     assert_eq!(scan.test_modules, ["more_tests"]);
+}
+
+/// 줄 끝의 \ 로 이은 글자는 줄 끝이 CRLF(Windows에서 받은 소스)여도 같은 열쇠다.
+#[test]
+fn scanner_reads_crlf_line_continuations() {
+    let lf = "let a = t!(\"첫 줄 \\\n        둘째 줄\");\n";
+    let crlf = lf.replace('\n', "\r\n");
+    assert_eq!(scan(lf).keys, [(1, None, "첫 줄 둘째 줄".to_string())]);
+    assert_eq!(scan(&crlf).keys, scan(lf).keys);
 }
