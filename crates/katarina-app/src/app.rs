@@ -19,6 +19,7 @@ mod ai_menu;
 mod attributes_dialog;
 mod audio_channels_dialog;
 mod automate_dialog;
+mod cinema;
 mod color_panel;
 mod comparison;
 mod effect_controls;
@@ -716,6 +717,8 @@ pub struct KatarinaApp {
     /// 보기 ▸ 표시 모드 ▸ 비교 보기의 기준 프레임을 읽는 재생기(비교 보기일 때만)와 기준(시퀀스 프레임).
     comparison: Option<comparison::Comparison>,
     compare_ref: Option<i64>,
+    /// 프로그램 모니터 전체 화면.
+    cinema: Option<cinema::Cinema>,
     last_find: Option<find::LastFind>,
     /// 재생 헤드 따라 선택이 마지막으로 고른 재생 헤드 자리.
     followed_at: Option<SeqFrame>,
@@ -995,6 +998,7 @@ impl KatarinaApp {
             about: None,
             comparison: None,
             compare_ref: None,
+            cinema: None,
             last_find: None,
             followed_at: None,
             simplify: None,
@@ -1493,6 +1497,7 @@ impl KatarinaApp {
             Command::DisplayMode(crate::monitor::DisplayMode::Comparison) | Command::SetComparisonReference => {
                 self.project.sequence().is_some()
             }
+            Command::FullScreenProgram => self.cinema.is_some() || self.project.sequence().is_some(),
             Command::ShowThroughEdits
             | Command::SelectionFollowsPlayhead
             | Command::ToggleProxies
@@ -1664,6 +1669,7 @@ impl KatarinaApp {
                 self.program_view.display() == crate::monitor::DisplayMode::Comparison
             }
             Command::DisplayMode(mode) => self.viewed_monitor().1.display() == mode,
+            Command::FullScreenProgram => self.cinema.is_some(),
             Command::Magnification(z) => {
                 let zoom = self.viewed_monitor().1.zoom();
                 zoom == z.map_or(crate::monitor::Zoom::Fit, crate::monitor::Zoom::Percent)
@@ -1801,11 +1807,17 @@ impl KatarinaApp {
         self.snapshot = self.player.as_ref().map(Player::poll);
         if let Some(snapshot) = &self.snapshot {
             self.project.set_playhead(snapshot.position);
+            // 프로그램 모니터 전체 화면은 표시 모드와 상관없이 합성을 보인다.
+            let display = if self.cinema.is_some() {
+                crate::monitor::DisplayMode::Composite
+            } else {
+                self.program_view.display()
+            };
             source::show_frame(
                 &self.ctx,
                 "preview",
                 snapshot.frame.as_ref(),
-                self.program_view.display(),
+                display,
                 &mut self.texture,
                 &mut self.shown,
             );
@@ -3158,6 +3170,7 @@ impl KatarinaApp {
             Command::RevealLogFiles => self.reveal_log_files(),
             Command::SystemReport => self.open_system_report(),
             Command::About => self.open_about(),
+            Command::FullScreenProgram => self.toggle_full_screen_program(),
             Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
             Command::Quit => self.after_saving(Then::Quit),
             Command::VoiceOverRecord => self.toggle_voice_over(None),
@@ -4439,58 +4452,64 @@ impl eframe::App for KatarinaApp {
         self.pointer = ui.ctx().input(|i| i.pointer.latest_pos());
         // 키보드 단축키 창이 키를 기다리면 패널보다 먼저 받는다.
         self.record_shortcut(ui.ctx());
+        self.cinema_keys(ui.ctx());
         self.shortcuts(ui, &mut actions);
 
-        let full = ui.max_rect();
-        ui.painter().rect_filled(full, 0.0, theme::app_bg());
-        let header_rect = Rect::from_min_size(full.min, vec2(full.width(), header::HEIGHT));
-        let title = self.title();
-        let recent = self.recent_names();
-        let workspaces = self.layout.user_workspaces();
-        let events = Header {
-            mode: self.mode,
-            title: &title,
-            integrated_titlebar: self.integrated_titlebar(),
-            menu: menu::MenuState {
-                enabled: &|command| self.enabled(command),
-                checked: &|command| self.checked(command),
-                shortcut: &|command| self.keymap.first(command),
-                recent: &recent,
-                workspaces: &workspaces,
-            },
-        }
-        .show(ui, header_rect);
-        actions.extend(events.into_iter().map(|event| match event {
-            header::Event::Mode(mode) => Action::Mode(mode),
-            header::Event::Command(command) => Action::Command(command),
-            header::Event::QuickExport(anchor) => Action::QuickExport(anchor),
-        }));
-
-        let body = Rect::from_min_max(
-            pos2(full.min.x + 1.0, header_rect.max.y + 1.0),
-            pos2(full.max.x - 1.0, full.max.y - STATUS_HEIGHT - 2.0),
-        );
-        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("body"));
-        content.set_clip_rect(body.intersect(ui.clip_rect()));
-        match self.mode {
-            Mode::Edit => {
-                let mut layout = std::mem::take(&mut self.layout);
-                layout.show(
-                    &mut content,
-                    &mut panels::Body {
-                        app: self,
-                        actions: &mut actions,
-                    },
-                );
-                self.layout = layout;
+        // 프로그램 모니터 전체 화면이면 머리말·패널·상태 표시줄 대신 시퀀스 그림만 그린다.
+        if self.cinema.is_some() {
+            self.cinema_ui(ui, &mut actions);
+        } else {
+            let full = ui.max_rect();
+            ui.painter().rect_filled(full, 0.0, theme::app_bg());
+            let header_rect = Rect::from_min_size(full.min, vec2(full.width(), header::HEIGHT));
+            let title = self.title();
+            let recent = self.recent_names();
+            let workspaces = self.layout.user_workspaces();
+            let events = Header {
+                mode: self.mode,
+                title: &title,
+                integrated_titlebar: self.integrated_titlebar(),
+                menu: menu::MenuState {
+                    enabled: &|command| self.enabled(command),
+                    checked: &|command| self.checked(command),
+                    shortcut: &|command| self.keymap.first(command),
+                    recent: &recent,
+                    workspaces: &workspaces,
+                },
             }
-            Mode::Import => self.import_page(&mut content, body, &mut actions),
-            Mode::Export => self.export_page(&mut content, body, &mut actions),
-        }
+            .show(ui, header_rect);
+            actions.extend(events.into_iter().map(|event| match event {
+                header::Event::Mode(mode) => Action::Mode(mode),
+                header::Event::Command(command) => Action::Command(command),
+                header::Event::QuickExport(anchor) => Action::QuickExport(anchor),
+            }));
 
-        let status = Rect::from_min_max(pos2(full.min.x, full.max.y - STATUS_HEIGHT), full.max);
-        self.status_bar(ui, status, &mut actions);
-        self.update_card(ui.ctx());
+            let body = Rect::from_min_max(
+                pos2(full.min.x + 1.0, header_rect.max.y + 1.0),
+                pos2(full.max.x - 1.0, full.max.y - STATUS_HEIGHT - 2.0),
+            );
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(body).id_salt("body"));
+            content.set_clip_rect(body.intersect(ui.clip_rect()));
+            match self.mode {
+                Mode::Edit => {
+                    let mut layout = std::mem::take(&mut self.layout);
+                    layout.show(
+                        &mut content,
+                        &mut panels::Body {
+                            app: self,
+                            actions: &mut actions,
+                        },
+                    );
+                    self.layout = layout;
+                }
+                Mode::Import => self.import_page(&mut content, body, &mut actions),
+                Mode::Export => self.export_page(&mut content, body, &mut actions),
+            }
+
+            let status = Rect::from_min_max(pos2(full.min.x, full.max.y - STATUS_HEIGHT), full.max);
+            self.status_bar(ui, status, &mut actions);
+            self.update_card(ui.ctx());
+        }
         self.prompt_dialog(ui.ctx(), &mut actions);
         self.tracks_dialog(ui.ctx(), &mut actions);
         self.sequence_dialog(ui.ctx(), &mut actions);

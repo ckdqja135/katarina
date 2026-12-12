@@ -1125,7 +1125,7 @@ impl MonitorView {
     }
 
     /// 재생 단추 줄(28×28, 6점 간격). 소스 모니터는 삽입·덮어쓰기, 프로그램 모니터는 구간 삭제 두 가지, 끝에
-    /// 프레임 내보내기.
+    /// 프레임 내보내기. 프로그램 모니터는 줄의 오른쪽 끝에 전체 화면 단추가 있다.
     fn transport(&self, ui: &mut Ui, row: Rect, input: &MonitorInput<'_>, events: &mut Vec<MonitorEvent>) {
         let play = if input.playing { Icon::Pause } else { Icon::Play };
         let common: [(Icon, Command, &str); 8] = [
@@ -1161,10 +1161,29 @@ impl MonitorView {
         };
         let width = count * 28.0 + (count - 1.0) * gap;
         let mut x = row.center().x - 15.0 - width / 2.0;
-        let painter = ui.painter().clone();
+        let mut placed: Vec<(Rect, Icon, Command, &str)> = Vec::new();
+        // 전체 화면 단추(유튜브처럼 오른쪽 끝). 좁으면 가운데 단추들을 왼쪽으로 민다.
+        if self.kind == MonitorKind::Program {
+            let r = Rect::from_min_size(pos2(row.right() - 14.0 - 28.0, row.top() + 2.0), vec2(28.0, 28.0));
+            x -= (x + width - (r.left() - 6.0)).max(0.0);
+            placed.push((
+                r,
+                Icon::Fullscreen,
+                Command::FullScreenProgram,
+                t!("프로그램 모니터 전체 화면"),
+            ));
+        }
         for (icon, command, tip) in buttons {
-            let r = Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(28.0, 28.0));
+            placed.push((
+                Rect::from_min_size(pos2(x, row.top() + 2.0), vec2(28.0, 28.0)),
+                icon,
+                command,
+                tip,
+            ));
             x += 28.0 + gap;
+        }
+        let painter = ui.painter().clone();
+        for (r, icon, command, tip) in placed {
             let enabled = input.total > 0 && (input.enabled)(command);
             let response = ui
                 .interact(r, Id::unique(("monitor-button", self.kind, tip)), Sense::click())

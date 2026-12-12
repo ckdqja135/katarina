@@ -664,3 +664,59 @@ fn comparison_view_shows_a_reference_frame_beside_the_program() {
     e.menu(&["보기", "표시 모드", "비교 보기"]);
     wait_reference(&mut e, 75);
 }
+
+/// 프로그램 모니터의 전체 화면 단추: 시퀀스 그림만 보이고, 재생은 시퀀스로 가고, Esc나 끝내기 단추로 돌아온다.
+#[test]
+fn full_screen_program_shows_only_the_sequence_until_esc() {
+    use egui_kittest::kittest::Queryable;
+    let mut e = editor();
+    // 소스 모니터에 다른 원본을 열어 포커스를 소스에 둔다.
+    common::double_click_item(&mut e.harness, "카페.mp4");
+    e.steps(2);
+    assert_eq!(e.app().focused_panel(), Some(Panel::Source));
+    assert!(!e.app().full_screen_program());
+
+    e.harness.get_by_label("프로그램 모니터 전체 화면").click();
+    e.steps(2);
+    assert!(e.app().full_screen_program());
+    // 머리말·패널이 없고 끝내기 단추만 있다.
+    assert!(e.harness.query_by_label("프로그램 모니터 전체 화면").is_none());
+    assert!(e.harness.query_by_label("파일").is_none());
+    e.harness.get_by_label("전체 화면 끝내기 (Esc)");
+    common::check_names(&e.harness);
+    if std::env::var_os("KATARINA_UI_SCREENSHOTS").is_some() {
+        let shots = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+        std::fs::create_dir_all(&shots).unwrap();
+        e.harness
+            .render()
+            .unwrap()
+            .save(shots.join("full-screen-program.png"))
+            .unwrap();
+    }
+
+    // 재생은 소스가 아니라 시퀀스로 간다.
+    e.press(Key::Space);
+    let started = Instant::now();
+    while !e.app().player_snapshot().is_some_and(|s| s.playing) {
+        e.harness.step();
+        assert!(started.elapsed() < Duration::from_secs(20), "the sequence did not play");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    e.press(Key::Space);
+    e.steps(2);
+
+    // Esc로 끝내면 화면과 포커스가 돌아온다(단추를 누를 때 프로그램 모니터에 포커스가 갔다).
+    e.press(Key::Escape);
+    e.steps(2);
+    assert!(!e.app().full_screen_program());
+    assert_eq!(e.app().focused_panel(), Some(Panel::Program));
+    e.harness.get_by_label("프로그램 모니터 전체 화면");
+
+    // 끝내기 단추로도 끝난다.
+    e.harness.get_by_label("프로그램 모니터 전체 화면").click();
+    e.steps(2);
+    assert!(e.app().full_screen_program());
+    e.harness.get_by_label("전체 화면 끝내기 (Esc)").click();
+    e.steps(2);
+    assert!(!e.app().full_screen_program());
+}

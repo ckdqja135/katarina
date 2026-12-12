@@ -7,6 +7,8 @@ pub enum Icon {
     Home,
     Workspaces,
     Fullscreen,
+    /// 전체 화면 끝내기: 네 모서리가 안쪽을 향한다.
+    ExitFullscreen,
     Play,
     Pause,
     StepBack,
@@ -113,6 +115,12 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             line(&[(15.0, 4.0), (20.0, 4.0), (20.0, 9.0)]);
             line(&[(20.0, 15.0), (20.0, 20.0), (15.0, 20.0)]);
             line(&[(9.0, 20.0), (4.0, 20.0), (4.0, 15.0)]);
+        }
+        Icon::ExitFullscreen => {
+            line(&[(4.0, 9.0), (9.0, 9.0), (9.0, 4.0)]);
+            line(&[(15.0, 4.0), (15.0, 9.0), (20.0, 9.0)]);
+            line(&[(20.0, 15.0), (15.0, 15.0), (15.0, 20.0)]);
+            line(&[(9.0, 20.0), (9.0, 15.0), (4.0, 15.0)]);
         }
         Icon::Play => fill(&[(7.0, 5.0), (19.0, 12.0), (7.0, 19.0)]),
         Icon::Pause => {

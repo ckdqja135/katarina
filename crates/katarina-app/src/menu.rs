@@ -314,6 +314,9 @@ pub enum Command {
     About,
     /// 비교 보기의 기준을 재생 헤드로(메뉴에는 없고 단축키로 쓴다, FilmCraft와 같다).
     SetComparisonReference,
+    /// 프로그램 모니터 전체 화면: 화면 전체에 시퀀스 그림만 보인다(메뉴에는 없고 프로그램 모니터의 단추와 단축키로
+    /// 쓴다). Esc로 끝낸다.
+    FullScreenProgram,
     /// 창 ▸ 작업 영역 ▸ 이 작업 영역에 변경 사항 저장·새 작업 영역으로 저장…·작업 영역 편집….
     SaveWorkspace,
     SaveWorkspaceAs,
@@ -622,6 +625,7 @@ impl Command {
             Command::SystemReport => t!("시스템 호환성 보고서…").into(),
             Command::About => t!("Katarina 정보").into(),
             Command::SetComparisonReference => t!("비교 기준 설정").into(),
+            Command::FullScreenProgram => t!("프로그램 모니터 전체 화면").into(),
             Command::CheckForUpdates => t!("업데이트 확인…").into(),
             Command::Quit => t!("Katarina 종료").into(),
             Command::PlayStop => t!("재생/정지").into(),
@@ -821,6 +825,7 @@ impl Command {
             | Command::HighQualityPlayback
             | Command::DisplayMode(_)
             | Command::SetComparisonReference
+            | Command::FullScreenProgram
             | Command::TimeInterpolation(_)
             | Command::Magnification(_)
             | Command::SafeMargins
@@ -1980,6 +1985,7 @@ pub fn shortcut_groups() -> Vec<(&'static str, Vec<(Command, String)>)> {
             Command::ClipVolume(false, true),
             Command::MaximizeFrame,
             Command::SetComparisonReference,
+            Command::FullScreenProgram,
             Command::MaximizeFrameUnderCursor,
             Command::MulticamRecord,
             Command::VoiceOverRecord,
