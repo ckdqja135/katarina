@@ -40,12 +40,10 @@ cargo run --release -p katarina-app
 
 ## 지원 포맷
 
-- 입력: 흔히 쓰는 영상·사진·소리 파일과 SRT 자막(FilmCraft와 같은 형식). HDR 영상은 SDR로 바꿔 쓴다
+- 입력: 흔히 쓰는 영상·사진·소리 파일과 SRT 자막. HDR 영상은 SDR로 바꿔 쓴다
 - 출력: 영상 파일(H.264, ProRes 등), 그림 시퀀스, GIF, 소리 파일
 
 ## 기능
-
-화면은 [FilmCraft](https://github.com/storytold/filmcraft)의 편집 화면과 같다. 출처는 [ATTRIBUTION.md](ATTRIBUTION.md)에 있다.
 
 - 멀티 트랙 타임라인 편집(삽입·덮어쓰기, 다듬기 도구, 마커, 전환)
 - 여러 시퀀스와 중첩
