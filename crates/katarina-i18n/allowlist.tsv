@@ -45,3 +45,5 @@ crates/katarina-core/src/fx.rs	 초점
 crates/katarina-core/src/fx.rs	 켬
 crates/katarina-core/src/fx.rs	 주파수
 crates/katarina-core/src/fx.rs	 게인
+# core: 한국어 프리미어가 .prfpset에 쓰는 매개변수·빈 이름(읽을 때 견준다)
+crates/katarina-core/src/effect_preset/prfpset.rs	*

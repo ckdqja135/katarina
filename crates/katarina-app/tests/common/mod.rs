@@ -44,6 +44,8 @@ pub fn services() -> Services {
         pick_template: Box::new(|| None),
         pick_preset_import: Box::new(|| None),
         pick_preset_export: Box::new(|_: &str| None),
+        pick_effect_presets: Box::new(Vec::new),
+        pick_effect_preset_export: Box::new(|_: &str| None),
         pick_save_file: Box::new(|_: &str, _: &str, _: &str| None),
         templates: None,
         audio: AudioBackend::Disabled,
@@ -52,6 +54,7 @@ pub fn services() -> Services {
         // 내보내는 테스트는 임시 폴더를 준다. 없으면 현재 폴더에 쓴다.
         export_folder: None,
         check_update: |_| None,
+        install_update: |_, _| Err("no updates in tests".into()),
         update_interval: std::time::Duration::from_secs(3600),
         native_menu: false,
         preferences: None,

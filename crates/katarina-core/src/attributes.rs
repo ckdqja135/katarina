@@ -9,8 +9,9 @@
 use serde::{Deserialize, Serialize};
 
 use crate::edit::{EditError, SourceLength};
-use crate::effects::{Effects, Keyframe, Property};
+use crate::effects::{Effects, Keyframe, Keyframes, Property};
 use crate::fx::{Fx, FxKind};
+use crate::mask::Mask;
 use crate::model::ClipId;
 use crate::time::{FrameRate, Tick};
 use crate::timeline::{Clip, Sequence, TrackKind};
@@ -56,64 +57,93 @@ fn retime(from: &Clip, to: &Clip, scale: bool, rate: FrameRate) -> impl Fn(Tick)
     }
 }
 
-fn moved(keys: &[Keyframe], map: &impl Fn(Tick) -> Tick) -> Vec<Keyframe> {
+pub(crate) fn moved(keys: &[Keyframe], map: &impl Fn(Tick) -> Tick) -> Vec<Keyframe> {
     keys.iter().map(|k| Keyframe { at: map(k.at), ..*k }).collect()
 }
 
-/// 고정 효과(모션·불투명도·볼륨·채널 볼륨·패너)의 특성들을 `src`(없으면 기본값)로 맞춘다.
-fn set_fixed(dst: &mut Clip, src: Option<(&Clip, &dyn Fn(Tick) -> Tick)>, what: &Attributes) {
-    let fresh = Effects::default();
-    let e = src.map_or(&fresh, |(s, _)| &s.effects);
+/// 고정 효과의 값을 가져올 곳: 클립이나 효과 사전 설정.
+pub(crate) struct Source<'a> {
+    pub effects: &'a Effects,
+    pub keyframes: &'a Keyframes,
+    pub masks: &'a [Mask],
+}
+
+impl<'a> From<&'a Clip> for Source<'a> {
+    fn from(clip: &'a Clip) -> Self {
+        Self {
+            effects: &clip.effects,
+            keyframes: &clip.keyframes,
+            masks: &clip.masks,
+        }
+    }
+}
+
+/// 마스크들의 키프레임 시각을 `map`으로 옮긴 것.
+pub(crate) fn moved_masks(masks: &[Mask], map: &impl Fn(Tick) -> Tick) -> Vec<Mask> {
+    masks
+        .iter()
+        .map(|m| {
+            let mut m = m.clone();
+            for k in &mut m.path_keys {
+                k.at = map(k.at);
+            }
+            for keys in [&mut m.feather_keys, &mut m.opacity_keys, &mut m.expansion_keys] {
+                *keys = moved(keys, map);
+            }
+            m
+        })
+        .collect()
+}
+
+/// `what`의 고정 효과 값들을 `e`에서 `dst`로 옮기고, 그 효과들의 키프레임 속성을 돌려준다.
+pub(crate) fn copy_fixed(dst: &mut Effects, e: &Effects, what: &Attributes) -> Vec<Property> {
     let mut props: Vec<Property> = Vec::new();
     if what.motion {
-        dst.effects.position = e.position;
-        dst.effects.scale = e.scale;
-        dst.effects.rotation = e.rotation;
-        dst.effects.anchor = e.anchor;
-        dst.effects.scale_width = e.scale_width;
-        dst.effects.uniform_scale = e.uniform_scale;
-        dst.effects.anti_flicker = e.anti_flicker;
+        dst.position = e.position;
+        dst.scale = e.scale;
+        dst.rotation = e.rotation;
+        dst.anchor = e.anchor;
+        dst.scale_width = e.scale_width;
+        dst.uniform_scale = e.uniform_scale;
+        dst.anti_flicker = e.anti_flicker;
         props.extend(MOTION);
     }
     if what.opacity {
-        dst.effects.opacity = e.opacity;
-        dst.effects.blend = e.blend;
+        dst.opacity = e.opacity;
+        dst.blend = e.blend;
         props.push(Property::Opacity);
-        dst.masks = match src {
-            Some((s, map)) => s
-                .masks
-                .iter()
-                .map(|m| {
-                    let mut m = m.clone();
-                    for k in &mut m.path_keys {
-                        k.at = map(k.at);
-                    }
-                    for keys in [&mut m.feather_keys, &mut m.opacity_keys, &mut m.expansion_keys] {
-                        *keys = moved(keys, &map);
-                    }
-                    m
-                })
-                .collect(),
-            None => Vec::new(),
-        };
     }
     if what.volume {
-        dst.effects.volume = e.volume;
-        dst.effects.volume_bypass = e.volume_bypass;
+        dst.volume = e.volume;
+        dst.volume_bypass = e.volume_bypass;
         props.push(Property::Volume);
     }
     if what.channel_volume {
-        dst.effects.channel = e.channel;
-        dst.effects.channel_bypass = e.channel_bypass;
+        dst.channel = e.channel;
+        dst.channel_bypass = e.channel_bypass;
         props.extend([Property::ChannelLeft, Property::ChannelRight]);
     }
     if what.panner {
-        dst.effects.balance = e.balance;
+        dst.balance = e.balance;
         props.push(Property::Balance);
     }
+    props
+}
+
+/// 고정 효과(모션·불투명도·볼륨·채널 볼륨·패너)의 특성들을 `src`(없으면 기본값)로 맞춘다.
+pub(crate) fn set_fixed(dst: &mut Clip, src: Option<(Source<'_>, &dyn Fn(Tick) -> Tick)>, what: &Attributes) {
+    let fresh = Effects::default();
+    let e = src.as_ref().map_or(&fresh, |(s, _)| s.effects);
+    let props = copy_fixed(&mut dst.effects, e, what);
+    if what.opacity {
+        dst.masks = match &src {
+            Some((s, map)) => moved_masks(s.masks, map),
+            None => Vec::new(),
+        };
+    }
     for p in props {
-        *dst.keyframes.of_mut(p) = match src {
-            Some((s, map)) => moved(s.keyframes.of(p), &map),
+        *dst.keyframes.of_mut(p) = match &src {
+            Some((s, map)) => moved(s.keyframes.of(p), map),
             None => Vec::new(),
         };
     }
@@ -133,7 +163,7 @@ impl Sequence {
         self.change_attributes(clips, sources, |kind, dst, rate| {
             let src = if kind == TrackKind::Video { video } else { audio }?;
             let map = retime(src, dst, scale, rate);
-            set_fixed(dst, Some((src, &map)), what);
+            set_fixed(dst, Some((src.into(), &map)), what);
             let wanted = |f: &&Fx| is_attribute_effect(f) && what.effects.contains(&f.kind);
             dst.fx.extend(src.fx.iter().filter(wanted).map(|f| {
                 let mut f = f.clone();

@@ -1,7 +1,7 @@
-//! 새 버전 확인.
+//! 새 버전 확인과 설치.
 //!
 //! 앱을 시작할 때와 그 뒤 [`INTERVAL`]마다 GitHub에 최신 릴리스를 묻고, 지금 것보다 새로우면
-//! 알림과 받기 링크를 보여 준다. 설치는 사용자가 직접 한다.
+//! 알림을 보여 준다. 알림의 "업데이트"는 앱 안에서 받아 설치하고([`install`]), 그럴 수 없으면 받기 링크를 보인다.
 //!
 //! 버전 번호를 올리지 않고 같은 번호로 다시 낸 릴리스는 그 태그의 커밋과 이 빌드의 커밋을 견줘 알아본다.
 //! 커밋은 릴리스 빌드(GitHub Actions)만 `KATARINA_BUILD_COMMIT`으로 넣는다. 직접 빌드한 앱은 번호만 견준다.
@@ -17,6 +17,10 @@ use katarina_i18n::tf;
 use katarina_media::process::{Limits, command, run_limited};
 
 use crate::autosave::names;
+
+mod install;
+
+pub use install::{Relaunch, install, remove_leftovers};
 
 /// 저장소의 GitHub API 주소.
 const REPO_API: &str = "https://api.github.com/repos/ckdqja135/katarina";

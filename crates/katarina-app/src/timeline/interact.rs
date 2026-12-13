@@ -429,15 +429,42 @@ pub(super) fn transition_drop(
     }
 }
 
-/// 끌어 온 효과: 포인터 아래가 그 효과를 받는 클립(비디오 효과는 영상 클립, 오디오 효과는 소리 클립, 잠기지
-/// 않은 트랙)이면 그 클립에 파란 테두리를 그리고, 버튼을 놓으면 그 클립에만 적용하고 그 클립을 고른다(효과
-/// 컨트롤에 보인다, FilmCraft와 같다).
+/// 효과 패널에서 끌어 온 효과나 효과 사전 설정.
+#[derive(Clone, Copy)]
+pub(super) enum Applied<'a> {
+    Effect(katarina_core::FxKind),
+    Preset(&'a katarina_core::EffectPreset),
+}
+
+impl Applied<'_> {
+    /// `kind` 트랙의 클립이 받는지.
+    fn accepts(self, kind: TrackKind) -> bool {
+        match self {
+            Applied::Effect(fx) => fx.track() == kind,
+            Applied::Preset(preset) => preset.applies_to(kind),
+        }
+    }
+
+    fn command(self, clips: Vec<ClipId>) -> EditCommand {
+        match self {
+            Applied::Effect(kind) => EditCommand::ApplyFx { clips, kind },
+            Applied::Preset(preset) => EditCommand::ApplyPreset {
+                clips,
+                preset: Box::new(preset.clone()),
+            },
+        }
+    }
+}
+
+/// 끌어 온 효과나 사전 설정: 포인터 아래가 그것을 받는 클립(비디오 효과는 영상 클립, 오디오 효과는 소리 클립,
+/// 잠기지 않은 트랙)이면 그 클립에 파란 테두리를 그리고, 버튼을 놓으면 그 클립에만(사전 설정은 연결 클립도)
+/// 적용하고 그 클립을 고른다(효과 컨트롤에 보인다).
 pub(super) fn fx_drop(
     ui: &Ui,
     layout: &Layout,
     project: &Project,
     sequence: &Sequence,
-    kind: katarina_core::FxKind,
+    applied: Applied<'_>,
     out: &mut Outcome,
     events: &mut Vec<TimelineEvent>,
 ) {
@@ -447,7 +474,7 @@ pub(super) fn fx_drop(
     let Some(row) = layout.row_at(p) else {
         return;
     };
-    let Some(track) = sequence.track(row.track).filter(|t| t.kind == kind.track()) else {
+    let Some(track) = sequence.track(row.track).filter(|t| applied.accepts(t.kind)) else {
         return;
     };
     let at = layout.frame_f(p.x);
@@ -467,8 +494,7 @@ pub(super) fn fx_drop(
         pos2(layout.x_of(clip.end().0 as f64), row.rect.bottom() - 1.0),
     ));
     if ui.input(|i| i.pointer.any_released()) {
-        let clips = vec![clip.id];
-        events.push(TimelineEvent::Edit(Box::new(EditCommand::ApplyFx { clips, kind })));
+        events.push(TimelineEvent::Edit(Box::new(applied.command(vec![clip.id]))));
         if !project.selection().contains(&clip.id) {
             events.push(TimelineEvent::Select(sequence.linked(clip.id)));
         }

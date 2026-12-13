@@ -375,6 +375,7 @@ impl Body<'_> {
                 dropping,
                 transition: self.app.transition_drag,
                 effect: self.app.fx_drag,
+                preset: self.app.preset_drag.as_deref(),
                 template: self.app.templates.drag.is_some(),
                 copied: !self.app.clipboard.is_empty(),
                 source_open: self.app.source.is_some(),
@@ -657,6 +658,33 @@ impl Body<'_> {
                         .push(Action::Edit(Box::new(katarina_core::EditCommand::ApplyFx {
                             clips: vec![target],
                             kind,
+                        })));
+                }
+            }
+        }
+        // 끌어 온 효과 사전 설정도 그렇다(연결된 영상과 소리 클립에 저마다 맞는 부분이 간다).
+        if let Some(preset) = &self.app.preset_drag {
+            let area = ui.max_rect();
+            let hovering = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| area.contains(p));
+            let target = self
+                .app
+                .project
+                .selection()
+                .iter()
+                .copied()
+                .find(|id| sequence.clip(*id).is_some_and(|(t, _)| preset.applies_to(t.kind)));
+            if let (true, Some(target)) = (hovering, target) {
+                ui.painter().rect_stroke(
+                    area.shrink(1.0),
+                    2.0,
+                    Stroke::new(2.0, theme::accent()),
+                    egui::StrokeKind::Inside,
+                );
+                if ui.input(|i| i.pointer.any_released()) {
+                    self.actions
+                        .push(Action::Edit(Box::new(katarina_core::EditCommand::ApplyPreset {
+                            clips: vec![target],
+                            preset: preset.clone(),
                         })));
                 }
             }

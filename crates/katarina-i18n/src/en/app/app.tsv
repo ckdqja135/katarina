@@ -77,3 +77,15 @@ LUT 파일 ‘{name}’을(를) 읽을 수 없습니다. .cube 형식인지 확�
 {names}을(를) 지우면 그 안의 항목과, 그 항목을 쓰는 클립도 모든 시퀀스에서 빠집니다. 파일은 지우지 않습니다.	Clearing {names} also removes the items inside and the clips that use them from all sequences. Files are not deleted.
 {names}을(를) 지우면 이 항목을 쓰는 클립도 모든 시퀀스에서 빠집니다. 파일은 지우지 않습니다.	Clearing {names} also removes the clips that use these items from all sequences. Files are not deleted.
 수집 취소	Cancel Ingest
+사전 설정 가져오기	Import Presets
+효과 사전 설정	Effect Presets
+사전 설정 내보내기	Export Preset
+업데이트하는 중	Updating
+{name}을(를) 받고 있습니다.	Downloading {name}.
+업데이트를 설치했습니다	Update Installed
+다시 시작하면 {name}이(가) 열립니다.	Restart to open {name}.
+업데이트하지 못했습니다	Couldn't Update
+업데이트	Update
+다시 시작	Restart
+업데이트를 받는 중({percent}%)	Downloading the update ({percent}%)
+새 버전({tag})을 설치했습니다.	The new version ({tag}) is installed.

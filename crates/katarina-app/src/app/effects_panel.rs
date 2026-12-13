@@ -1,4 +1,5 @@
-//! 효과 패널: 검색 칸과 효과·전환 폴더(오디오 효과, 오디오 전환, 비디오 효과, 비디오 전환, 레거시).
+//! 효과 패널: 검색 칸과 사전 설정·효과·전환 폴더(사전 설정, 오디오 효과, 오디오 전환, 비디오 효과, 비디오 전환,
+//! 레거시).
 //!
 //! 구성과 이름은 FilmCraft(`crates/ui-egui/src/panels/effects.rs`)·프리미어와 같고, Katarina에 있는
 //! 효과와 전환만 넣는다. 비디오 효과의 아래 폴더와 효과는 영어 이름 순서이고(사용 안 함 폴더는 맨 끝), 오디오
@@ -9,10 +10,16 @@
 //!   클립으로 끌어 놓아도 된다.
 //! - **전환**: 타임라인의 클립 끝이나 컷으로 끌어 놓거나, 두 번 눌러 고른 클립(없으면 재생 헤드의 편집점)에
 //!   적용한다.
+//! - **사전 설정**(프리미어와 같이 맨 위): 앱에 들어 있는 것과 저장하거나 가져온 것을 폴더째 보인다. 두 번 누르면
+//!   고른 클립에, 타임라인의 클립이나 효과 컨트롤로 끌어 놓으면 그 클립에 적용한다. 오른쪽 클릭 메뉴로
+//!   내보내고, 저장하거나 가져온 것은 이름을 바꾸거나 지운다. 첫 줄 "사전 설정 가져오기…"는 프리미어에서
+//!   내보낸 `.prfpset`과 Katarina 사전 설정 파일을 가져온다.
+
+use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32, Id, Rect, Sense, Ui, pos2, vec2};
-use katarina_core::{EditCommand, FxKind, TransitionKind};
-use katarina_i18n::{t, t_dyn, tn};
+use katarina_core::{EditCommand, EffectPreset, FxKind, TransitionKind};
+use katarina_i18n::{t, t_dyn, tc, tn};
 
 use super::{Action, KatarinaApp};
 use crate::theme;
@@ -120,6 +127,7 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(&mut inner, |ui| {
+            presets(app, ui, &query, open, actions);
             for (top, folders) in tree() {
                 if !folders.iter().any(|(_, entries)| entries.iter().any(matches)) {
                     continue;
@@ -153,16 +161,30 @@ pub(super) fn show(app: &mut KatarinaApp, ui: &mut Ui, actions: &mut Vec<Action>
         });
 }
 
-/// 항목 한 줄. 끌면 타임라인으로 가져가고, 두 번 누르면 고른 클립에 적용한다.
-fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>) {
+/// 목록의 한 줄: 아이콘 칸과 이름을 그리고, 아이콘 칸과 응답을 돌려준다(아이콘 안은 부르는 쪽이 그린다).
+fn row(ui: &mut Ui, label: &str, icon_color: Color32) -> (Rect, egui::Response) {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click_and_drag());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, t_dyn(entry.name())));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ListItem, true, label));
     if response.hovered() {
         ui.painter().rect_filled(rect, 2.0, theme::hover());
     }
     let icon = Rect::from_center_size(pos2(rect.left() + 10.0, rect.center().y), vec2(12.0, 10.0));
-    let stroke = egui::Stroke::new(1.0, theme::text_dim());
+    let stroke = egui::Stroke::new(1.0, icon_color);
     ui.painter().rect_stroke(icon, 1.0, stroke, egui::StrokeKind::Inside);
+    ui.painter().text(
+        pos2(rect.left() + 22.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        theme::ui(12.0),
+        theme::text(),
+    );
+    (icon, response)
+}
+
+/// 항목 한 줄. 끌면 타임라인으로 가져가고, 두 번 누르면 고른 클립에 적용한다.
+fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>) {
+    let (icon, response) = row(ui, t_dyn(entry.name()), theme::text_dim());
+    let stroke = egui::Stroke::new(1.0, theme::text_dim());
     match entry {
         // 전환 아이콘: 두 칸이 비스듬히 겹친 모양.
         Entry::Transition(_) => {
@@ -180,13 +202,6 @@ fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>)
             );
         }
     }
-    ui.painter().text(
-        pos2(rect.left() + 22.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        t_dyn(entry.name()),
-        theme::ui(12.0),
-        theme::text(),
-    );
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(match entry {
             Entry::Effect(kind) => Action::DragFx(kind),
@@ -206,17 +221,142 @@ fn item(app: &KatarinaApp, ui: &mut Ui, entry: Entry, actions: &mut Vec<Action>)
     }
 }
 
-/// 끄는 효과나 전환의 이름을 포인터 옆에 띄운다. 버튼을 놓거나 Esc를 누르면 끝난다(놓을 자리는 타임라인이
-/// 받는다).
+/// 사전 설정 폴더 나무의 한 마디: 아래 폴더(보이는 이름 순서)와 사전 설정들.
+#[derive(Default)]
+struct PresetNode<'a> {
+    folders: BTreeMap<String, PresetNode<'a>>,
+    presets: Vec<&'a EffectPreset>,
+}
+
+/// 사전 설정의 이름이나 폴더 이름의 보이는 글자(앱에 들어 있는 것은 지금 언어로 옮긴다).
+fn shown<'a>(preset: &EffectPreset, text: &'a str) -> &'a str {
+    if preset.builtin { t_dyn(text) } else { text }
+}
+
+/// 검색어(소문자)에 맞는 사전 설정들의 나무.
+fn preset_tree<'a>(presets: impl Iterator<Item = &'a EffectPreset>, query: &str) -> PresetNode<'a> {
+    let mut root = PresetNode::default();
+    for preset in presets {
+        let matches = query.is_empty()
+            || std::iter::once(preset.name.as_str())
+                .chain(preset.folder.iter().map(String::as_str))
+                .any(|text| text.to_lowercase().contains(query) || shown(preset, text).to_lowercase().contains(query));
+        if !matches {
+            continue;
+        }
+        let mut node = &mut root;
+        for folder in &preset.folder {
+            node = node.folders.entry(shown(preset, folder).to_string()).or_default();
+        }
+        node.presets.push(preset);
+    }
+    root
+}
+
+/// 사전 설정 폴더. 검색하면 맞는 사전 설정이 없을 때 숨는다.
+fn presets(app: &KatarinaApp, ui: &mut Ui, query: &str, open: Option<bool>, actions: &mut Vec<Action>) {
+    let library = &app.effect_presets;
+    let tree = preset_tree(library.builtin().iter().chain(library.user()), query);
+    if !query.is_empty() && tree.folders.is_empty() && tree.presets.is_empty() {
+        return;
+    }
+    egui::CollapsingHeader::new(tc!("effects_folder", "사전 설정"))
+        .id_salt(("effects", "presets"))
+        .open(open)
+        .show(ui, |ui| {
+            if query.is_empty() {
+                let (icon, response) = row(ui, t!("사전 설정 가져오기…"), theme::text_dim());
+                ui.painter().text(
+                    icon.center(),
+                    egui::Align2::CENTER_CENTER,
+                    "+",
+                    theme::ui(10.0),
+                    theme::text_dim(),
+                );
+                if response.clicked() {
+                    actions.push(Action::ImportEffectPresets);
+                }
+            }
+            preset_node(ui, &tree, &mut Vec::new(), open, actions);
+        });
+}
+
+fn preset_node(
+    ui: &mut Ui,
+    node: &PresetNode<'_>,
+    path: &mut Vec<String>,
+    open: Option<bool>,
+    actions: &mut Vec<Action>,
+) {
+    for (name, child) in &node.folders {
+        path.push(name.clone());
+        egui::CollapsingHeader::new(name.as_str())
+            .id_salt(("effects", "presets", path.join("\u{1f}")))
+            .open(open)
+            .show(ui, |ui| preset_node(ui, child, path, open, actions));
+        path.pop();
+    }
+    for preset in &node.presets {
+        preset_item(ui, preset, actions);
+    }
+}
+
+/// 사전 설정 한 줄. 끌면 클립에 놓을 수 있고, 두 번 누르면 고른 클립에 적용한다.
+fn preset_item(ui: &mut Ui, preset: &EffectPreset, actions: &mut Vec<Action>) {
+    let (icon, response) = row(ui, shown(preset, &preset.name), theme::accent());
+    ui.painter().text(
+        icon.center(),
+        egui::Align2::CENTER_CENTER,
+        "fx",
+        theme::ui(8.0),
+        theme::accent(),
+    );
+    let effects: Vec<&str> = preset.effect_names().into_iter().map(t_dyn).collect();
+    let description = shown(preset, &preset.description);
+    let tip = if description.is_empty() {
+        effects.join(", ")
+    } else {
+        format!("{description}\n{}", effects.join(", "))
+    };
+    let response = response.on_hover_text(tip);
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        actions.push(Action::DragPreset(Box::new(preset.clone())));
+    }
+    if response.double_clicked() {
+        actions.push(Action::ApplyPreset(Box::new(preset.clone())));
+    }
+    response.context_menu(|ui| {
+        theme::menu_style(ui.style_mut());
+        if ui.button(t!("사전 설정 내보내기…")).clicked() {
+            actions.push(Action::ExportEffectPreset(Box::new(preset.clone())));
+            ui.close();
+        }
+        if !preset.builtin {
+            if ui.button(t!("이름 바꾸기…")).clicked() {
+                actions.push(Action::RenameEffectPreset(preset.path()));
+                ui.close();
+            }
+            if ui.button(t!("삭제")).clicked() {
+                actions.push(Action::DeleteEffectPreset(preset.path()));
+                ui.close();
+            }
+        }
+    });
+}
+
+/// 끄는 효과나 전환, 사전 설정의 이름을 포인터 옆에 띄운다. 버튼을 놓거나 Esc를 누르면 끝난다(놓을 자리는
+/// 타임라인과 효과 컨트롤이 받는다).
 pub(super) fn drag_ghost(app: &mut KatarinaApp, ctx: &egui::Context) {
-    let name = match (app.fx_drag, app.transition_drag) {
-        (Some(kind), _) => kind.name(),
-        (None, Some(kind)) => kind.name(),
-        (None, None) => return,
+    let name = match (app.fx_drag, app.transition_drag, &app.preset_drag) {
+        (Some(kind), ..) => kind.name(),
+        (None, Some(kind), _) => kind.name(),
+        (None, None, Some(preset)) => shown(preset, &preset.name),
+        (None, None, None) => return,
     };
     if ctx.input(|i| i.key_pressed(egui::Key::Escape) || !i.pointer.any_down()) {
         app.transition_drag = None;
         app.fx_drag = None;
+        app.preset_drag = None;
         return;
     }
     let Some(p) = ctx.pointer_hover_pos() else {

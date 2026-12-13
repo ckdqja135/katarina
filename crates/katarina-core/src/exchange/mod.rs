@@ -15,7 +15,7 @@ pub mod fcpxml;
 pub mod omf;
 pub mod otio;
 pub mod pcm;
-mod xml;
+pub(crate) mod xml;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

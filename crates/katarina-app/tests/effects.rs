@@ -20,14 +20,19 @@ struct Editor {
 
 /// 12초 영상을 가져와 V1·A1에 놓고 V1 클립을 고른 편집 화면(효과 컨트롤 패널을 앞에).
 fn editor() -> Editor {
+    editor_with(|services| services)
+}
+
+/// [`editor`]와 같고, 서비스를 더 바꾼다.
+fn editor_with(change: impl FnOnce(Services) -> Services) -> Editor {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("원본.mp4");
     kit::make_clip(&kit::tools(), &source, &ClipSpec::standard());
     let mut queue = Some(source);
-    let services = Services {
+    let services = change(Services {
         pick_import: Box::new(move || queue.take()),
         ..common::services()
-    };
+    });
     let mut harness = common::harness(services);
     // 모션·불투명도의 줄(기준점, 혼합 모드, 마스크 도구)까지 있어 볼륨과 효과 줄이 보이게 창을 높인다.
     harness.set_size(eframe::egui::vec2(1280.0, 1100.0));
@@ -1250,4 +1255,123 @@ fn attributes_are_pasted_from_a_copied_clip_and_removed_through_their_dialogs() 
     assert_eq!(e.labels().last(), Some(&"특성 제거"));
     assert_eq!(piece(&e, 1).0, Effects::default());
     assert_eq!(piece(&e, 0).0.opacity, copied_video.opacity);
+}
+
+/// 불투명도 50 %인 프리미어 사전 설정 하나와 Katarina에 없는 효과뿐인 사전 설정 하나.
+const PREMIERE_PRESETS: &str = r#"<PremiereData Version="3">
+	<TreeItem ObjectID="1"><TreeItemBase><Name>Half</Name><Data ObjectRef="2"/></TreeItemBase></TreeItem>
+	<FilterPresetItem ObjectID="2"><FilterPresets><FilterPreset ObjectRef="3"/></FilterPresets></FilterPresetItem>
+	<FilterPreset ObjectID="3"><FilterMatchName>AE.ADBE Opacity</FilterMatchName><Component ObjectRef="4"/></FilterPreset>
+	<VideoFilterComponent ObjectID="4"><Component><DisplayName>Opacity</DisplayName><Params><Param Index="0" ObjectRef="5"/></Params></Component></VideoFilterComponent>
+	<VideoComponentParam ObjectID="5"><ParameterID>1</ParameterID><Name>Opacity</Name><CurrentValue>50.</CurrentValue></VideoComponentParam>
+	<TreeItem ObjectID="6"><TreeItemBase><Name>Plugin Glow</Name><Data ObjectRef="7"/></TreeItemBase></TreeItem>
+	<FilterPresetItem ObjectID="7"><FilterPresets><FilterPreset ObjectRef="8"/></FilterPresets></FilterPresetItem>
+	<FilterPreset ObjectID="8"><FilterMatchName>BCC Glow</FilterMatchName><Component ObjectRef="9"/></FilterPreset>
+	<VideoFilterComponent ObjectID="9"><Component><DisplayName>BCC Glow</DisplayName><Params/></Component></VideoFilterComponent>
+</PremiereData>"#;
+
+#[test]
+fn effect_presets_are_applied_saved_exported_and_imported_from_the_effects_panel() {
+    use katarina_core::FxKind;
+    let files = tempfile::tempdir().unwrap();
+    let exported = files.path().join("내보낸 흐림.json");
+    let premiere = files.path().join("Premiere.prfpset");
+    std::fs::write(&premiere, PREMIERE_PRESETS).unwrap();
+    let mut e = editor_with(|services| Services {
+        pick_effect_preset_export: Box::new({
+            let exported = exported.clone();
+            move |name: &str| {
+                assert_eq!(name, "내 흐림.json", "the preset's name is suggested");
+                Some(exported.clone())
+            }
+        }),
+        pick_effect_presets: Box::new({
+            let picked = vec![exported.clone(), premiere.clone()];
+            move || picked.clone()
+        }),
+        ..services
+    });
+
+    // 사전 설정 ▸ 흐림 ▸ 흐림 인을 두 번 누르면 고른 영상 클립의 처음 1초에 흐림 키프레임이 생긴다.
+    e.find_effect("흐림 인");
+    common::check_names(&e.harness);
+    common::double_click_item(&mut e.harness, "흐림 인");
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"사전 설정 적용"));
+    let (video, audio) = e.fx();
+    assert_eq!(video.iter().map(|f| f.kind).collect::<Vec<_>>(), [FxKind::GaussianBlur]);
+    assert!(audio.is_empty());
+    let keys: Vec<(i64, i32)> = video[0].keys[&0].iter().map(|k| (k.at.0, k.value.0)).collect();
+    assert_eq!(keys, [(0, 600), (katarina_core::TICKS_PER_SECOND as i64, 0)]);
+
+    // 효과 컨트롤 ▸ 가우시안 흐림 이름의 오른쪽 클릭 메뉴로 사전 설정을 저장한다.
+    e.tab("효과 컨트롤");
+    let heading = e
+        .harness
+        .get_all_by_label("가우시안 흐림")
+        .find(|n| n.accesskit_node().role() == Role::Label)
+        .unwrap()
+        .rect()
+        .center();
+    e.right_click(heading);
+    e.harness.get_by_role_and_label(Role::Button, "사전 설정 저장…").click();
+    e.steps(3);
+    common::check_names(&e.harness);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.steps(1);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "이름")
+        .type_text("내 흐림");
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(3);
+    assert!(
+        e.harness.query_by_label("사전 설정 저장").is_none(),
+        "the dialog closed"
+    );
+
+    // 저장한 사전 설정은 효과 패널에 보이고, 오른쪽 클릭 메뉴로 파일에 내보낸다.
+    e.find_effect("내 흐림");
+    let item = e.harness.get_by_role_and_label(Role::ListItem, "내 흐림").rect();
+    e.right_click(eframe::egui::pos2(item.left() + 40.0, item.center().y));
+    e.harness
+        .get_by_role_and_label(Role::Button, "사전 설정 내보내기…")
+        .click();
+    e.steps(2);
+    let text = std::fs::read_to_string(&exported).unwrap();
+    assert!(
+        text.contains("katarina.effect-presets") && text.contains("내 흐림"),
+        "{text}"
+    );
+
+    // 사전 설정 가져오기…로 내보낸 파일과 프리미어 파일을 함께 가져온다. 같은 이름은 번호가 붙고, 플러그인뿐인
+    // 사전 설정은 건너뛰었다고 알린다.
+    e.harness.get_by_role_and_label(Role::TextInput, "효과 검색").click();
+    e.steps(1);
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    e.harness.key_press(Key::Backspace);
+    e.steps(2);
+    // 검색하는 동안 열린 사전 설정 폴더는 열린 채다.
+    e.harness
+        .get_by_role_and_label(Role::ListItem, "사전 설정 가져오기…")
+        .click();
+    e.steps(3);
+    e.harness.get_by_label_contains("Plugin Glow");
+    e.harness.get_by_role_and_label(Role::Button, "확인").click();
+    e.steps(2);
+    e.find_effect("내 흐림");
+    e.harness.get_by_role_and_label(Role::ListItem, "내 흐림 (2)");
+
+    // 가져온 Half를 효과 컨트롤 패널에 끌어 놓으면 고른 클립의 불투명도가 50 %가 된다.
+    e.find_effect("Half");
+    let item = e.harness.get_by_role_and_label(Role::ListItem, "Half").rect();
+    let panel = e
+        .app()
+        .panel_rect(katarina_app::dock::Panel::EffectControls)
+        .unwrap()
+        .center();
+    e.drag(eframe::egui::pos2(item.left() + 40.0, item.center().y), panel);
+    assert_eq!(e.labels().last(), Some(&"사전 설정 적용"));
+    assert_eq!(e.effects().0.opacity, 500);
+    common::check_names(&e.harness);
 }

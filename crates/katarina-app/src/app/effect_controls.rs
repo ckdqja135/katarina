@@ -10,6 +10,8 @@
 //!
 //! 고정 효과 아래에는 효과 패널에서 적용한 효과가 적용 순서대로 보인다(영상은 불투명도 아래, 소리는 패너
 //! 아래). 효과마다 fx 단추(켜기·끄기), 이름, ↺(기본값으로)가 있고, 이름 줄의 오른쪽 클릭 메뉴로 지운다. 매개변수는 숫자를 끌거나 입력하고, 색은 색 견본을 눌러 고르고, 켜고 끄기와 고르기가 있다.
+//! 고정 효과와 적용한 효과의 이름 오른쪽 클릭 메뉴 ▸ 사전 설정 저장…은 그 효과(와 고른 다른 효과)를 효과 사전
+//! 설정으로 저장한다.
 //!
 //! 줄마다 왼쪽의 시계를 누르면 그 값이 시간에 따라 바뀐다(키프레임). 보이는 값은 재생 헤드 자리의
 //! 값이고, 시계가 켜진 값을 바꾸면 재생 헤드 자리의 키프레임이 된다. 시계가 켜지면 ◀ ◆ ▶(이전
@@ -28,6 +30,7 @@ use katarina_core::{
 };
 use katarina_i18n::{t, t_dyn, tc, tf};
 
+use super::preset_dialogs::Part;
 use super::{Action, KatarinaApp};
 use crate::theme;
 
@@ -107,7 +110,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         let selected = app.motion_box == Some(clip.id);
         heading(
             ui,
-            t!("모션"),
+            (t!("모션"), Part::Motion),
             Some(selected),
             !locked && moved(&e) != e,
             clip.id,
@@ -206,7 +209,15 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             blend: Blend::Normal,
             ..e
         };
-        heading(ui, t!("불투명도"), None, !locked && reset != e, clip.id, reset, actions);
+        heading(
+            ui,
+            (t!("불투명도"), Part::Opacity),
+            None,
+            !locked && reset != e,
+            clip.id,
+            reset,
+            actions,
+        );
         property_line(ui, &line, Property::Opacity, actions, |ui, actions| {
             let mut opacity = f64::from(e.opacity) / 10.0;
             let r = number(ui, &mut opacity, 0.5, OPACITY_RANGE, " %", t!("불투명도"));
@@ -239,7 +250,15 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
             volume_bypass: false,
             ..e
         };
-        heading(ui, t!("볼륨"), None, !locked && reset != e, clip.id, reset, actions);
+        heading(
+            ui,
+            (t!("볼륨"), Part::Volume),
+            None,
+            !locked && reset != e,
+            clip.id,
+            reset,
+            actions,
+        );
         bypass_line(ui, *locked, t!("볼륨 바이패스"), e.volume_bypass, actions, |on| {
             Action::SetEffects {
                 clip: clip.id,
@@ -265,7 +284,7 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         };
         heading(
             ui,
-            t!("채널 볼륨"),
+            (t!("채널 볼륨"), Part::ChannelVolume),
             None,
             !locked && reset != e,
             clip.id,
@@ -305,7 +324,15 @@ pub(super) fn show(ui: &mut Ui, app: &KatarinaApp, actions: &mut Vec<Action>) ->
         }
         // 패너: 밸런스(바이패스가 없다).
         let reset = Effects { balance: 0, ..e };
-        heading(ui, t!("패너"), None, !locked && reset != e, clip.id, reset, actions);
+        heading(
+            ui,
+            (t!("패너"), Part::Panner),
+            None,
+            !locked && reset != e,
+            clip.id,
+            reset,
+            actions,
+        );
         property_line(ui, &line, Property::Balance, actions, |ui, actions| {
             let mut balance = f64::from(e.balance) / 10.0;
             let r = number(ui, &mut balance, 0.5, BALANCE_RANGE, "", t!("밸런스"));
@@ -368,6 +395,7 @@ fn applied(ui: &mut Ui, line: &Line<'_>, actions: &mut Vec<Action>) {
                         actions.push(edit(EditCommand::RemoveFx { clip: clip.id, index }));
                         ui.close();
                     }
+                    save_preset_button(ui, clip.id, Part::Fx(index), actions);
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(SCROLL_BAR_SPACE);
@@ -1113,7 +1141,7 @@ fn tenths(value: f64) -> i32 {
 #[allow(clippy::too_many_arguments)]
 fn heading(
     ui: &mut Ui,
-    title: &str,
+    (title, part): (&str, Part),
     motion: Option<bool>,
     can_reset: bool,
     clip: ClipId,
@@ -1123,9 +1151,14 @@ fn heading(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         let text = RichText::new(title).font(theme::semibold(12.0)).color(theme::text());
-        if ui.selectable_label(motion == Some(true), text).clicked() {
+        let label = ui.selectable_label(motion == Some(true), text);
+        if label.clicked() {
             actions.push(Action::SelectMotion((motion == Some(false)).then_some(clip)));
         }
+        label.context_menu(|ui| {
+            theme::menu_style(ui.style_mut());
+            save_preset_button(ui, clip, part, actions);
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // 오른쪽 끝은 스크롤 막대가 떠 있는 자리라 비워 둔다.
             ui.add_space(SCROLL_BAR_SPACE);
@@ -1144,6 +1177,14 @@ fn heading(
             }
         });
     });
+}
+
+/// 효과 이름의 오른쪽 클릭 메뉴 ▸ 사전 설정 저장…
+fn save_preset_button(ui: &mut Ui, clip: ClipId, part: Part, actions: &mut Vec<Action>) {
+    if ui.button(t!("사전 설정 저장…")).clicked() {
+        actions.push(Action::SavePreset(clip, part));
+        ui.close();
+    }
 }
 
 /// 끌거나 눌러 입력하는 숫자(소수 한 자리). `range`는 0.1 단위다.

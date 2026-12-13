@@ -10,6 +10,7 @@ mod blend;
 mod captions;
 pub mod defaults;
 mod edit;
+pub mod effect_preset;
 mod effects;
 pub mod essential;
 pub mod exchange;
@@ -54,6 +55,7 @@ pub use captions::{
     write_srt_range, write_vtt_range,
 };
 pub use edit::{Clipboard, Edge, EditError, Removed};
+pub use effect_preset::{EffectPreset, KeyframeMode};
 pub use effects::{
     ANTI_FLICKER_RANGE, BALANCE_RANGE, CHANNEL_RANGE, EffectEdit, Effects, FRAME_SIZE_RANGE, FieldOptions,
     FieldProcessing, GAIN_RANGE, GainMode, Keyframe, Keyframes, OPACITY_RANGE, POSITION_RANGE, Property,

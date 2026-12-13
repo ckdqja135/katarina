@@ -60,6 +60,7 @@ mod nest_dialog;
 mod normalize_mix;
 mod panels;
 mod preferences;
+mod preset_dialogs;
 mod preset_manager;
 mod project_items;
 mod project_manager;
@@ -137,11 +138,16 @@ pub type PickExport = Box<dyn FnMut(&Path) -> Option<PathBuf>>;
 pub type PickProject = Box<dyn FnMut() -> Option<PathBuf>>;
 /// 프로젝트를 저장할 곳을 사용자가 고른다. 인자는 제안하는 파일 이름.
 pub type PickProjectDestination = Box<dyn FnMut(&str) -> Option<PathBuf>>;
+/// 파일 여러 개를 사용자가 고른다(취소하면 비어 있다).
+pub type PickFiles = Box<dyn FnMut() -> Vec<PathBuf>>;
 /// 내보낼 파일을 쓸 곳을 사용자가 고른다. 인자는 파일 종류 이름, 확장자, 제안하는 파일 이름.
 pub type PickSaveFile = Box<dyn FnMut(&str, &str, &str) -> Option<PathBuf>>;
 /// 새 버전이 있으면 알림에 보일 이름(`v0.3.0` 꼴)을 돌려준다. 시작할 때, 그 뒤로는 새 버전을 찾을 때까지
 /// [`Services::update_interval`]마다 작업 스레드에서 부른다. 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
 pub type CheckUpdate = fn(&AtomicBool) -> Option<String>;
+/// 새 버전을 받아 지금 앱 자리에 설치하고, 다시 시작할 때 부를 일을 돌려준다. 알림의 "업데이트"를 누르면 작업
+/// 스레드에서 부른다. 첫 인자로 받은 비율(0–1)을 알리고, 둘째 인자가 켜지면 멈춘다. 오류는 알림에 보인다.
+pub type InstallUpdate = fn(&dyn Fn(f32), &AtomicBool) -> Result<update::Relaunch, String>;
 /// 운영체제에서 사용자가 고른 언어들(`ko-KR`, `en-US` 꼴, 앞의 것이 먼저). 설정 ▸ 일반 ▸ 인터페이스 언어가 시스템
 /// 언어일 때 화면 언어를 고르는 데 쓴다.
 pub type SystemLanguages = fn() -> Vec<String>;
@@ -166,6 +172,10 @@ pub struct Services {
     pub pick_preset_import: PickProject,
     /// 내보낼 사전 설정 파일을 쓸 곳을 고른다. 인자는 제안하는 파일 이름.
     pub pick_preset_export: PickProjectDestination,
+    /// 가져올 효과 사전 설정 파일들(.prfpset, .json)을 고른다.
+    pub pick_effect_presets: PickFiles,
+    /// 효과 사전 설정을 내보낼 파일을 고른다. 인자는 제안하는 파일 이름.
+    pub pick_effect_preset_export: PickProjectDestination,
     /// 파일 ▸ 내보내기의 EDL·ALE·자막 파일을 쓸 곳을 고른다.
     pub pick_save_file: PickSaveFile,
     /// 사용자 그래픽 템플릿 폴더. `None`이면 내장 템플릿만 쓴다(테스트).
@@ -178,6 +188,7 @@ pub struct Services {
     /// 저장하지 않은 프로젝트를 내보낼 기본 폴더(FilmCraft와 같이 동영상 폴더, 없으면 홈).
     pub export_folder: Option<PathBuf>,
     pub check_update: CheckUpdate,
+    pub install_update: InstallUpdate,
     /// 작업하는 동안 새 버전을 다시 묻는 간격.
     pub update_interval: std::time::Duration,
     /// macOS 시스템 메뉴 막대를 쓴다. 쓰지 않으면 메뉴를 창 안 상단 바에 그린다.
@@ -325,6 +336,20 @@ impl Services {
                     .set_file_name(name)
                     .save_file()
             }),
+            pick_effect_presets: Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title(t!("사전 설정 가져오기"))
+                    .add_filter(t!("효과 사전 설정"), &["prfpset", crate::effect_presets::EXTENSION])
+                    .pick_files()
+                    .unwrap_or_default()
+            }),
+            pick_effect_preset_export: Box::new(|name| {
+                rfd::FileDialog::new()
+                    .set_title(t!("사전 설정 내보내기"))
+                    .add_filter(t!("효과 사전 설정"), &[crate::effect_presets::EXTENSION])
+                    .set_file_name(name)
+                    .save_file()
+            }),
             pick_save_file: Box::new(|kind, ext, name| {
                 rfd::FileDialog::new()
                     .set_title(t!("내보내기"))
@@ -338,6 +363,7 @@ impl Services {
             export: ExportSettings::default(),
             export_folder: movies_folder(),
             check_update: update::check,
+            install_update: update::install,
             update_interval: update::INTERVAL,
             open_path: Box::new(open_in_default_app),
             native_menu: cfg!(target_os = "macos"),
@@ -416,6 +442,26 @@ enum Action {
     DragTransition(TransitionKind),
     /// 효과 패널에서 효과를 끌기 시작했다(타임라인의 클립에 놓을 수 있다).
     DragFx(katarina_core::FxKind),
+    /// 효과 패널에서 효과 사전 설정을 끌기 시작했다(타임라인의 클립이나 효과 컨트롤에 놓을 수 있다).
+    DragPreset(Box<katarina_core::EffectPreset>),
+    /// 효과 사전 설정을 고른 클립들에 적용한다.
+    ApplyPreset(Box<katarina_core::EffectPreset>),
+    /// 효과 패널 ▸ 사전 설정 가져오기…
+    ImportEffectPresets,
+    /// 상태 표시줄의 "업데이트": 새 버전을 앱 안에서 받아 설치한다.
+    UpdateApp,
+    /// 상태 표시줄의 "다시 시작": 설치한 새 버전으로 다시 시작한다.
+    RestartToUpdate,
+    /// 효과 사전 설정을 파일로 내보낸다.
+    ExportEffectPreset(Box<katarina_core::EffectPreset>),
+    /// 사용자 효과 사전 설정(폴더 ▸ 이름)을 지운다.
+    DeleteEffectPreset(String),
+    /// 사용자 효과 사전 설정(폴더 ▸ 이름)의 이름 바꾸기 대화상자를 연다.
+    RenameEffectPreset(String),
+    /// 사용자 효과 사전 설정(폴더 ▸ 이름)의 이름을 바꾼다.
+    SetEffectPresetName(String, String),
+    /// 효과 컨트롤 ▸ 사전 설정 저장… 대화상자를 연다(클립, 처음에 고른 효과).
+    SavePreset(ClipId, preset_dialogs::Part),
     /// 그래픽 템플릿(id)을 놓는다: 자리(없으면 재생 헤드), 트랙(없으면 자동).
     ApplyTemplate(String, Option<SeqFrame>, Option<katarina_core::TrackId>),
     /// 타임라인에 끌어 온 템플릿을 놓는다.
@@ -563,6 +609,8 @@ enum Then {
     /// 이 프로젝트 템플릿으로 새 프로젝트를 만든다.
     FromTemplate(PathBuf),
     Quit,
+    /// 설치한 새 버전으로 다시 시작한다.
+    Restart,
 }
 
 /// 화면 가운데의 질문 창.
@@ -617,6 +665,26 @@ struct UpdateCheck {
     thread: JoinHandle<()>,
 }
 
+/// 앱 안 업데이트(알림의 "업데이트").
+enum Updating {
+    /// 받아 설치하는 중. `progress`는 받은 비율(0–1).
+    Running {
+        progress: f32,
+        events: Receiver<UpdateEvent>,
+        cancel: Arc<AtomicBool>,
+        thread: JoinHandle<()>,
+    },
+    /// 설치했다. 다시 시작하면 새 버전이 열린다(다시 시작할 때 꺼내 쓴다).
+    Installed(Option<update::Relaunch>),
+    /// 설치하지 못했다: 까닭. 알림은 받기 링크를 보인다.
+    Failed(String),
+}
+
+enum UpdateEvent {
+    Progress(f32),
+    Done(Result<update::Relaunch, String>),
+}
+
 pub struct KatarinaApp {
     services: Services,
     ctx: egui::Context,
@@ -648,6 +716,8 @@ pub struct KatarinaApp {
     new_version: Option<String>,
     /// 새 버전 알림 카드를 보인다(닫으면 상태 표시줄의 링크만 남는다).
     update_card: bool,
+    /// 앱 안 업데이트.
+    updating: Option<Updating>,
     mode: Mode,
     layout: dock::Layout,
     tool: Tool,
@@ -796,6 +866,12 @@ pub struct KatarinaApp {
     transition_drag: Option<TransitionKind>,
     /// 효과 패널에서 끄는 효과.
     fx_drag: Option<katarina_core::FxKind>,
+    /// 효과 패널에서 끄는 효과 사전 설정.
+    preset_drag: Option<Box<katarina_core::EffectPreset>>,
+    /// 효과 사전 설정(내장과 사용자).
+    effect_presets: crate::effect_presets::EffectPresetLibrary,
+    /// 사전 설정 저장 대화상자와 가져오기 결과.
+    preset_dialogs: preset_dialogs::PresetDialogs,
     /// 효과 패널의 검색어.
     effects_search: String,
     /// 그래픽 클립 편집(고른 레이어, 모니터에서 고치는 글자).
@@ -929,6 +1005,14 @@ impl KatarinaApp {
                 .and_then(Path::parent)
                 .map(|folder| folder.join(crate::export_presets::FILE_NAME)),
         );
+        // 사용자 효과 사전 설정도 설정 파일 옆에 둔다.
+        let effect_presets = crate::effect_presets::EffectPresetLibrary::load(
+            services
+                .preferences
+                .as_deref()
+                .and_then(Path::parent)
+                .map(|folder| folder.join(crate::effect_presets::FILE_NAME)),
+        );
         // 사용자 사운드 사전 설정도 설정 파일 옆에 둔다.
         let sound = essential_sound::SoundUi::new(
             services
@@ -960,6 +1044,7 @@ impl KatarinaApp {
             update_check: Some(update_check),
             new_version: None,
             update_card: false,
+            updating: None,
             mode: Mode::Edit,
             layout: dock::Layout::default(),
             tool: Tool::Selection,
@@ -1043,6 +1128,9 @@ impl KatarinaApp {
             duration_dialog: None,
             transition_drag: None,
             fx_drag: None,
+            preset_drag: None,
+            effect_presets,
+            preset_dialogs: Default::default(),
             effects_search: String::new(),
             effects_drag_started: false,
             graphics: graphics::GraphicsUi::default(),
@@ -1736,6 +1824,7 @@ impl KatarinaApp {
             self.new_version = Some(found);
             self.update_card = true;
         }
+        self.pump_update();
 
         if let Some((result, place)) = self
             .importing
@@ -1959,6 +2048,15 @@ impl KatarinaApp {
             Then::Recover(id) => self.recover(&id),
             Then::FromTemplate(path) => self.new_from_template(path),
             Then::Quit => {
+                self.closing = true;
+                self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Then::Restart => {
+                if let Some(Updating::Installed(relaunch)) = &mut self.updating
+                    && let Some(relaunch) = relaunch.take()
+                {
+                    relaunch();
+                }
                 self.closing = true;
                 self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -3291,6 +3389,27 @@ impl KatarinaApp {
             Action::SelectTransition(id, add) => self.project.select_transition(id, add),
             Action::DragTransition(kind) => self.transition_drag = Some(kind),
             Action::DragFx(kind) => self.fx_drag = Some(kind),
+            Action::DragPreset(preset) => self.preset_drag = Some(preset),
+            Action::ApplyPreset(preset) => {
+                let clips = self.project.selection().to_vec();
+                self.edit(EditCommand::ApplyPreset { clips, preset });
+            }
+            Action::ImportEffectPresets => self.import_effect_presets(),
+            Action::UpdateApp => self.start_update(),
+            Action::RestartToUpdate => self.after_saving(Then::Restart),
+            Action::ExportEffectPreset(preset) => self.export_effect_preset(&preset),
+            Action::DeleteEffectPreset(path) => {
+                if let Err(e) = self.effect_presets.delete(&path) {
+                    self.say(MessageKind::Error, e);
+                }
+            }
+            Action::RenameEffectPreset(path) => self.open_preset_rename(&path),
+            Action::SetEffectPresetName(path, name) => {
+                if let Err(e) = self.effect_presets.rename(&path, &name) {
+                    self.say(MessageKind::Error, e);
+                }
+            }
+            Action::SavePreset(clip, part) => self.open_save_preset(clip, part),
             Action::ApplyTemplate(id, at, track) => self.apply_template(&id, at, track),
             Action::DropTemplate(at, track) => {
                 if let Some(id) = self.templates.drag.take() {
@@ -3965,36 +4084,153 @@ impl KatarinaApp {
         });
     }
 
-    /// 새 버전을 찾으면 오른쪽 아래, 상태 표시줄 위에 띄우는 알림. 작업하는 동안 찾아도 뜬다.
-    fn update_card(&mut self, ctx: &egui::Context) {
-        let Some(name) = self.new_version.as_deref().filter(|_| self.update_card) else {
+    /// 앱 안 업데이트를 시작한다(받는 중이거나 이미 설치했으면 그대로 둔다).
+    fn start_update(&mut self) {
+        self.update_card = true;
+        if matches!(self.updating, Some(Updating::Running { .. } | Updating::Installed(_))) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (install, worker_cancel, ctx) = (self.services.install_update, cancel.clone(), self.ctx.clone());
+        let thread = thread::spawn(move || {
+            let progress = |fraction: f32| {
+                let _ = tx.send(UpdateEvent::Progress(fraction));
+                ctx.request_repaint();
+            };
+            let result = install(&progress, &worker_cancel);
+            let _ = tx.send(UpdateEvent::Done(result));
+            ctx.request_repaint();
+        });
+        self.updating = Some(Updating::Running {
+            progress: 0.0,
+            events: rx,
+            cancel,
+            thread,
+        });
+    }
+
+    /// 업데이트 작업의 진행률과 결과를 받는다. 취소했으면 처음(알림만 있는 상태)으로 돌아간다.
+    fn pump_update(&mut self) {
+        let Some(Updating::Running { progress, events, .. }) = &mut self.updating else {
             return;
         };
-        let mut close = false;
+        let mut done = None;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                UpdateEvent::Progress(fraction) => *progress = fraction,
+                UpdateEvent::Done(result) => done = Some(result),
+            }
+        }
+        let Some(result) = done else { return };
+        let Some(Updating::Running { cancel, thread, .. }) = self.updating.take() else {
+            return;
+        };
+        let _ = thread.join();
+        self.updating = match result {
+            Ok(relaunch) => Some(Updating::Installed(Some(relaunch))),
+            Err(_) if cancel.load(Ordering::Acquire) => None,
+            Err(error) => Some(Updating::Failed(error)),
+        };
+    }
+
+    fn cancel_update(&mut self) {
+        if let Some(Updating::Running { cancel, .. }) = &self.updating {
+            cancel.store(true, Ordering::Release);
+        }
+    }
+
+    /// 새 버전을 찾으면 오른쪽 아래, 상태 표시줄 위에 띄우는 알림. 작업하는 동안 찾아도 뜬다. "업데이트"를 누르면
+    /// 앱 안에서 받아 설치하고(진행률과 취소), 다 되면 "다시 시작"을 보인다. 설치하지 못하면 까닭과 받는 곳
+    /// 링크를 보인다.
+    fn update_card(&mut self, ctx: &egui::Context) {
+        let Some(name) = self.new_version.clone().filter(|_| self.update_card) else {
+            return;
+        };
+        #[derive(PartialEq)]
+        enum Do {
+            Later,
+            Update,
+            Cancel,
+            Restart,
+            Download,
+        }
+        let mut pressed = None;
+        let accent =
+            |text: &str| egui::Button::new(RichText::new(text).color(egui::Color32::WHITE)).fill(theme::accent());
         egui::Area::new(egui::Id::unique("update-card"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-12.0, -(STATUS_HEIGHT + 12.0)))
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(240.0);
-                    ui.label(
-                        RichText::new(t!("새 버전이 나왔습니다"))
-                            .font(theme::semibold(12.0))
-                            .color(theme::text()),
-                    );
-                    ui.label(RichText::new(tf!("받을 수 있는 버전: {name}", name)).size(11.0));
+                    ui.set_width(260.0);
+                    let (title, detail) = match &self.updating {
+                        None => (
+                            t!("새 버전이 나왔습니다").to_string(),
+                            tf!("받을 수 있는 버전: {name}", name),
+                        ),
+                        Some(Updating::Running { .. }) => (
+                            t!("업데이트하는 중").to_string(),
+                            tf!("{name}을(를) 받고 있습니다.", name),
+                        ),
+                        Some(Updating::Installed(_)) => (
+                            t!("업데이트를 설치했습니다").to_string(),
+                            tf!("다시 시작하면 {name}이(가) 열립니다.", name),
+                        ),
+                        Some(Updating::Failed(error)) => (t!("업데이트하지 못했습니다").to_string(), error.clone()),
+                    };
+                    ui.label(RichText::new(title).font(theme::semibold(12.0)).color(theme::text()));
+                    ui.label(RichText::new(detail).size(11.0));
+                    if let Some(Updating::Running { progress, .. }) = &self.updating {
+                        ui.add_space(4.0);
+                        ui.add(egui::ProgressBar::new(*progress).desired_height(6.0));
+                    }
                     ui.add_space(4.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(t!("내려받기")).clicked() {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE));
-                            close = true;
+                        match &self.updating {
+                            None => {
+                                if ui.add(accent(t!("업데이트"))).clicked() {
+                                    pressed = Some(Do::Update);
+                                }
+                                if ui.button(t!("나중에")).clicked() {
+                                    pressed = Some(Do::Later);
+                                }
+                            }
+                            Some(Updating::Running { .. }) => {
+                                if ui.button(t!("취소")).clicked() {
+                                    pressed = Some(Do::Cancel);
+                                }
+                            }
+                            Some(Updating::Installed(_)) => {
+                                if ui.add(accent(t!("다시 시작"))).clicked() {
+                                    pressed = Some(Do::Restart);
+                                }
+                                if ui.button(t!("나중에")).clicked() {
+                                    pressed = Some(Do::Later);
+                                }
+                            }
+                            Some(Updating::Failed(_)) => {
+                                if ui.button(t!("내려받기")).clicked() {
+                                    pressed = Some(Do::Download);
+                                }
+                                if ui.button(t!("나중에")).clicked() {
+                                    pressed = Some(Do::Later);
+                                }
+                            }
                         }
-                        close |= ui.button(t!("나중에")).clicked();
                     });
                 });
             });
-        if close {
-            self.update_card = false;
+        match pressed {
+            Some(Do::Later) => self.update_card = false,
+            Some(Do::Update) => self.start_update(),
+            Some(Do::Cancel) => self.cancel_update(),
+            Some(Do::Restart) => self.after_saving(Then::Restart),
+            Some(Do::Download) => {
+                ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE));
+                self.update_card = false;
+            }
+            None => {}
         }
     }
 
@@ -4010,12 +4246,29 @@ impl KatarinaApp {
         row.style_mut().spacing.interact_size.y = 16.0;
         row.style_mut().spacing.button_padding = vec2(6.0, 0.0);
         if let Some(tag) = &self.new_version {
-            row.hyperlink_to(RichText::new(t!("받기")).size(11.0), update::DOWNLOAD_PAGE);
-            row.label(
-                RichText::new(tf!("새 버전({tag})이 나왔습니다.", tag))
-                    .size(11.0)
-                    .color(theme::text()),
-            );
+            let text = match &self.updating {
+                None => {
+                    if row.small_button(t!("업데이트")).clicked() {
+                        actions.push(Action::UpdateApp);
+                    }
+                    tf!("새 버전({tag})이 나왔습니다.", tag)
+                }
+                Some(Updating::Running { progress, .. }) => {
+                    let percent = (progress * 100.0).round();
+                    tf!("업데이트를 받는 중({percent}%)", percent)
+                }
+                Some(Updating::Installed(_)) => {
+                    if row.small_button(t!("다시 시작")).clicked() {
+                        actions.push(Action::RestartToUpdate);
+                    }
+                    tf!("새 버전({tag})을 설치했습니다.", tag)
+                }
+                Some(Updating::Failed(_)) => {
+                    row.hyperlink_to(RichText::new(t!("받기")).size(11.0), update::DOWNLOAD_PAGE);
+                    tf!("새 버전({tag})이 나왔습니다.", tag)
+                }
+            };
+            row.label(RichText::new(text).size(11.0).color(theme::text()));
         }
         if let Some(progress) = self.export_progress() {
             if row.small_button(t!("취소")).clicked() {
@@ -4522,6 +4775,7 @@ impl eframe::App for KatarinaApp {
         self.remix_dialog(ui.ctx());
         self.poll_sound_analysis(&mut actions);
         self.rename_dialog(ui.ctx(), &mut actions);
+        self.preset_dialogs(ui.ctx(), &mut actions);
         self.attributes_dialog(ui.ctx(), &mut actions);
         self.simplify_dialog(ui.ctx());
         self.frame_hold_dialog(ui.ctx());
@@ -4599,6 +4853,11 @@ impl eframe::App for KatarinaApp {
             check.cancel.store(true, Ordering::Release);
             check.thread.thread().unpark();
             let _ = check.thread.join();
+        }
+        if let Some(Updating::Running { cancel, thread, .. }) = self.updating.take() {
+            // 받던 curl이나 풀던 도구를 종료·회수한다.
+            cancel.store(true, Ordering::Release);
+            let _ = thread.join();
         }
         self.stop_extraction();
         self.stop_audio_sync();

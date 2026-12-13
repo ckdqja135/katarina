@@ -1,0 +1,38 @@
+# core/effect_preset.rs
+클립 길이에 맞춤	Scale
+시작 지점에 고정	Anchor to In Point
+끝 지점에 고정	Anchor to Out Point
+모션	Motion
+불투명도	Opacity
+볼륨	Volume
+채널 볼륨	Channel Volume
+패너	Panner
+흐림	Blur
+흐림 인	Blur In
+흐림 아웃	Blur Out
+처음 1초 동안 흐린 화면이 또렷해집니다.	Goes from blurred to sharp over the first second.
+마지막 1초 동안 화면이 흐려집니다.	Blurs the picture over the last second.
+모자이크	Mosaic
+모자이크 인	Mosaic In
+모자이크 아웃	Mosaic Out
+처음 1초 동안 큰 모자이크가 풀립니다.	Large mosaic blocks resolve over the first second.
+마지막 1초 동안 화면이 모자이크로 덮입니다.	Covers the picture with mosaic blocks over the last second.
+페이드	Fade
+페이드 인	Fade In
+페이드 아웃	Fade Out
+처음 1초 동안 불투명도가 0%에서 100%가 됩니다.	Opacity goes from 0% to 100% over the first second.
+마지막 1초 동안 불투명도가 100%에서 0%가 됩니다.	Opacity goes from 100% to 0% over the last second.
+PiP	PiP
+PiP 35% 오른쪽 위	PiP 35% Upper Right
+PiP 35% 왼쪽 아래	PiP 35% Lower Left
+35%로 줄여 오른쪽 위 구석에 둡니다.	Scales to 35% and places it in the upper-right corner.
+35%로 줄여 왼쪽 아래 구석에 둡니다.	Scales to 35% and places it in the lower-left corner.
+움직임	Movement
+천천히 확대	Slow Zoom In
+클립 길이 동안 100%에서 115%로 천천히 커집니다.	Slowly scales from 100% to 115% over the length of the clip.
+스타일	Style
+부드러운 비네트	Soft Vignette
+가장자리를 부드럽게 어둡게 합니다.	Softly darkens the edges.
+사전 설정 파일을 읽지 못했습니다: {e}	Could not read the preset file: {e}
+Katarina 효과 사전 설정 파일이 아닙니다.	This is not a Katarina effect preset file.
+더 새 버전의 Katarina가 만든 사전 설정 파일입니다.	This preset file was made by a newer version of Katarina.

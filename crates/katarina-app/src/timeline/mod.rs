@@ -241,6 +241,8 @@ pub struct TimelineInput<'a> {
     pub transition: Option<katarina_core::TransitionKind>,
     /// 효과 패널에서 끌어 오는 효과.
     pub effect: Option<katarina_core::FxKind>,
+    /// 효과 패널에서 끌어 오는 효과 사전 설정.
+    pub preset: Option<&'a katarina_core::EffectPreset>,
     /// 기본 그래픽 ▸ 찾아보기에서 끌어 오는 템플릿이 있다.
     pub template: bool,
     /// 복사한 클립이 있다(클립 메뉴의 특성 붙여넣기…).
@@ -780,8 +782,13 @@ impl TimelineView {
         } else {
             interact::handle(self, ui, &response, &layout, &input, &mut events)
         };
-        if let Some(kind) = input.effect {
-            interact::fx_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);
+        let applied = match (input.effect, input.preset) {
+            (Some(kind), _) => Some(interact::Applied::Effect(kind)),
+            (None, Some(preset)) => Some(interact::Applied::Preset(preset)),
+            (None, None) => None,
+        };
+        if let Some(applied) = applied {
+            interact::fx_drop(ui, &layout, input.project, sequence, applied, &mut outcome, &mut events);
         }
         if let Some(kind) = input.transition {
             interact::transition_drop(ui, &layout, input.project, sequence, kind, &mut outcome, &mut events);

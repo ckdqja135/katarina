@@ -11,6 +11,7 @@ pub mod app;
 mod autosave;
 pub mod captions;
 pub mod dock;
+mod effect_presets;
 mod export_presets;
 mod fader;
 pub mod guides;
@@ -36,6 +37,7 @@ pub mod timeline;
 pub mod transform_box;
 mod update;
 
-pub use app::{CheckUpdate, KatarinaApp, Message, MessageKind, Services, SystemLanguages};
+pub use app::{CheckUpdate, InstallUpdate, KatarinaApp, Message, MessageKind, Services, SystemLanguages};
 pub use header::Mode;
 pub use prefs::{BarStyle, MeterPrefs};
+pub use update::{Relaunch, remove_leftovers as remove_update_leftovers};

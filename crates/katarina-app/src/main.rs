@@ -7,6 +7,8 @@ use katarina_app::{KatarinaApp, Services};
 fn main() -> eframe::Result {
     // 개발용 로그. 기본은 경고 이상만, `RUST_LOG=debug`로 더 볼 수 있다.
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // 지난 업데이트가 남긴 파일(Windows에서 실행 중이라 비켜 놓은 옛 exe)을 지운다.
+    katarina_app::remove_update_leftovers();
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Katarina")

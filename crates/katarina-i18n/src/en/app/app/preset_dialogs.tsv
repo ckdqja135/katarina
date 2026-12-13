@@ -1,0 +1,11 @@
+# crates/katarina-app/src/app/preset_dialogs.rs — 효과 사전 설정 저장·이름 바꾸기·가져오기. 형식: crates/katarina-i18n/src/table.rs
+{name}: Katarina에 없는 효과만 있어 건너뛰었습니다: {effects}	{name}: skipped, it only has effects Katarina doesn't have: {effects}
+효과 사전 설정 {n}개를 가져왔습니다.	Imported {n} effect preset(s).
+사전 설정 ‘{name}’을(를) 내보냈습니다.	Preset ‘{name}’ exported.
+유형	Type
+담을 효과	Effects to Include
+담을 효과를 하나 이상 고르세요.	Choose at least one effect to include.
+클립이 없습니다.	The clip is gone.
+사전 설정 이름 바꾸기	Rename Preset
+사전 설정 가져오기	Import Presets
+일부는 Katarina에 없는 효과나 매개변수라 빼거나 바꿨습니다.	Some effects or parameters aren't in Katarina, so they were left out or changed.

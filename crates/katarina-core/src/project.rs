@@ -838,6 +838,11 @@ pub enum EditCommand {
         clips: Vec<ClipId>,
         kind: FxKind,
     },
+    /// 효과 패널의 사전 설정을 고른 클립들(연결 클립 포함)에 적용한다.
+    ApplyPreset {
+        clips: Vec<ClipId>,
+        preset: Box<crate::effect_preset::EffectPreset>,
+    },
     /// 클립의 `index`번째 효과의 매개변수 값을 재생 헤드 `at`의 값으로 바꾼다(효과 컨트롤, 시계가 켜진 것은
     /// `at`의 키프레임). `reset`이면 기본값으로 되돌린 것이다.
     SetFx {
@@ -1271,6 +1276,7 @@ impl EditCommand {
             EditCommand::PlaceSplit { insert: true, .. } => t!("삽입"),
             EditCommand::PlaceSplit { insert: false, .. } => t!("덮어쓰기"),
             EditCommand::ApplyFx { .. } => t!("효과 적용"),
+            EditCommand::ApplyPreset { .. } => t!("사전 설정 적용"),
             EditCommand::NewGraphic { .. } => t!("새 그래픽"),
             EditCommand::SetCaptionStyle { .. } => t!("자막 스타일"),
             EditCommand::AddGraphicLayer { .. } => t!("그래픽 레이어 추가"),
@@ -3926,6 +3932,7 @@ fn execute(
         EditCommand::SetEffects { clip, effects, at, .. } => seq.set_effects(clip, effects, at)?,
         EditCommand::ToggleAnimation { clip, property, at } => seq.toggle_animation(clip, property, at)?,
         EditCommand::ApplyFx { clips, kind } => seq.apply_fx(&clips, kind)?,
+        EditCommand::ApplyPreset { clips, preset } => seq.apply_preset(&clips, &preset)?,
         EditCommand::SetCaptionStyle { track, style } => seq.set_caption_style(track, &style)?,
         EditCommand::NewGraphic { layer, at } => {
             let clip = seq.new_graphic(*layer, at, ids)?;

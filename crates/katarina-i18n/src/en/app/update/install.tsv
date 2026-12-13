@@ -1,0 +1,15 @@
+# crates/katarina-app/src/update/install.rs — 앱 안 업데이트. 형식: crates/katarina-i18n/src/table.rs
+이 운영체제에서는 앱 안에서 업데이트할 수 없습니다.	In-app updates aren't available on this system.
+최신 릴리스를 확인하지 못했습니다.	Couldn't check the latest release.
+받은 파일이 릴리스와 달라(SHA-256) 설치하지 않았습니다.	The downloaded file doesn't match the release (SHA-256), so it wasn't installed.
+실행 파일의 자리를 알 수 없습니다.	Couldn't find where the app is installed.
+macOS가 격리해 연 앱이라 업데이트할 수 없습니다. 앱을 응용 프로그램 폴더로 옮긴 뒤 다시 여세요.	macOS opened this app from a quarantined location, so it can't update itself. Move the app to the Applications folder and open it again.
+앱 번들(.app)에서 실행할 때만 업데이트할 수 있습니다.	The app can only update itself when it runs from its app bundle (.app).
+{folder}에 쓸 수 없어 앱 안에서 업데이트할 수 없습니다.	The app can't update itself because it can't write to {folder}.
+최신 릴리스에 {name} 파일이 없습니다.	The latest release has no {name} file.
+릴리스 파일의 크기나 SHA-256을 알 수 없어 설치하지 않았습니다.	The release file's size or SHA-256 is unknown, so it wasn't installed.
+새 버전을 받지 못했습니다: {e}	Couldn't download the new version: {e}
+업데이트를 취소했습니다.	Update cancelled.
+받은 디스크 이미지에 Katarina.app이 없습니다.	The downloaded disk image has no Katarina.app.
+새 앱으로 바꾸지 못했습니다: {e}	Couldn't replace the app: {e}
+받은 zip에 katarina.exe가 없습니다.	The downloaded zip has no katarina.exe.

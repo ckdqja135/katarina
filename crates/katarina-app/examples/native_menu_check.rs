@@ -220,6 +220,8 @@ mod mac {
             pick_template: Box::new(|| None),
             pick_preset_import: Box::new(|| None),
             pick_preset_export: Box::new(|_: &str| None),
+            pick_effect_presets: Box::new(Vec::new),
+            pick_effect_preset_export: Box::new(|_: &str| None),
             pick_save_file: Box::new(|_: &str, _: &str, _: &str| None),
             templates: None,
             audio: AudioBackend::Disabled,
@@ -228,6 +230,7 @@ mod mac {
             export: ExportSettings::default(),
             export_folder: Some(dir.path().to_path_buf()),
             check_update: |_| None,
+            install_update: |_, _| Err("no updates in tests".into()),
             update_interval: std::time::Duration::from_secs(3600),
             native_menu: true,
             // 사용자의 설정 파일은 건드리지 않는다.

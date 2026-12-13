@@ -1,0 +1,4 @@
+# crates/katarina-app/src/effect_presets.rs — 사용자 효과 사전 설정 파일. 형식: crates/katarina-i18n/src/table.rs
+사전 설정이 없습니다.	The preset is gone.
+‘{name}’ 사전 설정이 이미 있습니다.	A preset named ‘{name}’ already exists.
+{shown}: 사전 설정 파일이 너무 큽니다.	{shown}: the preset file is too large.

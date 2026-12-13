@@ -114,6 +114,8 @@ jobs:
           KATARINA_FFMPEG_DIR: ${{ github.workspace }}/ffmpeg-work/dist
         run: cargo test --workspace --locked
 
+      # 앱 안 업데이트(crates/katarina-app/src/update/install.rs)가 이 파일 이름과, dmg의 Katarina.app·zip의
+      # Katarina 폴더를 찾는다. 바꾸면 그쪽도 바꾼다.
       - name: Package (macOS)
         if: runner.os == 'macOS'
         run: |
