@@ -17,6 +17,8 @@
 //! ≡ 메뉴의 "패널 도킹 해제"(또는 ⌘·Ctrl을 누른 채 탭 끌기)로 패널을 배치에서 떼어 자기 창(운영체제 창)에
 //! 띄운다. 그 창의 ≡ 메뉴 "패널 도킹"은 떼어 내기 전 자리로 돌려보낸다. 떠 있는 패널도 그 작업 영역의
 //! 배치에 든다(FilmCraft `crates/ui-egui/src/dock_ui.rs`, `panels.rs`의 패널 메뉴).
+//!
+//! 탭(≡)을 앱 창 밖(다른 모니터)으로 끌어 놓아도 떼어 내고, 그 창은 놓은 자리의 화면을 꽉 채운다(최대화).
 
 use eframe::egui::{
     self, Color32, CornerRadius, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, ViewportClass, ViewportId,
@@ -177,6 +179,8 @@ struct Floating {
     origin: Option<Origin>,
     /// 다음 프레임에 창을 앞으로 가져온다.
     raise: bool,
+    /// 창을 만들 때 최대화한다(앱 창 밖에 끌어 놓았다).
+    maximize: bool,
 }
 
 impl Floating {
@@ -189,6 +193,7 @@ impl Floating {
             frame: 0,
             origin,
             raise: false,
+            maximize: false,
         }
     }
 }
@@ -235,6 +240,8 @@ pub struct Layout {
     floating_focus: Option<Panel>,
     /// 떠 있다가 닫힌 패널과 그 창 자리: 다시 열면 그 자리에 뜬다(FilmCraft와 같다).
     closed: Vec<(Panel, Rect)>,
+    /// 지난 프레임에 끌던 탭: (패널, 포인터, ⌘(Ctrl)를 누른 채 끌었는지).
+    dragging: Option<(Panel, Pos2, bool)>,
 }
 
 impl Default for Layout {
@@ -252,6 +259,7 @@ impl Default for Layout {
             floating: Vec::new(),
             floating_focus: None,
             closed: Vec::new(),
+            dragging: None,
         }
     }
 }
@@ -908,7 +916,7 @@ impl Layout {
                 body,
                 active: &active,
                 menu_request: &mut menu_request,
-                undock_drag: undocking.then_some(&mut undock_drag),
+                undock_drag: Some(&mut undock_drag),
             };
             DockArea::new(&mut self.state)
                 .id(egui::Id::unique("katarina-dock"))
@@ -941,23 +949,37 @@ impl Layout {
         }
 
         let mut chosen = self.show_floating(ui.ctx(), body, &mut menu_request);
-        match undock_drag {
-            Some((panel, at, true)) => {
-                let rect = self.float_rect(panel, Some(at), ui.ctx());
+        // 끌던 탭을 놓았다. 앱 창 밖(다른 모니터)이면 놓은 자리의 화면을 꽉 채운 창에, ⌘(Ctrl)를 누른 채
+        // 끌었으면 놓은 자리에 띄운다. 그 밖에는 egui_dock이 배치 안에서 옮긴다.
+        if ui.input(|i| i.pointer.primary_released())
+            && let Some((panel, at, command)) = self.dragging.take()
+        {
+            let ctx = ui.ctx();
+            let at = ctx.pointer_latest_pos().unwrap_or(at);
+            if outside_window(ctx, at) {
+                // 창 가운데가 놓은 자리다: 창이 대부분 그 화면에 있어야 그 화면에서 최대화된다.
+                let rect = self.float_rect(panel, Some(at), ctx);
+                if self.float(panel, rect.translate(-rect.size() / 2.0))
+                    && let Some(floating) = self.floating.last_mut()
+                {
+                    floating.maximize = true;
+                }
+            } else if command {
+                let rect = self.float_rect(panel, Some(at), ctx);
                 self.float(panel, rect);
             }
-            // 끄는 동안 창이 뜰 자리를 보여 준다.
-            Some((panel, at, false)) => {
-                let size = self.float_rect(panel, None, ui.ctx()).size();
-                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("undock-ghost"));
-                ui.ctx().layer_painter(layer).rect_stroke(
-                    Rect::from_min_size(at, size),
-                    0.0,
-                    Stroke::new(2.0, theme::focus()),
-                    StrokeKind::Inside,
-                );
-            }
-            None => {}
+        }
+        self.dragging = undock_drag.map(|(panel, at)| (panel, at, undocking));
+        // ⌘(Ctrl)를 누른 채 끄는 동안 창이 뜰 자리를 보여 준다.
+        if let Some((panel, at, true)) = self.dragging {
+            let size = self.float_rect(panel, None, ui.ctx()).size();
+            let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("undock-ghost"));
+            ui.ctx().layer_painter(layer).rect_stroke(
+                Rect::from_min_size(at, size),
+                0.0,
+                Stroke::new(2.0, theme::focus()),
+                StrokeKind::Inside,
+            );
         }
 
         let just_opened = menu_request.is_some();
@@ -1003,6 +1025,7 @@ impl Layout {
                 floating.rect = shown;
             }
             floating.frame = frame;
+            let maximize = std::mem::take(&mut floating.maximize);
             if embedded {
                 let id = egui::Id::unique(("katarina-panel-window", panel));
                 if std::mem::take(&mut floating.raise) {
@@ -1032,6 +1055,9 @@ impl Layout {
                     .with_position(floating.rect.min)
                     .with_inner_size(floating.rect.size())
                     .with_min_inner_size(FLOATING_MIN / 2.0);
+                if maximize {
+                    builder = builder.with_maximized(true);
+                }
                 if !panel.document_window() {
                     // 도구 창: 작업 표시줄에 따로 나오지 않고 최소화·최대화 단추가 없다.
                     builder = builder
@@ -1187,6 +1213,17 @@ fn origin(tree: &Tree<Panel>, node: NodeIndex, tab: TabIndex) -> Option<Origin> 
     })
 }
 
+/// `at`(앱 창 좌표)이 앱 창 밖(다른 모니터 등)인지. 운영체제 창을 띄울 수 없으면(테스트) 늘 아니다.
+fn outside_window(ctx: &egui::Context, at: Pos2) -> bool {
+    if ctx.embed_viewports() {
+        return false;
+    }
+    match ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect)) {
+        (Some(outer), Some(inner)) => !outer.contains(at + inner.min.to_vec2()),
+        _ => !ctx.content_rect().contains(at),
+    }
+}
+
 /// `node`가 `top`이거나 그 아래 노드인지.
 fn descends(mut node: NodeIndex, top: NodeIndex) -> bool {
     loop {
@@ -1338,8 +1375,8 @@ struct Viewer<'a> {
     /// 각 묶음에서 앞에 나와 있는 탭.
     active: &'a [Panel],
     menu_request: &'a mut Option<(Panel, Pos2)>,
-    /// ⌘(Ctrl)를 누르고 있으면 끄는 탭: (패널, 포인터, 놓았는지). 놓으면 그 자리에 도킹을 해제한다.
-    undock_drag: Option<&'a mut Option<(Panel, Pos2, bool)>>,
+    /// 끌고 있는 탭과 포인터. 놓으면 `Layout::show`가 도킹을 해제할지 정한다.
+    undock_drag: Option<&'a mut Option<(Panel, Pos2)>>,
 }
 
 impl TabViewer for Viewer<'_> {
@@ -1391,7 +1428,7 @@ impl TabViewer for Viewer<'_> {
         ui.allocate_rect(rect, Sense::hover());
     }
 
-    /// 앞에 나온 탭의 ≡ 부분을 누르면 패널 메뉴를 연다. ⌘(Ctrl)를 누른 채 끌면 도킹 해제를 끈다.
+    /// 앞에 나온 탭의 ≡ 부분을 누르면 패널 메뉴를 연다. 끌고 있으면 끄는 탭으로 알린다.
     fn on_tab_button(&mut self, tab: &mut Panel, response: &egui::Response) {
         if response.clicked()
             && self.active.contains(tab)
@@ -1401,11 +1438,18 @@ impl TabViewer for Viewer<'_> {
         {
             *self.menu_request = Some((*tab, response.rect.left_bottom()));
         }
+        // ⌘(Ctrl)를 누른 채 끌면 이 탭을 끈다. 보통 끌기는 egui_dock이 끄는데, 그동안에는 이 탭 대신
+        // `탭 id.with("dragged")` 위젯을 넘긴다(egui_dock 0.23 `show/leaf.rs`).
+        let dragged = response.dragged()
+            || response
+                .ctx
+                .dragged_id()
+                .is_some_and(|id| id.with("dragged") == response.id);
         if let Some(drag) = self.undock_drag.as_deref_mut()
-            && (response.dragged() || response.drag_stopped())
+            && dragged
             && let Some(at) = response.ctx.pointer_latest_pos()
         {
-            *drag = Some((*tab, at, response.drag_stopped()));
+            *drag = Some((*tab, at));
         }
     }
 

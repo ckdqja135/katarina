@@ -1,7 +1,7 @@
 //! 도킹을 해제해 자기 창에 띄운 패널을 실제 앱 코드로 써 본다. 동작은 FilmCraft와 같다.
 //!
-//! ≡ 메뉴의 "패널 도킹 해제"와 "패널 도킹", ⌘(Ctrl)를 누른 채 탭 끌기, 떠 있는 창 안의 단추, 창 메뉴로
-//! 창 앞으로 가져오기, 창을 닫으면 패널이 닫히고 다시 열면 그 자리에 뜨는 것, 작업 영역마다 따로인
+//! ≡ 메뉴의 "패널 도킹 해제"와 "패널 도킹", ⌘(Ctrl)를 누른 채 탭 끌기, 앱 창 밖으로 탭 끌기, 떠 있는 창 안의
+//! 단추, 창 메뉴로 창 앞으로 가져오기, 창을 닫으면 패널이 닫히고 다시 열면 그 자리에 뜨는 것, 작업 영역마다 따로인
 //! 떠 있는 패널과 "저장된 레이아웃으로 재설정"을 본다.
 //!
 //! 하네스는 운영체제 창을 띄울 수 없어서 떠 있는 창을 앱 창 안의 egui 창으로 그린다. 운영체제 창(즉시
@@ -249,6 +249,8 @@ fn floating_panels_belong_to_their_workspace_and_reset_docks_them_all() {
 #[derive(Default)]
 struct OsWindows {
     shown: Vec<(ViewportId, String)>,
+    /// 프레임마다 받은 창 설정.
+    builders: Vec<egui::ViewportBuilder>,
     events: Vec<egui::Event>,
     close: bool,
     nodes: Vec<(egui::accesskit::Role, String, Rect)>,
@@ -296,6 +298,7 @@ fn os_windows(harness: &Harness<'static, KatarinaApp>) -> Rc<RefCell<OsWindows>>
         });
         let mut w = shared.borrow_mut();
         w.shown.push((id, viewport.builder.title.clone().unwrap_or_default()));
+        w.builders.push(viewport.builder.clone());
         w.nodes = nodes;
     });
     windows
@@ -361,6 +364,57 @@ fn editor(dir: &tempfile::TempDir) -> Harness<'static, KatarinaApp> {
     }
     steps(&mut harness, 2);
     harness
+}
+
+/// ≡를 끌어 앱 창(1280×820) 밖, 오른쪽 모니터에 놓으면 그 자리에 패널만 든 창이 최대화되어 뜬다.
+#[test]
+fn dragging_a_tab_out_of_the_app_window_opens_it_maximized_where_it_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut harness = editor(&dir);
+    let windows = os_windows(&harness);
+    let tab = harness.get_by_role_and_label(Role::Tab, "프로그램≡").rect();
+    let from = pos2(tab.right() - 6.0, tab.center().y);
+    let to = pos2(1280.0 + 600.0, 400.0);
+    harness.hover_at(from);
+    steps(&mut harness, 1);
+    harness.drag_at(from);
+    steps(&mut harness, 1);
+    for i in 1..=8 {
+        harness.hover_at(from + (to - from) * (i as f32 / 8.0));
+        steps(&mut harness, 1);
+    }
+    harness.drop_at(to);
+    steps(&mut harness, 3);
+    assert_eq!(harness.state().floating_panels(), [Panel::Program]);
+    let windows = windows.borrow();
+    assert_eq!(windows.shown.first().map(|(_, t)| t.as_str()), Some("프로그램"));
+    let first = &windows.builders[0];
+    assert_eq!(first.maximized, Some(true), "the window fills that screen");
+    let center = first.position.unwrap() + first.inner_size.unwrap() / 2.0;
+    assert!((center - to).length() <= 1.0, "{center:?} at {to:?}");
+    // 최대화는 창을 만들 때 한 번만 한다.
+    assert!(windows.builders[1..].iter().all(|b| b.maximized.is_none()));
+    drop(windows);
+    assert!(
+        harness.query_by_label("프로그램≡").is_none(),
+        "gone from the app window"
+    );
+
+    // 앱 창 안에 놓으면 지금처럼 배치 안에서 옮긴다(떼어 내지 않는다).
+    let tab = harness.get_by_role_and_label(Role::Tab, "정보").rect().center();
+    let to = rect(&harness, Panel::Source).center();
+    harness.hover_at(tab);
+    steps(&mut harness, 1);
+    harness.drag_at(tab);
+    steps(&mut harness, 1);
+    for i in 1..=8 {
+        harness.hover_at(tab + (to - tab) * (i as f32 / 8.0));
+        steps(&mut harness, 1);
+    }
+    harness.drop_at(to);
+    steps(&mut harness, 3);
+    assert_eq!(harness.state().floating_panels(), [Panel::Program]);
+    assert!(harness.state().panel_group(Panel::Source).contains(&Panel::Info));
 }
 
 #[test]
