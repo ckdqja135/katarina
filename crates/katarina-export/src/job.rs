@@ -219,11 +219,11 @@ impl ExportJob {
             };
             // 인자를 지으며 장마다 그려 두는 그림(글자 효과의 시간, 라이트 릭…)을 다 그린다. 그동안 취소하면 그리기를
             // 그만두고 FFmpeg를 띄우지 않는다.
-            let run = |pass: Pass| {
+            let run = |settings: &ExportSettings, pass: Pass| {
                 let stop = worker_shared.clone();
                 let args = katarina_media::drawn::until(
                     move || stop.cancelled.load(Ordering::Acquire),
-                    || build_pass_args(&plan, &settings, &target, pass, pass_log.as_deref()),
+                    || build_pass_args(&plan, settings, &target, pass, pass_log.as_deref()),
                 );
                 if worker_shared.cancelled.load(Ordering::Acquire) {
                     return Err(std::io::Error::other("cancelled"));
@@ -235,11 +235,13 @@ impl ExportJob {
                 }
                 cmd.spawn()
             };
-            for (index, pass) in passes.iter().enumerate() {
+            let mut settings = settings;
+            let mut index = 0;
+            while let Some(pass) = passes.get(index) {
                 if result.is_err() || worker_shared.cancelled.load(Ordering::Acquire) {
                     break;
                 }
-                let (stdout, stderr) = match run(*pass) {
+                let (stdout, stderr) = match run(&settings, *pass) {
                     Ok(mut child) => {
                         let streams = (
                             child.stdout.take().expect("stdout is piped"),
@@ -283,6 +285,16 @@ impl ExportJob {
                 let status = worker_slot.reap();
                 let log = stderr.join().unwrap_or_default();
                 if !status.is_some_and(|s| s.success()) {
+                    // 하드웨어 인코더가 프레임을 하나도 쓰기 전에 끝났으면(하드웨어가 없거나, 바쁘거나, 크기를
+                    // 받지 않으면 시작하지 못한다) 같은 것을 x264로 다시 한다.
+                    if settings.uses_hardware()
+                        && worker_shared.frames_done.load(Ordering::Acquire) <= before
+                        && !worker_shared.cancelled.load(Ordering::Acquire)
+                    {
+                        log::warn!("the hardware encoder did not start, encoding in software: {log}");
+                        settings.hardware = false;
+                        continue;
+                    }
                     result = Err(ExportError::EncodingFailed(if log.is_empty() {
                         "ffmpeg exited with an error".into()
                     } else {
@@ -290,6 +302,7 @@ impl ExportJob {
                     }));
                     break;
                 }
+                index += 1;
             }
             if let Some(prefix) = &pass_log {
                 remove_pass_logs(prefix);

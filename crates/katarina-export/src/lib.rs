@@ -12,7 +12,7 @@ mod overlay;
 mod presets;
 mod still;
 
-pub use args::{ExportSettings, Pass, build_args, build_pass_args, build_still_args, transparent_plan};
+pub use args::{ExportSettings, HARDWARE_H264, Pass, build_args, build_pass_args, build_still_args, transparent_plan};
 pub use format::{
     AudioCodec, BitrateMode, DnxhrProfile, ExrCompression, Format, Metadata, Mux, PixelAspect, ProResProfile, Profile,
     SampleSize, Scaling,

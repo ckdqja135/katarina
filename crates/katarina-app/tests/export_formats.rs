@@ -168,3 +168,33 @@ fn formats_and_presets_are_chosen_on_the_export_page() {
     assert!(sound.video.is_none());
     assert_eq!(sound.audio.as_ref().unwrap().codec, "pcm_s16le");
 }
+
+#[test]
+fn h264_can_use_the_hardware_encoder() {
+    let hardware = "가능하면 하드웨어 인코더 사용";
+    let mut e = Editor::new();
+    e.harness.key_press_modifiers(Modifiers::COMMAND, Key::M);
+    // 하드웨어 인코딩 칸은 FFmpeg의 인코더 목록을 읽은 뒤에 나온다(하드웨어 인코더는 macOS에만 있다).
+    let started = Instant::now();
+    while e.harness.query_by_label(hardware).is_none() && started.elapsed() < Duration::from_secs(10) {
+        e.steps(1);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !cfg!(target_os = "macos") {
+        assert!(e.harness.query_by_label(hardware).is_none());
+        return;
+    }
+    e.harness.get_by_label(hardware).click_accesskit();
+    e.steps(2);
+    // 2패스는 하드웨어 인코더가 받지 않아 그 까닭을 보인다.
+    let declined = "하드웨어 인코더는 2패스로 인코딩하지 않습니다. 이 설정은 소프트웨어 인코더로 내보냅니다.";
+    e.choose("비트 전송률 인코딩", "VBR, 2패스");
+    e.harness.get_by_label(declined);
+    e.choose("비트 전송률 인코딩", "VBR, 1패스");
+    assert!(e.harness.query_by_label(declined).is_none());
+    common::check_names(&e.harness);
+    e.export("the hardware H.264 export");
+    let movie = probe(&kit::tools(), &e.file("시퀀스 01.mp4")).unwrap();
+    assert_eq!(movie.video.as_ref().unwrap().codec, "h264");
+    assert_eq!(movie.frame_count, 30);
+}

@@ -55,6 +55,10 @@ pub struct ExportSettings {
     pub keyframe_distance: Option<u32>,
     /// libx264 속도 사전 설정.
     pub preset: String,
+    /// H.264를 가능하면 시스템의 하드웨어 인코더([`HARDWARE_H264`])로 인코딩한다. 기본은 끔: 하드웨어 인코더는
+    /// 같은 비트 전송률에서 화질이 조금 낮고 기계마다 다른 파일을 만든다. 하드웨어 인코더가 받지 않는 설정
+    /// ([`ExportSettings::hardware_declined`])이나 하드웨어 인코더가 없는 기계에서는 x264로 인코딩한다.
+    pub hardware: bool,
     /// H.264를 담는 파일 형식.
     pub mux: Mux,
     pub prores: ProResProfile,
@@ -102,6 +106,7 @@ impl Default for ExportSettings {
             crf: 23,
             keyframe_distance: None,
             preset: "medium".to_string(),
+            hardware: false,
             mux: Mux::Mp4,
             prores: ProResProfile::Hq,
             dnxhr: DnxhrProfile::Hq,
@@ -121,6 +126,13 @@ impl Default for ExportSettings {
     }
 }
 
+/// H.264 하드웨어 인코더: macOS의 VideoToolbox. 다른 운영체제는 아직 없다.
+pub const HARDWARE_H264: Option<&str> = if cfg!(target_os = "macos") {
+    Some("h264_videotoolbox")
+} else {
+    None
+};
+
 /// 적응형 비트 전송률의 픽셀당 비트(기본, 높은 비트 전송률).
 const ADAPTIVE_BITS_PER_PIXEL: f64 = 0.2;
 /// H.264 목표 비트 전송률의 하한(bps, FilmCraft와 같다).
@@ -136,13 +148,14 @@ impl ExportSettings {
         }
     }
 
-    /// 형식을 바꾼다. 그 형식의 기본값에서 시작하고 프레임 크기·프레임 레이트, 숨은 x264 속도, 메타데이터만
-    /// 그대로 둔다(FilmCraft와 같다).
+    /// 형식을 바꾼다. 그 형식의 기본값에서 시작하고 프레임 크기·프레임 레이트, 숨은 x264 속도, 하드웨어 인코딩,
+    /// 메타데이터만 그대로 둔다.
     pub fn switch_format(&mut self, format: Format) {
         *self = Self {
             frame_size: self.frame_size,
             frame_rate: self.frame_rate,
             preset: std::mem::take(&mut self.preset),
+            hardware: self.hardware,
             metadata: std::mem::take(&mut self.metadata),
             ..Self::for_format(format)
         };
@@ -306,6 +319,29 @@ impl ExportSettings {
         };
         let seconds = plan.total_frames as f64 / plan.output.frame_rate.as_f64();
         Some(((video + audio) * seconds / 8.0) as u64)
+    }
+
+    /// 하드웨어 인코더가 이 H.264 설정을 받지 않으면 그 이유. 하드웨어 인코더는 한 번에 인코딩하고 고정 품질이
+    /// 없으며, 8비트, 레벨 5.2까지, 키프레임 간격이 있는 영상만 만든다.
+    pub fn hardware_declined(&self) -> Option<&'static str> {
+        if self.profile == Profile::High10 {
+            Some(t!("하드웨어 인코더는 10비트 H.264를 만들지 않습니다"))
+        } else if self.all_intra {
+            Some(t!("하드웨어 인코더는 올 인트라로 인코딩하지 않습니다"))
+        } else if self.bitrate == BitrateMode::Vbr2 {
+            Some(t!("하드웨어 인코더는 2패스로 인코딩하지 않습니다"))
+        } else if self.bitrate == BitrateMode::Crf {
+            Some(t!("하드웨어 인코더에는 CRF(고정 품질)가 없습니다"))
+        } else if self.level.as_deref().is_some_and(|l| l.starts_with('6')) {
+            Some(t!("하드웨어 인코더는 레벨 6을 쓰지 않습니다"))
+        } else {
+            None
+        }
+    }
+
+    /// 하드웨어 인코더로 인코딩한다. 하드웨어 인코더가 시작하지 못하면 내보내기 작업이 x264로 다시 한다.
+    pub fn uses_hardware(&self) -> bool {
+        self.format == Format::H264 && self.hardware && HARDWARE_H264.is_some() && self.hardware_declined().is_none()
     }
 
     /// 두 번 인코딩하는지.
@@ -685,8 +721,11 @@ fn jpeg_q(quality: u8) -> String {
     (2 + ((100 - quality) * 29 + 49) / 99).to_string()
 }
 
-/// H.264(libx264) 인자.
+/// H.264 인자: 하드웨어 인코더를 쓰면 [`h264_hardware`], 아니면 libx264.
 fn h264(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Option<&Path>) -> Vec<OsString> {
+    if let Some(encoder) = HARDWARE_H264.filter(|_| settings.uses_hardware()) {
+        return h264_hardware(encoder, plan, settings);
+    }
     let text = |s: String| OsString::from(s);
     let mut args: Vec<OsString> = ["-c:v", "libx264", "-preset"].map(OsString::from).to_vec();
     args.push(text(settings.preset.clone()));
@@ -700,17 +739,7 @@ fn h264(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Opti
     if let Some(level) = &settings.level {
         args.extend(["-level:v".into(), text(level.clone())]);
     }
-    // 키프레임 간격을 정하지 않으면 2초마다(FilmCraft와 같다. x264의 기본은 250프레임).
-    let (_, out_rate) = settings.output(plan);
-    let distance = if settings.all_intra {
-        1
-    } else {
-        settings
-            .keyframe_distance
-            .unwrap_or_else(|| (2.0 * out_rate.as_f64()).round() as u32)
-            .max(1)
-    };
-    args.extend(["-g".into(), text(distance.to_string())]);
+    args.extend(["-g".into(), text(keyframe_distance(plan, settings).to_string())]);
     match (settings.bitrate, settings.video_bps(plan)) {
         (BitrateMode::Crf, _) | (_, None) => args.extend(["-crf".into(), text(settings.crf.to_string())]),
         (BitrateMode::Cbr, Some(bps)) => {
@@ -729,8 +758,7 @@ fn h264(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Opti
             ]);
         }
         (BitrateMode::Vbr1 | BitrateMode::Vbr2, Some(bps)) => {
-            // 최대는 정하지 않으면 목표의 1.5배다(적응형도, FilmCraft와 같다).
-            let max = settings.max_mbps.map_or(bps * 1.5, |m| m * 1e6).max(bps);
+            let max = max_bps(settings, bps);
             args.extend([
                 "-b:v".into(),
                 text(format!("{}", bps.round() as u64)),
@@ -751,6 +779,55 @@ fn h264(plan: &RenderPlan, settings: &ExportSettings, pass: Pass, pass_log: Opti
         ]);
     }
     args
+}
+
+/// 하드웨어 H.264 인자. 프로필·레벨·키프레임 간격·비트 전송률은 x264와 같은 값을 쓴다
+/// ([`ExportSettings::hardware_declined`]가 없는 설정만 온다).
+fn h264_hardware(encoder: &str, plan: &RenderPlan, settings: &ExportSettings) -> Vec<OsString> {
+    let text = |s: String| OsString::from(s);
+    let profile = match settings.profile {
+        Profile::Baseline => "baseline",
+        Profile::Main => "main",
+        Profile::High | Profile::High10 => "high",
+    };
+    let mut args: Vec<OsString> = ["-c:v", encoder, "-profile:v", profile, "-pix_fmt", "yuv420p"]
+        .map(OsString::from)
+        .to_vec();
+    if let Some(level) = &settings.level {
+        args.extend(["-level:v".into(), text(level.clone())]);
+    }
+    args.extend(["-g".into(), text(keyframe_distance(plan, settings).to_string())]);
+    // 비트 전송률 방식은 CBR과 VBR 1패스만 온다. CBR은 macOS 13부터 된다(그 전에는 x264로 다시 한다).
+    if let Some(bps) = settings.video_bps(plan) {
+        args.extend(["-b:v".into(), text(format!("{}", bps.round() as u64))]);
+        if settings.bitrate == BitrateMode::Cbr {
+            args.extend(["-constant_bit_rate", "1"].map(OsString::from));
+        } else {
+            args.extend([
+                "-maxrate".into(),
+                text(format!("{}", max_bps(settings, bps).round() as u64)),
+            ]);
+        }
+    }
+    args
+}
+
+/// H.264 키프레임 간격(프레임): 올 인트라면 1, 정하지 않으면 2초마다(x264의 기본은 250프레임).
+fn keyframe_distance(plan: &RenderPlan, settings: &ExportSettings) -> u32 {
+    let (_, out_rate) = settings.output(plan);
+    if settings.all_intra {
+        1
+    } else {
+        settings
+            .keyframe_distance
+            .unwrap_or_else(|| (2.0 * out_rate.as_f64()).round() as u32)
+            .max(1)
+    }
+}
+
+/// VBR의 최대 비트 전송률(bps): 정하지 않으면 목표의 1.5배다(적응형도).
+fn max_bps(settings: &ExportSettings, bps: f64) -> f64 {
+    settings.max_mbps.map_or(bps * 1.5, |m| m * 1e6).max(bps)
 }
 
 /// 소리 인코더 인자.
@@ -1269,6 +1346,76 @@ mod tests {
             ..flac
         };
         assert_eq!(mov_flac.audio_codec(), AudioCodec::Aac);
+    }
+
+    #[test]
+    fn hardware_h264_takes_one_pass_8_bit_settings() {
+        let hardware = ExportSettings {
+            hardware: true,
+            level: Some("4.1".into()),
+            ..ExportSettings::default()
+        };
+        assert_eq!(hardware.hardware_declined(), None);
+        let args = args_for(&hardware);
+        if cfg!(target_os = "macos") {
+            // x264와 같은 프로필·레벨·키프레임 간격(2초)·비트 전송률(픽셀당 0.2비트, 최대 1.5배).
+            assert_eq!(
+                ["-c:v", "-profile:v", "-pix_fmt", "-level:v", "-g", "-b:v", "-maxrate"]
+                    .map(|flag| value_after(&args, flag)),
+                [
+                    "h264_videotoolbox",
+                    "high",
+                    "yuv420p",
+                    "4.1",
+                    "60",
+                    "12441600",
+                    "18662400"
+                ]
+            );
+            assert!(!args.iter().any(|a| a == "-preset" || a == "-bufsize"), "{args:?}");
+            let cbr = args_for(&ExportSettings {
+                bitrate: BitrateMode::Cbr,
+                ..hardware.clone()
+            });
+            assert_eq!(
+                (value_after(&cbr, "-b:v"), value_after(&cbr, "-constant_bit_rate")),
+                ("12441600", "1")
+            );
+        } else {
+            assert_eq!(value_after(&args, "-c:v"), "libx264");
+        }
+        // 하드웨어 인코더가 받지 않는 설정은 x264로 인코딩한다.
+        for declined in [
+            ExportSettings {
+                profile: Profile::High10,
+                ..hardware.clone()
+            },
+            ExportSettings {
+                all_intra: true,
+                ..hardware.clone()
+            },
+            ExportSettings {
+                bitrate: BitrateMode::Vbr2,
+                ..hardware.clone()
+            },
+            ExportSettings {
+                bitrate: BitrateMode::Crf,
+                ..hardware.clone()
+            },
+            ExportSettings {
+                level: Some("6.1".into()),
+                ..hardware.clone()
+            },
+        ] {
+            assert!(declined.hardware_declined().is_some() && !declined.uses_hardware());
+            assert_eq!(value_after(&args_for(&declined), "-c:v"), "libx264");
+        }
+        // 형식을 바꿔도 하드웨어 인코딩은 그대로다.
+        let mut switched = hardware;
+        switched.switch_format(Format::ProRes);
+        switched.switch_format(Format::H264);
+        assert!(switched.hardware);
+        assert_eq!(switched.uses_hardware(), cfg!(target_os = "macos"));
     }
 
     #[test]

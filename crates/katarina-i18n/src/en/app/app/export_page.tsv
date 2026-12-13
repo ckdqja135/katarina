@@ -95,3 +95,7 @@ High 10 (10비트), {bitrate}	High 10 (10-bit), {bitrate}
 , 알파 포함	, with alpha
 비압축 {size} PCM	Uncompressed {size} PCM
 FLAC(무손실) {size}, 수준 {level}	FLAC (lossless) {size}, level {level}
+하드웨어 인코딩	Hardware Encoding
+가능하면 하드웨어 인코더 사용	Use the hardware encoder when available
+빠르고 CPU를 거의 쓰지 않습니다. 같은 비트 전송률에서는 화질이 조금 낮을 수 있습니다.	Fast and uses almost no CPU. At the same bitrate the quality can be slightly lower.
+{why}. 이 설정은 소프트웨어 인코더로 내보냅니다.	{why}. These settings export with the software encoder.

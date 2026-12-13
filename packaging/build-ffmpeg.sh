@@ -9,7 +9,8 @@
 #
 # 외부 라이브러리는 H.264 인코더 x264, AV1 디코더 dav1d, PNG를 읽고 쓰는 데 필요한 zlib만 넣고,
 # 나머지는 FFmpeg 자체 구성 요소만 쓴다(FFmpeg 자체 AV1 디코더는 하드웨어 가속이 있어야 동작한다).
-# 운영체제 라이브러리 자동 감지와 네트워크 기능은 끈다. 결과물은 GPL 2판 이상 조건으로 배포된다.
+# 운영체제 라이브러리 자동 감지와 네트워크 기능은 끈다. macOS는 운영체제의 VideoToolbox(하드웨어 H.264 인코더)만
+# 켠다. 결과물은 GPL 2판 이상 조건으로 배포된다.
 #
 # 결과
 #   <작업 폴더>/dist/     ffmpeg, ffprobe(Windows는 .exe)와 licenses/
@@ -42,7 +43,8 @@ case "$target" in
         x264_args=()
         dav1d_args=()
         zlib_chost=""
-        ffmpeg_args=()
+        # 내보내기의 하드웨어 인코딩. 운영체제 프레임워크만 쓰고 따로 넣는 라이브러리는 없다.
+        ffmpeg_args=(--enable-videotoolbox)
         ldflags=""
         exe=""
         ;;

@@ -13,7 +13,7 @@ use eframe::egui::{
 use katarina_core::{FrameRate, RenderPlan, SeqFrame};
 use katarina_export::{
     AudioCodec, BitrateMode, DEFAULT_PRESET, DnxhrProfile, ExportJob, ExportSettings, ExportStatus, ExrCompression,
-    Format, Mux, Overlay, Picture, PixelAspect, ProResProfile, Profile, SampleSize, Scaling, preset_key,
+    Format, HARDWARE_H264, Mux, Overlay, Picture, PixelAspect, ProResProfile, Profile, SampleSize, Scaling, preset_key,
     transparent_plan, write_overlay,
 };
 use katarina_i18n::{t, t_dyn, tc, tf, tn};
@@ -549,6 +549,8 @@ impl KatarinaApp {
             .is_some_and(|s| s.caption_tracks().iter().any(|t| !t.captions().is_empty()));
         let missing: Vec<Format> = Format::ALL.into_iter().filter(|f| self.format_missing(*f)).collect();
         let unavailable = |f: Format| missing.contains(&f).then_some(t_dyn(NO_ENCODER));
+        // 이 FFmpeg에 하드웨어 H.264 인코더가 있다(확인을 마쳤을 때만).
+        let hardware = matches!(&self.encoders, Some(Ok(e)) if HARDWARE_H264.is_some_and(|n| e.has(n)));
         let form = &mut self.export_form;
         let before = form.settings.clone();
         let mut chosen = false;
@@ -651,7 +653,7 @@ impl KatarinaApp {
 
         // 비디오.
         if !s.format.is_audio_only() && section(ui, t!("비디오"), &mut form.video_open) {
-            video_fields(ui, s, plan.as_ref());
+            video_fields(ui, s, plan.as_ref(), hardware);
         }
 
         // 오디오(그림 시퀀스와 GIF는 소리가 없다).
@@ -1133,7 +1135,8 @@ fn number(ui: &mut Ui, name: &str, drag: DragValue) {
 }
 
 /// 비디오 묶음의 칸들: 공통(크기, 프레임 속도, 종횡비, 알파)과 형식마다의 것.
-fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) {
+/// `hardware`: 하드웨어 H.264 인코더가 있다.
+fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>, hardware: bool) {
     let (w, h) = plan.map_or((1920, 1080), |p| (p.output.width, p.output.height));
     let source_rate = plan.map_or(FrameRate::new(30, 1).expect("valid"), |p| p.output.frame_rate);
     field(ui, t!("프레임 크기"), |ui| {
@@ -1200,7 +1203,7 @@ fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) 
         }
     }
     match s.format {
-        Format::H264 => h264_fields(ui, s),
+        Format::H264 => h264_fields(ui, s, hardware),
         Format::ProRes => field(ui, t!("프로필"), |ui| {
             combo(ui, t!("프로필"), s.prores.label(), None, |ui| {
                 for profile in ProResProfile::ALL {
@@ -1229,8 +1232,9 @@ fn video_fields(ui: &mut Ui, s: &mut ExportSettings, plan: Option<&RenderPlan>) 
     }
 }
 
-/// H.264의 칸들: 프로필, 올 인트라, 레벨, 비트 전송률, 키프레임 간격.
-fn h264_fields(ui: &mut Ui, s: &mut ExportSettings) {
+/// H.264의 칸들: 프로필, 올 인트라, 레벨, 비트 전송률, 키프레임 간격, 하드웨어 인코딩(`hardware`: 하드웨어
+/// 인코더가 있을 때만).
+fn h264_fields(ui: &mut Ui, s: &mut ExportSettings, hardware: bool) {
     field(ui, t!("프로필"), |ui| {
         let label = |p: Profile| match p {
             Profile::Baseline => "Baseline",
@@ -1322,6 +1326,27 @@ fn h264_fields(ui: &mut Ui, s: &mut ExportSettings) {
             }
         });
     });
+    if !hardware {
+        return;
+    }
+    field(ui, t!("하드웨어 인코딩"), |ui| {
+        ui.checkbox(&mut s.hardware, t!("가능하면 하드웨어 인코더 사용"))
+            .on_hover_text(t!(
+                "빠르고 CPU를 거의 쓰지 않습니다. 같은 비트 전송률에서는 화질이 조금 낮을 수 있습니다."
+            ));
+    });
+    if let Some(why) = s.hardware.then(|| s.hardware_declined()).flatten() {
+        field(ui, "", |ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(tf!("{why}. 이 설정은 소프트웨어 인코더로 내보냅니다.", why))
+                        .size(11.5)
+                        .color(theme::text_dim()),
+                )
+                .wrap(),
+            );
+        });
+    }
 }
 
 /// 오디오 묶음의 칸들. 소리만 내보내는 형식은 소리를 늘 담고 코덱이 정해져 있다.

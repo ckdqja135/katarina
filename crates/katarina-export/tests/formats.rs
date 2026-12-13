@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use katarina_core::{EditCommand, MediaInfo, Project, RenderPlan, SeqFrame};
 use katarina_export::{
-    AudioCodec, DnxhrProfile, ExportError, ExportJob, ExportSettings, ExportStatus, Format, Metadata, Mux, PixelAspect,
-    ProResProfile, Profile, SampleSize, build_args, transparent_plan,
+    AudioCodec, DnxhrProfile, ExportError, ExportJob, ExportSettings, ExportStatus, Format, HARDWARE_H264, Metadata,
+    Mux, PixelAspect, ProResProfile, Profile, SampleSize, build_args, transparent_plan,
 };
 use katarina_media::{FfmpegTools, probe};
 use katarina_testkit::{self as kit, ClipSpec};
@@ -208,6 +208,66 @@ fn h264_high_10_intra_in_quicktime_with_pcm_and_pixel_aspect() {
     );
     // 모든 프레임이 그대로 들어 있다(4:3 픽셀로 좁혀 담아 번호는 읽지 않는다).
     assert_eq!(video["nb_frames"], "30");
+}
+
+/// 이 FFmpeg로 이 기계에서 하드웨어 H.264 인코더가 돈다(가상 머신 실행기에는 하드웨어가 없을 수 있다).
+fn hardware_encoder_runs(tools: &FfmpegTools) -> bool {
+    HARDWARE_H264.is_some_and(|encoder| {
+        Command::new(&tools.ffmpeg)
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=s=64x64:d=0.1",
+            ])
+            .args(["-c:v", encoder, "-f", "null", "-"])
+            .status()
+            .is_ok_and(|s| s.success())
+    })
+}
+
+/// x264로 인코딩한 H.264다(x264는 스트림에 자기 이름과 설정을 적는다).
+fn written_by_x264(path: &Path) -> bool {
+    fs::read(path).unwrap().windows(11).any(|w| w == b"x264 - core")
+}
+
+#[test]
+fn hardware_h264_falls_back_to_x264_when_the_encoder_does_not_start() {
+    let fx = Fixture::new();
+    let hardware = ExportSettings {
+        hardware: true,
+        ..settings(Format::H264)
+    };
+    let out = fx.path("하드웨어.mp4");
+    assert_eq!(
+        fx.export(fx.plan(), &out, &hardware),
+        ExportStatus::Succeeded(out.clone())
+    );
+    let (streams, _) = fx.probe(&out);
+    let video = stream(&streams, "video");
+    assert_eq!(
+        ["codec_name", "profile", "width", "nb_frames"].map(|k| video[k].as_str()),
+        ["h264", "High", "320", "30"]
+    );
+    assert_eq!(written_by_x264(&out), !hardware_encoder_runs(&fx.tools));
+    // VideoToolbox는 8K H.264를 시작하지 못한다: 같은 것을 x264로 다시 해서 내보낸다.
+    let big = fx.path("8K.mp4");
+    let plan = kit::project_keeping(fx.clip(), &[(0, 5)]).render_plan().unwrap();
+    let s = ExportSettings {
+        frame_size: Some((8192, 4320)),
+        ..hardware
+    };
+    assert_eq!(fx.export(plan, &big, &s), ExportStatus::Succeeded(big.clone()));
+    let (streams, _) = fx.probe(&big);
+    let video = stream(&streams, "video");
+    assert_eq!(
+        ["width", "height", "nb_frames"].map(|k| video[k].as_str()),
+        ["8192", "4320", "5"]
+    );
+    assert!(written_by_x264(&big));
 }
 
 #[test]
