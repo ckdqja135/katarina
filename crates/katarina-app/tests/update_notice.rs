@@ -160,7 +160,8 @@ fn a_running_update_can_be_cancelled() {
     wait_for(&mut harness, "새 버전이 나왔습니다");
     press(&mut harness, "업데이트");
     wait_for(&mut harness, "업데이트하는 중");
-    harness.get_by_label("업데이트를 받는 중(30%)");
+    // 진행률은 받는 스레드가 알린 뒤에 바뀐다.
+    wait_for(&mut harness, "업데이트를 받는 중(30%)");
     common::check_names(&harness);
     press(&mut harness, "취소");
     // 취소하면 처음 알림으로 돌아간다(오류를 보이지 않는다).
