@@ -138,7 +138,7 @@ impl KatarinaApp {
         } else {
             MessageKind::Error
         };
-        self.say(kind, tf!("효과 사전 설정 {n}개를 가져왔습니다.", n = added));
+        self.say(kind, tf!("프리셋 {n}개를 가져왔습니다.", n = added));
         if !lines.is_empty() {
             self.preset_dialogs.report = Some(lines);
         }
@@ -156,10 +156,7 @@ impl KatarinaApp {
             return;
         };
         match crate::effect_presets::export(std::slice::from_ref(preset), &to) {
-            Ok(()) => self.say(
-                MessageKind::Success,
-                tf!("사전 설정 ‘{name}’을(를) 내보냈습니다.", name),
-            ),
+            Ok(()) => self.say(MessageKind::Success, tf!("프리셋 ‘{name}’을(를) 내보냈습니다.", name)),
             Err(e) => self.say(MessageKind::Error, e),
         }
     }
@@ -181,7 +178,7 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.label(
-                    RichText::new(t!("사전 설정 저장"))
+                    RichText::new(t!("프리셋 저장"))
                         .font(theme::semibold(14.0))
                         .color(theme::text()),
                 );
@@ -241,10 +238,7 @@ impl KatarinaApp {
                 Ok(()) => {
                     self.preset_dialogs.save = None;
                     let name = draft.name.trim();
-                    self.say(
-                        MessageKind::Success,
-                        tf!("사전 설정 ‘{name}’을(를) 저장했습니다.", name),
-                    );
+                    self.say(MessageKind::Success, tf!("프리셋 ‘{name}’을(를) 저장했습니다.", name));
                 }
                 Err(e) => {
                     draft.error = Some(e);
@@ -289,7 +283,7 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(320.0);
                 ui.label(
-                    RichText::new(t!("사전 설정 이름 바꾸기"))
+                    RichText::new(t!("프리셋 이름 바꾸기"))
                         .font(theme::semibold(14.0))
                         .color(theme::text()),
                 );
@@ -334,7 +328,7 @@ impl KatarinaApp {
             .show(ctx, |ui| {
                 ui.set_width(460.0);
                 ui.label(
-                    RichText::new(t!("사전 설정 가져오기"))
+                    RichText::new(t!("프리셋 가져오기"))
                         .font(theme::semibold(14.0))
                         .color(theme::text()),
                 );

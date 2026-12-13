@@ -1,10 +1,10 @@
 # core/effect_preset/prfpset.rs
-프리미어 프로 사전 설정 파일(.prfpset)이 아닙니다.	This is not a Premiere Pro preset file (.prfpset).
+프리미어 프로 프리셋 파일(.prfpset)이 아닙니다.	This is not a Premiere Pro preset file (.prfpset).
 {name}: Katarina에 없는 효과는 뺐습니다: {effects}	{name}: left out effects Katarina doesn't have: {effects}
 {name}: 가져오지 못한 매개변수: {params}	{name}: parameters not imported: {params}
 {name}: 아직 시간에 따라 바꿀 수 없어 첫 값으로 고정한 매개변수: {params}	{name}: held at their first value because they can't be animated yet: {params}
-사전 설정 파일에 사전 설정이 없습니다.	The preset file has no presets.
-사전 설정 {id}	Preset {id}
-이름 없는 사전 설정	Untitled Preset
+프리셋 파일에 프리셋이 없습니다.	The preset file has no presets.
+프리셋 {id}	Preset {id}
+이름 없는 프리셋	Untitled Preset
 모션	Motion
 불투명도	Opacity

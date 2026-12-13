@@ -33,6 +33,6 @@ PiP 35% 왼쪽 아래	PiP 35% Lower Left
 스타일	Style
 부드러운 비네트	Soft Vignette
 가장자리를 부드럽게 어둡게 합니다.	Softly darkens the edges.
-사전 설정 파일을 읽지 못했습니다: {e}	Could not read the preset file: {e}
-Katarina 효과 사전 설정 파일이 아닙니다.	This is not a Katarina effect preset file.
-더 새 버전의 Katarina가 만든 사전 설정 파일입니다.	This preset file was made by a newer version of Katarina.
+프리셋 파일을 읽지 못했습니다: {e}	Could not read the preset file: {e}
+Katarina 프리셋 파일이 아닙니다.	This is not a Katarina effect preset file.
+더 새 버전의 Katarina가 만든 프리셋 파일입니다.	This preset file was made by a newer version of Katarina.

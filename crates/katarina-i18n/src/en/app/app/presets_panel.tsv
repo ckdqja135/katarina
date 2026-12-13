@@ -1,0 +1,16 @@
+# crates/katarina-app/src/app/presets_panel.rs — 프리셋 패널. 형식: crates/katarina-i18n/src/table.rs
+맞는 프리셋이 없습니다.	No matching presets.
+별을 눌러 즐겨찾기에 넣으세요.	Click a star to add a favorite.
+이 폴더에 프리셋이 없습니다.	No presets in this folder.
+프리셋 {count}개	{count} presets
+그림 크기	Thumbnail Size
+크기	Size
+프리셋 검색	Search presets
+모두	All
+즐겨찾기	Favorites
+기본	Built-in
+내 프리셋	My Presets
++ 프리셋 가져오기…	+ Import Presets…
+미리보기 없음	No preview
+즐겨찾기에서 빼기	Remove from Favorites
+즐겨찾기에 넣기	Add to Favorites

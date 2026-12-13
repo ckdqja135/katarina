@@ -64,6 +64,7 @@ impl PanelBody for Body<'_> {
             Panel::EssentialSound => super::essential_sound::show(self.app, ui, self.actions),
             Panel::Markers => super::markers_panel::show(self.app, ui, self.actions),
             Panel::MediaBrowser => super::media_browser::show(self.app, ui),
+            Panel::EffectPresets => super::presets_panel::show(self.app, ui, self.actions),
         }
     }
 
@@ -230,10 +231,18 @@ impl Body<'_> {
         let sequence = app.project.sequence();
         let marks = app.project.sequence_marks();
         let error = app.snapshot.as_ref().and_then(|s| s.error.clone());
-        let captions = app.shown_captions();
+        // 프리셋 미리보기 중에는 그 화면을 보이고, 시퀀스의 자막과 모션 상자는 그리지 않는다.
+        let preset_play = app.preset_play_picture();
+        let captions = if preset_play.is_some() {
+            Vec::new()
+        } else {
+            app.shown_captions()
+        };
         let input = MonitorInput {
-            texture: app.texture.as_ref(),
-            picture: sequence.map(|s| (s.output().width, s.output().height)),
+            texture: preset_play.map_or(app.texture.as_ref(), |(texture, _)| texture),
+            picture: preset_play
+                .map(|(_, size)| size)
+                .or(sequence.map(|s| (s.output().width, s.output().height))),
             rate: sequence.map(|s| s.frame_rate()),
             position: app.project.playhead().0,
             total: app.project.duration(),
@@ -251,7 +260,7 @@ impl Body<'_> {
             },
             drag: None,
             captions,
-            motion: app.motion_target(),
+            motion: app.motion_target().filter(|_| preset_play.is_none()),
             markers: app
                 .project
                 .active_sequence()
@@ -263,8 +272,11 @@ impl Body<'_> {
         let mut events = view.show(ui, &input);
         let picture = view.picture_rect();
         self.app.program_view = view;
-        // 그래픽 레이어 편집(모니터 화면 위). 글자 레이어를 두 번 눌렀으면 모션 상자 대신 글자를 고친다.
-        if let Some(picture) = picture {
+        // 프리셋 미리보기 위에는 시퀀스의 모션 상자·마스크·그래픽 편집 대신 미리보는 프리셋을 알린다.
+        if let (Some(picture), Some(name)) = (picture, self.app.preset_preview_name()) {
+            super::preset_play::label(ui, picture, name);
+        } else if let Some(picture) = picture {
+            // 그래픽 레이어 편집(모니터 화면 위). 글자 레이어를 두 번 눌렀으면 모션 상자 대신 글자를 고친다.
             super::motion_path::draw(self.app, &ui.painter().with_clip_rect(picture), picture);
             let area = ui.max_rect().intersect(picture.expand(40.0));
             // 마스크 편집(고른 마스크, 펜)이 포인터를 받으면 그래픽 편집은 쉰다.

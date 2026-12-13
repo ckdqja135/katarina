@@ -7,7 +7,8 @@
 //! 커밋은 릴리스 빌드(GitHub Actions)만 `KATARINA_BUILD_COMMIT`으로 넣는다. 직접 빌드한 앱은 번호만 견준다.
 //!
 //! 요청은 운영체제에 들어 있는 `curl`로 보낸다(macOS 기본, Windows 10 1803 이후 기본).
-//! 실패하면(오프라인, 요청 한도 초과, `curl` 없음) 아무것도 알리지 않는다.
+//! 실패하면(오프라인, 요청 한도 초과, `curl` 없음) 저절로 하는 확인은 아무것도 알리지 않고, 도움말 ▸ 업데이트
+//! 확인…은 확인하지 못했다고 알린다.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -39,23 +40,41 @@ pub fn build_commit() -> Option<&'static str> {
     BUILD_COMMIT.filter(|commit| !commit.is_empty())
 }
 
-/// 지금 것보다 새 릴리스가 있으면 알림에 보일 이름을 돌려준다. 새 번호면 태그(`v0.3.0`),
-/// 같은 번호로 다시 낸 릴리스면 태그와 낸 날(`v0.2.0, 12월 11일`).
-pub fn check(cancel: &AtomicBool) -> Option<String> {
-    let release = latest_release(cancel)?;
+/// 새 버전 확인의 결과.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateStatus {
+    /// 지금 것보다 새 릴리스가 있다. 알림에 보일 이름이다: 새 번호면 태그(`v0.3.0`), 같은 번호로 다시 낸
+    /// 릴리스면 태그와 낸 날(`v0.2.0, 12월 11일`).
+    Newer(String),
+    /// 지금 것이 최신이다.
+    Latest,
+    /// GitHub에 묻지 못했다.
+    Failed,
+}
+
+/// GitHub의 최신 릴리스를 지금 것과 견준다.
+pub fn check(cancel: &AtomicBool) -> UpdateStatus {
+    let Some(release) = latest_release(cancel) else {
+        return UpdateStatus::Failed;
+    };
     let current = env!("CARGO_PKG_VERSION");
     if is_newer(&release.tag, current) {
-        return Some(release.tag);
+        return UpdateStatus::Newer(release.tag);
     }
-    let build = BUILD_COMMIT.filter(|commit| !commit.is_empty())?;
+    let Some(build) = BUILD_COMMIT.filter(|commit| !commit.is_empty()) else {
+        return UpdateStatus::Latest;
+    };
     if release.tag != format!("v{current}") {
-        return None;
+        return UpdateStatus::Latest;
     }
-    let commit = tag_commit(&release.tag, cancel)?;
-    (!commit.eq_ignore_ascii_case(build)).then(|| {
-        let offset = release.published.map_or(0, names::local_offset);
-        rebuilt_name(&release, offset)
-    })
+    match tag_commit(&release.tag, cancel) {
+        None => UpdateStatus::Failed,
+        Some(commit) if commit.eq_ignore_ascii_case(build) => UpdateStatus::Latest,
+        Some(_) => {
+            let offset = release.published.map_or(0, names::local_offset);
+            UpdateStatus::Newer(rebuilt_name(&release, offset))
+        }
+    }
 }
 
 /// GitHub에 등록된 최신 릴리스. 초안과 사전 릴리스는 GitHub가 빼고 알려 준다.

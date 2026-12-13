@@ -311,23 +311,16 @@ fn header_and_help_commands_reach_the_window_and_the_browser() {
         viewport_commands(&harness)
     );
 
-    for (item, url) in [
-        ("문제 신고…", "https://github.com/ckdqja135/katarina/issues"),
-        (
-            "업데이트 확인…",
-            "https://github.com/ckdqja135/katarina/releases/latest",
-        ),
-    ] {
-        click_button(&mut harness, "도움말");
-        harness
-            .get_all_by_role(Role::Button)
-            .find(|node| node.accesskit_node().label().is_some_and(|l| l == item))
-            .unwrap_or_else(|| panic!("no {item}"))
-            .click();
-        harness.step();
-        assert_eq!(opened_urls(&harness), [url]);
-        steps(&mut harness, 2);
-    }
+    // 문제 신고는 브라우저로 연다(업데이트 확인은 앱 안에서 묻는다, tests/update_notice.rs).
+    click_button(&mut harness, "도움말");
+    harness
+        .get_all_by_role(Role::Button)
+        .find(|node| node.accesskit_node().label().is_some_and(|l| l == "문제 신고…"))
+        .expect("no 문제 신고…")
+        .click();
+    harness.step();
+    assert_eq!(opened_urls(&harness), ["https://github.com/ckdqja135/katarina/issues"]);
+    steps(&mut harness, 2);
 
     // 모드 탭.
     for (tab, mode) in [

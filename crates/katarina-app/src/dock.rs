@@ -51,6 +51,7 @@ pub enum Panel {
     EssentialSound,
     Markers,
     MediaBrowser,
+    EffectPresets,
 }
 
 /// 작업 영역.
@@ -88,6 +89,7 @@ impl Panel {
             Panel::EssentialSound => t!("기본 사운드"),
             Panel::Markers => t!("마커"),
             Panel::MediaBrowser => t!("미디어 브라우저"),
+            Panel::EffectPresets => t!("프리셋"),
         }
     }
 
@@ -141,6 +143,8 @@ impl Panel {
             Panel::EssentialGraphics => &[Panel::Properties, Panel::EssentialGraphics, Panel::Text],
             // FilmCraft의 오디오 작업 영역처럼 오른쪽 묶음에 탭으로 열린다(편집 작업 영역에는 없다).
             Panel::EssentialSound => &[Panel::Properties, Panel::EssentialGraphics, Panel::Text],
+            // 효과 패널 옆에 탭으로 열린다(기본 배치에는 없다).
+            Panel::EffectPresets => &[Panel::Effects, Panel::Project],
         }
     }
 }

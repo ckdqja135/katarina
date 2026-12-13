@@ -75,7 +75,7 @@ impl EffectPresetLibrary {
         let Some(path) = &self.file else { return Ok(()) };
         if self.keep_file {
             return Err(tf!(
-                "사전 설정 파일을 읽지 못해 덮어쓰지 않았습니다: {path}",
+                "프리셋 파일을 읽지 못해 덮어쓰지 않았습니다: {path}",
                 path = path.display()
             ));
         }
@@ -87,14 +87,14 @@ impl EffectPresetLibrary {
             fs::write(&temp, write_file(&self.user))?;
             fs::rename(&temp, path)
         };
-        write().map_err(|e| tf!("사전 설정 파일을 쓰지 못했습니다: {e}", e))
+        write().map_err(|e| tf!("프리셋 파일을 쓰지 못했습니다: {e}", e))
     }
 
     /// 사전 설정을 저장한다. 같은 폴더와 이름의 사용자 사전 설정은 바뀐다.
     pub fn save(&mut self, mut preset: EffectPreset) -> Result<(), String> {
         preset.name = preset.name.trim().to_string();
         if preset.name.is_empty() {
-            return Err(t!("사전 설정 이름을 입력하세요.").into());
+            return Err(t!("프리셋 이름을 입력하세요.").into());
         }
         preset.builtin = false;
         let before = self.user.clone();
@@ -109,13 +109,13 @@ impl EffectPresetLibrary {
     pub fn rename(&mut self, path: &str, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(t!("사전 설정 이름을 입력하세요.").into());
+            return Err(t!("프리셋 이름을 입력하세요.").into());
         }
         let i = self
             .user
             .iter()
             .position(|p| p.path() == path)
-            .ok_or(t!("사전 설정이 없습니다."))?;
+            .ok_or(t!("프리셋이 없습니다."))?;
         let mut renamed = self.user[i].clone();
         renamed.name = name.to_string();
         if self
@@ -124,7 +124,7 @@ impl EffectPresetLibrary {
             .enumerate()
             .any(|(j, p)| j != i && p.path() == renamed.path())
         {
-            return Err(tf!("‘{name}’ 사전 설정이 이미 있습니다.", name));
+            return Err(tf!("‘{name}’ 프리셋이 이미 있습니다.", name));
         }
         let before = std::mem::replace(&mut self.user[i], renamed);
         self.persist().inspect_err(|_| self.user[i] = before)
@@ -136,7 +136,7 @@ impl EffectPresetLibrary {
             .user
             .iter()
             .position(|p| p.path() == path)
-            .ok_or(t!("사전 설정이 없습니다."))?;
+            .ok_or(t!("프리셋이 없습니다."))?;
         let removed = self.user.remove(i);
         self.persist().inspect_err(|_| self.user.insert(i, removed))
     }
@@ -146,7 +146,7 @@ impl EffectPresetLibrary {
         let shown = file.display();
         let size = fs::metadata(file).map_err(|e| format!("{shown}: {e}"))?.len();
         if size > MAX_FILE_BYTES {
-            return Err(tf!("{shown}: 사전 설정 파일이 너무 큽니다.", shown));
+            return Err(tf!("{shown}: 프리셋 파일이 너무 큽니다.", shown));
         }
         let bytes = fs::read(file).map_err(|e| format!("{shown}: {e}"))?;
         let premiere = file.extension().is_some_and(|e| e.eq_ignore_ascii_case("prfpset"))

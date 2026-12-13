@@ -229,7 +229,7 @@ mod mac {
             audio_input: Box::new(katarina_media::DeviceInput::new()),
             export: ExportSettings::default(),
             export_folder: Some(dir.path().to_path_buf()),
-            check_update: |_| None,
+            check_update: |_| katarina_app::UpdateStatus::Latest,
             install_update: |_, _| Err("no updates in tests".into()),
             update_interval: std::time::Duration::from_secs(3600),
             native_menu: true,

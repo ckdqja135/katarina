@@ -322,6 +322,9 @@ pub enum Command {
     SaveWorkspaceAs,
     EditWorkspaces,
     ShowPanel(Panel),
+    /// 프리셋 ▸ 프리셋 패널 열기·프리셋 가져오기….
+    OpenPresets,
+    ImportPresets,
     ReportIssue,
     RevealLogFiles,
     SystemReport,
@@ -620,6 +623,8 @@ impl Command {
             Command::SaveWorkspaceAs => t!("새 작업 영역으로 저장…").into(),
             Command::EditWorkspaces => t!("작업 영역 편집…").into(),
             Command::ShowPanel(panel) => panel.title().into(),
+            Command::OpenPresets => t!("프리셋 패널 열기").into(),
+            Command::ImportPresets => t!("프리셋 가져오기…").into(),
             Command::ReportIssue => t!("문제 신고…").into(),
             Command::RevealLogFiles => t!("로그 파일 표시…").into(),
             Command::SystemReport => t!("시스템 호환성 보고서…").into(),
@@ -903,7 +908,9 @@ impl Command {
             | Command::RevealLogFiles
             | Command::SystemReport
             | Command::CheckForUpdates
-            | Command::About => None,
+            | Command::About
+            | Command::OpenPresets
+            | Command::ImportPresets => None,
             Command::Quit => key(Modifiers::COMMAND, Key::Q),
             Command::PlayStop => key(Modifiers::NONE, Key::Space),
             Command::ShuttleForward => key(Modifiers::NONE, Key::L),
@@ -1801,6 +1808,14 @@ pub const MENUS: &[Menu] = &[
         ],
     },
     Menu {
+        title: tn!("프리셋"),
+        items: &[
+            Item::Command(Command::OpenPresets),
+            Item::Separator,
+            Item::Command(Command::ImportPresets),
+        ],
+    },
+    Menu {
         title: "AI",
         items: &[
             Item::Command(Command::Transcribe),
@@ -1838,6 +1853,7 @@ pub const MENUS: &[Menu] = &[
             Item::Command(Command::ShowPanel(Panel::AudioTrackMixer)),
             Item::Command(Command::ShowPanel(Panel::ColorGrading)),
             Item::Command(Command::ShowPanel(Panel::EffectControls)),
+            Item::Command(Command::ShowPanel(Panel::EffectPresets)),
             Item::Command(Command::ShowPanel(Panel::Effects)),
             Item::Command(Command::ShowPanel(Panel::EssentialGraphics)),
             Item::Command(Command::ShowPanel(Panel::EssentialSound)),

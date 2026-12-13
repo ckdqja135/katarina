@@ -657,7 +657,10 @@ impl Engine {
                 None
             }
             Err(reason) => {
-                log::warn!("audio output unavailable: {reason}");
+                // 일부러 장치를 열지 않는 재생기(소리 없는 미리보기)는 재생할 때마다 알릴 것이 없다.
+                if !matches!(self.backend, AudioBackend::Disabled) {
+                    log::warn!("audio output unavailable: {reason}");
+                }
                 Some(reason)
             }
         };

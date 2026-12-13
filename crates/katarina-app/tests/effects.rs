@@ -1297,7 +1297,7 @@ fn effect_presets_are_applied_saved_exported_and_imported_from_the_effects_panel
     common::check_names(&e.harness);
     common::double_click_item(&mut e.harness, "흐림 인");
     e.steps(2);
-    assert_eq!(e.labels().last(), Some(&"사전 설정 적용"));
+    assert_eq!(e.labels().last(), Some(&"프리셋 적용"));
     let (video, audio) = e.fx();
     assert_eq!(video.iter().map(|f| f.kind).collect::<Vec<_>>(), [FxKind::GaussianBlur]);
     assert!(audio.is_empty());
@@ -1314,7 +1314,7 @@ fn effect_presets_are_applied_saved_exported_and_imported_from_the_effects_panel
         .rect()
         .center();
     e.right_click(heading);
-    e.harness.get_by_role_and_label(Role::Button, "사전 설정 저장…").click();
+    e.harness.get_by_role_and_label(Role::Button, "프리셋 저장…").click();
     e.steps(3);
     common::check_names(&e.harness);
     e.harness.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -1325,17 +1325,14 @@ fn effect_presets_are_applied_saved_exported_and_imported_from_the_effects_panel
     e.steps(2);
     e.harness.get_by_role_and_label(Role::Button, "확인").click();
     e.steps(3);
-    assert!(
-        e.harness.query_by_label("사전 설정 저장").is_none(),
-        "the dialog closed"
-    );
+    assert!(e.harness.query_by_label("프리셋 저장").is_none(), "the dialog closed");
 
     // 저장한 사전 설정은 효과 패널에 보이고, 오른쪽 클릭 메뉴로 파일에 내보낸다.
     e.find_effect("내 흐림");
     let item = e.harness.get_by_role_and_label(Role::ListItem, "내 흐림").rect();
     e.right_click(eframe::egui::pos2(item.left() + 40.0, item.center().y));
     e.harness
-        .get_by_role_and_label(Role::Button, "사전 설정 내보내기…")
+        .get_by_role_and_label(Role::Button, "프리셋 내보내기…")
         .click();
     e.steps(2);
     let text = std::fs::read_to_string(&exported).unwrap();
@@ -1353,7 +1350,7 @@ fn effect_presets_are_applied_saved_exported_and_imported_from_the_effects_panel
     e.steps(2);
     // 검색하는 동안 열린 사전 설정 폴더는 열린 채다.
     e.harness
-        .get_by_role_and_label(Role::ListItem, "사전 설정 가져오기…")
+        .get_by_role_and_label(Role::ListItem, "프리셋 가져오기…")
         .click();
     e.steps(3);
     e.harness.get_by_label_contains("Plugin Glow");
@@ -1371,7 +1368,130 @@ fn effect_presets_are_applied_saved_exported_and_imported_from_the_effects_panel
         .unwrap()
         .center();
     e.drag(eframe::egui::pos2(item.left() + 40.0, item.center().y), panel);
-    assert_eq!(e.labels().last(), Some(&"사전 설정 적용"));
+    assert_eq!(e.labels().last(), Some(&"프리셋 적용"));
     assert_eq!(e.effects().0.opacity, 500);
     common::check_names(&e.harness);
+}
+
+/// 프리셋 ▸ 프리셋 패널 열기: 폴더와 검색으로 고르고, 별로 즐겨찾기에 넣고, 두 번 눌러 고른 클립에 적용하고, 트랙의 빈 곳에
+/// 끌어 놓으면 그 자리에 조정 레이어가 생긴다.
+#[test]
+fn the_effect_presets_panel_filters_favorites_applies_and_drops_adjustment_layers() {
+    use katarina_core::FxKind;
+    let mut e = editor();
+    e.menu(&["프리셋", "프리셋 패널 열기"]);
+    common::check_names(&e.harness);
+    let count = |e: &Editor, n: usize| {
+        let text = format!("프리셋 {n}개");
+        assert!(e.harness.query_by_label(&text).is_some(), "expected {text}");
+    };
+    count(&e, 10);
+
+    // 폴더를 고르면 그 폴더의 것만, 검색하면 폴더와 상관없이 맞는 것이 보인다.
+    e.harness.get_by_role_and_label(Role::ListItem, "흐림").click();
+    e.steps(2);
+    count(&e, 2);
+    assert!(e.harness.query_by_label("페이드 인").is_none());
+    e.harness.get_by_role_and_label(Role::TextInput, "프리셋 검색").click();
+    e.steps(2);
+    e.harness
+        .get_by_role_and_label(Role::TextInput, "프리셋 검색")
+        .type_text("페이드");
+    e.steps(2);
+    count(&e, 2);
+    assert!(e.harness.query_by_label("페이드 인").is_some());
+    assert!(e.harness.query_by_label("흐림 인").is_none());
+
+    // 별을 누르면 즐겨찾기에 들어간다.
+    e.harness.get_by_role_and_label(Role::ListItem, "모두").click();
+    e.steps(2);
+    e.show(Role::ListItem, "페이드 아웃");
+    let cell = e.harness.get_by_role_and_label(Role::ListItem, "페이드 아웃").rect();
+    e.harness
+        .get_all_by_role_and_label(Role::Button, "즐겨찾기에 넣기")
+        .find(|n| cell.contains(n.rect().center()))
+        .unwrap()
+        .click();
+    e.steps(2);
+    e.harness.get_by_role_and_label(Role::ListItem, "즐겨찾기").click();
+    e.steps(2);
+    count(&e, 1);
+    assert!(e.harness.query_by_label("즐겨찾기에서 빼기").is_some());
+    e.harness.get_by_role_and_label(Role::ListItem, "모두").click();
+    e.steps(2);
+
+    // 두 번 누르면 고른 V1 클립에 적용한다.
+    e.show(Role::ListItem, "흐림 인");
+    common::double_click_item(&mut e.harness, "흐림 인");
+    e.steps(2);
+    assert_eq!(e.labels().last(), Some(&"프리셋 적용"));
+    assert_eq!(e.fx().0.last().map(|f| f.kind), Some(FxKind::GaussianBlur));
+
+    // V2의 빈 곳(60번 장)에 끌어 놓으면 그 자리부터 5초짜리 조정 레이어에 적용된다.
+    e.show(Role::ListItem, "페이드 인");
+    let item = e
+        .harness
+        .get_by_role_and_label(Role::ListItem, "페이드 인")
+        .rect()
+        .center();
+    let lane = e
+        .app()
+        .timeline()
+        .lane_point(e.app().project().sequence().unwrap(), "V2", 60)
+        .unwrap();
+    e.drag(item, lane);
+    assert_eq!(e.labels().last(), Some(&"프리셋 조정 레이어"));
+    let project = e.app().project();
+    let items = project.synthetic_items();
+    assert_eq!(items.len(), 1);
+    let seq = project.sequence().unwrap();
+    let layer = &seq.tracks().find(|t| t.name == "V2").unwrap().clips()[0];
+    assert_eq!(layer.asset, items[0].id);
+    assert_eq!(
+        layer.frames,
+        katarina_core::defaults::get().still.frames(seq.frame_rate())
+    );
+    assert!(layer.start.0.abs_diff(60) <= 2, "{:?}", layer.start);
+    assert_eq!(layer.keyframes.opacity.len(), 2);
+}
+
+/// 프리셋 ▸ 프리셋 패널 열기, 칸을 한 번 누르면 프로그램 모니터가 고른 클립에 그 프리셋을 건 모습을 되풀이 재생한다
+/// (적용하지는 않는다). 같은 칸을 다시 누르거나 Esc를 누르면 끝난다.
+#[test]
+fn clicking_a_preset_plays_it_in_the_program_monitor() {
+    let mut e = editor();
+    e.menu(&["프리셋", "프리셋 패널 열기"]);
+    let edits = e.labels().len();
+    e.show(Role::ListItem, "흐림 인");
+    let click = |e: &mut Editor| {
+        e.harness.get_by_role_and_label(Role::ListItem, "흐림 인").click();
+        e.steps(2);
+    };
+    click(&mut e);
+    assert_eq!(e.app().preset_preview_name(), Some("흐림 인"));
+    assert!(!e.app().player_snapshot().is_some_and(|s| s.playing));
+    // 장이 넘어가다가 끝에서 처음으로 돌아간다.
+    let started = Instant::now();
+    let mut frames: Vec<i64> = Vec::new();
+    while !frames.windows(2).any(|w| w[1] < w[0]) {
+        assert!(started.elapsed() < Duration::from_secs(30), "did not loop: {frames:?}");
+        e.harness.step();
+        std::thread::sleep(Duration::from_millis(10));
+        if let Some(frame) = e.app().preset_preview_frame()
+            && frames.last() != Some(&frame)
+        {
+            frames.push(frame);
+        }
+    }
+    assert!(frames.len() > 5, "{frames:?}");
+    assert_eq!(e.labels().len(), edits);
+    // 다시 누르면 끝나고, 또 누르면 다시 시작한다. Esc로도 끝난다.
+    click(&mut e);
+    assert_eq!(e.app().preset_preview_name(), None);
+    click(&mut e);
+    assert_eq!(e.app().preset_preview_name(), Some("흐림 인"));
+    e.harness.key_press(eframe::egui::Key::Escape);
+    e.steps(2);
+    assert_eq!(e.app().preset_preview_name(), None);
+    assert_eq!(e.labels().len(), edits);
 }

@@ -61,7 +61,7 @@ pub struct Skipped {
 pub fn read(text: &str) -> Result<Import, String> {
     let root = parse(text)?;
     if root.name != "PremiereData" {
-        return Err(t!("프리미어 프로 사전 설정 파일(.prfpset)이 아닙니다.").into());
+        return Err(t!("프리미어 프로 프리셋 파일(.prfpset)이 아닙니다.").into());
     }
     let mut objects: HashMap<&str, &Element> = HashMap::new();
     let mut stack = vec![&root];
@@ -121,7 +121,7 @@ pub fn read(text: &str) -> Result<Import, String> {
         out.presets.push(preset);
     }
     if out.presets.is_empty() && out.skipped.is_empty() {
-        return Err(t!("사전 설정 파일에 사전 설정이 없습니다.").into());
+        return Err(t!("프리셋 파일에 프리셋이 없습니다.").into());
     }
     Ok(out)
 }
@@ -213,7 +213,7 @@ impl<'a> Doc<'a> {
                 .collect();
             ids.sort_unstable();
             for id in ids {
-                let name = named.get(id).cloned().unwrap_or_else(|| tf!("사전 설정 {id}", id));
+                let name = named.get(id).cloned().unwrap_or_else(|| tf!("프리셋 {id}", id));
                 out.push(Entry {
                     folder: Vec::new(),
                     name: clean_name(&name),
@@ -266,7 +266,7 @@ impl<'a> Doc<'a> {
                     name: item_name(node)
                         .map(|n| clean_name(&n))
                         .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| t!("이름 없는 사전 설정").into()),
+                        .unwrap_or_else(|| t!("이름 없는 프리셋").into()),
                     item: data.to_string(),
                 });
             }

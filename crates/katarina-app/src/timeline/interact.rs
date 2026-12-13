@@ -458,7 +458,8 @@ impl Applied<'_> {
 
 /// 끌어 온 효과나 사전 설정: 포인터 아래가 그것을 받는 클립(비디오 효과는 영상 클립, 오디오 효과는 소리 클립,
 /// 잠기지 않은 트랙)이면 그 클립에 파란 테두리를 그리고, 버튼을 놓으면 그 클립에만(사전 설정은 연결 클립도)
-/// 적용하고 그 클립을 고른다(효과 컨트롤에 보인다).
+/// 적용하고 그 클립을 고른다(효과 컨트롤에 보인다). 사전 설정을 비디오 트랙의 빈 곳이나 맨 위 비디오 트랙 위에
+/// 놓으면 그 자리에 조정 레이어를 만든다([`layer_drop`]).
 pub(super) fn fx_drop(
     ui: &Ui,
     layout: &Layout,
@@ -472,6 +473,11 @@ pub(super) fn fx_drop(
         return;
     };
     let Some(row) = layout.row_at(p) else {
+        if let Applied::Preset(preset) = applied
+            && let Some((TrackKind::Video, lane)) = layout.new_track_at(p, VIDEO_H, AUDIO_H)
+        {
+            layer_drop(ui, layout, preset, None, lane, out, events);
+        }
         return;
     };
     let Some(track) = sequence.track(row.track).filter(|t| applied.accepts(t.kind)) else {
@@ -483,6 +489,19 @@ pub(super) fn fx_drop(
         .iter()
         .find(|c| (c.start.0 as f64) <= at && at < c.end().0 as f64)
     else {
+        if let Applied::Preset(preset) = applied
+            && track.kind == TrackKind::Video
+        {
+            layer_drop(
+                ui,
+                layout,
+                preset,
+                Some(track),
+                row.rect.intersect(layout.visible(row)),
+                out,
+                events,
+            );
+        }
         return;
     };
     if track.locked {
@@ -498,6 +517,47 @@ pub(super) fn fx_drop(
         if !project.selection().contains(&clip.id) {
             events.push(TimelineEvent::Select(sequence.linked(clip.id)));
         }
+    }
+}
+
+/// 사전 설정을 비디오 트랙 `track`의 빈 곳(없으면 맨 위 비디오 트랙 위의 새 트랙 자리)에 끌어 왔다: 포인터 자리의
+/// 프레임부터 사진 기본 길이(다음 클립이 먼저 오면 그 앞까지)의 조정 레이어 자리(`lane` 줄)를 보여 주고, 놓으면 그
+/// 자리에 조정 레이어를 만들어 사전 설정을 적용한다. 레이어의 끝을 다듬어 효과를 줄 구간을 정한다.
+fn layer_drop(
+    ui: &Ui,
+    layout: &Layout,
+    preset: &katarina_core::EffectPreset,
+    track: Option<&Track>,
+    lane: Rect,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    if track.is_some_and(|t| t.locked) {
+        ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+        return;
+    }
+    let at = layout.frame_at(p.x);
+    let length = katarina_core::defaults::get().still.frames(layout.rate);
+    let next = track.and_then(|t| t.clips().iter().map(|c| c.start.0).filter(|s| *s > at.0).min());
+    let end = next.map_or(at.0 + length, |n| n.min(at.0 + length));
+    if end <= at.0 {
+        return;
+    }
+    out.drop = vec![Rect::from_min_max(
+        pos2(layout.x_of(at.0 as f64), lane.top() + 1.0),
+        pos2(layout.x_of(end as f64), lane.bottom() - 1.0),
+    )];
+    out.drop_insert = false;
+    if ui.input(|i| i.pointer.any_released()) {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::PresetLayer {
+            preset: Box::new(preset.clone()),
+            at,
+            frames: end - at.0,
+            track: track.map_or(PlaceTrack::New, |t| PlaceTrack::Track(t.id)),
+        })));
     }
 }
 

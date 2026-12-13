@@ -480,3 +480,72 @@ fn band_1k(kind: FxKind) -> usize {
             )
         })
 }
+
+/// 두 그림의 평균 채널 차이.
+fn mean(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .flat_map(|(p, q)| (0..3).map(move |i| u64::from(p[i].abs_diff(q[i]))))
+        .sum();
+    sum as f64 / (a.len() * 3) as f64
+}
+
+/// 조정 레이어에 건 효과의 키프레임은 그 레이어의 시간을 따른다: 시퀀스 10번째 장에 놓은 "흐림 인" 조정 레이어는
+/// 레이어의 처음 1초 동안 풀린다. 가운데부터 이어 읽어도 한 장씩 읽은 것과 같다.
+#[test]
+fn keyframes_on_an_adjustment_layer_follow_the_layer_time() {
+    let fixture = Fixture::new();
+    let info = fixture.clip();
+    let mut plain = Project::new();
+    plain.load_media(info);
+    let mut project = plain.clone();
+    let preset = katarina_core::effect_preset::builtin_presets()
+        .into_iter()
+        .find(|p| p.name == "흐림 인")
+        .unwrap();
+    let v2 = project.sequence().unwrap().video_tracks()[1].id;
+    project
+        .apply(EditCommand::PresetLayer {
+            preset: Box::new(preset),
+            at: SeqFrame(10),
+            frames: 45,
+            track: katarina_core::PlaceTrack::Track(v2),
+        })
+        .unwrap();
+    let (keyed, plain) = (project.render_plan().unwrap(), plain.render_plan().unwrap());
+    let blur = |frame: i64| mean(&picture(&fixture, &keyed, frame), &picture(&fixture, &plain, frame));
+    let (start, half, done) = (blur(10), blur(25), blur(45));
+    // 다 풀린 뒤에 남는 차이는 조정 레이어가 늘 거치는 색 변환이다(고치기 전에는 셋 다 처음 값이었다).
+    assert!(
+        start > half && half > done && done < start / 10.0,
+        "{start} {half} {done}"
+    );
+    // 가운데(20번째 장)부터 이어 읽은 25번째 장도 같다(레이어 시각 10장 = 0.333…초를 반올림하지 않으면 한 장 늦었다).
+    let tail = keyed.tail_from(SeqFrame(20));
+    let raw = kit::run(&mut video_command(&fixture.tools, &keyed, &tail[..1], (320, 180)).unwrap());
+    let run: Vec<[u8; 4]> = raw.as_chunks::<4>().0[5 * 320 * 180..6 * 320 * 180].to_vec();
+    assert_eq!(worst(&run, &picture(&fixture, &keyed, 25)), 0);
+}
+
+/// 사진에 건 효과의 키프레임도 장마다 그 시각의 값을 따른다: 흐림이 20에서 0으로 풀린다. 사진은 한 장뿐이라
+/// 디코딩한 장에 바로 효과를 걸면 첫 시각의 값에 멈춘다.
+#[test]
+fn keyframes_on_a_photo_follow_the_clip_time() {
+    let fixture = Fixture::new();
+    let path = fixture.dir.path().join("무늬.png");
+    kit::run(
+        Command::new(&fixture.tools.ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-f", "lavfi", "-i", "testsrc2=s=320x180:r=1:d=1", "-frames:v", "1"])
+            .arg(&path),
+    );
+    let info = probe(&fixture.tools, &path).unwrap();
+    let (mut project, clip) = project_with(&info, FxKind::GaussianBlur);
+    keys(&mut project, clip, 0, &[(0, 200), (30, 0)]);
+    // 흐림 0인 장은 정지 효과가 빠져 색 변환 경로가 달라서 고르지 않는다. 반올림으로 3까지 다르다(첫 값에 멈추면
+    // 1번째 장부터 8 넘게 다르다).
+    follows(&fixture, &info, &project, clip, &[1, 10, 20, 29], 3);
+    let plan = project.render_plan().unwrap();
+    assert!(worst(&picture(&fixture, &plan, 1), &picture(&fixture, &plan, 35)) > 40);
+}

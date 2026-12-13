@@ -1181,7 +1181,7 @@ fn heading(
 
 /// 효과 이름의 오른쪽 클릭 메뉴 ▸ 사전 설정 저장…
 fn save_preset_button(ui: &mut Ui, clip: ClipId, part: Part, actions: &mut Vec<Action>) {
-    if ui.button(t!("사전 설정 저장…")).clicked() {
+    if ui.button(t!("프리셋 저장…")).clicked() {
         actions.push(Action::SavePreset(clip, part));
         ui.close();
     }

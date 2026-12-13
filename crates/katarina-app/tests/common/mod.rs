@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use egui_kittest::Harness;
-use katarina_app::{KatarinaApp, Services};
+use katarina_app::{KatarinaApp, Services, UpdateStatus};
 use katarina_export::ExportSettings;
 use katarina_media::{AudioBackend, AudioInput, InputFormat};
 
@@ -53,7 +53,7 @@ pub fn services() -> Services {
         export: ExportSettings::default(),
         // 내보내는 테스트는 임시 폴더를 준다. 없으면 현재 폴더에 쓴다.
         export_folder: None,
-        check_update: |_| None,
+        check_update: |_| UpdateStatus::Latest,
         install_update: |_, _| Err("no updates in tests".into()),
         update_interval: std::time::Duration::from_secs(3600),
         native_menu: false,

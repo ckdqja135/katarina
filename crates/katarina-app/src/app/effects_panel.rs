@@ -229,7 +229,7 @@ struct PresetNode<'a> {
 }
 
 /// 사전 설정의 이름이나 폴더 이름의 보이는 글자(앱에 들어 있는 것은 지금 언어로 옮긴다).
-fn shown<'a>(preset: &EffectPreset, text: &'a str) -> &'a str {
+pub(super) fn shown<'a>(preset: &EffectPreset, text: &'a str) -> &'a str {
     if preset.builtin { t_dyn(text) } else { text }
 }
 
@@ -260,12 +260,12 @@ fn presets(app: &KatarinaApp, ui: &mut Ui, query: &str, open: Option<bool>, acti
     if !query.is_empty() && tree.folders.is_empty() && tree.presets.is_empty() {
         return;
     }
-    egui::CollapsingHeader::new(tc!("effects_folder", "사전 설정"))
+    egui::CollapsingHeader::new(tc!("effects_folder", "프리셋"))
         .id_salt(("effects", "presets"))
         .open(open)
         .show(ui, |ui| {
             if query.is_empty() {
-                let (icon, response) = row(ui, t!("사전 설정 가져오기…"), theme::text_dim());
+                let (icon, response) = row(ui, t!("프리셋 가져오기…"), theme::text_dim());
                 ui.painter().text(
                     icon.center(),
                     egui::Align2::CENTER_CENTER,
@@ -311,23 +311,32 @@ fn preset_item(ui: &mut Ui, preset: &EffectPreset, actions: &mut Vec<Action>) {
         theme::ui(8.0),
         theme::accent(),
     );
-    let effects: Vec<&str> = preset.effect_names().into_iter().map(t_dyn).collect();
-    let description = shown(preset, &preset.description);
-    let tip = if description.is_empty() {
-        effects.join(", ")
-    } else {
-        format!("{description}\n{}", effects.join(", "))
-    };
-    let response = response.on_hover_text(tip);
+    let response = response.on_hover_text(preset_tip(preset));
     if response.drag_started_by(egui::PointerButton::Primary) {
         actions.push(Action::DragPreset(Box::new(preset.clone())));
     }
     if response.double_clicked() {
         actions.push(Action::ApplyPreset(Box::new(preset.clone())));
     }
+    preset_menu(&response, preset, actions);
+}
+
+/// 사전 설정의 풍선 도움말: 설명과 담은 효과들.
+pub(super) fn preset_tip(preset: &EffectPreset) -> String {
+    let effects: Vec<&str> = preset.effect_names().into_iter().map(t_dyn).collect();
+    let description = shown(preset, &preset.description);
+    if description.is_empty() {
+        effects.join(", ")
+    } else {
+        format!("{description}\n{}", effects.join(", "))
+    }
+}
+
+/// 사전 설정의 오른쪽 클릭 메뉴: 내보내기, 저장하거나 가져온 것은 이름 바꾸기와 삭제.
+pub(super) fn preset_menu(response: &egui::Response, preset: &EffectPreset, actions: &mut Vec<Action>) {
     response.context_menu(|ui| {
         theme::menu_style(ui.style_mut());
-        if ui.button(t!("사전 설정 내보내기…")).clicked() {
+        if ui.button(t!("프리셋 내보내기…")).clicked() {
             actions.push(Action::ExportEffectPreset(Box::new(preset.clone())));
             ui.close();
         }

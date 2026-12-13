@@ -40,4 +40,4 @@ mod update;
 pub use app::{CheckUpdate, InstallUpdate, KatarinaApp, Message, MessageKind, Services, SystemLanguages};
 pub use header::Mode;
 pub use prefs::{BarStyle, MeterPrefs};
-pub use update::{Relaunch, remove_leftovers as remove_update_leftovers};
+pub use update::{Relaunch, UpdateStatus, remove_leftovers as remove_update_leftovers};

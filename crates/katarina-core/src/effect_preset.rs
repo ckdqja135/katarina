@@ -25,7 +25,8 @@ use crate::effects::{Effects, Keyframe, Keyframes, Property};
 use crate::fx::{Fx, FxKind};
 use crate::mask::Mask;
 use crate::model::ClipId;
-use crate::time::{FrameRate, TICKS_PER_SECOND, Tick};
+use crate::render::RenderPlan;
+use crate::time::{FrameRate, SeqFrame, TICKS_PER_SECOND, Tick};
 use crate::timeline::{Clip, Sequence, TrackKind};
 
 /// 사전 설정 파일 형식의 이름.
@@ -180,6 +181,32 @@ impl EffectPreset {
         names
     }
 
+    /// 영상 클립에서 움직이는 구간: 비디오 쪽(모션·불투명도와 비디오 효과) 키프레임의 가장 이른 시각과 늦은 시각
+    /// (클립 시작에서 잰 원본 시각). 키프레임이 없으면 `None`이다.
+    pub fn video_key_span(&self) -> Option<(Tick, Tick)> {
+        let motion = [
+            Property::Position,
+            Property::Scale,
+            Property::Rotation,
+            Property::ScaleWidth,
+            Property::Anchor,
+        ];
+        let fixed = motion
+            .iter()
+            .filter(|_| self.fixed.motion)
+            .chain(std::iter::once(&Property::Opacity).filter(|_| self.fixed.opacity))
+            .flat_map(|p| self.keyframes.of(*p));
+        let fx = self
+            .fx
+            .iter()
+            .filter(|f| f.kind.track() == TrackKind::Video)
+            .flat_map(|f| f.keys.values().flatten());
+        fixed.chain(fx).map(|k| k.at).fold(None, |span, at| match span {
+            None => Some((at, at)),
+            Some((a, b)) => Some((a.min(at), b.max(at))),
+        })
+    }
+
     /// 폴더와 이름을 " ▸ "로 이은 것(사용자 사전 설정을 견주는 열쇠).
     pub fn path(&self) -> String {
         self.folder
@@ -306,6 +333,48 @@ impl Sequence {
                 Err(EditError::NoClipForEffect)
             }
         })
+    }
+}
+
+/// 사전 설정 미리보기([`crate::Project::preset_preview`]).
+#[derive(Clone, Debug)]
+pub struct PresetPreview {
+    /// 클립에 사전 설정을 적용한 보는 시퀀스에서 그 클립의 구간만 남긴 계획(클립 시작이 0이다).
+    pub plan: RenderPlan,
+    /// 사전 설정이 움직이는 구간(계획의 프레임, 끝 포함). 움직이지 않으면 클립 가운데의 한 장이다.
+    pub span: (SeqFrame, SeqFrame),
+}
+
+impl crate::Project {
+    /// 보는 시퀀스의 영상 클립 `clip`에 `preset`을 적용했을 때의 미리보기(효과 사전 설정 패널). 시퀀스는 그대로다.
+    /// 클립이 영상 클립이 아니거나 사전 설정에 영상 클립이 받을 것이 없으면 `None`이다.
+    pub fn preset_preview(&self, clip: ClipId, preset: &EffectPreset) -> Option<PresetPreview> {
+        let mut sequence = self.sequence()?.clone();
+        let (track, _) = sequence.clip(clip)?;
+        if track.kind != TrackKind::Video || !preset.applies_to(TrackKind::Video) {
+            return None;
+        }
+        // 잠긴 트랙의 클립도 보여 준다.
+        let track = track.id;
+        sequence.track_mut(track)?.locked = false;
+        sequence.apply_preset(&[clip], preset).ok()?;
+        let rate = sequence.frame_rate();
+        let (_, c) = sequence.clip(clip)?;
+        let (t0, t1) = (c.source_in, c.source_out(rate));
+        // 원본 시각을 클립 시작에서 잰 프레임으로(속도는 고르게 바뀐다고 본다).
+        let frame = |at: Tick| {
+            let rel = (at.0 - t0.0) as f64 / (t1.0 - t0.0).max(1) as f64;
+            SeqFrame(((rel * c.frames as f64).round() as i64).clamp(0, (c.frames - 1).max(0)))
+        };
+        let span = match preset.video_key_span() {
+            Some((a, b)) => {
+                let place = |rel: Tick| preset.mode.place(rel, preset.length, (t0, t1));
+                (frame(place(a)), frame(place(b)))
+            }
+            None => (SeqFrame(c.frames / 2), SeqFrame(c.frames / 2)),
+        };
+        let plan = self.plan_of(&sequence).ok()?.slice(c.start, c.end());
+        Some(PresetPreview { plan, span })
     }
 }
 
@@ -468,13 +537,12 @@ pub fn write_file(presets: &[EffectPreset]) -> String {
 
 /// 우리 사전 설정 파일을 읽는다. 다른 형식이나 더 새 버전은 받지 않고, 값은 받을 수 있는 범위로 맞춘다.
 pub fn read_file(bytes: &[u8]) -> Result<Vec<EffectPreset>, String> {
-    let file: PresetFile =
-        serde_json::from_slice(bytes).map_err(|e| tf!("사전 설정 파일을 읽지 못했습니다: {e}", e))?;
+    let file: PresetFile = serde_json::from_slice(bytes).map_err(|e| tf!("프리셋 파일을 읽지 못했습니다: {e}", e))?;
     if file.format != FILE_FORMAT {
-        return Err(t!("Katarina 효과 사전 설정 파일이 아닙니다.").into());
+        return Err(t!("Katarina 프리셋 파일이 아닙니다.").into());
     }
     if file.version > VERSION {
-        return Err(t!("더 새 버전의 Katarina가 만든 사전 설정 파일입니다.").into());
+        return Err(t!("더 새 버전의 Katarina가 만든 프리셋 파일입니다.").into());
     }
     Ok(file
         .presets

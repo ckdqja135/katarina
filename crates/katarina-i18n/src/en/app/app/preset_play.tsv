@@ -1,0 +1,3 @@
+# crates/katarina-app/src/app/preset_play.rs — 프로그램 모니터의 프리셋 미리보기. 형식: crates/katarina-i18n/src/table.rs
+프리셋 미리보기: {name}	Preset preview: {name}
+Esc나 다시 눌러 끝내기	Press Esc or click again to stop

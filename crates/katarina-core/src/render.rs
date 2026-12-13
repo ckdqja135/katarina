@@ -341,9 +341,16 @@ impl Animations<'_> {
                     .map_or(self.rate, |a| a.info.frame_rate),
             })
         });
+        // 사진처럼 그림이 한 장뿐인 원본은 효과의 키프레임도 시계의 격자(장마다 그 원본 시각)를 지나야 움직인다.
+        let one_picture = self.assets.iter().find(|a| a.id == clip.asset).is_some_and(|a| {
+            matches!(
+                a.info.kind,
+                crate::model::MediaKind::Still | crate::model::MediaKind::Graphic | crate::model::MediaKind::Synthetic
+            )
+        });
         let clock = active
             .iter()
-            .any(|f| clocked(f.kind) || stamped(f.kind))
+            .any(|f| clocked(f.kind) || stamped(f.kind) || (one_picture && f.has_keys()))
             .then_some(Timing {
                 source_in: clip.source_in,
                 frames: clip.frames,

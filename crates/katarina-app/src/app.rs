@@ -62,6 +62,9 @@ mod panels;
 mod preferences;
 mod preset_dialogs;
 mod preset_manager;
+mod preset_play;
+mod preset_previews;
+mod presets_panel;
 mod project_items;
 mod project_manager;
 mod project_panel;
@@ -142,9 +145,9 @@ pub type PickProjectDestination = Box<dyn FnMut(&str) -> Option<PathBuf>>;
 pub type PickFiles = Box<dyn FnMut() -> Vec<PathBuf>>;
 /// 내보낼 파일을 쓸 곳을 사용자가 고른다. 인자는 파일 종류 이름, 확장자, 제안하는 파일 이름.
 pub type PickSaveFile = Box<dyn FnMut(&str, &str, &str) -> Option<PathBuf>>;
-/// 새 버전이 있으면 알림에 보일 이름(`v0.3.0` 꼴)을 돌려준다. 시작할 때, 그 뒤로는 새 버전을 찾을 때까지
-/// [`Services::update_interval`]마다 작업 스레드에서 부른다. 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
-pub type CheckUpdate = fn(&AtomicBool) -> Option<String>;
+/// 새 버전이 있는지 GitHub에 묻는다. 시작할 때, 그 뒤로는 새 버전을 찾을 때까지 [`Services::update_interval`]마다,
+/// 그리고 도움말 ▸ 업데이트 확인…을 누르면 작업 스레드에서 부른다. 인자가 켜지면 하던 일을 멈추고 돌아와야 한다.
+pub type CheckUpdate = fn(&AtomicBool) -> update::UpdateStatus;
 /// 새 버전을 받아 지금 앱 자리에 설치하고, 다시 시작할 때 부를 일을 돌려준다. 알림의 "업데이트"를 누르면 작업
 /// 스레드에서 부른다. 첫 인자로 받은 비율(0–1)을 알리고, 둘째 인자가 켜지면 멈춘다. 오류는 알림에 보인다.
 pub type InstallUpdate = fn(&dyn Fn(f32), &AtomicBool) -> Result<update::Relaunch, String>;
@@ -338,15 +341,15 @@ impl Services {
             }),
             pick_effect_presets: Box::new(|| {
                 rfd::FileDialog::new()
-                    .set_title(t!("사전 설정 가져오기"))
-                    .add_filter(t!("효과 사전 설정"), &["prfpset", crate::effect_presets::EXTENSION])
+                    .set_title(t!("프리셋 가져오기"))
+                    .add_filter(t!("프리셋"), &["prfpset", crate::effect_presets::EXTENSION])
                     .pick_files()
                     .unwrap_or_default()
             }),
             pick_effect_preset_export: Box::new(|name| {
                 rfd::FileDialog::new()
-                    .set_title(t!("사전 설정 내보내기"))
-                    .add_filter(t!("효과 사전 설정"), &[crate::effect_presets::EXTENSION])
+                    .set_title(t!("프리셋 내보내기"))
+                    .add_filter(t!("프리셋"), &[crate::effect_presets::EXTENSION])
                     .set_file_name(name)
                     .save_file()
             }),
@@ -446,6 +449,8 @@ enum Action {
     DragPreset(Box<katarina_core::EffectPreset>),
     /// 효과 사전 설정을 고른 클립들에 적용한다.
     ApplyPreset(Box<katarina_core::EffectPreset>),
+    /// 프리셋 패널에서 칸을 한 번 눌렀다: 프로그램 모니터에서 미리보거나 미리보기를 끝낸다.
+    PreviewPreset(Box<katarina_core::EffectPreset>),
     /// 효과 패널 ▸ 사전 설정 가져오기…
     ImportEffectPresets,
     /// 상태 표시줄의 "업데이트": 새 버전을 앱 안에서 받아 설치한다.
@@ -658,9 +663,9 @@ enum Imported {
     OpenInSource(Result<MediaInfo, ProbeError>),
 }
 
-/// 새 버전 확인. 새 버전을 찾아 알리면 스레드가 끝난다.
+/// 새 버전 확인. 결과를 알리면 스레드가 끝난다(저절로 하는 확인은 새 버전을 찾았을 때만 알린다).
 struct UpdateCheck {
-    result: Receiver<String>,
+    result: Receiver<update::UpdateStatus>,
     cancel: Arc<AtomicBool>,
     thread: JoinHandle<()>,
 }
@@ -712,6 +717,8 @@ pub struct KatarinaApp {
     overview: OverviewCache,
     meters: AudioMeters,
     update_check: Option<UpdateCheck>,
+    /// 도움말 ▸ 업데이트 확인…으로 지금 묻는 중.
+    manual_update_check: Option<UpdateCheck>,
     /// 받을 수 있는 새 버전의 이름.
     new_version: Option<String>,
     /// 새 버전 알림 카드를 보인다(닫으면 상태 표시줄의 링크만 남는다).
@@ -786,6 +793,8 @@ pub struct KatarinaApp {
     about: Option<about::Tab>,
     /// 보기 ▸ 표시 모드 ▸ 비교 보기의 기준 프레임을 읽는 재생기(비교 보기일 때만)와 기준(시퀀스 프레임).
     comparison: Option<comparison::Comparison>,
+    /// 프로그램 모니터에서 재생 중인 프리셋 미리보기.
+    preset_play: Option<preset_play::PresetPlay>,
     compare_ref: Option<i64>,
     /// 프로그램 모니터 전체 화면.
     cinema: Option<cinema::Cinema>,
@@ -874,6 +883,8 @@ pub struct KatarinaApp {
     preset_dialogs: preset_dialogs::PresetDialogs,
     /// 효과 패널의 검색어.
     effects_search: String,
+    /// 효과 사전 설정 패널(고른 폴더, 그림 크기, 미리보기).
+    presets_panel: presets_panel::PresetsPanel,
     /// 그래픽 클립 편집(고른 레이어, 모니터에서 고치는 글자).
     graphics: graphics::GraphicsUi,
     /// 비디오 스코프의 설정과 그린 그림.
@@ -943,7 +954,7 @@ impl KatarinaApp {
             let thread = thread::spawn(move || {
                 // 시작할 때 묻고, 새 버전이 없으면 작업하는 동안 간격마다 다시 묻는다.
                 loop {
-                    if let Some(found) = check(&worker_cancel) {
+                    if let found @ update::UpdateStatus::Newer(_) = check(&worker_cancel) {
                         let _ = tx.send(found);
                         ctx.request_repaint();
                         return;
@@ -1042,6 +1053,7 @@ impl KatarinaApp {
             overview: OverviewCache::new(cc.egui_ctx.clone()),
             meters: AudioMeters::new(prefs.meters),
             update_check: Some(update_check),
+            manual_update_check: None,
             new_version: None,
             update_card: false,
             updating: None,
@@ -1082,6 +1094,7 @@ impl KatarinaApp {
             workspace_dialog: None,
             about: None,
             comparison: None,
+            preset_play: None,
             compare_ref: None,
             cinema: None,
             last_find: None,
@@ -1132,6 +1145,7 @@ impl KatarinaApp {
             effect_presets,
             preset_dialogs: Default::default(),
             effects_search: String::new(),
+            presets_panel: presets_panel::PresetsPanel::new(cc.egui_ctx.clone()),
             effects_drag_started: false,
             graphics: graphics::GraphicsUi::default(),
             scopes: crate::scopes::ScopesState::default(),
@@ -1816,7 +1830,7 @@ impl KatarinaApp {
             self.encoders = Some(result);
         }
 
-        if let Some(found) = self
+        if let Some(update::UpdateStatus::Newer(found)) = self
             .update_check
             .as_ref()
             .and_then(|check| check.result.try_recv().ok())
@@ -1824,6 +1838,7 @@ impl KatarinaApp {
             self.new_version = Some(found);
             self.update_card = true;
         }
+        self.pump_manual_update_check();
         self.pump_update();
 
         if let Some((result, place)) = self
@@ -1917,6 +1932,7 @@ impl KatarinaApp {
         self.pump_source();
         self.pump_cameras();
         self.pump_comparison();
+        self.pump_preset_play();
         self.pump_voice_over();
 
         // 오디오 미터: 두 모니터 가운데 재생 중인 쪽의 소리.
@@ -3264,12 +3280,17 @@ impl KatarinaApp {
                 self.mode = Mode::Edit;
                 self.layout.show_panel(panel);
             }
+            Command::OpenPresets => {
+                self.mode = Mode::Edit;
+                self.layout.show_panel(Panel::EffectPresets);
+            }
+            Command::ImportPresets => self.import_effect_presets(),
             Command::ReportIssue => self.ctx.open_url(egui::OpenUrl::new_tab(ISSUES_PAGE)),
             Command::RevealLogFiles => self.reveal_log_files(),
             Command::SystemReport => self.open_system_report(),
             Command::About => self.open_about(),
             Command::FullScreenProgram => self.toggle_full_screen_program(),
-            Command::CheckForUpdates => self.ctx.open_url(egui::OpenUrl::new_tab(update::DOWNLOAD_PAGE)),
+            Command::CheckForUpdates => self.check_for_updates(),
             Command::Quit => self.after_saving(Then::Quit),
             Command::VoiceOverRecord => self.toggle_voice_over(None),
             Command::VoiceOverSettings => self.open_voice_over_settings(),
@@ -3394,6 +3415,7 @@ impl KatarinaApp {
                 let clips = self.project.selection().to_vec();
                 self.edit(EditCommand::ApplyPreset { clips, preset });
             }
+            Action::PreviewPreset(preset) => self.toggle_preset_play(&preset),
             Action::ImportEffectPresets => self.import_effect_presets(),
             Action::UpdateApp => self.start_update(),
             Action::RestartToUpdate => self.after_saving(Then::Restart),
@@ -3515,68 +3537,74 @@ impl KatarinaApp {
                     self.open_clip_in_source(clip);
                 }
             }
-            Action::Monitor(kind, event) => match event {
-                MonitorEvent::Seek(at) => match kind {
-                    MonitorKind::Source => self.seek_source(at),
-                    MonitorKind::Program => self.seek(SeqFrame(at)),
-                },
-                MonitorEvent::Command(command) => {
-                    if self.enabled(command) && !self.run_on(kind, command) {
-                        self.run(command);
-                    }
+            Action::Monitor(kind, event) => {
+                // 프로그램 모니터를 만지면 프리셋 미리보기를 끝낸다.
+                if kind == MonitorKind::Program && !matches!(event, MonitorEvent::Resolution(_)) {
+                    self.preset_play = None;
                 }
-                MonitorEvent::Marks(marks) => match kind {
-                    MonitorKind::Source => self.set_source_marks(marks),
-                    MonitorKind::Program => self.set_sequence_marks(marks),
-                },
-                MonitorEvent::DragSource { video, audio } => {
-                    if let Some(asset) = self.source.as_ref().map(|s| s.asset) {
-                        self.pause_source();
-                        self.asset_drag = Some(AssetDrag {
-                            asset,
-                            video,
-                            audio,
-                            from_source: true,
-                        });
-                    }
-                }
-                MonitorEvent::Motion(MotionEvent::Changed { effects, started }) => {
-                    if let Some(clip) = self.motion_box {
-                        self.effects_drag_started |= started;
-                        self.apply(Action::SetEffects {
-                            clip,
-                            effects,
-                            edit: EffectEdit::Motion,
-                            dragging: true,
-                        });
-                    }
-                }
-                MonitorEvent::Motion(MotionEvent::LetGo) => self.motion_box = None,
-                MonitorEvent::Camera(tile) => self.select_camera(tile),
-                MonitorEvent::CameraPage(by) => self.turn_camera_page(by),
-                MonitorEvent::Reference(frame) => self.set_comparison_reference(frame),
-                MonitorEvent::PictureDoubleClicked(at) => {
-                    // 그 자리에 화면이 보이는 맨 위 클립을 고르고 모션 상자를 그린다.
-                    if let Some(clip) = self.clip_picture_at(at) {
-                        if !self.project.selection().contains(&clip) {
-                            self.project.select(Some(clip));
+                match event {
+                    MonitorEvent::Seek(at) => match kind {
+                        MonitorKind::Source => self.seek_source(at),
+                        MonitorKind::Program => self.seek(SeqFrame(at)),
+                    },
+                    MonitorEvent::Command(command) => {
+                        if self.enabled(command) && !self.run_on(kind, command) {
+                            self.run(command);
                         }
-                        self.motion_box = Some(clip);
-                        self.masks.selected = None;
-                        self.layout.show_panel(Panel::EffectControls);
                     }
-                }
-                MonitorEvent::Marker(id, action) => {
-                    let owner = match kind {
-                        MonitorKind::Source => self.source.as_ref().map(|s| MarkerOwner::Source(s.asset)),
-                        MonitorKind::Program => self.project.active_sequence().map(MarkerOwner::Sequence),
-                    };
-                    if let Some(owner) = owner {
-                        self.monitor_marker(owner, id, action);
+                    MonitorEvent::Marks(marks) => match kind {
+                        MonitorKind::Source => self.set_source_marks(marks),
+                        MonitorKind::Program => self.set_sequence_marks(marks),
+                    },
+                    MonitorEvent::DragSource { video, audio } => {
+                        if let Some(asset) = self.source.as_ref().map(|s| s.asset) {
+                            self.pause_source();
+                            self.asset_drag = Some(AssetDrag {
+                                asset,
+                                video,
+                                audio,
+                                from_source: true,
+                            });
+                        }
                     }
+                    MonitorEvent::Motion(MotionEvent::Changed { effects, started }) => {
+                        if let Some(clip) = self.motion_box {
+                            self.effects_drag_started |= started;
+                            self.apply(Action::SetEffects {
+                                clip,
+                                effects,
+                                edit: EffectEdit::Motion,
+                                dragging: true,
+                            });
+                        }
+                    }
+                    MonitorEvent::Motion(MotionEvent::LetGo) => self.motion_box = None,
+                    MonitorEvent::Camera(tile) => self.select_camera(tile),
+                    MonitorEvent::CameraPage(by) => self.turn_camera_page(by),
+                    MonitorEvent::Reference(frame) => self.set_comparison_reference(frame),
+                    MonitorEvent::PictureDoubleClicked(at) => {
+                        // 그 자리에 화면이 보이는 맨 위 클립을 고르고 모션 상자를 그린다.
+                        if let Some(clip) = self.clip_picture_at(at) {
+                            if !self.project.selection().contains(&clip) {
+                                self.project.select(Some(clip));
+                            }
+                            self.motion_box = Some(clip);
+                            self.masks.selected = None;
+                            self.layout.show_panel(Panel::EffectControls);
+                        }
+                    }
+                    MonitorEvent::Marker(id, action) => {
+                        let owner = match kind {
+                            MonitorKind::Source => self.source.as_ref().map(|s| MarkerOwner::Source(s.asset)),
+                            MonitorKind::Program => self.project.active_sequence().map(MarkerOwner::Sequence),
+                        };
+                        if let Some(owner) = owner {
+                            self.monitor_marker(owner, id, action);
+                        }
+                    }
+                    MonitorEvent::Resolution(_) => self.apply_resolution(kind),
                 }
-                MonitorEvent::Resolution(_) => self.apply_resolution(kind),
-            },
+            }
             Action::Edit(command) => self.edit(*command),
             Action::EditDrag(command, first) => self.edit_with(*command, !first),
             Action::EditEffect(command, dragging) => {
@@ -4085,6 +4113,62 @@ impl KatarinaApp {
     }
 
     /// 앱 안 업데이트를 시작한다(받는 중이거나 이미 설치했으면 그대로 둔다).
+    /// 도움말 ▸ 업데이트 확인…: 이미 찾은 새 버전이 있으면 알림을 다시 띄우고, 아니면 지금 GitHub에 묻는다.
+    fn check_for_updates(&mut self) {
+        if self.new_version.is_some() {
+            self.update_card = true;
+            return;
+        }
+        if self.manual_update_check.is_some() {
+            return;
+        }
+        self.say(MessageKind::Info, t!("새 버전을 확인하는 중…"));
+        let (tx, rx) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (check, worker_cancel, ctx) = (self.services.check_update, cancel.clone(), self.ctx.clone());
+        let thread = thread::spawn(move || {
+            let _ = tx.send(check(&worker_cancel));
+            ctx.request_repaint();
+        });
+        self.manual_update_check = Some(UpdateCheck {
+            result: rx,
+            cancel,
+            thread,
+        });
+    }
+
+    /// 도움말 ▸ 업데이트 확인…의 결과를 받는다: 새 버전이면 알림을, 아니면 최신인지 묻지 못했는지 알린다.
+    fn pump_manual_update_check(&mut self) {
+        let Some(status) = self
+            .manual_update_check
+            .as_ref()
+            .and_then(|check| check.result.try_recv().ok())
+        else {
+            return;
+        };
+        if let Some(check) = self.manual_update_check.take() {
+            let _ = check.thread.join();
+        }
+        match status {
+            update::UpdateStatus::Newer(found) => {
+                self.message = None;
+                self.new_version = Some(found);
+                self.update_card = true;
+            }
+            update::UpdateStatus::Latest => self.say(
+                MessageKind::Success,
+                tf!(
+                    "최신 버전({version})을 쓰고 있습니다.",
+                    version = env!("CARGO_PKG_VERSION")
+                ),
+            ),
+            update::UpdateStatus::Failed => self.say(
+                MessageKind::Error,
+                t!("새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요."),
+            ),
+        }
+    }
+
     fn start_update(&mut self) {
         self.update_card = true;
         if matches!(self.updating, Some(Updating::Running { .. } | Updating::Installed(_))) {
@@ -4848,7 +4932,10 @@ impl eframe::App for KatarinaApp {
             import.cancel.store(true, Ordering::Release);
             let _ = import.thread.join();
         }
-        if let Some(check) = self.update_check.take() {
+        for check in [self.update_check.take(), self.manual_update_check.take()]
+            .into_iter()
+            .flatten()
+        {
             // 응답을 기다리는 curl이 있으면 종료·회수되고, 다음 확인을 기다리던 스레드는 깨어나 끝난다.
             check.cancel.store(true, Ordering::Release);
             check.thread.thread().unpark();

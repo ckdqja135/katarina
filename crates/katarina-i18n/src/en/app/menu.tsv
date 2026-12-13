@@ -270,6 +270,10 @@ AI 설정…	AI Settings…
 확대	Zoom In
 축소	Zoom Out
 시퀀스에 맞게 확대/축소	Zoom to Sequence
+# 프리셋
+프리셋	Presets
+프리셋 패널 열기	Open Presets Panel
+프리셋 가져오기…	Import Presets…
 # 창
 창	Window
 작업 영역	Workspaces

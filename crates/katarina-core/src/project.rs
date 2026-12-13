@@ -843,6 +843,14 @@ pub enum EditCommand {
         clips: Vec<ClipId>,
         preset: Box<crate::effect_preset::EffectPreset>,
     },
+    /// 사전 설정을 비디오 트랙의 빈 곳에 끌어 놓았다: 보는 시퀀스의 프레임 크기로 `frames` 길이의 조정 레이어를 만들어
+    /// `track`의 `at`에 덮어 놓고 사전 설정을 적용한다(놓은 조정 레이어를 고른다). 작업 내역 한 단계다.
+    PresetLayer {
+        preset: Box<crate::effect_preset::EffectPreset>,
+        at: SeqFrame,
+        frames: i64,
+        track: PlaceTrack,
+    },
     /// 클립의 `index`번째 효과의 매개변수 값을 재생 헤드 `at`의 값으로 바꾼다(효과 컨트롤, 시계가 켜진 것은
     /// `at`의 키프레임). `reset`이면 기본값으로 되돌린 것이다.
     SetFx {
@@ -1276,7 +1284,8 @@ impl EditCommand {
             EditCommand::PlaceSplit { insert: true, .. } => t!("삽입"),
             EditCommand::PlaceSplit { insert: false, .. } => t!("덮어쓰기"),
             EditCommand::ApplyFx { .. } => t!("효과 적용"),
-            EditCommand::ApplyPreset { .. } => t!("사전 설정 적용"),
+            EditCommand::ApplyPreset { .. } => t!("프리셋 적용"),
+            EditCommand::PresetLayer { .. } => t!("프리셋 조정 레이어"),
             EditCommand::NewGraphic { .. } => t!("새 그래픽"),
             EditCommand::SetCaptionStyle { .. } => t!("자막 스타일"),
             EditCommand::AddGraphicLayer { .. } => t!("그래픽 레이어 추가"),
@@ -1499,6 +1508,59 @@ impl Default for Project {
     fn default() -> Self {
         Self::from_document(Document::default(), Vec::new(), None, SeqFrame(0))
     }
+}
+
+/// [`EditCommand::PresetLayer`]: 조정 레이어를 만들어 `[at, at + frames)`에 놓고 사전 설정을 적용한다. 한
+/// 단계라 하나라도 실패하면 아무것도 바뀌지 않는다(부르는 쪽이 문서 사본에 하고 성공할 때만 남긴다).
+fn preset_layer(
+    doc: &mut Document,
+    active: Option<AssetId>,
+    preset: crate::effect_preset::EffectPreset,
+    (at, frames): (SeqFrame, i64),
+    track: PlaceTrack,
+    marker_ripple: bool,
+) -> Result<Effect, EditError> {
+    let sequence = active.ok_or(EditError::NoSequence)?;
+    let rate = doc.sequence(sequence).ok_or(EditError::NoSequence)?.frame_rate();
+    let before = doc.synthetic.len();
+    let layer = EditCommand::NewSynthetic {
+        kind: crate::synthetic::Synthetic::Adjustment,
+        name: String::new(),
+        size: None,
+        duration: Some(rate.frame_to_tick(frames)),
+    };
+    execute(doc, active, layer, marker_ripple)?;
+    let item = doc.synthetic.get(before).ok_or(EditError::BadSyntheticItem)?;
+    let (item, frames) = (item.id, item.frames);
+    let place = EditCommand::Place {
+        asset: item,
+        source_in: Tick(0),
+        frames,
+        at,
+        video: Some(track),
+        audio: None,
+        insert: false,
+    };
+    let effect = execute(doc, active, place, marker_ripple)?;
+    let clip = doc
+        .sequence(sequence)
+        .and_then(|s| {
+            s.video_tracks()
+                .iter()
+                .flat_map(|t| t.clips())
+                .find(|c| c.asset == item)
+        })
+        .map(|c| c.id)
+        .ok_or(EditError::NoClipForEffect)?;
+    let apply = EditCommand::ApplyPreset {
+        clips: vec![clip],
+        preset: Box::new(preset),
+    };
+    execute(doc, active, apply, marker_ripple)?;
+    Ok(Effect {
+        select: Some(vec![clip]),
+        ..effect
+    })
 }
 
 /// 편집이 재생 헤드와 선택에 주는 영향.
@@ -2704,6 +2766,15 @@ fn execute(
     command: EditCommand,
     marker_ripple: bool,
 ) -> Result<Effect, EditError> {
+    if let EditCommand::PresetLayer {
+        preset,
+        at,
+        frames,
+        track,
+    } = command
+    {
+        return preset_layer(doc, active, *preset, (at, frames), track, marker_ripple);
+    }
     let Document {
         assets,
         sequences,
@@ -3659,6 +3730,7 @@ fn execute(
         | EditCommand::NewBinFromSelection { .. }
         | EditCommand::SequenceFromClip { .. }
         | EditCommand::NewSynthetic { .. }
+        | EditCommand::PresetLayer { .. }
         | EditCommand::SetMatteColor { .. }
         | EditCommand::MoveToBin { .. }
         | EditCommand::MakeSubsequence { .. }

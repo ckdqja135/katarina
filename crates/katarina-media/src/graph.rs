@@ -1993,14 +1993,17 @@ impl Graph {
                 "scale=iw:ih:in_color_matrix=bt601:in_range=tv:flags={flags},{}",
                 crate::fx::WORKING
             ));
-            // 클립 시간으로 움직이는 효과의 격자는 원본 시각을 고르므로 그 시각을 매겼다가 0부터로 되돌린다.
-            if let Some(clock) = &clock {
-                filters.push(format!("setpts=PTS+{}/TB", clock.start));
-            }
+            // 아래 그림의 시각은 0부터다. 효과의 키프레임과 클립 시간으로 움직이는 효과의 격자는 조정 레이어의 원본
+            // 시각을 보므로 그 시각을 매겼다가 0부터로 되돌린다. 초로 적은 시각은 시간 단위로 나누면 조금 모자랄 수
+            // 있어(0.333333333초 × 30 = 9.99…) 반올림한다(그냥 두면 FFmpeg가 버려 한 장 늦어진다).
+            let nanos = rate.frame_to_units(first, 1_000_000_000);
+            filters.push(format!(
+                "setpts=round(PTS+{}.{:09}/TB)",
+                nanos / 1_000_000_000,
+                nanos % 1_000_000_000
+            ));
             filters.push(chain);
-            if clock.is_some() {
-                filters.push(format!("trim=end_frame={frames},setpts=PTS-STARTPTS"));
-            }
+            filters.push(format!("trim=end_frame={frames},setpts=PTS-STARTPTS"));
             filters.push(format!(
                 "scale={}:{}:out_color_matrix=bt601:out_range=tv:flags={flags}",
                 size.0, size.1
@@ -2011,7 +2014,7 @@ impl Graph {
         if let Some(fade) = fade {
             let nanos = rate.frame_to_units(first, 1_000_000_000);
             filters.push(format!(
-                "setpts=PTS+{}.{:09}/TB{},setpts=PTS-STARTPTS",
+                "setpts=round(PTS+{}.{:09}/TB){},setpts=PTS-STARTPTS",
                 nanos / 1_000_000_000,
                 nanos % 1_000_000_000,
                 video_fade(Some(fade), rate, true)

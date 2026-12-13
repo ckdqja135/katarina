@@ -1,4 +1,5 @@
 //! 타임라인에 보이는 원본 요약: 클립 머리의 썸네일과 소리 파형.
+//! 프리셋 미리보기의 장([`plan_frame`])과 기본 예시 영상([`sample_movie`])도 여기서 만든다.
 //!
 //! 파형은 FilmCraft(`crates/ui-egui/src/panels/timeline/waveforms.rs`)와 같이 첫 채널을
 //! 48kHz로 바꿔 256샘플마다 (최솟값, 최댓값)으로 줄여 둔다.
@@ -7,9 +8,11 @@ use std::io::Read;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use katarina_core::{MediaAsset, MediaKind};
+use std::path::Path;
 
-use crate::decode::{read_frame, source_frame_command};
+use katarina_core::{MediaAsset, MediaKind, RenderPlan, SeqFrame};
+
+use crate::decode::{read_frame, source_frame_command, video_command};
 use crate::graph::GLOBAL_ARGS;
 use crate::process::{ProcessSlot, command, drain_stderr};
 use crate::tools::FfmpegTools;
@@ -50,7 +53,67 @@ pub fn thumbnail(
         MediaKind::Still => 0,
         _ => frame.clamp(0, (asset.info.frame_count - 1).max(0)),
     };
-    let mut cmd = source_frame_command(tools, asset, frame, (w, h))?;
+    first_frame(source_frame_command(tools, asset, frame, (w, h))?, (w, h), cancel)
+}
+
+/// 계획 `plan`의 `at` 한 장을 `size` 안에 그린다(효과 사전 설정의 미리보기). 간격은 검은 장이다.
+/// `cancel`이 켜지면 FFmpeg를 멈추고 돌아온다.
+pub fn plan_frame(
+    tools: &FfmpegTools,
+    plan: &RenderPlan,
+    at: SeqFrame,
+    size: (u32, u32),
+    cancel: &AtomicBool,
+) -> Result<Thumbnail, String> {
+    let Some(segment) = plan.frame_at(at) else {
+        let mut rgba = vec![0u8; size.0 as usize * size.1 as usize * 4];
+        for pixel in rgba.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        return Ok(Thumbnail {
+            width: size.0,
+            height: size.1,
+            rgba,
+        });
+    };
+    first_frame(video_command(tools, plan, &[segment], size)?, size, cancel)
+}
+
+/// 프리셋 미리보기의 기본 예시 영상(고른 영상 클립이 없을 때): 저녁 하늘과 해, 산, 물을 그린 넓은 풍경을 5초(30fps)
+/// 동안 천천히 옆으로 훑는 480×270 H.264 영상을 `path`(`.mp4`)에 쓴다.
+pub fn sample_movie(tools: &FfmpegTools, path: &Path) -> Result<(), String> {
+    // 산등성이 아래인지, 해 안인지, 물인지로 나눠 칠한다.
+    let channel = |sun: u8, sky: &str, water: &str, hill: &str| {
+        format!(
+            "if(lt(Y,H*(0.66+0.07*sin(X/W*6.5)+0.03*sin(X/W*21))),\
+             if(lt(hypot(X-W*0.56,Y-H*0.5),H*0.11),{sun},{sky}),if(gt(Y,H*0.8),{water},{hill}))"
+        )
+    };
+    // 720×270 풍경을 한 장 그려 되풀이하고, 보이는 480×270 자리를 5초 동안 240점 옮긴다(해는 늘 보인다).
+    let filter = format!(
+        "color=c=black:s=720x270:r=30:d=1,trim=end_frame=1,format=gbrp,geq=r='{}':g='{}':b='{}',\
+         loop=loop=149:size=1,setpts=N/30/TB,crop=480:270:x='n*240/149':y=0",
+        channel(255, "40+215*Y/H", "25+10*sin(Y/2.5)", "45+30*X/W"),
+        channel(225, "70+100*Y/H", "45+12*sin(Y/2.5)", "55+20*X/W"),
+        channel(150, "170-60*Y/H", "80+15*sin(Y/2.5)", "75+10*X/W"),
+    );
+    let mut cmd = command(&tools.ffmpeg);
+    cmd.args(GLOBAL_ARGS)
+        .args(["-f", "lavfi", "-i", &filter])
+        .args(["-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-y"])
+        .arg(path)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let out = cmd.output().map_err(|e| format!("could not start ffmpeg: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+    }
+}
+
+/// 명령이 표준 출력에 쓰는 첫 장(`size` 크기의 RGBA)을 읽고 FFmpeg를 멈춘다.
+fn first_frame(mut cmd: std::process::Command, (w, h): (u32, u32), cancel: &AtomicBool) -> Result<Thumbnail, String> {
     let mut child = cmd.spawn().map_err(|e| format!("could not start ffmpeg: {e}"))?;
     let mut stdout = child.stdout.take().expect("stdout is piped");
     let stderr = drain_stderr(child.stderr.take().expect("stderr is piped"));

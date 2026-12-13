@@ -142,7 +142,7 @@ fn a_saved_preset_applies_its_values_and_keyframes_to_another_clip() {
     preset.name = "흐려지며 작게".into();
     preset.mode = KeyframeMode::AnchorOut;
     apply(&mut p, vec![v2], &preset).unwrap();
-    assert_eq!(p.history().last().unwrap().label, "사전 설정 적용");
+    assert_eq!(p.history().last().unwrap().label, "프리셋 적용");
     let after = clip(&p, v2);
     assert_eq!(after.effects.scale, 500);
     assert_eq!(times(after.keyframes.of(Property::Opacity)), vec![sec(-8.0), sec(2.0)]);
@@ -444,4 +444,105 @@ fn premiere_transform_maps_by_parameter_number_and_freezes_animation_it_cannot_f
     // 프리미어 파일이 아니면 거부한다.
     assert!(prfpset::read("<Project/>").is_err());
     assert!(prfpset::read("<PremiereData Version=\"3\"/>").is_err());
+}
+
+fn builtin(name: &str) -> EffectPreset {
+    builtin_presets().into_iter().find(|p| p.name == name).unwrap()
+}
+
+#[test]
+fn previews_apply_the_preset_to_a_copy_and_span_its_animation() {
+    let p = loaded();
+    let v1 = clip_on(&p, "V1");
+    // 흐림 인: 클립 구간만 남긴 계획에서 처음 1초가 움직인다. 프로젝트의 클립은 그대로다.
+    let preview = p.preset_preview(v1, &builtin("흐림 인")).unwrap();
+    assert_eq!(preview.plan.total_frames, 360);
+    assert_eq!(preview.span, (SeqFrame(0), SeqFrame(30)));
+    assert!(clip(&p, v1).fx.is_empty());
+    // 흐림 아웃은 끝 1초(마지막 장까지), 움직이지 않는 비네트는 가운데 한 장이다.
+    let out = p.preset_preview(v1, &builtin("흐림 아웃")).unwrap();
+    assert_eq!(out.span, (SeqFrame(330), SeqFrame(359)));
+    let still = p.preset_preview(v1, &builtin("부드러운 비네트")).unwrap();
+    assert_eq!(still.span, (SeqFrame(180), SeqFrame(180)));
+    // 소리 클립이나 영상 클립이 받을 것이 없는 사전 설정은 미리볼 수 없다.
+    assert!(p.preset_preview(clip_on(&p, "A1"), &builtin("흐림 인")).is_none());
+    let mut volume = EffectPreset::new("소리");
+    volume.fixed.volume = true;
+    assert!(p.preset_preview(v1, &volume).is_none());
+    // 잠긴 트랙의 클립도 미리본다.
+    let mut locked = p.clone();
+    locked
+        .apply(EditCommand::Track {
+            track: track(&p, "V1"),
+            change: katarina_core::TrackChange::Lock(true),
+        })
+        .unwrap();
+    assert!(locked.preset_preview(v1, &builtin("흐림 인")).is_some());
+}
+
+#[test]
+fn a_preset_dropped_on_empty_track_space_becomes_one_adjustment_layer_step() {
+    let mut p = loaded();
+    let steps = p.history().len();
+    p.apply(EditCommand::PresetLayer {
+        preset: Box::new(builtin("흐림 인")),
+        at: SeqFrame(60),
+        frames: 150,
+        track: PlaceTrack::Track(track(&p, "V2")),
+    })
+    .unwrap();
+    assert_eq!(p.history().len(), steps + 1);
+    let items = p.synthetic_items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(
+        (items[0].kind, items[0].frames),
+        (katarina_core::Synthetic::Adjustment, 150)
+    );
+    let layer = clip_on(&p, "V2");
+    let placed = clip(&p, layer);
+    assert_eq!(
+        (placed.asset, placed.start, placed.frames),
+        (items[0].id, SeqFrame(60), 150)
+    );
+    assert_eq!(placed.fx[0].kind, FxKind::GaussianBlur);
+    assert_eq!(times(&placed.fx[0].keys[&0]), vec![sec(0.0), sec(1.0)]);
+    assert_eq!(p.selection(), &[layer]);
+    // 되돌리기 한 번에 레이어와 그 항목이 함께 사라진다.
+    p.undo();
+    assert!(p.synthetic_items().is_empty());
+    assert!(
+        p.sequence()
+            .unwrap()
+            .tracks()
+            .find(|t| t.name == "V2")
+            .unwrap()
+            .clips()
+            .is_empty()
+    );
+    // 맨 위 비디오 트랙 위에 놓으면 새 트랙에 간다.
+    let tracks = p.sequence().unwrap().video_tracks().len();
+    p.apply(EditCommand::PresetLayer {
+        preset: Box::new(builtin("페이드 인")),
+        at: SeqFrame(0),
+        frames: 90,
+        track: PlaceTrack::New,
+    })
+    .unwrap();
+    let videos = p.sequence().unwrap().video_tracks();
+    assert_eq!(videos.len(), tracks + 1);
+    assert_eq!(videos.last().unwrap().clips()[0].frames, 90);
+    // 영상 클립이 받을 것이 없으면 아무것도 만들지 않는다.
+    let mut volume = EffectPreset::new("소리");
+    volume.fixed.volume = true;
+    let made = p.synthetic_items().len();
+    assert!(
+        p.apply(EditCommand::PresetLayer {
+            preset: Box::new(volume),
+            at: SeqFrame(0),
+            frames: 90,
+            track: PlaceTrack::Track(track(&p, "V2")),
+        })
+        .is_err()
+    );
+    assert_eq!(p.synthetic_items().len(), made);
 }

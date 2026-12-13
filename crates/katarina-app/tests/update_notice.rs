@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, OutputCommand};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use katarina_app::{CheckUpdate, InstallUpdate, KatarinaApp, Services};
+use katarina_app::{CheckUpdate, InstallUpdate, KatarinaApp, Services, UpdateStatus};
 
 mod common;
 
@@ -25,7 +25,7 @@ fn app(check_update: CheckUpdate) -> Harness<'static, KatarinaApp> {
 
 fn app_installing(install_update: InstallUpdate) -> Harness<'static, KatarinaApp> {
     let services = Services {
-        check_update: |_| Some("v9.0.0".to_string()),
+        check_update: |_| UpdateStatus::Newer("v9.0.0".to_string()),
         install_update,
         ..common::services()
     };
@@ -75,7 +75,7 @@ fn opened_urls(harness: &Harness<'static, KatarinaApp>) -> Vec<String> {
 
 #[test]
 fn a_newer_release_shows_an_update_card_and_button() {
-    let mut harness = app(|_| Some("v9.0.0".to_string()));
+    let mut harness = app(|_| UpdateStatus::Newer("v9.0.0".to_string()));
     wait_for(&mut harness, "새 버전(v9.0.0)이 나왔습니다.");
     // 카드는 처음 한 장을 크기 재기에 써서 상태 표시줄보다 한 장 늦게 보인다.
     wait_for(&mut harness, "받을 수 있는 버전: v9.0.0");
@@ -103,7 +103,7 @@ fn a_newer_release_shows_an_update_card_and_button() {
 #[test]
 fn an_update_that_cannot_install_offers_the_download_page() {
     // 테스트의 설치는 언제나 실패한다(common::services).
-    let mut harness = app(|_| Some("v9.0.0".to_string()));
+    let mut harness = app(|_| UpdateStatus::Newer("v9.0.0".to_string()));
     wait_for(&mut harness, "새 버전이 나왔습니다");
     press(&mut harness, "업데이트");
     wait_for(&mut harness, "업데이트하지 못했습니다");
@@ -174,7 +174,10 @@ fn a_running_update_can_be_cancelled() {
 fn a_release_published_while_working_is_noticed() {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     let services = Services {
-        check_update: |_| (CALLS.fetch_add(1, Ordering::SeqCst) >= 2).then(|| "v9.1.0".to_string()),
+        check_update: |_| match CALLS.fetch_add(1, Ordering::SeqCst) {
+            0 | 1 => UpdateStatus::Latest,
+            _ => UpdateStatus::Newer("v9.1.0".to_string()),
+        },
         update_interval: Duration::from_millis(20),
         ..common::services()
     };
@@ -189,10 +192,46 @@ fn a_release_published_while_working_is_noticed() {
 
 #[test]
 fn no_notice_without_a_newer_release() {
-    let mut harness = app(|_| None);
+    let mut harness = app(|_| UpdateStatus::Latest);
     for _ in 0..10 {
         harness.step();
     }
     assert!(harness.query_by_label("받기").is_none());
     assert!(harness.query_by_label("새 버전이 나왔습니다").is_none());
+}
+
+/// 도움말 ▸ 업데이트 확인…은 지금 묻고 결과를 알린다: 최신이면 최신이라고, 묻지 못하면 그렇다고, 새 버전이면 알림
+/// 카드를 띄운다. 릴리스 페이지를 열지 않는다.
+#[test]
+fn help_check_for_updates_asks_now() {
+    // 0 최신, 1 묻지 못함, 2 새 버전. 시작할 때 하는 확인은 최신을 듣는다.
+    static ANSWER: AtomicUsize = AtomicUsize::new(0);
+    let mut harness = app(|_| match ANSWER.load(Ordering::SeqCst) {
+        0 => UpdateStatus::Latest,
+        1 => UpdateStatus::Failed,
+        _ => UpdateStatus::Newer("v9.2.0".to_string()),
+    });
+    harness.step();
+    let check = |harness: &mut Harness<'static, KatarinaApp>, answer: usize, expect: &str| {
+        ANSWER.store(answer, Ordering::SeqCst);
+        for name in ["도움말", "업데이트 확인…"] {
+            harness
+                .get_all_by_role(egui::Role::Button)
+                .find(|n| n.accesskit_node().label().is_some_and(|l| l == name))
+                .unwrap_or_else(|| panic!("no menu item {name}"))
+                .click();
+            harness.run_steps(3);
+        }
+        wait_for(harness, expect);
+        assert!(opened_urls(harness).is_empty());
+    };
+    let latest = format!("최신 버전({})을 쓰고 있습니다.", env!("CARGO_PKG_VERSION"));
+    check(&mut harness, 0, &latest);
+    check(
+        &mut harness,
+        1,
+        "새 버전을 확인하지 못했습니다. 인터넷 연결을 확인해 주세요.",
+    );
+    check(&mut harness, 2, "새 버전이 나왔습니다");
+    harness.get_by_label("새 버전(v9.2.0)이 나왔습니다.");
 }
