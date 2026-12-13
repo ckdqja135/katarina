@@ -156,17 +156,18 @@ fn leader(size: (u32, u32)) -> RenderPlan {
 fn pictures_drawn_while_playing_match_the_ones_drawn_ahead() {
     let fx = Fixture::new();
     let clip = fx.clip();
-    // 돌릴 때마다 다른 그림이어야 이미 그려 둔 파일을 읽지 않는다.
+    // 돌릴 때마다 다른 그림이어야 이미 그려 둔 파일을 읽지 않는다. 바꾸는 값은 기본값(크기 150, 시드 0)을 피한다:
+    // 기본값과 같으면 바뀐 것이 없어 효과 설정이 거절된다.
     let seed = (RandomState::new().build_hasher().finish() >> 33) as i32;
     // 장이 작으면 받는 쪽 파이프에 여러 장이 쌓여 그만큼 더 그려 둔다. 미리 보기처럼 한두 장만 쌓이는 크기로 본다.
     let size = (256, 144);
     // 타임코드(필터가 읽는 그림): 처음에는 앞의 것만 그리고, 다 읽으면 같은 그림이다. 중간부터 읽어도 같다.
-    let plan = with_effect(&clip, FxKind::Timecode, &[(2, 100 + seed % 200)]);
+    let plan = with_effect(&clip, FxKind::Timecode, &[(2, 151 + seed % 200)]);
     let first = fx.same(&plan, 0, size);
     assert!((1..300).contains(&first), "{first}");
     fx.same(&plan, 250, size);
     // 라이트 릭(파일 번호가 클립 시간이라 중간부터 읽으면 그 번호부터다).
-    let plan = with_effect(&clip, FxKind::LightLeaks, &[(6, seed % 10_000)]);
+    let plan = with_effect(&clip, FxKind::LightLeaks, &[(6, 1 + seed % 10_000)]);
     let first = fx.same(&plan, 250, size);
     assert!((1..300).contains(&first), "{first}");
     fx.same(&plan, 0, size);
