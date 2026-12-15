@@ -167,6 +167,24 @@ fn formats_and_presets_are_chosen_on_the_export_page() {
     let sound = probe(&kit::tools(), &e.file("시퀀스 01.wav")).unwrap();
     assert!(sound.video.is_none());
     assert_eq!(sound.audio.as_ref().unwrap().codec, "pcm_s16le");
+
+    // MP3: 비트 전송률을 고른다. 5.1은 담지 못해 고를 수 없다.
+    e.choose("형식", "MP3");
+    e.choose("오디오 비트 전송률", "192 kbps");
+    e.harness.get_by_role_and_label(Role::ComboBox, "채널").click();
+    e.steps(2);
+    assert!(e.harness.get_by_label("5.1").accesskit_node().is_disabled());
+    eframe::egui::Popup::close_all(&e.harness.ctx);
+    e.steps(2);
+    common::check_names(&e.harness);
+    e.export("the MP3 export");
+    let mp3 = e.file("시퀀스 01.mp3");
+    let sound = probe(&kit::tools(), &mp3).unwrap();
+    assert!(sound.video.is_none());
+    assert_eq!(sound.audio.as_ref().unwrap().codec, "mp3");
+    // 3초에 192 kbps면 72,000바이트쯤이다(320 kbps면 120,000바이트).
+    let size = std::fs::metadata(&mp3).unwrap().len();
+    assert!((70_000..80_000).contains(&size), "{size}");
 }
 
 #[test]

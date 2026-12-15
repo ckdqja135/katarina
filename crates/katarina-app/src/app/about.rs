@@ -24,9 +24,10 @@ pub(super) enum Tab {
 }
 
 /// 앱에 함께 들어간 것과 그 라이선스.
-const COMPONENTS: [(&str, &str); 7] = [
+const COMPONENTS: [(&str, &str); 8] = [
     ("FFmpeg", "GNU GPL 2.0+"),
     ("x264", "GNU GPL 2.0+"),
+    ("LAME", "GNU LGPL 2.0+"),
     ("dav1d", "BSD 2-Clause"),
     ("zlib", "zlib"),
     ("Inter", "SIL Open Font License 1.1"),

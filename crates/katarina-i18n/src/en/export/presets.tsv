@@ -57,6 +57,7 @@ AIFF 48 kHz 16비트	AIFF 48 kHz 16-bit
 AIFF, 스테레오 48 kHz 16비트 PCM	AIFF, stereo 48 kHz 16-bit PCM
 AAC 오디오 48 kHz 320 kbps	AAC Audio 48 kHz 320 kbps
 MPEG-4 오디오(.m4a), 스테레오 48 kHz AAC-LC 320 kbps	MPEG-4 audio (.m4a), stereo 48 kHz AAC-LC at 320 kbps
+MP3 오디오(.mp3), 스테레오 48 kHz 320 kbps	MP3 audio (.mp3), stereo 48 kHz at 320 kbps
 FLAC 48 kHz 24비트	FLAC 48 kHz 24-bit
 FLAC, 스테레오 48 kHz 24비트, 무손실	FLAC, stereo 48 kHz 24-bit, lossless
 오디오만	Audio Only

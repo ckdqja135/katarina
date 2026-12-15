@@ -581,6 +581,7 @@ fn audio_only_formats() {
         (Format::Flac, "소리.flac", "flac", "flac", SampleSize::Int24),
         (Format::Aac, "소리.m4a", "aac", "mov", SampleSize::Int16),
         (Format::Aac, "소리.aac", "aac", "aac", SampleSize::Int16),
+        (Format::Mp3, "소리.mp3", "mp3", "mp3", SampleSize::Int16),
     ] {
         let out = fx.path(name);
         let s = ExportSettings {

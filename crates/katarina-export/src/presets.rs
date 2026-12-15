@@ -314,6 +314,12 @@ pub fn presets() -> Vec<Preset> {
             audio(Format::Aac, SampleSize::Int16),
         ),
         p(
+            "MP3 48 kHz 320 kbps",
+            audio_only,
+            t!("MP3 오디오(.mp3), 스테레오 48 kHz 320 kbps"),
+            audio(Format::Mp3, SampleSize::Int16),
+        ),
+        p(
             tn!("FLAC 48 kHz 24비트"),
             audio_only,
             t!("FLAC, 스테레오 48 kHz 24비트, 무손실"),
@@ -365,6 +371,11 @@ mod tests {
         );
         assert_eq!(find("FLAC 48 kHz 24비트").sample_size(), SampleSize::Int24);
         assert_eq!(find("AAC 오디오 48 kHz 320 kbps").audio_bitrate_kbps, 320);
+        let mp3 = find("MP3 48 kHz 320 kbps");
+        assert_eq!(
+            (mp3.format, mp3.audio_codec(), mp3.audio_bitrate_kbps, mp3.sample_rate),
+            (Format::Mp3, AudioCodec::Mp3, 320, Some(48_000))
+        );
         let vimeo = find("Vimeo 2160p 4K Ultra HD");
         assert_eq!(
             (vimeo.frame_size, vimeo.bitrate, vimeo.target_mbps, vimeo.max_mbps),

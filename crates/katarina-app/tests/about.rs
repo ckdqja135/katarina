@@ -43,6 +43,7 @@ fn about_shows_the_version_links_and_open_source_licenses() {
     }
     h.get_by_label("FFmpeg");
     h.get_by_label("dav1d");
+    h.get_by_label("LAME");
     assert_eq!(h.get_all_by_label("GNU GPL 2.0+").count(), 2);
     // 직접 빌드한 앱(테스트)에는 라이선스 폴더가 없다.
     assert!(

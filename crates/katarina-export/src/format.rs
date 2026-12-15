@@ -1,7 +1,7 @@
 //! 내보내기 형식과 형식마다의 선택지.
 //!
 //! 목록 순서, 이름, 확장자, 기본값은 FilmCraft(`crates/export/src/format.rs`, `settings.rs`)와 같다. FilmCraft에
-//! 있지만 번들 FFmpeg에 인코더가 없는 형식(H.265, AV1, APV, MP3)과 MXF는 아직 없다.
+//! 있지만 번들 FFmpeg에 인코더가 없는 형식(H.265, AV1, APV)과 MXF는 아직 없다.
 
 use katarina_i18n::t;
 
@@ -28,11 +28,13 @@ pub enum Format {
     Aiff,
     /// AAC 오디오(.m4a, 파일 이름이 .aac로 끝나면 ADTS).
     Aac,
+    /// MP3 오디오(고정 비트 전송률).
+    Mp3,
     Flac,
 }
 
 impl Format {
-    pub const ALL: [Format; 16] = [
+    pub const ALL: [Format; 17] = [
         Format::H264,
         Format::ProRes,
         Format::DnxHr,
@@ -48,6 +50,7 @@ impl Format {
         Format::Wav,
         Format::Aiff,
         Format::Aac,
+        Format::Mp3,
         Format::Flac,
     ];
 
@@ -69,6 +72,7 @@ impl Format {
             Format::Wav => t!("파형 오디오"),
             Format::Aiff => "AIFF",
             Format::Aac => t!("AAC 오디오"),
+            Format::Mp3 => "MP3",
             Format::Flac => "FLAC",
         }
     }
@@ -90,13 +94,17 @@ impl Format {
             Format::Wav => "wav",
             Format::Aiff => "aif",
             Format::Aac => "m4a",
+            Format::Mp3 => "mp3",
             Format::Flac => "flac",
         }
     }
 
     /// 소리만 내보낸다.
     pub fn is_audio_only(self) -> bool {
-        matches!(self, Format::Wav | Format::Aiff | Format::Aac | Format::Flac)
+        matches!(
+            self,
+            Format::Wav | Format::Aiff | Format::Aac | Format::Mp3 | Format::Flac
+        )
     }
 
     /// 번호를 붙인 그림 파일들로 내보낸다.
@@ -139,6 +147,7 @@ impl Format {
             Format::Wav => "pcm_s16le",
             Format::Aiff => "pcm_s16be",
             Format::Aac => "aac",
+            Format::Mp3 => "libmp3lame",
             Format::Flac => "flac",
         }
     }
@@ -387,9 +396,12 @@ pub enum AudioCodec {
     Pcm,
     /// FLAC(무손실).
     Flac,
+    /// MP3. MP3 형식에만 쓰고 영상에는 담지 않는다.
+    Mp3,
 }
 
 impl AudioCodec {
+    /// 영상에 담을 수 있는 코덱.
     pub const ALL: [AudioCodec; 3] = [AudioCodec::Aac, AudioCodec::Pcm, AudioCodec::Flac];
 
     pub fn label(self) -> &'static str {
@@ -397,6 +409,7 @@ impl AudioCodec {
             AudioCodec::Aac => "AAC",
             AudioCodec::Pcm => t!("비압축(PCM)"),
             AudioCodec::Flac => t!("FLAC(무손실)"),
+            AudioCodec::Mp3 => "MP3",
         }
     }
 }

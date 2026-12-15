@@ -137,6 +137,8 @@ pub const HARDWARE_H264: Option<&str> = if cfg!(target_os = "macos") {
 const ADAPTIVE_BITS_PER_PIXEL: f64 = 0.2;
 /// H.264 목표 비트 전송률의 하한(bps, FilmCraft와 같다).
 const MIN_VIDEO_BPS: f64 = 100_000.0;
+/// MP3가 담는 가장 높은 샘플 레이트. 이보다 높으면 이 레이트로 바꿔 담는다.
+const MP3_MAX_RATE: u32 = 48_000;
 
 impl ExportSettings {
     /// `format`의 기본 설정(FilmCraft처럼 형식마다 같은 기본값에서, 소리 코덱만 형식에 맞춘다).
@@ -194,6 +196,7 @@ impl ExportSettings {
             Format::Wav | Format::Aiff => AudioCodec::Pcm,
             Format::Flac => AudioCodec::Flac,
             Format::Aac => AudioCodec::Aac,
+            Format::Mp3 => AudioCodec::Mp3,
             _ if self.audio_codec_unavailable(self.audio_codec).is_none() => self.audio_codec,
             format => default_audio_codec(format),
         }
@@ -234,13 +237,23 @@ impl ExportSettings {
         self.alpha && self.supports_alpha()
     }
 
-    /// 출력 채널 수(1, 2, 6).
+    /// 출력 채널 수(1, 2, 6). MP3는 5.1을 스테레오로 담는다.
     pub fn channel_count(&self) -> u32 {
         match self.channels {
             0 | 1 => 1,
-            6.. => 6,
+            6.. if self.channels_unavailable(6).is_none() => 6,
             _ => 2,
         }
+    }
+
+    /// 소리 코덱이 이 채널 수를 담지 못하면 그 이유.
+    pub fn channels_unavailable(&self, channels: u32) -> Option<&'static str> {
+        (self.audio_codec() == AudioCodec::Mp3 && channels > 2).then(|| t!("MP3는 스테레오까지 담습니다"))
+    }
+
+    /// 소리 코덱이 이 샘플 레이트를 담지 못하면 그 이유.
+    pub fn sample_rate_unavailable(&self, rate: u32) -> Option<&'static str> {
+        (self.audio_codec() == AudioCodec::Mp3 && rate > MP3_MAX_RATE).then(|| t!("MP3는 48 kHz까지 담습니다"))
     }
 
     /// 출력 크기와 프레임 레이트.
@@ -268,9 +281,14 @@ impl ExportSettings {
         Some(bps.max(MIN_VIDEO_BPS))
     }
 
-    /// 출력 샘플 레이트.
+    /// 출력 샘플 레이트. MP3는 48 kHz보다 높으면 48 kHz로 담는다.
     pub fn audio_rate(&self, plan: &RenderPlan) -> u32 {
-        self.sample_rate.unwrap_or(plan.sample_rate)
+        let rate = self.sample_rate.unwrap_or(plan.sample_rate);
+        if self.sample_rate_unavailable(rate).is_some() {
+            MP3_MAX_RATE
+        } else {
+            rate
+        }
     }
 
     /// 소리를 내보낸다(영상 형식은 담기로 했고 시퀀스에 소리가 있을 때, 소리만 내보내는 형식은 늘).
@@ -302,14 +320,14 @@ impl ExportSettings {
                 px * bytes_per_pixel(6.0, 8.0) * 8.0 * fps * packed
             }
             Format::Gif => px * 0.6 * 8.0 * fps,
-            Format::Wav | Format::Aiff | Format::Aac | Format::Flac => 0.0,
+            Format::Wav | Format::Aiff | Format::Aac | Format::Mp3 | Format::Flac => 0.0,
         };
         let audio = if self.has_audio(plan) {
             let pcm = f64::from(self.audio_rate(plan))
                 * f64::from(self.channel_count())
                 * f64::from(self.sample_size().bits());
             match self.audio_codec() {
-                AudioCodec::Aac => f64::from(self.audio_bitrate_kbps) * 1000.0,
+                AudioCodec::Aac | AudioCodec::Mp3 => f64::from(self.audio_bitrate_kbps) * 1000.0,
                 AudioCodec::Pcm => pcm,
                 // 음악과 말소리에서 흔한 정도(잡음은 덜, 무음은 훨씬 더 줄어든다).
                 AudioCodec::Flac => pcm * 0.6,
@@ -711,7 +729,7 @@ fn video_codec(
             settings.exr_compression.name(),
         ]),
         Format::Gif => args(&["-c:v", "gif"]),
-        Format::Wav | Format::Aiff | Format::Aac | Format::Flac => Vec::new(),
+        Format::Wav | Format::Aiff | Format::Aac | Format::Mp3 | Format::Flac => Vec::new(),
     }
 }
 
@@ -841,6 +859,13 @@ fn audio_codec(plan: &RenderPlan, settings: &ExportSettings) -> Vec<OsString> {
             "-b:a".into(),
             format!("{}k", settings.audio_bitrate_kbps).into(),
         ]),
+        // LAME은 -b:a만 주면 고정 비트 전송률로 쓴다.
+        AudioCodec::Mp3 => args.extend([
+            "-c:a".into(),
+            "libmp3lame".into(),
+            "-b:a".into(),
+            format!("{}k", settings.audio_bitrate_kbps).into(),
+        ]),
         AudioCodec::Pcm => {
             let kind = match size {
                 SampleSize::Int16 => "s16",
@@ -899,6 +924,7 @@ fn container(settings: &ExportSettings) -> (Vec<&'static str>, &'static str) {
         Format::Aiff => (Vec::new(), "aiff"),
         Format::Aac if settings.adts => (Vec::new(), "adts"),
         Format::Aac => (Vec::new(), "ipod"),
+        Format::Mp3 => (Vec::new(), "mp3"),
         Format::Flac => (Vec::new(), "flac"),
         // QuickTime은 이 옵션 없이는 설명(description)을 버린다.
         _ if settings.quicktime() && !settings.metadata.description.trim().is_empty() => {
@@ -1651,6 +1677,7 @@ mod tests {
             (Format::Wav, "pcm_s16le", "wav"),
             (Format::Aiff, "pcm_s16be", "aiff"),
             (Format::Aac, "aac", "ipod"),
+            (Format::Mp3, "libmp3lame", "mp3"),
             (Format::Flac, "flac", "flac"),
         ] {
             settings.switch_format(format);
@@ -1689,6 +1716,41 @@ mod tests {
              [as]asettb=expr=1/48000,asetpts=N[a]"
         );
         assert_eq!(args.iter().filter(|a| *a == "-i").count(), 0);
+    }
+
+    #[test]
+    fn mp3_holds_up_to_stereo_48_khz() {
+        let mut settings = ExportSettings::for_format(Format::Mp3);
+        assert_eq!(settings.extension(), "mp3");
+        let args = args_for(&settings);
+        assert_eq!(
+            (
+                value_after(&args, "-b:a"),
+                value_after(&args, "-ar"),
+                value_after(&args, "-ac")
+            ),
+            ("320k", "48000", "2")
+        );
+        // 5.1과 48 kHz보다 높은 레이트는 고를 수 없고, 그렇게 저장된 설정은 스테레오 48 kHz로 쓴다.
+        assert!(settings.channels_unavailable(6).is_some() && settings.channels_unavailable(2).is_none());
+        assert!(settings.sample_rate_unavailable(96_000).is_some());
+        assert!(settings.sample_rate_unavailable(48_000).is_none());
+        (settings.channels, settings.sample_rate, settings.audio_bitrate_kbps) = (6, Some(96_000), 128);
+        let args = args_for(&settings);
+        assert_eq!(
+            (
+                value_after(&args, "-b:a"),
+                value_after(&args, "-ar"),
+                value_after(&args, "-ac")
+            ),
+            ("128k", "48000", "2")
+        );
+        // 다른 형식은 그대로 쓴다.
+        settings.switch_format(Format::Wav);
+        (settings.channels, settings.sample_rate) = (6, Some(96_000));
+        assert!(settings.channels_unavailable(6).is_none() && settings.sample_rate_unavailable(96_000).is_none());
+        let args = args_for(&settings);
+        assert_eq!((value_after(&args, "-ar"), value_after(&args, "-ac")), ("96000", "6"));
     }
 
     #[test]
@@ -1764,5 +1826,6 @@ mod tests {
             48_000 * 2 * 3
         );
         assert_eq!(estimate(Format::Aac, &|_| {}), 40_000);
+        assert_eq!(estimate(Format::Mp3, &|s| s.audio_bitrate_kbps = 128), 16_000);
     }
 }

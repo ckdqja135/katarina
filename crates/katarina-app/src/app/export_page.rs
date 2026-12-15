@@ -1380,19 +1380,30 @@ fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
             };
             combo(ui, t!("샘플 레이트"), label(s.sample_rate), None, |ui| {
                 ui.selectable_value(&mut s.sample_rate, None, label(None));
+                // 코덱이 담지 못하는 레이트는 흐리게 한다(소스와 일치는 담을 수 있는 레이트로 바꿔 담는다).
                 for r in SAMPLE_RATES {
-                    ui.selectable_value(&mut s.sample_rate, Some(r), label(Some(r)));
+                    if option(
+                        ui,
+                        s.sample_rate == Some(r),
+                        &label(Some(r)),
+                        s.sample_rate_unavailable(r),
+                    ) {
+                        s.sample_rate = Some(r);
+                    }
                 }
             });
         });
         field(ui, t!("채널"), |ui| {
             combo(ui, t!("채널"), channels_text(s.channel_count()), None, |ui| {
                 for channels in [1, 2, 6] {
-                    ui.selectable_value(&mut s.channels, channels, channels_text(channels));
+                    let shown = s.channel_count() == channels;
+                    if option(ui, shown, channels_text(channels), s.channels_unavailable(channels)) {
+                        s.channels = channels;
+                    }
                 }
             });
         });
-        if s.audio_codec() == AudioCodec::Aac {
+        if matches!(s.audio_codec(), AudioCodec::Aac | AudioCodec::Mp3) {
             field(ui, t!("오디오 비트 전송률"), |ui| {
                 combo(
                     ui,
@@ -1492,6 +1503,7 @@ fn summary_video(s: &ExportSettings, plan: Option<&RenderPlan>, (w, h): (u32, u3
 fn summary_audio(s: &ExportSettings, rate: u32) -> String {
     let codec = match s.audio_codec() {
         AudioCodec::Aac => format!("AAC, {} kbps", s.audio_bitrate_kbps),
+        AudioCodec::Mp3 => format!("MP3, {} kbps", s.audio_bitrate_kbps),
         AudioCodec::Pcm => tf!("비압축 {size} PCM", size = s.sample_size().label()),
         AudioCodec::Flac => tf!(
             "FLAC(무손실) {size}, 수준 {level}",
