@@ -116,12 +116,13 @@ fn add_captions(
 }
 
 /// 세로 쇼츠 자막의 규칙. 기본(한 줄 42자, 7초)은 가로 화면 것이라 1080px 너비에 [`caption_style`]의 큰 글자로는
-/// 넘친다. 가운데 정렬한 줄을 너비의 70 %(756px) 안에 두면 오른쪽 15 %(앱 버튼 자리)가 빈다. Inter Bold(한글은
-/// 대체 글꼴) 107px로 재어 보면 빈칸을 넣어 한 글자에 한글은 80–93px, 라틴 글자는 52px 안팎이다.
+/// 넘친다. 가운데 정렬한 줄을 너비의 70 %(756px) 안에 두면 오른쪽 15 %(앱 버튼 자리)가 빈다. 103px 글자에서 한글은
+/// 대체 글꼴에 따라 한 글자가 1em까지 넓고(Windows의 맑은 고딕은 1em, macOS의 Apple SD 산돌고딕 Neo는 0.87em),
+/// 라틴 글자는 Inter Bold로 빈칸을 넣어 50px 안팎이다.
 ///
-/// - 한 줄: 한글·한자·가나가 많으면 8자(756 ÷ 93), 아니면 14자(756 ÷ 52). 두 줄까지.
+/// - 한 줄: 한글·한자·가나가 많으면 7자(7 × 103 + 외곽선 18 = 739), 아니면 14자(14 × 50). 두 줄까지.
 /// - 0.5초 쉬면 새 자막: 쇼츠는 말이 빨라 구절마다 바꾼다.
-/// - 길어야 3초: 두 줄(한글 16자, 라틴 28자)은 보통 빠르기로 2초 안팎이면 말하고 읽는다.
+/// - 길어야 3초: 두 줄(한글 14자, 라틴 28자)은 보통 빠르기로 2초 안팎이면 말하고 읽는다.
 /// - 짧아야 1초: 낱말 하나뿐인 자막도 읽을 수 있게(뒤의 조용한 곳으로만 늘린다).
 fn caption_rules(words: &[SeqWord]) -> CaptionRules {
     let letters = words
@@ -131,7 +132,7 @@ fn caption_rules(words: &[SeqWord]) -> CaptionRules {
     let (wide, all) = letters.fold((0, 0), |(w, a), c| (w + usize::from(is_wide(c)), a + 1));
     let second = TICKS_PER_SECOND as i64;
     CaptionRules {
-        max_chars: if wide * 2 > all { 8 } else { 14 },
+        max_chars: if wide * 2 > all { 7 } else { 14 },
         lines: 2,
         min_duration: Tick(second),
         max_duration: Tick(3 * second),
@@ -154,14 +155,14 @@ fn is_wide(c: char) -> bool {
 /// 세로 쇼츠 자막의 스타일: 상자 없이 굵은 흰 글자에 검은 외곽선, 가운데 정렬, 아래 가장자리에 붙이되 여백을
 /// 화면 높이의 25 %로 둔다.
 ///
-/// - 크기 600은 1080줄 화면의 60px이라 1920줄 쇼츠에서는 107px(너비의 10 %)다. 기본 540보다 조금 크다.
-/// - 외곽선 50은 쇼츠에서 9px, 글자 크기의 8 %쯤이다.
+/// - 크기 580은 1080줄 화면의 58px이라 1920줄 쇼츠에서는 103px(너비의 10 %쯤)다. 기본 540보다 조금 크다.
+/// - 외곽선 50은 쇼츠에서 9px, 글자 크기의 9 %쯤이다.
 /// - 아래 25 %(480px)는 쇼츠·릴스·틱톡이 제목, 채널, 설명을 얹는 자리라 비운다. 두 줄이면 자막은 높이의
 ///   61–75 %, 화면 아래쪽 가운데에 온다.
 fn caption_style() -> CaptionStyle {
     CaptionStyle {
         font_style: "Bold".into(),
-        size: 600,
+        size: 580,
         background: false,
         align: CaptionAlign::Center,
         anchor: CaptionAnchor::Bottom,

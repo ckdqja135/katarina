@@ -517,7 +517,8 @@ mod tests {
     fn an_upload_resumes_from_its_offset_with_headers_on_stdout() {
         let dir = PathBuf::from("/tmp/katarina-upload-1");
         let file = Payload::File {
-            path: dir.join("내 영상 \"1\".mp4"),
+            // 띄어쓰기와 따옴표는 살려 넘긴다(Windows에서도 받는 영문 이름. 한글 이름은 아래 `can_upload` 시험).
+            path: dir.join("my video \"1\".mp4"),
             offset: 1000,
         };
         let upload = exchange(Method::Put, file, None);
@@ -539,7 +540,7 @@ mod tests {
                 r#"write-out = "\n%{http_code}""#,
                 r#"header = "Expect:""#,
                 r#"header = "Authorization: Bearer ya29.test""#,
-                r#"upload-file = "내 영상 \"1\".mp4""#,
+                r#"upload-file = "my video \"1\".mp4""#,
                 r#"continue-at = "1000""#,
             ]
         );

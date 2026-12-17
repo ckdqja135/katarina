@@ -217,7 +217,7 @@ fn a_short_gets_vertical_captions_from_the_transcript_of_its_range() {
     assert_eq!(p.history().last().unwrap().label, "세로 쇼츠 만들기");
 
     // 구간 밖 낱말은 없고, 가장자리에 걸친 낱말은 구간 안으로 잘려 시퀀스 시각(30fps 프레임)에 놓인다. 한 줄은
-    // 8자까지, 두 줄까지: "시작은 안녕하세요"는 9자라 두 줄이 되고, "여러분."은 세 번째 줄이라 다음 자막이 된다.
+    // 7자까지, 두 줄까지: "시작은 안녕하세요"는 9자라 두 줄이 되고, "여러분."은 세 번째 줄이라 다음 자막이 된다.
     // 0.5초 넘게 쉬면 새 자막이다. 짧은 자막은 1초까지 늘지만 다음 자막을 덮지 않고, 마지막 "끝"은 영상
     // 끝(915)에서 잘린다.
     assert_eq!(
@@ -226,8 +226,8 @@ fn a_short_gets_vertical_captions_from_the_transcript_of_its_range() {
             (0, 39, "시작은\n안녕하세요".to_string()),
             (42, 72, "여러분.".to_string()),
             (90, 132, "오늘은 쇼츠를\n만들어".to_string()),
-            (135, 192, "보겠습니다 정말\n쉽고 빠르게".to_string()),
-            (195, 237, "만들 수 있어요".to_string()),
+            (135, 177, "보겠습니다\n정말 쉽고".to_string()),
+            (180, 237, "빠르게 만들\n수 있어요".to_string()),
             (900, 915, "끝".to_string()),
         ]
     );
