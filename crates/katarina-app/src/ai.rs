@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod curl;
 pub mod judge;
+pub mod shorts_score;
 pub mod transcribe;
 
 /// 키를 넣는 서비스.
@@ -211,7 +212,7 @@ impl KeyStore for Keychain {
 
 /// 키체인 오류. 자세한 내용(키는 들어 있지 않다)은 기록에만 남긴다.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn keychain_error(error: keyring::Error) -> String {
+pub(crate) fn keychain_error(error: keyring::Error) -> String {
     log::warn!("keychain: {error}");
     t!("키체인을 쓰지 못했습니다.").into()
 }
@@ -328,6 +329,113 @@ pub enum HttpError {
 /// 요청을 보내는 것. 실제로는 [`curl::Curl`], 테스트에서는 정해 둔 응답.
 pub trait Http: Send + Sync {
     fn send(&self, request: &Request, cancel: &AtomicBool) -> Result<Response, HttpError>;
+
+    /// 응답 머리글이 필요하거나 파일을 이어 올리는 요청([`Exchange`], 유튜브 업로드와 로그인). `progress`에는 이
+    /// 요청으로 보낸 파일 바이트 수를 알린다. 이것을 하지 못하는 전송은 실패로 답한다.
+    fn exchange(&self, request: &Exchange, progress: &dyn Fn(u64), cancel: &AtomicBool) -> Result<Reply, HttpError> {
+        let _ = (request, progress, cancel);
+        Err(HttpError::Failed("this transport cannot send exchanges".into()))
+    }
+}
+
+/// [`Exchange`]의 HTTP 메서드.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Post,
+    Put,
+}
+
+/// [`Exchange`]의 본문.
+#[derive(Clone, PartialEq)]
+pub enum Payload {
+    Empty,
+    /// 글 그대로(`Content-Type`은 머리글로 준다). 토큰이 들어 있을 수 있어 보이지 않는다.
+    Text(String),
+    /// 파일의 `offset`부터 끝까지(`Content-Range`를 붙인다).
+    File {
+        path: PathBuf,
+        offset: u64,
+    },
+}
+
+impl fmt::Debug for Payload {
+    /// 글(토큰)은 길이만 보인다.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Payload::Empty => f.write_str("Empty"),
+            Payload::Text(text) => write!(f, "Text({} bytes)", text.len()),
+            Payload::File { path, offset } => f
+                .debug_struct("File")
+                .field("path", path)
+                .field("offset", offset)
+                .finish(),
+        }
+    }
+}
+
+/// 응답 머리글을 받는 HTTPS 요청.
+pub struct Exchange {
+    pub method: Method,
+    pub url: String,
+    /// 머리글(이름, 값). 토큰이 들어 있으므로 기록하거나 보이지 않는다.
+    pub headers: Vec<(String, String)>,
+    pub payload: Payload,
+    /// 응답을 기다리는 가장 긴 시간. `None`이면 끝없이 기다리되, 오래 아무것도 오가지 않으면 멈춘다(큰 파일).
+    pub timeout: Option<Duration>,
+}
+
+impl fmt::Debug for Exchange {
+    /// 주소(업로드 세션)와 머리글 값(토큰)은 보이지 않는다.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        let host = self.url.split('?').next().unwrap_or_default();
+        f.debug_struct("Exchange")
+            .field("method", &self.method)
+            .field("url", &host)
+            .field("headers", &names)
+            .field("payload", &self.payload)
+            .finish()
+    }
+}
+
+impl Exchange {
+    /// 머리글 `name`의 값(테스트에서 요청을 살펴볼 때).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// [`Exchange`]의 응답: 상태, 머리글, 본문.
+#[derive(Clone, PartialEq)]
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for Reply {
+    /// 머리글 값(업로드 세션 주소)과 본문(토큰)은 보이지 않는다.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names: Vec<&str> = self.headers.iter().map(|(n, _)| n.as_str()).collect();
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("headers", &names)
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish()
+    }
+}
+
+impl Reply {
+    /// 머리글 `name`의 값(대소문자를 따지지 않는다).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// 받아쓰기·추임새 판단이 실패한 까닭(화면에 보일 문장, 키는 들어 있지 않다).

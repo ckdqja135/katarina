@@ -1,0 +1,8 @@
+# crates/katarina-app/src/youtube/upload.rs — 이어 올리는 업로드. 형식: crates/katarina-i18n/src/table.rs
+올릴 파일이 비어 있습니다.	The file to upload is empty.
+올릴 파일을 읽지 못했습니다.	Couldn't read the file to upload.
+이 파일 이름으로는 올릴 수 없습니다. 영문 이름으로 바꿔 다시 하세요.	A file with this name can't be uploaded. Rename it using Latin letters and try again.
+YouTube가 파일을 다 받지 못했습니다. 다시 하세요.	YouTube didn't receive the whole file. Try again.
+YouTube의 업로드 세션이 끝났습니다. 다시 하세요.	The YouTube upload session ended. Try again.
+YouTube가 업로드 주소를 주지 않았습니다.	YouTube didn't return an upload address.
+YouTube가 올린 영상의 번호를 주지 않았습니다. YouTube Studio에서 확인하세요.	YouTube didn't return the uploaded video's ID. Check YouTube Studio.

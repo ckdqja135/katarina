@@ -36,6 +36,7 @@ mod theme;
 pub mod timeline;
 pub mod transform_box;
 mod update;
+pub mod youtube;
 
 pub use app::{CheckUpdate, InstallUpdate, KatarinaApp, Message, MessageKind, Services, SystemLanguages};
 pub use header::Mode;

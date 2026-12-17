@@ -283,7 +283,11 @@ impl ExportSettings {
 
     /// 출력 샘플 레이트. MP3는 48 kHz보다 높으면 48 kHz로 담는다.
     pub fn audio_rate(&self, plan: &RenderPlan) -> u32 {
-        let rate = self.sample_rate.unwrap_or(plan.sample_rate);
+        self.written_rate(self.sample_rate.unwrap_or(plan.sample_rate))
+    }
+
+    /// 샘플 레이트 `rate`를 고르면 실제로 담는 레이트. MP3는 48 kHz보다 높으면 48 kHz다.
+    pub fn written_rate(&self, rate: u32) -> u32 {
         if self.sample_rate_unavailable(rate).is_some() {
             MP3_MAX_RATE
         } else {
@@ -1735,6 +1739,10 @@ mod tests {
         assert!(settings.channels_unavailable(6).is_some() && settings.channels_unavailable(2).is_none());
         assert!(settings.sample_rate_unavailable(96_000).is_some());
         assert!(settings.sample_rate_unavailable(48_000).is_none());
+        assert_eq!(
+            (settings.written_rate(96_000), settings.written_rate(44_100)),
+            (48_000, 44_100)
+        );
         (settings.channels, settings.sample_rate, settings.audio_bitrate_kbps) = (6, Some(96_000), 128);
         let args = args_for(&settings);
         assert_eq!(

@@ -1,0 +1,47 @@
+# crates/katarina-app/src/app/youtube_upload.rs — 파일 ▸ 내보내기 ▸ 유튜브 창. 형식: crates/katarina-i18n/src/table.rs
+# 알림
+먼저 OAuth 클라이언트 ID를 넣으세요.	Enter an OAuth client ID first.
+먼저 Google 계정으로 로그인하세요.	Sign in with your Google account first.
+내보낼 시퀀스를 여세요	Open a sequence to export
+지금은 시퀀스를 내보낼 수 없습니다.	The sequence can't be exported right now.
+임시 폴더를 만들지 못했습니다: {e}	Couldn't create a temporary folder: {e}
+올릴 파일을 준비하지 못했습니다: {e}	Couldn't prepare the file to upload: {e}
+Google 계정으로 로그인했습니다.	Signed in with your Google account.
+유튜브에 올렸습니다: {link}	Uploaded to YouTube: {link}
+유튜브 올리기를 취소했습니다.	The YouTube upload was cancelled.
+유튜브에 올리지 못했습니다. {text}	Couldn't upload to YouTube. {text}
+유튜브 올리기 취소	Cancel YouTube Upload
+유튜브용으로 내보내는 중… {percent}%	Exporting for YouTube… {percent}%
+유튜브에 올리는 중… {percent}%	Uploading to YouTube… {percent}%
+# 창
+유튜브에 올리기	Upload to YouTube
+브라우저에서 Google 계정으로 로그인하세요…	Sign in with your Google account in the browser…
+로그인 취소	Cancel Sign-In
+로그아웃	Sign Out
+유튜브에 올리려면 Google 계정으로 로그인하세요.	Sign in with your Google account to upload to YouTube.
+Google 계정으로 로그인	Sign In with Google
+OAuth 클라이언트	OAuth Client
+Google Cloud 콘솔에서 프로젝트를 만들고 YouTube Data API v3를 켠 뒤, API 및 서비스 ▸ 사용자 인증 정보 ▸ 사용자 인증 정보 만들기 ▸ OAuth 클라이언트 ID에서 애플리케이션 유형을 ‘데스크톱 앱’으로 만드세요. 만든 클라이언트 ID와 보안 비밀번호를 여기에 넣습니다. 테스트 중인 앱이면 OAuth 동의 화면의 테스트 사용자에 이 Google 계정을 넣어야 합니다.	In the Google Cloud console, create a project and enable YouTube Data API v3, then go to APIs & Services ▸ Credentials ▸ Create Credentials ▸ OAuth client ID and choose the application type ‘Desktop app’. Enter the client ID and client secret here. If the app is in testing, add this Google account as a test user on the OAuth consent screen.
+이 빌드에는 기본 클라이언트가 들어 있어 비워 두어도 됩니다.	This build includes a default client, so you can leave these empty.
+클라이언트 ID	Client ID
+보안 비밀번호	Client Secret
+클라이언트 저장	Save Client
+클라이언트 지우기	Remove Client
+보안 비밀번호와 로그인 토큰은 이 컴퓨터의 키체인에만 저장됩니다.	The client secret and sign-in token are stored only in this computer's keychain.
+제목	Title
+설명	Description
+youtube	태그	Tags
+쉼표로 나눕니다	Separate with commas
+카테고리	Category
+공개 범위	Visibility
+시청자층	Audience
+예, 아동용입니다	Yes, it's made for kids
+아니요, 아동용이 아닙니다	No, it's not made for kids
+YouTube는 모든 영상에 아동용인지 밝히도록 요구합니다. 직접 고르세요.	YouTube requires every video to say whether it's made for kids. Choose one yourself.
+지금 시퀀스를 ‘{preset}’ 사전 설정으로 내보낸 뒤 올립니다.	The current sequence is exported with the ‘{preset}’ preset and then uploaded.
+시작·끝 표시 구간만 올립니다.	Only the range between the In and Out marks is uploaded.
+파일: {name}	File: {name}
+취소	Cancel
+올렸습니다:	Uploaded:
+닫기	Close
+올리기	Upload

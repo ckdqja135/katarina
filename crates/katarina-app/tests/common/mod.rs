@@ -47,6 +47,7 @@ pub fn services() -> Services {
         pick_effect_presets: Box::new(Vec::new),
         pick_effect_preset_export: Box::new(|_: &str| None),
         pick_save_file: Box::new(|_: &str, _: &str, _: &str| None),
+        pick_video: Box::new(|| None),
         templates: None,
         audio: AudioBackend::Disabled,
         audio_input: Box::new(NoInput),
@@ -62,6 +63,7 @@ pub fn services() -> Services {
         // 실제 키체인과 네트워크는 쓰지 않는다.
         keys: Arc::new(katarina_app::ai::MemoryKeys::default()),
         http: Arc::new(NoNetwork),
+        youtube_secrets: Arc::new(katarina_app::youtube::MemorySecrets::default()),
         // 설정이 시스템 언어(기본값)여도 이 컴퓨터의 언어와 상관없이 한국어로 돈다.
         system_languages: || vec!["ko-KR".to_string()],
     }

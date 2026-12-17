@@ -1,0 +1,21 @@
+# crates/katarina-app/src/app/shorts/rescore.rs — 쇼츠 후보 창의 AI로 다시 고르기. 형식: crates/katarina-i18n/src/table.rs
+AI가 후보를 보는 중… {done}/{total}	The AI is looking at the candidates… {done}/{total}
+취소	Cancel
+AI로 다시 고르기	Re-pick with AI
+후보마다 그림 몇 장과 그 구간의 대본을 AI에게 보여 쇼츠로 쓸 만한지 다시 매깁니다.	Shows the AI a few frames and the transcript of each candidate and scores again how well it would work as a short.
+받아쓰는 중입니다. 끝나면 대본도 함께 보냅니다.	Transcribing. Once it's done, the transcript is sent too.
+대본이 없어 그림만 보고 고릅니다.	No transcript: the AI picks from the frames only.
+받아쓰기	Transcribe
+소리가 없어 그림만 보고 고릅니다.	No sound: the AI picks from the frames only.
+AI 평가: {reason}	AI: {reason}
+제목 제안: {title}	Suggested title: {title}
+후보를 찾는 중입니다.	Finding candidates.
+AI ▸ AI 설정…에서 추임새 판단에 쓸 곳을 고르고 그곳의 키를 넣으면 그 AI로 다시 고릅니다.	Choose a filler word check service in AI ▸ AI Settings… and enter its key to re-pick with that AI.
+AI가 이 후보들을 모두 봤습니다.	The AI has already looked at all of these candidates.
+{name}({model})에 요청 {n}번, 그림 {images}장을 보냅니다. 요청마다 {name}이(가) 요금을 매깁니다.	Sends {n} requests with {images} pictures to {name} ({model}). {name} charges for each request.
+후보마다 작은 그림 {frames}장과 그 구간의 대본만 보냅니다. 파일 이름과 경로는 보내지 않습니다.	Only {frames} small pictures and the transcript of each candidate are sent. File names and paths are not sent.
+후보마다 작은 그림 {frames}장만 보냅니다(대본이 없습니다). 파일 이름과 경로는 보내지 않습니다.	Only {frames} small pictures of each candidate are sent (there is no transcript). File names and paths are not sent.
+보내기	Send
+보내지 않기	Don't Send
+키체인에서 {name} 키를 찾지 못했습니다. AI ▸ AI 설정…에서 키를 확인하세요.	The {name} key wasn't found in the keychain. Check the key in AI ▸ AI Settings.
+후보 {n}개는 AI의 답을 쓰지 못해 신호 점수로 두었습니다({why}).	{n} candidate(s) kept their signal score because the AI's answer couldn't be used ({why}).

@@ -125,6 +125,10 @@ pub enum Command {
     ExportOmf,
     ExportAle,
     ExportCaptions,
+    /// 파일 ▸ 내보내기 ▸ 유튜브 ▸ 현재 작업 영상 내보내기…: 지금 시퀀스를 내보내 유튜브에 올리는 창을 연다.
+    UploadToYoutube,
+    /// 파일 ▸ 내보내기 ▸ 유튜브 ▸ 외부 영상 파일 내보내기…: 고른 영상 파일을 유튜브에 올리는 창을 연다.
+    UploadFileToYoutube,
     Undo,
     Redo,
     Cut,
@@ -325,6 +329,7 @@ pub enum Command {
     /// 프리셋 ▸ 프리셋 패널 열기·프리셋 가져오기….
     OpenPresets,
     ImportPresets,
+    FindShorts,
     ReportIssue,
     RevealLogFiles,
     SystemReport,
@@ -480,6 +485,8 @@ impl Command {
             Command::ExportAaf => "AAF…".into(),
             Command::ExportOmf => "OMF…".into(),
             Command::ExportCaptions => t!("자막…").into(),
+            Command::UploadToYoutube => t!("현재 작업 영상 내보내기…").into(),
+            Command::UploadFileToYoutube => t!("외부 영상 파일 내보내기…").into(),
             Command::Undo => t!("실행 취소").into(),
             Command::Redo => t!("다시 실행").into(),
             Command::Cut => t!("잘라내기").into(),
@@ -625,6 +632,7 @@ impl Command {
             Command::ShowPanel(panel) => panel.title().into(),
             Command::OpenPresets => t!("프리셋 패널 열기").into(),
             Command::ImportPresets => t!("프리셋 가져오기…").into(),
+            Command::FindShorts => t!("쇼츠 후보 찾기…").into(),
             Command::ReportIssue => t!("문제 신고…").into(),
             Command::RevealLogFiles => t!("로그 파일 표시…").into(),
             Command::SystemReport => t!("시스템 호환성 보고서…").into(),
@@ -775,6 +783,8 @@ impl Command {
             | Command::ExportTimeline(_)
             | Command::ExportAle
             | Command::ExportCaptions
+            | Command::UploadToYoutube
+            | Command::UploadFileToYoutube
             | Command::ExportAaf
             | Command::ExportOmf => None,
             Command::CreateProxies | Command::AttachProxy | Command::DetachProxies | Command::ToggleProxies => None,
@@ -910,7 +920,8 @@ impl Command {
             | Command::CheckForUpdates
             | Command::About
             | Command::OpenPresets
-            | Command::ImportPresets => None,
+            | Command::ImportPresets
+            | Command::FindShorts => None,
             Command::Quit => key(Modifiers::COMMAND, Key::Q),
             Command::PlayStop => key(Modifiers::NONE, Key::Space),
             Command::ShuttleForward => key(Modifiers::NONE, Key::L),
@@ -1370,6 +1381,13 @@ pub const MENUS: &[Menu] = &[
                     Item::Command(Command::ExportTimeline(Format::Fcp7Xml)),
                     Item::Command(Command::ExportTimeline(Format::Fcpxml)),
                     Item::Command(Command::ExportMedia),
+                    Item::Submenu(
+                        tn!("유튜브"),
+                        &[
+                            Item::Command(Command::UploadToYoutube),
+                            Item::Command(Command::UploadFileToYoutube),
+                        ],
+                    ),
                     Item::Command(Command::ExportCaptions),
                     Item::Command(Command::ExportTemplate(true)),
                 ],
@@ -1814,6 +1832,10 @@ pub const MENUS: &[Menu] = &[
             Item::Separator,
             Item::Command(Command::ImportPresets),
         ],
+    },
+    Menu {
+        title: tn!("쇼츠"),
+        items: &[Item::Command(Command::FindShorts)],
     },
     Menu {
         title: "AI",

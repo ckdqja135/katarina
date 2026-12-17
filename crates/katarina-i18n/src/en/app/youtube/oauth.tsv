@@ -1,0 +1,17 @@
+# crates/katarina-app/src/youtube/oauth.rs — Google 로그인(브라우저, 돌아오는 주소, 토큰). 형식: crates/katarina-i18n/src/table.rs
+로그인에 쓸 무작위 값을 만들지 못했습니다.	Couldn't create the random values for signing in.
+로그인을 기다릴 포트를 열지 못했습니다.	Couldn't open a local port to wait for the sign-in.
+브라우저에서 로그인을 마치지 않아 멈췄습니다. 다시 로그인하세요.	The sign-in wasn't finished in the browser, so it was stopped. Sign in again.
+로그인 응답이 이 앱이 보낸 요청과 맞지 않아 멈췄습니다. 다시 로그인하세요.	The sign-in response didn't match the request this app sent, so it was stopped. Sign in again.
+Google 로그인에서 권한을 허용하지 않았습니다.	Access wasn't allowed in the Google sign-in.
+Google 로그인이 실패했습니다({error}).	The Google sign-in failed ({error}).
+Google이 로그인 코드를 주지 않았습니다.	Google didn't return a sign-in code.
+# 브라우저 창에 보이는 쪽
+로그인했습니다. 이 창을 닫고 Katarina로 돌아가세요.	You're signed in. Close this window and go back to Katarina.
+로그인하지 못했습니다. 이 창을 닫고 Katarina로 돌아가세요.	The sign-in didn't work. Close this window and go back to Katarina.
+# 토큰
+Google이 갱신 토큰을 주지 않았습니다. 다시 로그인하세요.	Google didn't return a refresh token. Sign in again.
+Google이 접근 토큰을 주지 않았습니다.	Google didn't return an access token.
+Google이 OAuth 클라이언트를 받지 않았습니다. 클라이언트 ID와 보안 비밀번호를 확인하세요.	Google rejected the OAuth client. Check the client ID and client secret.
+Google 로그인 서버에 문제가 있습니다(HTTP {status}). 잠시 뒤에 다시 하세요.	Google's sign-in servers have a problem (HTTP {status}). Try again later.
+Google에서 로그인을 취소하지 못했습니다(HTTP {status}).	Couldn't revoke the sign-in at Google (HTTP {status}).

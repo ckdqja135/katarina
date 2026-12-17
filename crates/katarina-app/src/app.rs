@@ -81,6 +81,7 @@ mod scopes_panel;
 mod sequence_dialog;
 mod sequence_tools;
 mod shortcuts_dialog;
+mod shorts;
 mod source;
 mod speed_dialog;
 mod subclip_dialog;
@@ -96,6 +97,7 @@ mod transition_dialog;
 mod trim_monitor;
 mod voice_over;
 mod workspaces;
+mod youtube_upload;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -181,6 +183,8 @@ pub struct Services {
     pub pick_effect_preset_export: PickProjectDestination,
     /// 파일 ▸ 내보내기의 EDL·ALE·자막 파일을 쓸 곳을 고른다.
     pub pick_save_file: PickSaveFile,
+    /// 파일 ▸ 내보내기 ▸ 유튜브 ▸ 외부 영상 파일 내보내기…로 올릴 영상 파일을 고른다.
+    pub pick_video: PickProject,
     /// 사용자 그래픽 템플릿 폴더. `None`이면 내장 템플릿만 쓴다(테스트).
     pub templates: Option<PathBuf>,
     pub audio: AudioBackend,
@@ -202,8 +206,10 @@ pub struct Services {
     pub open_path: OpenPath,
     /// AI 설정의 API 키를 두는 곳(운영체제 키체인).
     pub keys: Arc<dyn crate::ai::KeyStore>,
-    /// AI 서비스에 요청을 보내는 것(curl).
+    /// AI 서비스와 유튜브에 요청을 보내는 것(curl).
     pub http: Arc<dyn crate::ai::Http>,
+    /// 유튜브 로그인의 갱신 토큰과 OAuth 클라이언트 보안 비밀번호를 두는 곳(운영체제 키체인, AI 키와 다른 항목).
+    pub youtube_secrets: Arc<dyn crate::youtube::SecretStore>,
     /// 운영체제의 언어 목록([`crate::locale::system_languages`]). 테스트는 한국어를 돌려주어 늘 한국어로 돈다.
     pub system_languages: SystemLanguages,
 }
@@ -256,6 +262,11 @@ fn open_in_default_app(path: &Path) {
 }
 
 /// 가져오기 대화상자에서 고를 수 있는 파일(받는 형식은 FilmCraft와 같다).
+/// 유튜브에 올릴 영상 파일 대화상자의 형식(가져오기의 영상 형식).
+const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4", "m4v", "mov", "mkv", "webm", "avi", "mxf", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "ogv",
+];
+
 const IMPORT_EXTENSIONS: &[&str] = &[
     // 영상
     "mp4", "m4v", "mov", "mkv", "webm", "avi", "mxf", "ts", "mts", "m2ts", "mpg", "mpeg", "vob", "ogv",
@@ -360,6 +371,12 @@ impl Services {
                     .set_file_name(name)
                     .save_file()
             }),
+            pick_video: Box::new(|| {
+                rfd::FileDialog::new()
+                    .set_title(t!("유튜브에 올릴 영상 파일"))
+                    .add_filter(t!("영상 파일"), VIDEO_EXTENSIONS)
+                    .pick_file()
+            }),
             templates: crate::prefs::default_path().and_then(|p| p.parent().map(|d| d.join("Graphics Templates"))),
             audio: AudioBackend::Device,
             audio_input: Box::new(katarina_media::DeviceInput::new()),
@@ -373,6 +390,7 @@ impl Services {
             preferences: crate::prefs::default_path(),
             keys: Arc::new(crate::ai::Keychain),
             http: Arc::new(crate::ai::curl::Curl),
+            youtube_secrets: Arc::new(crate::youtube::Keychain),
             system_languages: crate::locale::system_languages,
         }
     }
@@ -420,6 +438,8 @@ enum Action {
     CancelSceneDetection,
     /// 받아쓰기·추임새 판단을 멈춘다.
     CancelAi,
+    /// 유튜브 올리기(내보내기 포함)를 멈춘다.
+    CancelYoutube,
     /// 클립을 분석하는 효과의 분석을 멈춘다(다시 분석할 때까지 그 효과는 아무것도 하지 않는다).
     CancelAnalysis,
     ResumeAnalysis,
@@ -795,6 +815,7 @@ pub struct KatarinaApp {
     comparison: Option<comparison::Comparison>,
     /// 프로그램 모니터에서 재생 중인 프리셋 미리보기.
     preset_play: Option<preset_play::PresetPlay>,
+    shorts: shorts::Shorts,
     compare_ref: Option<i64>,
     /// 프로그램 모니터 전체 화면.
     cinema: Option<cinema::Cinema>,
@@ -817,6 +838,8 @@ pub struct KatarinaApp {
     scene_job: Option<scene_dialog::SceneJob>,
     /// AI 메뉴(받아쓰기, AI 설정…)와 텍스트 패널의 대본 탭.
     ai: ai_menu::AiState,
+    /// 파일 ▸ 내보내기 ▸ 유튜브의 창, 로그인, 올리기.
+    youtube: youtube_upload::YoutubeState,
     /// 파일 ▸ 미디어 연결… 창과 그 후보를 견주는 일.
     link_draft: Option<link_media::LinkDraft>,
     link_job: Option<link_media::LinkJob>,
@@ -1095,6 +1118,7 @@ impl KatarinaApp {
             about: None,
             comparison: None,
             preset_play: None,
+            shorts: shorts::Shorts::default(),
             compare_ref: None,
             cinema: None,
             last_find: None,
@@ -1110,6 +1134,7 @@ impl KatarinaApp {
             scene_draft: None,
             scene_job: None,
             ai: Default::default(),
+            youtube: Default::default(),
             link_draft: None,
             link_job: None,
             normalize_mix: Default::default(),
@@ -1731,6 +1756,8 @@ impl KatarinaApp {
             Command::ExportAaf | Command::ExportOmf => self.can_export_interchange(),
             Command::ExportAle => self.project.assets().iter().any(crate::interchange::loggable),
             Command::ExportCaptions => self.project.sequence().is_some_and(|s| !s.caption_tracks().is_empty()),
+            Command::UploadToYoutube => has_sequence || self.youtube_busy(),
+            Command::UploadFileToYoutube => true,
             Command::AddEditAllTracks => self.project.can_add_edit_all_tracks(),
             Command::ZoomIn | Command::ZoomToSequence => has_sequence,
             Command::ZoomOut => has_sequence && self.timeline.can_zoom_out(),
@@ -1817,6 +1844,7 @@ impl KatarinaApp {
         self.pump_audio_sync();
         self.pump_scene_detection();
         self.pump_ai();
+        self.pump_youtube();
         self.pump_link_media();
         self.pump_normalize_mix();
         self.pump_proxies();
@@ -2896,6 +2924,8 @@ impl KatarinaApp {
             Command::ExportTimeline(format) => self.export_timeline(format),
             Command::ExportAle => self.export_ale(),
             Command::ExportCaptions => self.open_caption_export(),
+            Command::UploadToYoutube => self.open_youtube_upload(),
+            Command::UploadFileToYoutube => self.open_youtube_file_upload(),
             Command::Undo | Command::Redo => {
                 self.pause();
                 let (done, what) = if command == Command::Undo {
@@ -3285,6 +3315,7 @@ impl KatarinaApp {
                 self.layout.show_panel(Panel::EffectPresets);
             }
             Command::ImportPresets => self.import_effect_presets(),
+            Command::FindShorts => self.open_shorts(),
             Command::ReportIssue => self.ctx.open_url(egui::OpenUrl::new_tab(ISSUES_PAGE)),
             Command::RevealLogFiles => self.reveal_log_files(),
             Command::SystemReport => self.open_system_report(),
@@ -3377,6 +3408,7 @@ impl KatarinaApp {
             Action::CancelRemix => self.cancel_remix(),
             Action::CancelSceneDetection => self.cancel_scene_detection(),
             Action::CancelAi => self.cancel_ai(),
+            Action::CancelYoutube => self.cancel_youtube(),
             Action::CancelAnalysis => katarina_media::analysis::cancel(),
             Action::ResumeAnalysis => {
                 katarina_media::analysis::resume();
@@ -4458,6 +4490,13 @@ impl KatarinaApp {
             row.spinner();
             row.label(RichText::new(status).size(11.0).color(theme::text_dim()));
         }
+        if let Some((cancel, status)) = self.youtube_status() {
+            if row.small_button(cancel).clicked() {
+                actions.push(Action::CancelYoutube);
+            }
+            row.spinner();
+            row.label(RichText::new(status).size(11.0).color(theme::text_dim()));
+        }
         // 장면 편집 감지: 클립 분석과 같은 길로 읽는다(그 진행을 보인다).
         if self.scene_detecting() {
             if row.small_button(t!("장면 편집 감지 취소")).clicked() {
@@ -4871,6 +4910,7 @@ impl eframe::App for KatarinaApp {
         self.subclip_dialog(ui.ctx());
         self.scene_dialog(ui.ctx());
         self.ai_dialogs(ui.ctx());
+        self.youtube_dialog(ui.ctx());
         self.link_media_dialog(ui.ctx());
         self.make_offline_dialog(ui.ctx());
         self.field_options_dialog(ui.ctx());
@@ -4880,6 +4920,7 @@ impl eframe::App for KatarinaApp {
         self.project_template_dialog(ui.ctx());
         self.workspace_dialog(ui.ctx());
         self.about_dialog(ui.ctx());
+        self.shorts_window(ui.ctx());
         self.audio_channels_dialog(ui.ctx(), &mut actions);
         self.nest_dialog(ui.ctx(), &mut actions);
         self.multicam_dialogs(ui.ctx(), &mut actions);
@@ -4950,6 +4991,7 @@ impl eframe::App for KatarinaApp {
         self.stop_audio_sync();
         self.stop_scene_detection();
         self.stop_ai();
+        self.stop_youtube();
         self.stop_ingest();
         self.stop_link_media();
         self.stop_normalize_mix();

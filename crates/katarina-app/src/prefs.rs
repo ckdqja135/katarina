@@ -51,6 +51,8 @@ pub struct Prefs {
     pub voice_over: VoiceOverPrefs,
     /// AI ▸ AI 설정…(키는 여기 두지 않고 키체인에 둔다).
     pub ai: crate::ai::AiPrefs,
+    /// 파일 ▸ 내보내기 ▸ 유튜브의 OAuth 클라이언트 ID(보안 비밀번호와 토큰은 키체인에 둔다).
+    pub youtube: crate::youtube::YoutubePrefs,
     /// 효과 사전 설정 패널의 즐겨찾기(내장은 `builtin:`, 사용자 것은 `user:` 뒤에 폴더 ▸ 이름).
     pub effect_preset_favorites: Vec<String>,
     /// 파일 ▸ 프로젝트 설정의 스크래치 디스크·수집 대상으로 이 컴퓨터에서 고른 폴더. 프로젝트 파일에 적힌 폴더는
@@ -78,6 +80,7 @@ impl Default for Prefs {
             media_browser: MediaBrowserPrefs::default(),
             voice_over: VoiceOverPrefs::default(),
             ai: crate::ai::AiPrefs::default(),
+            youtube: crate::youtube::YoutubePrefs::default(),
             effect_preset_favorites: Vec::new(),
             scratch_folders: Vec::new(),
             settings: Settings::default(),

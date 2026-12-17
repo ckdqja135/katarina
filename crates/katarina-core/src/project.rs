@@ -35,7 +35,9 @@ use crate::timeline::{
 use crate::transition::Align;
 
 mod manager;
+mod shorts;
 pub use manager::{ManagedFile, ManagerPlan, Moved};
+pub use shorts::SHORTS_SIZE;
 
 /// 되돌릴 수 있는 단계 수.
 pub const HISTORY_LIMIT: usize = 200;
@@ -1029,6 +1031,15 @@ pub enum EditCommand {
     SequenceFromClip {
         item: AssetId,
     },
+    /// 쇼츠 ▸ 세로 쇼츠 만들기: 원본의 `[start, end)`(파일 처음부터의 틱)로 9:16 새 시퀀스를 만들어 자동
+    /// 리프레임을 걸고 연다([`SHORTS_SIZE`]). `captions`면 원본의 대본으로 그 구간의 자막 트랙도 만든다(대본이
+    /// 없으면 자막 없이).
+    ShortsDraft {
+        asset: AssetId,
+        start: Tick,
+        end: Tick,
+        captions: bool,
+    },
     /// 파일 ▸ 새로 만들기 ▸ 조정 레이어·색상 매트…·블랙 비디오·투명 비디오: 합성 항목을 만든다. 크기는 `size`(없으면
     /// 보는 시퀀스의 프레임 크기), 프레임 레이트는 보는 시퀀스의 것, 처음 놓을 때의 길이는 `duration`(없으면 5초),
     /// 이름이 비면 종류의 이름이다.
@@ -1392,6 +1403,7 @@ impl EditCommand {
             EditCommand::SetProjectSettings { .. } => t!("프로젝트 설정"),
             EditCommand::NewBinFromSelection { .. } => t!("선택 항목으로 빈 만들기"),
             EditCommand::SequenceFromClip { .. } => t!("클립으로 시퀀스 만들기"),
+            EditCommand::ShortsDraft { .. } => t!("세로 쇼츠 만들기"),
             EditCommand::NewSynthetic { kind, .. } => match kind {
                 crate::synthetic::Synthetic::Adjustment => t!("새 조정 레이어"),
                 crate::synthetic::Synthetic::ColorMatte { .. } => t!("새 색상 매트"),
@@ -2775,6 +2787,15 @@ fn execute(
     {
         return preset_layer(doc, active, *preset, (at, frames), track, marker_ripple);
     }
+    if let EditCommand::ShortsDraft {
+        asset,
+        start,
+        end,
+        captions,
+    } = command
+    {
+        return shorts::draft(doc, asset, (start, end), captions);
+    }
     let Document {
         assets,
         sequences,
@@ -3729,6 +3750,7 @@ fn execute(
         | EditCommand::NewBin
         | EditCommand::NewBinFromSelection { .. }
         | EditCommand::SequenceFromClip { .. }
+        | EditCommand::ShortsDraft { .. }
         | EditCommand::NewSynthetic { .. }
         | EditCommand::PresetLayer { .. }
         | EditCommand::SetMatteColor { .. }

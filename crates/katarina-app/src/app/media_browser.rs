@@ -1002,4 +1002,11 @@ mod tests {
         assert!(passes("mov", Kind::Video, Path::new("a.MOV")));
         assert_eq!(format_size(1536), "2 KB");
     }
+
+    #[test]
+    fn the_file_type_menu_lists_each_extension_once() {
+        let all = extensions();
+        let unique: HashSet<_> = all.iter().collect();
+        assert_eq!(unique.len(), all.len(), "{all:?}");
+    }
 }

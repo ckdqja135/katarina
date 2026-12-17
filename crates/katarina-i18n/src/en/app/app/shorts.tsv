@@ -1,0 +1,26 @@
+# crates/katarina-app/src/app/shorts.rs — 쇼츠 후보 창. 형식: crates/katarina-i18n/src/table.rs
+장면 전환 {n}번	{n} scene changes
+움직임이 많음	Lots of motion
+소리가 갑자기 커짐(+{db}dB)	Sound jumps (+{db} dB)
+소리가 큼	Loud sound
+화면 변화가 많음	Busy picture
+영상이 없는 항목입니다.	This item has no video.
+영상을 읽지 못했습니다: {error}	Could not read the video: {error}
+쇼츠 후보	Shorts Candidates
+프로젝트에 영상이 없습니다. 영상을 먼저 가져오세요.	The project has no video. Import a video first.
+원본	Source
+다시 찾기	Find Again
+후보 찾기	Find Candidates
+장면과 소리를 읽는 중… {percent}%	Reading scenes and sound… {percent}%
+취소	Cancel
+후보 찾기를 누르면 장면 전환, 움직임, 소리로 쇼츠가 될 만한 구간을 찾습니다.	Click Find Candidates to look for parts that would make good shorts, by scene changes, motion and sound.
+쓸 만한 구간을 찾지 못했습니다. 검은 화면, 멈춘 화면, 조용한 곳은 후보에서 뺍니다.	No usable parts were found. Black, frozen and quiet parts are left out.
+{start} – {end} ({length}초)	{start} – {end} ({length} s)
+점수 {score}	Score {score}
+소스에서 보기	Show in Source
+세로 쇼츠 만들기	Make Vertical Short
+자막 넣기	Add captions
+자막을 넣으려면 먼저 AI ▸ 받아쓰기로 대본을 만드세요.	To add captions, make a transcript first with AI ▸ Transcribe.
+AI {ai} · 신호 {signal}	AI {ai} · Signal {signal}
+유튜브에 올리기	Upload to YouTube
+만든 세로 쇼츠를 타임라인에 열고 유튜브에 올립니다.	Opens the vertical short on the timeline and uploads it to YouTube.

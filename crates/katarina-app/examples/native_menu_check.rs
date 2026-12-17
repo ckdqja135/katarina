@@ -223,6 +223,7 @@ mod mac {
             pick_effect_presets: Box::new(Vec::new),
             pick_effect_preset_export: Box::new(|_: &str| None),
             pick_save_file: Box::new(|_: &str, _: &str, _: &str| None),
+            pick_video: Box::new(|| None),
             templates: None,
             audio: AudioBackend::Disabled,
             // 녹음하지 않는다(장치는 녹음을 시작할 때에만 연다).
@@ -240,6 +241,8 @@ mod mac {
             // 사용자의 키체인은 건드리지 않는다. 키가 없으니 AI 요청도 나가지 않는다.
             keys: Arc::new(katarina_app::ai::MemoryKeys::default()),
             http: Arc::new(katarina_app::ai::curl::Curl),
+            // 유튜브 로그인도 사용자의 키체인에 두지 않는다.
+            youtube_secrets: Arc::new(katarina_app::youtube::MemorySecrets::default()),
             // 메뉴를 한국어 이름으로 찾는다(이 Mac의 언어와 상관없이).
             system_languages: || vec!["ko-KR".to_string()],
         };

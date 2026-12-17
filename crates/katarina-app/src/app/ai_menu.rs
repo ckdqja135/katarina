@@ -177,7 +177,7 @@ impl KatarinaApp {
     }
 
     /// 키체인에 있는 키들의 끝 네 글자(처음 부를 때 키체인을 읽는다).
-    fn ai_keys(&mut self) -> KeyTails {
+    pub(super) fn ai_keys(&mut self) -> KeyTails {
         if let Some(keys) = &self.ai.keys {
             return keys.clone();
         }
@@ -196,7 +196,7 @@ impl KatarinaApp {
     }
 
     /// `provider`의 키(쓸 때만 키체인에서 읽는다).
-    fn ai_key(&mut self, provider: Provider) -> Option<String> {
+    pub(super) fn ai_key(&mut self, provider: Provider) -> Option<String> {
         match self.services.keys.get(provider) {
             Ok(key) => key,
             Err(error) => {
@@ -266,6 +266,17 @@ impl KatarinaApp {
     }
 
     fn start_transcription(&mut self) {
+        let targets = self.transcribe_targets();
+        self.transcribe(targets);
+    }
+
+    /// 항목 `items`를 받아쓰기 시작한다(AI ▸ 받아쓰기와 같은 작업).
+    pub(super) fn transcribe_items(&mut self, items: &[AssetId]) {
+        let targets = self.targets_of(items);
+        self.transcribe(targets);
+    }
+
+    fn transcribe(&mut self, targets: Vec<Target>) {
         if self.ai.transcribing.is_some() {
             self.say(MessageKind::Info, t!("받아쓰기가 이미 진행 중입니다."));
             return;
@@ -274,7 +285,6 @@ impl KatarinaApp {
             self.say(MessageKind::Error, t!("FFmpeg를 찾지 못해 받아쓰기를 할 수 없습니다."));
             return;
         };
-        let targets = self.transcribe_targets();
         if targets.is_empty() {
             self.say(MessageKind::Info, t!("받아쓸 소리가 있는 항목이 없습니다."));
             return;

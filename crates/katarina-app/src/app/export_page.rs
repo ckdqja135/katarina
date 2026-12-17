@@ -1374,8 +1374,10 @@ fn audio_fields(ui: &mut Ui, s: &mut ExportSettings, source_rate: u32) {
             }
         });
         field(ui, t!("샘플 레이트"), |ui| {
+            // 소스와 일치는 실제로 담는 레이트를 보인다(MP3는 96 kHz 소스도 48 kHz로 담는다).
+            let source_hz = s.written_rate(source_rate);
             let label = |r: Option<u32>| match r {
-                None => tf!("소스와 일치({hz} Hz)", hz = source_rate),
+                None => tf!("소스와 일치({hz} Hz)", hz = source_hz),
                 Some(r) => format!("{r} Hz"),
             };
             combo(ui, t!("샘플 레이트"), label(s.sample_rate), None, |ui| {

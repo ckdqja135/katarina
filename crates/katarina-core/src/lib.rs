@@ -81,7 +81,7 @@ pub use model::{
 pub use multicam::{Camera, CameraPage, MAX_MERGED_AUDIO, MulticamAngle, MulticamAudio, MulticamSource};
 pub use project::{
     EditCommand, FILE_FORMAT, FILE_VERSION, Gap, HISTORY_LIMIT, HistoryEntry, ImportFolder, ManagedFile, ManagerPlan,
-    Moved, PlaceTrack, Project, ProjectFileError, ProjectSnapshot, TrackChange, playhead_after_removal,
+    Moved, PlaceTrack, Project, ProjectFileError, ProjectSnapshot, SHORTS_SIZE, TrackChange, playhead_after_removal,
 };
 pub use project_settings::{CaptureFormat, IngestAction, IngestSettings, ProjectSettings, ScratchDisks, TimeDisplay};
 pub use remap::{MAX_PAUSE, MAX_RAMP, Remap, RemapKeyChange, Run, SpeedKey};

@@ -28,6 +28,7 @@ pub mod process;
 pub mod remix;
 mod reverb;
 pub mod scene;
+pub mod shorts;
 pub mod speech;
 pub mod sync;
 mod synthetic;
