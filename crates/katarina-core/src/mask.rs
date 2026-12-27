@@ -164,7 +164,7 @@ impl MaskPath {
             let (a, b) = ((p.0 - prev.0, p.1 - prev.1), (next.0 - p.0, next.1 - p.1));
             let (la, lb) = (a.0.hypot(a.1), b.0.hypot(b.1));
             let fillet = (la > 1e-9 && lb > 1e-9 && radius > 0.0)
-                .then(|| ((a.0 / la, a.1 / la), (b.0 / lb, b.1 / lb)))
+                .then_some(((a.0 / la, a.1 / la), (b.0 / lb, b.1 / lb)))
                 .and_then(|(u, w)| {
                     // 들어오는 방향과 나가는 방향 사이의 꺾이는 각 φ.
                     let phi = (u.0 * w.0 + u.1 * w.1).clamp(-1.0, 1.0).acos();

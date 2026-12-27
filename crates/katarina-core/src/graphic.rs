@@ -1085,34 +1085,6 @@ impl crate::timeline::Sequence {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_and_reset_follow_filmcraft() {
-        let mut layer = GraphicLayer::text(TextLayer {
-            text: "  First line\nsecond".into(),
-            size: 600,
-            ..TextLayer::default()
-        });
-        assert_eq!(layer.display_name(0), "First line");
-        assert_eq!(GraphicLayer::shape(ShapeLayer::default()).display_name(2), "모양 03");
-        layer.look.stroke.on = true;
-        layer.transform.position = Some((10, 10));
-        layer.uid = 7;
-        let reset = layer.reset();
-        assert!(!reset.look.stroke.on && reset.transform.position.is_none());
-        assert_eq!(reset.as_text().unwrap().size, 600, "font size stays");
-        assert_eq!(reset.uid, 7);
-        let g = Graphic::new(1920, 1080, vec![layer]);
-        assert_eq!(g.clip_name(), "First line");
-        assert_ne!(g.source_id(), GRAPHIC_ASSET);
-        let json = serde_json::to_string(&g).unwrap();
-        assert_eq!(serde_json::from_str::<Graphic>(&json).unwrap(), g);
-    }
-}
-
 /// 자막 글의 `<i>`·`<b>`·`<u>`(닫는 태그까지, 대소문자 무시)를 글자 스타일로 바꾸고 다른 태그는 뺀다. `>`가
 /// 뒤에 없는 `<`는 그대로 두고, `&amp;`·`&lt;`·`&gt;`는 글자로 푼다.
 pub fn caption_runs(text: &str) -> (String, Vec<StyleRun>) {
@@ -1248,5 +1220,33 @@ impl crate::project::Project {
     /// 글꼴 `from`을 `to`로 바꾸면 바뀌는 곳의 수(바꾸지 않고 센다).
     pub fn font_replacements(&self, from: &str, to: &str) -> usize {
         self.sequences().map(|s| s.clone().replace_font(from, to)).sum()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_and_reset_follow_filmcraft() {
+        let mut layer = GraphicLayer::text(TextLayer {
+            text: "  First line\nsecond".into(),
+            size: 600,
+            ..TextLayer::default()
+        });
+        assert_eq!(layer.display_name(0), "First line");
+        assert_eq!(GraphicLayer::shape(ShapeLayer::default()).display_name(2), "모양 03");
+        layer.look.stroke.on = true;
+        layer.transform.position = Some((10, 10));
+        layer.uid = 7;
+        let reset = layer.reset();
+        assert!(!reset.look.stroke.on && reset.transform.position.is_none());
+        assert_eq!(reset.as_text().unwrap().size, 600, "font size stays");
+        assert_eq!(reset.uid, 7);
+        let g = Graphic::new(1920, 1080, vec![layer]);
+        assert_eq!(g.clip_name(), "First line");
+        assert_ne!(g.source_id(), GRAPHIC_ASSET);
+        let json = serde_json::to_string(&g).unwrap();
+        assert_eq!(serde_json::from_str::<Graphic>(&json).unwrap(), g);
     }
 }
