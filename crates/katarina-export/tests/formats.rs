@@ -615,6 +615,53 @@ fn audio_only_formats() {
     assert_eq!(streams[0]["bits_per_raw_sample"], "24");
 }
 
+/// 시퀀스와 다른 샘플 레이트로 담아도 끝까지 담는다: 원본 레이트마다, 형식마다 길이와 마지막 신호음을 본다.
+#[test]
+fn a_different_output_sample_rate_keeps_the_ending() {
+    let fx = Fixture::new();
+    for source_rate in [44_100, 48_000] {
+        let clip = fx.path(&format!("원본{source_rate}.mp4"));
+        let spec = ClipSpec {
+            frames: 150,
+            audio: Some(source_rate),
+            ..ClipSpec::standard()
+        };
+        kit::make_clip(&fx.tools, &clip, &spec);
+        let info = probe(&fx.tools, &clip).unwrap();
+        // 통째로 놓은 것과, 자르고 이어 붙인 것.
+        for (cut, keep, frames) in [("전체", vec![(0, 150)], 150), ("컷", vec![(0, 60), (90, 150)], 120)] {
+            let plan = kit::project_keeping(info.clone(), &keep).render_plan().unwrap();
+            assert_eq!(plan.sample_rate, source_rate);
+            for (format, ext) in [
+                (Format::Mp3, "mp3"),
+                (Format::Aac, "m4a"),
+                (Format::Wav, "wav"),
+                (Format::Flac, "flac"),
+                (Format::H264, "mp4"),
+            ] {
+                for rate in [44_100, 48_000] {
+                    let out = fx.path(&format!("{source_rate}-{cut}-{rate}.{ext}"));
+                    let s = ExportSettings {
+                        sample_rate: Some(rate),
+                        ..settings(format)
+                    };
+                    let what = format!("{source_rate} {cut} -> {ext} {rate}");
+                    assert_eq!(
+                        fx.export(plan.clone(), &out, &s),
+                        ExportStatus::Succeeded(out.clone()),
+                        "{what}"
+                    );
+                    let audio = kit::decode_audio_by_time(&fx.tools, &out, 48_000);
+                    // 30fps라 한 프레임이 1600샘플이다. MP3·AAC는 끝을 한 패킷쯤 채운다.
+                    assert!(audio.len().abs_diff(frames * 1600) <= 2400, "{what}: {}", audio.len());
+                    let last = kit::find_bursts(&audio, 48_000).last().unwrap().onset;
+                    assert!(last.abs_diff((frames - 15) * 1600) <= 96, "{what}: {last}");
+                }
+            }
+        }
+    }
+}
+
 /// 소리만 내보낼 때의 진행률은 `total_size=` 줄을 예상 크기와 견준다. 실제 FFmpeg가 그 줄을 쓰고 마지막
 /// 값이 예상 크기(PCM은 정확하다)와 맞는지 본다.
 #[test]

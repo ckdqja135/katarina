@@ -1489,9 +1489,9 @@ impl Graph {
                 .collect();
             let label = format!("{prefix}p{k}");
             self.statements.push(format!(
-                "[{input}]aresample=async=1:first_pts={first}{},apad,atrim=end_sample={count},asetpts=PTS-STARTPTS,\
+                "[{input}]{},apad,atrim=end_sample={count},asetpts=PTS-STARTPTS,\
                  aresample={r},apad,atrim=end_sample={n},asetpts=PTS-STARTPTS{fades},adelay=delays={}S:all=1,{STEREO}[{label}]",
-                channel_map(stream.channels, picked(asset)),
+                source_audio(stream.sample_rate, first, &channel_map(stream.channels, picked(asset))),
                 a - base,
             ));
             labels.push(label);
@@ -1566,9 +1566,9 @@ impl Graph {
         let (fade, effects, animation, fx) = sound;
         let animation = animation.and_then(|i| plan.animations.get(i));
         self.statements.push(format!(
-            "[{input}]aresample=async=1:first_pts={first}{},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
+            "[{input}]{},apad,atrim=end_sample={},asetpts=PTS-STARTPTS{}{},\
              apad,atrim=end_sample={out_len},asetpts=(N+({}))/SR/TB{}{}{},asetpts=PTS-STARTPTS,{STEREO}[{out}]",
-            channel_map(stream.channels, picked(asset)),
+            source_audio(stream.sample_rate, first, &channel_map(stream.channels, picked(asset))),
             last - first,
             if timing.pace.reverse { ",areverse" } else { "" },
             tempo(
@@ -2790,9 +2790,8 @@ pub fn audio_part(
     output_rate: u32,
     channels: &str,
 ) -> Part {
-    // first_pts: 첫 샘플보다 앞선 프리롤은 버리고, 오디오가 늦게 시작하면 무음으로 채운다.
     let first = spans.iter().map(|s| s.src_start).min().unwrap_or(0);
-    let head = format!("[{input}]aresample=async=1:first_pts={first}{channels},apad");
+    let head = format!("[{input}]{},apad", source_audio(source_rate, first, channels));
     let ranges: Vec<(i64, i64)> = spans.iter().map(|s| (s.src_start, s.src_start + s.src_len)).collect();
     let tails: Vec<String> = spans
         .iter()
@@ -2806,6 +2805,13 @@ pub fn audio_part(
         })
         .collect();
     cut(head, prefix, "a", "asplit", "atrim", "asetpts", &ranges, fades, &tails)
+}
+
+/// 원본의 소리를 `first`번 샘플부터 그대로 내는 필터(뒤에 `channels`). 첫 샘플보다 앞선 프리롤은 버리고, 소리가 늦게
+/// 시작하면 무음으로 채운다. 뒤에서 샘플 번호로 자르므로 원본의 레이트를 적어 둔다: 비워 두면 FFmpeg가 출력
+/// 레이트로의 변환을 여기로 당겨 와, 44.1 kHz 원본을 48 kHz로 내보낼 때 끝이 잘린다.
+fn source_audio(rate: u32, first: i64, channels: &str) -> String {
+    format!("aresample={rate}:async=1:first_pts={first}{channels}")
 }
 
 /// 섞기 전에 모든 소리 조각을 맞추는 형식.
@@ -3106,7 +3112,7 @@ mod tests {
         assert_eq!(
             part.statements,
             [
-                "[0:1]aresample=async=1:first_pts=160160,apad,asplit=2[g0a0][g0a1]",
+                "[0:1]aresample=48000:async=1:first_pts=160160,apad,asplit=2[g0a0][g0a1]",
                 // 출력 경계 0 → 33634(21프레임) → 128128(80프레임). 소스 시작은 각각 반올림.
                 "[g0a0]atrim=start_pts=160160:end_pts=193794,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at0]",
                 "[g0a1]atrim=start_pts=385986:end_pts=480480,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at1]",
@@ -3121,7 +3127,7 @@ mod tests {
         assert_eq!(
             part.statements,
             [
-                "[0:1]aresample=async=1:first_pts=147000,apad,atrim=start_pts=147000:end_pts=177870,asetpts=PTS-STARTPTS,\
+                "[0:1]aresample=44100:async=1:first_pts=147000,apad,atrim=start_pts=147000:end_pts=177870,asetpts=PTS-STARTPTS,\
               aresample=48000,apad,atrim=end_sample=33600,aformat=sample_fmts=fltp:channel_layouts=stereo[g0at0]"
             ]
         );
@@ -3137,7 +3143,7 @@ mod tests {
             audio_part("0:1", "g0", &spans, &[], 48_000, 48_000, &channel_map(channels, &[])).statements[0].clone()
         };
         // 모노는 두 쪽에 그대로(FilmCraft와 같이 −3dB로 나누지 않는다).
-        assert!(head(1).starts_with("[0:1]aresample=async=1:first_pts=0,pan=stereo|c0=c0|c1=c0,apad,"));
+        assert!(head(1).starts_with("[0:1]aresample=48000:async=1:first_pts=0,pan=stereo|c0=c0|c1=c0,apad,"));
         // 5.1은 BS.775로 접는다(LFE는 버린다).
         assert!(head(6).contains(",pan=stereo|c0=c0+0.70711*c2+0.70711*c4|c1=c1+0.70711*c2+0.70711*c5,apad,"));
         // 4채널은 앞 두 채널만.

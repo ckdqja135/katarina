@@ -217,7 +217,9 @@ pub fn audio_command(tools: &FfmpegTools, plan: &RenderPlan, from: SeqFrame, sam
     let mut graph = graph::Graph::default();
     let max_gap = plan.output.frame_rate.units_to_frame(AUDIO_MAX_GAP_MS, 1000);
     let mix = plan.mix_from(from);
-    if !graph.audio(plan, &lanes, &mix, max_gap, AUDIO_MAX_INPUTS, "anull", "out") {
+    // 장치 레이트로의 변환은 샘플 번호로 자르고 섞은 뒤에만 한다.
+    let tail = format!("aformat=sample_rates={}", plan.sample_rate);
+    if !graph.audio(plan, &lanes, &mix, max_gap, AUDIO_MAX_INPUTS, &tail, "out") {
         return None;
     }
     let mut cmd = command(&tools.ffmpeg);

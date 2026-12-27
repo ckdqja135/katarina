@@ -15,7 +15,7 @@ use crate::MediaInfo;
 pub const STILL_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp", "gif"];
 
 /// 이보다 긴 시퀀스는 번호가 잘못 붙은 것이다(이름의 날짜 따위, FilmCraft와 같다).
-const MAX_FRAMES: u64 = 1_000_000;
+pub(crate) const MAX_FRAMES: u64 = 1_000_000;
 
 /// 원본이 이미지 시퀀스일 때의 정보([`MediaInfo::image_sequence`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -192,5 +192,42 @@ mod tests {
                 "s_0007.png"
             ]
         );
+    }
+
+    #[test]
+    fn a_project_with_an_impossibly_long_sequence_is_damaged() {
+        let info = MediaInfo {
+            path: PathBuf::from("/d/s_0001.png"),
+            kind: crate::MediaKind::Movie,
+            frame_rate: crate::FrameRate::new(25, 1).unwrap(),
+            frame_count: MAX_FRAMES as i64,
+            video: Some(crate::VideoStreamInfo {
+                hdr: None,
+                interlaced: false,
+                pixel_aspect: None,
+                index: 0,
+                codec: "png".into(),
+                width: 64,
+                height: 64,
+                pix_fmt: "rgb24".into(),
+                color_space: None,
+            }),
+            audio: None,
+            notices: Vec::new(),
+            timecode: None,
+            synthetic: None,
+            identity: None,
+            image_sequence: Some(ImageSequence::default()),
+        };
+        let mut project = crate::Project::new();
+        project.apply(crate::EditCommand::Import(info)).unwrap();
+        let json = project.to_json();
+        assert!(crate::Project::from_json(&json).is_ok());
+        let long = json.replace("\"frame_count\": 1000000", "\"frame_count\": 9223372036854775807");
+        assert_ne!(long, json);
+        assert!(matches!(
+            crate::Project::from_json(&long),
+            Err(crate::ProjectFileError::Damaged(_))
+        ));
     }
 }

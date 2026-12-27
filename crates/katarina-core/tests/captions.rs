@@ -11,6 +11,15 @@ fn fps30() -> FrameRate {
     FrameRate::new(30, 1).unwrap()
 }
 
+#[test]
+fn srt_times_with_stray_letters_are_skipped() {
+    // 밀리초 세 바이트째가 한글 가운데여도 멈추지 않는다.
+    let srt = "1\n00:00:01,1초 --> 00:00:02,000\n앞\n\n2\n00:00:03,5 --> 00:00:04,000\n뒤\n";
+    let cues = parse_srt(srt, fps30());
+    assert_eq!(cues.len(), 1);
+    assert_eq!((cues[0].start, cues[0].text.as_str()), (105, "뒤"));
+}
+
 /// 12초(360프레임) 영상 하나를 가져와 V1·A1에 놓은 프로젝트.
 fn loaded() -> Project {
     let info = MediaInfo {

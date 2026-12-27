@@ -467,7 +467,8 @@ fn assemble(
         graph.video(plan, &plan.segments, size, "bicubic", max_gap, MAX_INPUTS, &tail, out);
     }
     let audio = pass != Pass::First && settings.has_audio(plan) && {
-        let mut tail = format!("asettb=expr=1/{},asetpts=N", plan.sample_rate);
+        // 출력 레이트로의 변환은 샘플 번호로 자르고 섞은 뒤에만 한다(레이트를 적지 않으면 FFmpeg가 앞으로 당긴다).
+        let mut tail = format!("aformat=sample_rates={0},asettb=expr=1/{0},asetpts=N", plan.sample_rate);
         if settings.channel_count() == 6 {
             // 소리는 스테레오로 섞으므로 5.1은 왼쪽·오른쪽 앞에 두고 나머지 채널은 비운다.
             tail.push_str(",pan=5.1|FL=c0|FR=c1");
@@ -1059,11 +1060,11 @@ mod tests {
                 "[v0v1]trim=start_pts=240:end_pts=360,setpts=PTS-STARTPTS[v0vt1]",
                 "[v0vt0][v0vt1]concat=n=2:v=1:a=0,settb=expr=1/30,setpts=N,\
                  setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv[v]",
-                "[1:1]aresample=async=1:first_pts=0,apad,asplit=2[a0x0a0][a0x0a1]",
+                "[1:1]aresample=48000:async=1:first_pts=0,apad,asplit=2[a0x0a0][a0x0a1]",
                 "[a0x0a0]atrim=start_pts=0:end_pts=192000,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a0x0at0]",
                 "[a0x0a1]atrim=start_pts=384000:end_pts=576000,asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:channel_layouts=stereo[a0x0at1]",
                 "[a0x0at0][a0x0at1]concat=n=2:v=0:a=1,anull[a0]",
-                "[a0]asettb=expr=1/48000,asetpts=N[a]",
+                "[a0]aformat=sample_rates=48000,asettb=expr=1/48000,asetpts=N[a]",
             ]
         );
         let tail = &args[args.iter().position(|a| a == "-map").unwrap()..];
@@ -1157,7 +1158,7 @@ mod tests {
         );
         assert!(graph.contains("trim=start_pts=540:end_pts=600"), "{graph}");
         assert!(
-            graph.contains("[3:1]aresample=async=1:first_pts=864000,apad,atrim=start_pts=864000:end_pts=960000"),
+            graph.contains("[3:1]aresample=48000:async=1:first_pts=864000,apad,atrim=start_pts=864000:end_pts=960000"),
             "{graph}"
         );
         assert!(graph.contains("[v0vt0][v1vt0]concat=n=2:v=1:a=0"), "{graph}");
@@ -1717,7 +1718,7 @@ mod tests {
         assert_eq!(
             value_after(&args, "-filter_complex"),
             "anullsrc=r=48000:cl=stereo,atrim=end_sample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[as];\
-             [as]asettb=expr=1/48000,asetpts=N[a]"
+             [as]aformat=sample_rates=48000,asettb=expr=1/48000,asetpts=N[a]"
         );
         assert_eq!(args.iter().filter(|a| *a == "-i").count(), 0);
     }

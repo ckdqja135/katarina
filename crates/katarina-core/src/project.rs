@@ -2508,6 +2508,12 @@ impl Project {
         if !doc.synthetic.iter().all(SyntheticItem::is_valid) {
             return Err(ProjectFileError::Damaged("bad synthetic item".into()));
         }
+        // 장마다 목록을 만들므로 가져올 때와 같은 상한을 지킨다.
+        let too_long =
+            |i: &MediaInfo| i.image_sequence.is_some() && i.frame_count > crate::image_sequence::MAX_FRAMES as i64;
+        if doc.assets.iter().any(|a| too_long(&a.info)) {
+            return Err(ProjectFileError::Damaged("image sequence with too many frames".into()));
+        }
         let largest_asset = doc
             .assets
             .iter()

@@ -24,6 +24,9 @@ use crate::tools::{FfmpegTools, ToolError};
 const VFR_TOLERANCE: f64 = 0.005;
 /// 오디오가 이보다 늦게 시작하면 알린다(마이크로초).
 const AUDIO_LATE_NOTICE_US: i64 = 10_000;
+/// 소리가 영상보다 이만큼 넘게 길면 원본의 길이를 소리 끝까지로 본다(마이크로초). 그 안쪽은 소리 코덱이 마지막
+/// 패킷을 채운 것이라 영상 길이를 그대로 쓴다.
+const AUDIO_TAIL_US: i64 = 50_000;
 /// ffprobe가 이 시간 안에 끝나지 않으면 포기한다. 로컬 MP4는 보통 0.1초 안에 끝난다.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
 /// ffprobe 출력 상한. 필요한 항목만 요청하므로 정상 파일은 수 KB다.
@@ -229,9 +232,58 @@ fn probe_with_timeout(
         });
     }
     let mut info = interpret(&String::from_utf8_lossy(&output.stdout), path)?;
+    if info.kind == MediaKind::AudioOnly && info.audio.as_ref().is_some_and(|a| a.codec == "mp3") {
+        // 머리말(Xing)이 없는 가변 비트 전송률 MP3는 길이가 첫 비트 전송률로 어림한 값이다.
+        match mp3_samples(tools, &info.path, info.frame_rate.num(), cancel, timeout) {
+            Ok(Some(samples)) => info.frame_count = real_mp3_length(info.frame_count, samples),
+            Ok(None) => {}
+            Err(RunError::Cancelled) => return Err(ProbeError::Cancelled),
+            Err(_) => log::warn!("could not count the mp3 packets; the estimated length is used"),
+        }
+    }
     // 다시 연결할 때 같은 파일인지 보려고 크기와 내용 지문을 적어 둔다(읽지 못하면 그 검사만 건너뛴다).
     info.identity = katarina_core::relink::identity_of(&info.path).ok();
     Ok(info)
+}
+
+/// MP3의 패킷을 끝까지 세어 샘플 수를 구한다(디코딩하지 않아 한 시간짜리도 금방 끝난다).
+fn mp3_samples(
+    tools: &FfmpegTools,
+    path: &Path,
+    sample_rate: u32,
+    cancel: &AtomicBool,
+    timeout: Duration,
+) -> Result<Option<i64>, RunError> {
+    let mut ffprobe = command(&tools.ffprobe);
+    ffprobe
+        .args(["-v", "error", "-protocol_whitelist", "file", "-select_streams", "a:0"])
+        .args([
+            "-count_packets",
+            "-show_entries",
+            "stream=nb_read_packets",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(path);
+    let limits = Limits {
+        timeout,
+        max_stdout: MAX_PROBE_OUTPUT,
+        cancel,
+    };
+    let output = run_limited(&mut ffprobe, limits)?;
+    let packets: Option<i64> = String::from_utf8_lossy(&output.stdout).trim().parse().ok();
+    // 한 패킷은 MPEG-1(32 kHz 이상)이면 1152샘플, MPEG-2·2.5면 576샘플이다.
+    Ok(packets.map(|n| n * if sample_rate >= 32_000 { 1152 } else { 576 }))
+}
+
+/// 머리말의 길이 `listed`가 실제로 센 `counted`와 인코더 지연·채움(몇 패킷)보다 더 다르면 센 것을 쓴다.
+fn real_mp3_length(listed: i64, counted: i64) -> i64 {
+    const PADDING: i64 = 4 * 1152;
+    if counted > 0 && (counted - listed).abs() > PADDING {
+        counted
+    } else {
+        listed
+    }
 }
 
 /// 번호 붙은 사진 `path`부터의 이미지 시퀀스를 검사한다(파일 ▸ 이미지 시퀀스 가져오기…, FilmCraft와 같다): 같은 폴더에서
@@ -401,6 +453,16 @@ pub fn interpret(json: &str, path: PathBuf) -> Result<MediaInfo, ProbeError> {
             if frame_count <= 0 {
                 problems.push(Unsupported::Duration);
             }
+        }
+        // 화면이 먼저 끝나는 영상(화면 녹화 등)은 소리 끝까지가 길이다. 남은 동안 마지막 그림이 이어진다.
+        if kind == MediaKind::Movie
+            && frame_count > 0
+            && let Some(rate) = frame_rate
+            && first.duration_ts.is_some()
+            && let Some(end) = end_on_grid(first, audio_base, format, format_start_us, rate, false)
+            && end - frame_count > rate.units_to_frame(AUDIO_TAIL_US, 1_000_000)
+        {
+            frame_count = end;
         }
         audio = Some(AudioStreamInfo {
             index: first.index,
@@ -720,6 +782,31 @@ mod tests {
             Err(ProbeError::Unsupported(reasons)) => reasons,
             other => panic!("expected an unsupported input, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn sound_that_outlasts_the_picture_sets_the_length() {
+        let frames = |audio_ts: i64| {
+            let mut v = base();
+            v["streams"][1]["duration_ts"] = json!(audio_ts);
+            run(&v).unwrap().frame_count
+        };
+        // 그림은 12초, 소리는 14초.
+        assert_eq!(frames(14 * 48_000), 420);
+        // 마지막 AAC 패킷이 채운 만큼(21ms)과 더 짧은 소리는 길이를 바꾸지 않는다.
+        assert_eq!(frames(12 * 48_000 + 1024), 360);
+        assert_eq!(frames(10 * 48_000), 360);
+        // 길이를 모르는 소리는 보지 않는다.
+        let mut v = base();
+        v["streams"][1].as_object_mut().unwrap().remove("duration_ts");
+        assert_eq!(run(&v).unwrap().frame_count, 360);
+    }
+
+    #[test]
+    fn a_counted_mp3_length_replaces_only_a_wrong_estimate() {
+        assert_eq!(real_mp3_length(2_400_000, 2_646_144), 2_646_144);
+        assert_eq!(real_mp3_length(2_646_000, 2_648_448), 2_646_000);
+        assert_eq!(real_mp3_length(2_646_000, 0), 2_646_000);
     }
 
     #[test]
@@ -1164,6 +1251,7 @@ mod tests {
         assert_eq!(run(&v).unwrap().frame_count, 360);
         v["streams"][0].as_object_mut().unwrap().remove("nb_frames");
         v["format"]["duration"] = json!("11.5");
+        v["streams"][1]["duration_ts"] = json!(552_000);
         assert_eq!(run(&v).unwrap().frame_count, 345);
         v["format"].as_object_mut().unwrap().remove("duration");
         assert_eq!(reasons(&v), [Unsupported::Duration]);
@@ -1178,11 +1266,11 @@ mod tests {
         assert_eq!(info.frame_count, 375);
         assert_eq!(info.notices, [MediaNotice::VideoStartsLate { millis: 500 }]);
 
-        // 오디오가 0.25초 늦게 시작.
+        // 오디오가 0.25초 늦게 시작: 소리가 끝나는 12.25초까지가 길이다.
         let mut v = base();
         v["streams"][1]["start_pts"] = json!(12_000);
         let info = run(&v).unwrap();
-        assert_eq!(info.frame_count, 360);
+        assert_eq!(info.frame_count, 368);
         assert_eq!(info.notices, [MediaNotice::AudioStartsLate { millis: 250 }]);
 
         // 컨테이너 자체가 0이 아닌 시각에서 시작해도 상대 시각으로 센다.

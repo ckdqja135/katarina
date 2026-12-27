@@ -343,7 +343,7 @@ fn srt_millis(s: &str) -> Option<i64> {
     let (hms, ms) = s.split_once([',', '.'])?;
     let mut parts = hms.split(':').map(|p| p.parse::<i64>().ok());
     let (h, m, sec) = (parts.next()??, parts.next()??, parts.next()??);
-    let ms: i64 = format!("{ms:0<3}")[..3].parse().ok()?;
+    let ms: i64 = format!("{ms:0<3}").get(..3)?.parse().ok()?;
     Some(((h * 60 + m) * 60 + sec) * 1000 + ms)
 }
 

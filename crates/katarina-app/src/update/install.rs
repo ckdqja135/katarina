@@ -10,8 +10,8 @@
 //! 3. 임시 폴더에 받아 SHA-256을 확인한다.
 //! 4. macOS: 디스크 이미지를 연결해(`hdiutil`) 앱을 번들 옆 숨은 자리에 복사하고(`ditto`) 서명을 확인한
 //!    뒤(`codesign`), 원래 번들과 이름을 맞바꾸고 옛 번들을 지운다. Windows: zip을 실행 파일 옆 숨은 폴더에
-//!    풀고(`tar`), 파일마다 지울 수 없는 옛 것(실행 중인 exe)은 이름을 바꿔 비켜 놓고 새 것을 옮긴다. 비켜 놓은
-//!    파일은 다음에 시작할 때 지운다([`remove_leftovers`]).
+//!    풀고(`tar`), 파일마다 옛 것의 이름을 바꿔 비켜 놓고 새 것을 옮긴다. 옮기지 못하면 모두 되돌린다. 비켜
+//!    놓은 파일은 지우고, 지울 수 없는 것(실행 중인 exe)은 다음에 시작할 때 지운다([`remove_leftovers`]).
 //! 5. 돌려준 [`Relaunch`]는 "다시 시작"에서 부른다: 이 프로세스가 끝나기를 기다렸다가 새 앱을 여는 작은
 //!    도우미(macOS `sh`, Windows PowerShell)를 띄운다.
 //!
@@ -383,22 +383,56 @@ fn install_folder(zip: &Path, folder: &Path, cancel: &AtomicBool) -> Result<(), 
     result
 }
 
-/// `from` 아래의 파일을 `to`의 같은 자리로 옮긴다. 지울 수 없는 옛 파일(실행 중인 exe)은 이름을 바꿔 비켜 놓는다.
+/// `from` 아래의 파일을 `to`의 같은 자리로 옮긴다. 옛 파일은 이름을 바꿔 비켜 놓았다가 다 옮긴 뒤 지운다(실행 중인
+/// exe는 지울 수 없어 남는다). 하나라도 옮기지 못하면 모두 되돌려 놓는다.
 fn replace_files(from: &Path, to: &Path) -> io::Result<()> {
+    let mut moved = Vec::new();
+    let result = move_files(from, to, &mut moved);
+    if result.is_ok() {
+        for (_, aside) in &moved {
+            if let Some(aside) = aside {
+                let _ = fs::remove_file(aside);
+            }
+        }
+    } else {
+        put_back(&moved);
+    }
+    result
+}
+
+/// [`move_files`]가 손댄 자리를 되돌린다.
+fn put_back(moved: &[(PathBuf, Option<PathBuf>)]) {
+    for (dest, aside) in moved.iter().rev() {
+        let _ = fs::remove_file(dest);
+        if let Some(aside) = aside
+            && let Err(e) = fs::rename(aside, dest)
+        {
+            log::warn!("could not restore {}: {e}", dest.display());
+        }
+    }
+}
+
+/// [`replace_files`]의 옮기기. 손댄 자리마다 (새 파일 자리, 비켜 놓은 옛 파일)을 `moved`에 적는다.
+fn move_files(from: &Path, to: &Path, moved: &mut Vec<(PathBuf, Option<PathBuf>)>) -> io::Result<()> {
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let (source, dest) = (entry.path(), to.join(entry.file_name()));
         if entry.file_type()?.is_dir() {
             fs::create_dir_all(&dest)?;
-            replace_files(&source, &dest)?;
+            move_files(&source, &dest, moved)?;
             continue;
         }
-        if dest.exists() && fs::remove_file(&dest).is_err() {
+        let aside = if dest.exists() {
             let mut aside = dest.clone().into_os_string();
             aside.push(LEFTOVER);
+            let aside = PathBuf::from(aside);
             let _ = fs::remove_file(&aside);
             fs::rename(&dest, &aside)?;
-        }
+            Some(aside)
+        } else {
+            None
+        };
+        moved.push((dest.clone(), aside));
         fs::rename(&source, &dest)?;
     }
     Ok(())
@@ -630,6 +664,52 @@ mod tests {
         // 새 것이 없으면 옛 것을 되돌려 놓는다.
         assert!(swap(&new, &bundle).is_err());
         assert!(bundle.join("Contents/new").is_file());
+    }
+
+    #[test]
+    fn a_failed_replacement_puts_every_old_file_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("app"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        for name in ["ffmpeg.exe", "katarina.exe"] {
+            fs::write(from.join(name), b"new").unwrap();
+            fs::write(to.join(name), b"old").unwrap();
+        }
+        fs::write(from.join("added.txt"), b"new").unwrap();
+        // 폴더가 있어야 할 자리에 파일이 있어 옮기기가 실패한다. 읽는 차례와 상관없이 결과는 같아야 한다.
+        fs::create_dir_all(from.join("licenses")).unwrap();
+        fs::write(to.join("licenses"), b"old").unwrap();
+        assert!(replace_files(&from, &to).is_err());
+        for name in ["ffmpeg.exe", "katarina.exe", "licenses"] {
+            assert_eq!(fs::read(to.join(name)).unwrap(), b"old", "{name}");
+        }
+        assert_eq!(
+            fs::read_dir(&to).unwrap().count(),
+            3,
+            "nothing new or moved aside is left"
+        );
+    }
+
+    #[test]
+    fn moved_files_are_put_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, to) = (dir.path().join("new"), dir.path().join("app"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        fs::write(from.join("katarina.exe"), b"new").unwrap();
+        fs::write(from.join("added.txt"), b"new").unwrap();
+        fs::write(to.join("katarina.exe"), b"old").unwrap();
+        let mut moved = Vec::new();
+        move_files(&from, &to, &mut moved).unwrap();
+        assert_eq!(fs::read(to.join("katarina.exe")).unwrap(), b"new");
+        put_back(&moved);
+        assert_eq!(fs::read(to.join("katarina.exe")).unwrap(), b"old");
+        assert_eq!(
+            fs::read_dir(&to).unwrap().count(),
+            1,
+            "nothing new or moved aside is left"
+        );
     }
 
     #[test]

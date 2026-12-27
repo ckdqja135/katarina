@@ -400,6 +400,58 @@ fn frame_count_matches_the_plan_even_past_the_end_of_the_file() {
     assert!(audio[10 * 1600 * 2..].iter().all(|s| *s == 0.0));
 }
 
+/// 화면이 먼저 끝나는 영상(화면 녹화)은 소리 끝까지 쓰고, 장치 레이트가 달라도 미리 듣기가 잘리지 않는다.
+#[test]
+fn a_clip_whose_sound_outlasts_the_picture_plays_to_the_end() {
+    let fx = Fixture::new();
+    let long = fx.clip(
+        "long.mp4",
+        &ClipSpec {
+            audio: Some(44_100),
+            ..ClipSpec::standard()
+        },
+    );
+    let path = fx.dir.path().join("녹화.mp4");
+    kit::run(
+        std::process::Command::new(&fx.tools.ffmpeg)
+            .args(["-v", "error", "-y", "-t", "10", "-i"])
+            .arg(&long.path)
+            .arg("-i")
+            .arg(&long.path)
+            .args(["-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-c:a", "copy"])
+            .arg(&path),
+    );
+    let info = probe(&fx.tools, &path).unwrap();
+    assert_eq!(info.frame_count, 360);
+    let plan = plan_keeping(&info, &[(0, 360)]);
+    let numbers = fx.frame_numbers(&plan, &plan.segments);
+    assert_eq!((numbers.len(), numbers[299], numbers[359]), (360, 299, 299));
+    // 장치가 48 kHz여도 12초를 다 낸다.
+    let audio = fx.audio(&plan, SeqFrame(0), 48_000);
+    assert!((audio.len() as i64 - 12 * 48_000 * 2).abs() <= 200, "{}", audio.len());
+    assert!(
+        audio[(23 * 24_000 + 100) * 2..][..2000].iter().any(|s| s.abs() > 0.1),
+        "the last tone"
+    );
+}
+
+/// 머리말이 없는 가변 비트 전송률 MP3도 실제 길이로 가져온다.
+#[test]
+fn an_mp3_without_a_length_header_is_measured() {
+    let fx = Fixture::new();
+    let path = fx.dir.path().join("vbr.mp3");
+    kit::run(
+        std::process::Command::new(&fx.tools.ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg("sine=f=440:r=44100:d=60,volume='if(lt(t,10),1,0)':eval=frame")
+            .args(["-c:a", "libmp3lame", "-q:a", "4", "-write_xing", "0"])
+            .arg(&path),
+    );
+    let info = probe(&fx.tools, &path).unwrap();
+    let seconds = info.frame_count as f64 / info.frame_rate.as_f64();
+    assert!((seconds - 60.0).abs() < 0.2, "{seconds}");
+}
+
 #[test]
 fn audio_is_cut_at_exact_samples() {
     let fx = Fixture::new();
