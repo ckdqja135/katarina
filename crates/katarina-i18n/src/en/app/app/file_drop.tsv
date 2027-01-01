@@ -1,0 +1,5 @@
+# crates/katarina-app/src/app/file_drop.rs — 파일 끌어 놓기. 형식: crates/katarina-i18n/src/table.rs
+타임라인에 놓기 ({count}개)	Place on Timeline ({count})
+프로젝트로 가져오기 ({count}개)	Import to Project ({count})
+다른 파일을 가져오는 중입니다. 끝난 뒤 다시 놓으세요.	Another import is in progress. Drop the files again when it finishes.
+놓은 파일을 가져왔습니다.	Dropped files imported.

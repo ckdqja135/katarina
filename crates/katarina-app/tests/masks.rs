@@ -415,9 +415,9 @@ fn the_mask_pen_places_points_pulls_handles_and_closes_the_shape() {
 
 #[test]
 fn the_anchor_point_drags_without_moving_the_picture_and_side_handles_change_one_axis() {
+    // 클립을 골라 두어 모션 상자가 이미 그려져 있다.
     let mut e = editor();
-    e.harness.get_by_label("모션").click();
-    e.steps(2);
+    assert!(e.app().motion_box().is_some());
     let picture = e.app().program_picture().unwrap();
     let per_point = 320.0 / f64::from(picture.width());
     // 기준점(⊕)은 화면 가운데. 끌면 기준점과 위치가 함께 옮겨진다.

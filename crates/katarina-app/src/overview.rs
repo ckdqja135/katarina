@@ -17,6 +17,8 @@ use katarina_media::overview::{self, Thumbnail};
 
 /// 썸네일 높이(점). FilmCraft와 같다.
 pub const THUMBNAIL_HEIGHT: u32 = 160;
+/// 모션 상자가 화면 밖까지 보이는 장의 높이(점).
+const STILL_HEIGHT: u32 = 480;
 /// 동시에 돌리는 FFmpeg 수.
 const WORKERS: usize = 2;
 
@@ -37,6 +39,7 @@ enum Entry<T> {
 enum Job {
     Thumbnail { asset: MediaAsset, frame: i64 },
     Peaks { asset: MediaAsset },
+    Still { asset: MediaAsset, frame: i64 },
 }
 
 enum Done {
@@ -48,6 +51,10 @@ enum Done {
         path: PathBuf,
         result: Result<Vec<(f32, f32)>, String>,
     },
+    Still {
+        key: (PathBuf, i64),
+        result: Result<Thumbnail, String>,
+    },
 }
 
 pub struct OverviewCache {
@@ -55,6 +62,9 @@ pub struct OverviewCache {
     tools: Option<FfmpegTools>,
     thumbnails: HashMap<(PathBuf, i64), Entry<TextureHandle>>,
     peaks: HashMap<PathBuf, Entry<Arc<Peaks>>>,
+    /// 마지막으로 만든 큰 장([`Self::still`])과 만들고 있는 것. 재생 헤드를 따라 바뀌므로 하나만 둔다.
+    still: Option<((PathBuf, i64), Entry<TextureHandle>)>,
+    still_pending: bool,
     jobs: Option<Sender<(FfmpegTools, Job)>>,
     done: Receiver<Done>,
     cancel: Arc<AtomicBool>,
@@ -86,6 +96,10 @@ impl OverviewCache {
                                 path: asset.info.path.clone(),
                                 result: overview::peaks(&tools, &asset, &cancel),
                             },
+                            Job::Still { asset, frame } => Done::Still {
+                                key: (asset.info.path.clone(), frame),
+                                result: overview::thumbnail(&tools, &asset, frame, STILL_HEIGHT, &cancel),
+                            },
                         };
                         if tx.send(done).is_err() {
                             break;
@@ -100,6 +114,8 @@ impl OverviewCache {
             tools: None,
             thumbnails: HashMap::new(),
             peaks: HashMap::new(),
+            still: None,
+            still_pending: false,
             jobs: Some(jobs),
             done,
             cancel,
@@ -135,6 +151,23 @@ impl OverviewCache {
                         }
                     };
                     self.thumbnails.insert(key, entry);
+                }
+                Done::Still { key, result } => {
+                    self.still_pending = false;
+                    let entry = match result {
+                        Ok(still) => {
+                            let image = egui::ColorImage::from_rgba_premultiplied(
+                                [still.width as usize, still.height as usize],
+                                &still.rgba,
+                            );
+                            Entry::Ready(self.ctx.load_texture("still", image, TextureOptions::LINEAR))
+                        }
+                        Err(error) => {
+                            log::warn!("still failed: {error}");
+                            Entry::Failed
+                        }
+                    };
+                    self.still = Some((key, entry));
                 }
                 Done::Peaks { path, result } => {
                     let entry = match result {
@@ -175,6 +208,30 @@ impl OverviewCache {
         }
         match self.thumbnails.get(&key) {
             Some(Entry::Ready(texture)) => Some(texture),
+            _ => None,
+        }
+    }
+
+    /// 원본의 `frame`을 [`STILL_HEIGHT`] 높이로 만든 장. 새 장을 만드는 동안에는 같은 원본의 지난 장을 준다. 합성 항목은
+    /// `None`이다.
+    pub fn still(&mut self, asset: &MediaAsset, frame: i64) -> Option<TextureHandle> {
+        if asset.info.synthetic.is_some() {
+            return None;
+        }
+        let path = &asset.info.path;
+        let made = self.still.as_ref().is_some_and(|((p, f), _)| p == path && *f == frame);
+        if !made
+            && !self.still_pending
+            && let (Some(tools), Some(jobs)) = (&self.tools, &self.jobs)
+        {
+            let job = Job::Still {
+                asset: asset.clone(),
+                frame,
+            };
+            self.still_pending = jobs.send((tools.clone(), job)).is_ok();
+        }
+        match &self.still {
+            Some(((p, _), Entry::Ready(texture))) if p == path => Some(texture.clone()),
             _ => None,
         }
     }

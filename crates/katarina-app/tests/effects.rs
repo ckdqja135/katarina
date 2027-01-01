@@ -301,8 +301,11 @@ fn effect_controls_change_the_picture_and_the_sound_in_one_step_each() {
 fn the_motion_box_on_the_program_monitor_moves_scales_and_turns_the_clip() {
     let mut e = editor();
     let clip = e.app().project().sequence().unwrap().video_tracks()[0].clips()[0].id;
+    // 클립을 고르면 프로그램 모니터에 상자가 그려지고, 효과 컨트롤의 "모션"을 누르면 놓고 다시 누르면 그린다.
+    assert_eq!(e.app().motion_box(), Some(clip));
+    e.harness.get_by_label("모션").click();
+    e.steps(2);
     assert_eq!(e.app().motion_box(), None);
-    // 효과 컨트롤의 "모션"을 누르면 프로그램 모니터에 상자가 그려진다.
     e.harness.get_by_label("모션").click();
     e.steps(2);
     assert_eq!(e.app().motion_box(), Some(clip));
@@ -345,6 +348,65 @@ fn the_motion_box_on_the_program_monitor_moves_scales_and_turns_the_clip() {
     assert_eq!(e.app().motion_box(), None);
     common::double_click(&mut e.harness, centre);
     assert_eq!(e.app().motion_box(), Some(clip));
+}
+
+#[test]
+fn the_part_outside_the_frame_is_shown_dimly_while_the_motion_box_is_up() {
+    let mut e = editor();
+    e.wait_for_frame(0);
+    let picture = e.app().program_picture().unwrap();
+    // 화면 바로 위의 띠(밖으로 나간 그림이 보일 자리)의 평균 밝기.
+    let above = |e: &mut Editor| -> f64 {
+        let image = e.harness.render().unwrap();
+        let (x0, x1) = (picture.left() as u32 + 60, picture.right() as u32 - 60);
+        let (y0, y1) = (picture.top() as u32 - 12, picture.top() as u32 - 4);
+        let (mut sum, mut n) = (0.0, 0.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = image.get_pixel(x, y);
+                sum += f64::from(p[0]) + f64::from(p[1]) + f64::from(p[2]);
+                n += 3.0;
+            }
+        }
+        sum / n
+    };
+    let empty = above(&mut e);
+
+    // 위로 나가게 키우면 잘리는 부분이 흐리게 보인다(원본 장을 읽을 때까지 기다린다).
+    e.type_number("비율", "150");
+    let started = Instant::now();
+    while above(&mut e) < empty + 15.0 {
+        e.steps(1);
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "nothing shows outside the frame ({} from {empty})",
+            above(&mut e)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // 손잡이를 끄는 동안의 화면(크기 표시).
+    if std::env::var_os("KATARINA_UI_SCREENSHOTS").is_some() {
+        // 위 가장자리 손잡이.
+        let top = picture.center_top() - vec2(0.0, picture.height() * 0.25);
+        e.harness.hover_at(top);
+        e.steps(1);
+        e.harness.drag_at(top);
+        e.steps(1);
+        e.harness.hover_at(top + vec2(0.0, 10.0));
+        e.steps(3);
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("ui-screenshots");
+        std::fs::create_dir_all(&dir).unwrap();
+        e.harness.render().unwrap().save(dir.join("beyond.png")).unwrap();
+        e.harness.drop_at(top);
+        e.steps(2);
+    }
+
+    // 상자를 놓으면 사라진다.
+    e.harness.get_by_label("모션").click();
+    e.steps(2);
+    assert_eq!(e.app().motion_box(), None);
+    assert!((above(&mut e) - empty).abs() < 3.0);
 }
 
 #[test]

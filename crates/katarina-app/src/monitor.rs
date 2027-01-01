@@ -148,6 +148,8 @@ pub struct MonitorInput<'a> {
     pub captions: Vec<(String, katarina_core::CaptionStyle)>,
     /// 모션 상자를 그릴 클립(프로그램 모니터에서 모션을 고른 클립).
     pub motion: Option<MotionTarget>,
+    /// 모션 상자 클립의 원본 장: 화면 밖으로 잘리는 부분을 흐리게 보이는 데 쓴다.
+    pub beyond: Option<TextureHandle>,
     /// 작은 눈금자에 그릴 마커: 프로그램은 시퀀스 마커, 소스는 연 원본의 소스 마커(화면 프레임).
     pub markers: Vec<RulerMarker>,
     /// 멀티 카메라 보기: 화면 왼쪽에 그릴 카메라 격자(프로그램 모니터만).
@@ -390,6 +392,15 @@ impl MonitorView {
             p.line_segment([c - vec2(0.0, 8.0), c + vec2(0.0, 8.0)], cross);
         }
         if let (Some(rect), Some(target)) = (picture, input.motion) {
+            // 잘리는 부분이 보이면 어디까지가 화면인지 테두리로 알린다.
+            if transform_box::overflows(&target) {
+                painter.with_clip_rect(picture_area).rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_white_alpha(140)),
+                    StrokeKind::Outside,
+                );
+            }
             let mut motion = Vec::new();
             transform_box::show(ui, rect, picture_area, &target, &mut self.motion_drag, &mut motion);
             events.extend(motion.into_iter().map(MonitorEvent::Motion));
@@ -560,6 +571,9 @@ impl MonitorView {
         };
         let target = Rect::from_center_size(area.center(), size * scale);
         let clipped = painter.with_clip_rect(area);
+        if let Some(motion) = &input.motion {
+            transform_box::draw_beyond(&clipped, target, motion, input.beyond.as_ref());
+        }
         clipped.rect_filled(target, 0.0, theme::monitor_bg());
         // 멀티 카메라 녹화 중에는 고른 카메라의 칸을 보인다.
         let live = input

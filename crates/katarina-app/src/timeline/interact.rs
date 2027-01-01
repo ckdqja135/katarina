@@ -606,17 +606,86 @@ pub(super) fn drop_target(
     out: &mut Outcome,
     events: &mut Vec<TimelineEvent>,
 ) {
-    let Some(p) = ui.input(|i| i.pointer.hover_pos()) else {
+    let drop = Drop {
+        video: dropping.video,
+        audio: dropping.audio,
+        strict: dropping.strict,
+        frames: Some(dropping.frames),
+    };
+    let Some((at, video, audio)) = drop_place(view, ui, layout, sequence, drop, out) else {
         return;
     };
+    let insert = ui.input(|i| i.modifiers.command);
+    out.drop_insert = insert;
+    if ui.input(|i| i.pointer.any_released()) {
+        events.push(TimelineEvent::Edit(Box::new(EditCommand::Place {
+            asset: dropping.asset,
+            source_in: dropping.source_in,
+            frames: dropping.frames,
+            at,
+            video,
+            audio,
+            insert,
+        })));
+    }
+}
+
+/// 파일 탐색기에서 끌어 온 파일: 놓일 자리를 보이고, `released`면 놓는다. 길이는 가져와야 알 수 있어 칸의 너비는
+/// 정해져 있다.
+pub(super) fn file_drop(
+    view: &mut TimelineView,
+    ui: &Ui,
+    layout: &Layout,
+    sequence: &Sequence,
+    released: bool,
+    out: &mut Outcome,
+    events: &mut Vec<TimelineEvent>,
+) {
+    let drop = Drop {
+        video: true,
+        audio: true,
+        strict: false,
+        frames: None,
+    };
+    let Some((at, video, audio)) = drop_place(view, ui, layout, sequence, drop, out) else {
+        return;
+    };
+    view.file_target = true;
+    if released {
+        events.push(TimelineEvent::DropFiles { at, video, audio });
+    }
+}
+
+/// 길이를 모르는 파일이 놓일 칸의 너비(점).
+const FILE_DROP_W: f32 = 120.0;
+
+/// 끌어 온 것: 놓을 종류, 그 종류의 트랙에만 놓는지, 길이(모르면 `None`).
+#[derive(Clone, Copy)]
+struct Drop {
+    video: bool,
+    audio: bool,
+    strict: bool,
+    frames: Option<i64>,
+}
+
+/// 포인터 자리에 놓을 때의 시작과 비디오·오디오 트랙. 놓일 칸과 스냅 선을 `out`에 남긴다.
+fn drop_place(
+    view: &TimelineView,
+    ui: &Ui,
+    layout: &Layout,
+    sequence: &Sequence,
+    drop: Drop,
+    out: &mut Outcome,
+) -> Option<(SeqFrame, Option<PlaceTrack>, Option<PlaceTrack>)> {
+    let p = ui.input(|i| i.pointer.hover_pos())?;
     let carries = |kind| match kind {
-        TrackKind::Video => dropping.video,
-        TrackKind::Audio => dropping.audio,
+        TrackKind::Video => drop.video,
+        TrackKind::Audio => drop.audio,
     };
     let (videos, audios) = (sequence.video_tracks(), sequence.audio_tracks());
     let (video, audio, new_band) = if let Some(row) = layout.row_at(p) {
-        if dropping.strict && !carries(row.kind) {
-            return;
+        if drop.strict && !carries(row.kind) {
+            return None;
         }
         let same = |tracks: &[Track]| {
             tracks
@@ -630,7 +699,7 @@ pub(super) fn drop_target(
         }
     } else if let Some((kind, band)) = layout.new_track_at(p, VIDEO_H, AUDIO_H) {
         if !carries(kind) {
-            return;
+            return None;
         }
         let partner = |tracks: &[Track], n: usize| tracks.get(n).map_or(PlaceTrack::New, |t| PlaceTrack::Track(t.id));
         match kind {
@@ -646,10 +715,10 @@ pub(super) fn drop_target(
             ),
         }
     } else {
-        return;
+        return None;
     };
-    let video = video.filter(|_| dropping.video);
-    let audio = audio.filter(|_| dropping.audio);
+    let video = video.filter(|_| drop.video);
+    let audio = audio.filter(|_| drop.audio);
     let mut at = layout.edge_at(p.x);
     if view.snapping
         && let Some((frame, x)) = snap(view, layout, sequence, at.0, &[], true)
@@ -657,7 +726,11 @@ pub(super) fn drop_target(
         at = SeqFrame(frame);
         out.snap_x = Some(x);
     }
-    let (left, right) = (layout.x_of(at.0 as f64), layout.x_of((at.0 + dropping.frames) as f64));
+    let left = layout.x_of(at.0 as f64);
+    let right = match drop.frames {
+        Some(frames) => layout.x_of((at.0 + frames) as f64),
+        None => left + FILE_DROP_W,
+    };
     let span = |lane: Rect| Rect::from_min_max(pos2(left, lane.top() + 1.0), pos2(right, lane.bottom() - 1.0));
     // 새 트랙은 빈 곳의 줄에만 그린다(같이 생기는 다른 종류의 새 트랙은 보이지 않는 자리다).
     out.drop = [(video, TrackKind::Video), (audio, TrackKind::Audio)]
@@ -667,19 +740,7 @@ pub(super) fn drop_target(
             PlaceTrack::New => new_band.filter(|(k, _)| *k == kind).map(|(_, band)| span(band)),
         })
         .collect();
-    let insert = ui.input(|i| i.modifiers.command);
-    out.drop_insert = insert;
-    if ui.input(|i| i.pointer.any_released()) {
-        events.push(TimelineEvent::Edit(Box::new(EditCommand::Place {
-            asset: dropping.asset,
-            source_in: dropping.source_in,
-            frames: dropping.frames,
-            at,
-            video,
-            audio,
-            insert,
-        })));
-    }
+    Some((at, video, audio))
 }
 
 /// 누르는 순간의 일: 눈금자는 재생 헤드를 옮기고, 클립은 고른다.

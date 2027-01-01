@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Ui, pos2, vec2};
 use katarina_core::exchange::Format;
 use katarina_core::image_sequence::STILL_EXTENSIONS;
-use katarina_core::{EditCommand, ImportFolder, MediaInfo};
+use katarina_core::{AssetId, EditCommand, ImportFolder, MediaInfo};
 use katarina_i18n::{t, t_dyn, tf, tn};
 use katarina_media::FfmpegTools;
 
@@ -318,6 +318,27 @@ fn read_batch(tools: &FfmpegTools, paths: &[PathBuf], cancel: &AtomicBool) -> Op
     })
 }
 
+/// 자막이나 타임라인 문서인지(하나씩만 가져온다).
+pub(super) fn is_document(path: &Path) -> bool {
+    !path.is_dir() && matches!(kind_of(path), Some(Kind::Caption | Kind::Project))
+}
+
+/// 작업 스레드: 창에 놓은 파일과 폴더를 읽는다. [`read_batch`]가 건너뛰는 파일도 알린다. 취소하면 `None`.
+pub(super) fn read_dropped(tools: &FfmpegTools, paths: &[PathBuf], cancel: &AtomicBool) -> Option<Batch> {
+    let mut batch = read_batch(tools, paths, cancel)?;
+    for path in paths.iter().filter(|p| !p.is_dir()) {
+        let name = base_name(path);
+        match kind_of(path) {
+            Some(kind) if kind.media() => {}
+            Some(_) => batch
+                .errors
+                .push(tf!("{name}: 자막과 타임라인 문서는 하나씩 가져오세요.", name)),
+            None => batch.errors.push(tf!("{name}: 가져올 수 없는 형식입니다.", name)),
+        }
+    }
+    Some(batch)
+}
+
 /// 가져올 파일의 정보를 읽는다. 읽지 못한 파일은 `errors`에 남긴다.
 struct Reader<'a> {
     tools: &'a FfmpegTools,
@@ -495,15 +516,16 @@ impl KatarinaApp {
         self.spawn_import(move |tools, cancel| read_batch(tools, &paths, cancel).map(Imported::Batch));
     }
 
-    /// 다 읽은 가져오기를 한 번의 편집으로 프로젝트에 넣는다.
-    pub(super) fn finish_browser_import(&mut self, batch: Batch) {
+    /// 다 읽은 가져오기를 한 번의 편집으로 프로젝트에 넣는다. 모두 가져왔으면 `done`을 알린다. 가져온 항목을 돌려준다.
+    pub(super) fn finish_batch(&mut self, batch: Batch, done: &str) -> Vec<AssetId> {
         let Batch { files, folders, errors } = batch;
         let count = files.len() + folders.len();
+        let mut imported = Vec::new();
         if count > 0 {
             let had_sequence = self.project.sequence().is_some();
             let known = self.project.assets().len();
             if self.applied(EditCommand::ImportMedia { files, folders }, false) {
-                let imported: Vec<_> = self.project.assets()[known..].iter().map(|a| a.id).collect();
+                imported = self.project.assets()[known..].iter().map(|a| a.id).collect();
                 self.queue_auto_transcription(&imported);
                 self.ingest(&imported);
                 self.mode = super::Mode::Edit;
@@ -518,7 +540,7 @@ impl KatarinaApp {
                 MessageKind::Error,
                 tf!("가져올 미디어가 없습니다. {errors}", errors = errors.join(" ")),
             ),
-            (_, true) => self.say(MessageKind::Success, t!("미디어 브라우저에서 가져왔습니다.")),
+            (_, true) => self.say(MessageKind::Success, done),
             (_, false) => self.say(
                 MessageKind::Info,
                 tf!(
@@ -527,6 +549,7 @@ impl KatarinaApp {
                 ),
             ),
         }
+        imported
     }
 
     /// 소스 모니터에서 열기: 프로젝트에 있으면 그 항목을, 없으면 가져와서 연다.

@@ -217,6 +217,12 @@ pub enum TimelineEvent {
     Open(ClipId),
     /// 끄는 동안의 편집(참이면 첫 변경, 아니면 앞 변경에 합친다).
     EditDrag(Box<EditCommand>, bool),
+    /// 파일 탐색기에서 끌어 온 파일을 이 자리의 비디오·오디오 트랙에 놓는다.
+    DropFiles {
+        at: SeqFrame,
+        video: Option<katarina_core::PlaceTrack>,
+        audio: Option<katarina_core::PlaceTrack>,
+    },
     /// 끌어 온 그래픽 템플릿을 놓는다(트랙이 없으면 자동으로 고른다).
     DropTemplate(SeqFrame, Option<TrackId>),
     /// 시퀀스 마커의 마커 편집을 연다(눈금자의 마커를 두 번 누름, 마커 메뉴).
@@ -237,6 +243,8 @@ pub struct TimelineInput<'a> {
     pub tool: Tool,
     /// 프로젝트 패널이나 소스 모니터에서 끌어 오는 원본.
     pub dropping: Option<Dropping>,
+    /// 파일 탐색기에서 끌어 온 파일: 창 위에 있으면 `Some`, 이번 프레임에 놓았으면 `Some(true)`.
+    pub files: Option<bool>,
     /// 효과 패널에서 끌어 오는 전환.
     pub transition: Option<katarina_core::TransitionKind>,
     /// 효과 패널에서 끌어 오는 효과.
@@ -370,6 +378,8 @@ pub struct TimelineView {
     layout: Option<Layout>,
     /// 이번에 그릴 때 따르는 설정([`TimelineInput::behaviour`]).
     behaviour: Behaviour,
+    /// 이번 프레임에 끌어 온 파일이 놓일 자리 위에 있다(앱이 프레임마다 끄고 그릴 때 켠다).
+    pub(crate) file_target: bool,
 }
 
 /// 시퀀스마다 기억하는 보기: 확대, 스크롤, 비디오·오디오 칸의 세로 스크롤과 나눔.
@@ -410,6 +420,7 @@ impl Default for TimelineView {
             duration_seconds: 0.0,
             layout: None,
             behaviour: Behaviour::default(),
+            file_target: false,
         }
     }
 }
@@ -798,6 +809,9 @@ impl TimelineView {
         }
         if let Some(dropping) = input.dropping {
             interact::drop_target(self, ui, &layout, sequence, dropping, &mut outcome, &mut events);
+        }
+        if let Some(released) = input.files {
+            interact::file_drop(self, ui, &layout, sequence, released, &mut outcome, &mut events);
         }
         let shown = outcome.preview.as_ref().unwrap_or(sequence);
 

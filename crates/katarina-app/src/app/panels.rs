@@ -227,6 +227,14 @@ impl Body<'_> {
             return;
         }
         let mut view = std::mem::replace(&mut self.app.program_view, MonitorView::new(MonitorKind::Program));
+        // 재생 중에는 모션 상자를 감춘다.
+        let motion = self
+            .app
+            .motion_target()
+            .filter(|_| !self.app.playing() && self.app.preset_play_picture().is_none());
+        let beyond = motion
+            .filter(crate::transform_box::overflows)
+            .and_then(|_| self.app.motion_still());
         let app = &*self.app;
         let sequence = app.project.sequence();
         let marks = app.project.sequence_marks();
@@ -260,7 +268,8 @@ impl Body<'_> {
             },
             drag: None,
             captions,
-            motion: app.motion_target().filter(|_| preset_play.is_none()),
+            motion,
+            beyond,
             markers: app
                 .project
                 .active_sequence()
@@ -325,6 +334,7 @@ impl Body<'_> {
                 .map(|a| (a.info.video.is_some(), a.info.audio.is_some())),
             captions: Vec::new(),
             motion: None,
+            beyond: None,
             markers: source
                 .map(|s| app.ruler_markers(katarina_core::MarkerOwner::Source(s.asset)))
                 .unwrap_or_default(),
@@ -376,6 +386,7 @@ impl Body<'_> {
             .app
             .asset_drag
             .map_or_else(Vec::new, |drag| self.app.dragged_items(drag));
+        let files = self.app.files_over().then(|| !self.app.dropped_files().is_empty());
         let owner = active.map(katarina_core::MarkerOwner::Sequence);
         let events = self.app.timeline.show(
             ui,
@@ -385,6 +396,7 @@ impl Body<'_> {
                 playing,
                 tool: self.app.tool.in_timeline(),
                 dropping,
+                files,
                 transition: self.app.transition_drag,
                 effect: self.app.fx_drag,
                 preset: self.app.preset_drag.as_deref(),
@@ -415,6 +427,12 @@ impl Body<'_> {
                 TimelineEvent::Edit(command) => Action::Edit(command),
                 TimelineEvent::EditDrag(command, first) => Action::EditDrag(command, first),
                 TimelineEvent::Open(clip) => Action::OpenClipInSource(clip),
+                TimelineEvent::DropFiles { at, video, audio } => Action::DropFiles(Some(super::file_drop::Place {
+                    sequence: active?,
+                    at,
+                    video,
+                    audio,
+                })),
                 TimelineEvent::DropTemplate(at, track) => Action::DropTemplate(at, track),
                 TimelineEvent::RecordVoiceOver(track) => Action::RecordVoiceOver(Some(track)),
                 TimelineEvent::Remix(clip, frames) => Action::RemixTo(clip, frames),

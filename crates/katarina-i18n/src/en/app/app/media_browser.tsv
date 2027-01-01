@@ -12,6 +12,8 @@
 가져올 미디어가 없습니다. {errors}	There is no media to import. {errors}
 미디어 브라우저에서 가져왔습니다.	Imported from the Media Browser.
 가져왔습니다. 일부는 읽지 못했습니다: {errors}	Imported. Some files couldn't be read: {errors}
+{name}: 자막과 타임라인 문서는 하나씩 가져오세요.	{name}: Import captions and timeline files one at a time.
+{name}: 가져올 수 없는 형식입니다.	{name}: This format can't be imported.
 # 도구줄과 장소
 뒤로	Go Back
 앞으로	Go Forward

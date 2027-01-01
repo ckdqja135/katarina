@@ -32,6 +32,7 @@ mod export_page;
 mod export_queue;
 mod extract_audio;
 mod field_dialog;
+mod file_drop;
 mod file_export;
 mod find;
 mod fonts_dialog;
@@ -558,6 +559,8 @@ enum Action {
     DragAsset(AssetId),
     /// 고른 프로젝트 항목 여럿을 타임라인에 끌어 놓았다: 놓기 명령의 자리에 항목들을 이어 놓는다.
     PlaceItems(Box<EditCommand>, Vec<AssetId>),
+    /// 이번 프레임에 창에 놓은 파일들을 가져온다(타임라인에 놓았으면 그 자리에 놓는다).
+    DropFiles(Option<file_drop::Place>),
     /// 프로젝트 패널 항목의 이름 바꾸기 대화상자를 연다.
     RenameItem(AssetId),
     /// 색상 매트의 색을 고르는 창을 연다.
@@ -679,6 +682,8 @@ enum Imported {
     Proxy(AssetId, Result<MediaInfo, ProbeError>),
     /// 미디어 브라우저에서 가져온 파일과 폴더.
     Batch(media_browser::Batch),
+    /// 창에 끌어 놓은 파일과 폴더, 타임라인에 놓았으면 그 자리.
+    Dropped(media_browser::Batch, Option<file_drop::Place>),
     /// 미디어 브라우저에서 소스 모니터로 열려고 가져온 파일.
     OpenInSource(Result<MediaInfo, ProbeError>),
 }
@@ -759,6 +764,8 @@ pub struct KatarinaApp {
     chosen_anchor: Option<AssetId>,
     /// 프로젝트 패널이나 소스 모니터에서 타임라인으로 끄는 원본.
     asset_drag: Option<AssetDrag>,
+    /// 지난 프레임에 파일 탐색기에서 끌어 온 파일이 창 위에 있었다.
+    files_hovering: bool,
     /// 복사하거나 잘라 낸 타임라인 클립.
     clipboard: Clipboard,
     /// 효과 컨트롤에서 복사하거나 잘라 낸 키프레임(클립을 복사하면 비고, 이것을 복사하면 클립 쪽이 빈다).
@@ -917,6 +924,8 @@ pub struct KatarinaApp {
     effects_drag_started: bool,
     /// 모션을 고른 클립: 프로그램 모니터에 모션 상자를 그린다.
     motion_box: Option<ClipId>,
+    /// 지난 프레임에 고른 클립들: 바뀌면 새로 고른 클립에 모션 상자를 그린다.
+    boxed_selection: Vec<ClipId>,
     /// 고른 불투명도 마스크와 마스크 펜(프로그램 모니터에서 고친다).
     masks: mask_overlay::MaskUi,
     /// 텍스트 패널에서 고치는 중인 자막과 그 글.
@@ -1088,6 +1097,7 @@ impl KatarinaApp {
             chosen_assets: Vec::new(),
             chosen_anchor: None,
             asset_drag: None,
+            files_hovering: false,
             clipboard: Clipboard::default(),
             key_clipboard: Default::default(),
             source: None,
@@ -1176,6 +1186,7 @@ impl KatarinaApp {
             scopes: crate::scopes::ScopesState::default(),
             scope_textures: Vec::new(),
             motion_box: None,
+            boxed_selection: Vec::new(),
             masks: Default::default(),
             caption_edit: None,
             focus_caption: None,
@@ -1881,7 +1892,10 @@ impl KatarinaApp {
                 Imported::Proxy(item, Ok(info)) => self.finish_attach_proxy(item, info),
                 Imported::Proxy(_, Err(ProbeError::Cancelled)) => {}
                 Imported::Proxy(_, Err(error)) => self.say(MessageKind::Error, text::probe_error(&error)),
-                Imported::Batch(batch) => self.finish_browser_import(batch),
+                Imported::Batch(batch) => {
+                    self.finish_batch(batch, t!("미디어 브라우저에서 가져왔습니다."));
+                }
+                Imported::Dropped(batch, place) => self.finish_drop(batch, place),
                 Imported::OpenInSource(Ok(info)) => self.finish_open_in_source(info),
                 Imported::OpenInSource(Err(ProbeError::Cancelled)) => {}
                 Imported::OpenInSource(Err(error)) => self.say(MessageKind::Error, text::probe_error(&error)),
@@ -3427,6 +3441,7 @@ impl KatarinaApp {
             Action::Select(clips) => {
                 self.project.set_selection(clips);
                 self.edit_points.clear();
+                self.box_selected_clip();
             }
             Action::SelectEditPoint(point, add) => self.select_edit_point(point, add),
             Action::CopyKeys { keys, cut } => {
@@ -3684,6 +3699,7 @@ impl KatarinaApp {
             Action::CloseBinTab(tab) => self.close_bin_tab(tab),
             Action::MoveToBin(items, bin) => self.edit(EditCommand::MoveToBin { items, bin }),
             Action::PlaceItems(first, items) => self.place_items(*first, items),
+            Action::DropFiles(place) => self.import_dropped(self.dropped_files(), place),
             Action::DragAsset(asset) => {
                 // 고른 것 가운데 하나를 끌면 고른 것 모두를 끈다.
                 self.pick_item(asset, Pick::Keep);
@@ -3859,6 +3875,30 @@ impl KatarinaApp {
             return None;
         }
         self.picture_of(clip)
+    }
+
+    /// 영상 클립 하나(와 연결된 소리)를 골랐으면 그 클립에 모션 상자를 그린다. 그래픽 클립은 레이어마다 상자가 있어
+    /// 빼고, 그 클립의 마스크를 고른 채면 마스크를 그대로 둔다.
+    fn box_selected_clip(&mut self) {
+        let clips = self.selected_video_clips();
+        let [clip] = clips.as_slice() else { return };
+        if clip.graphic.is_some() || self.masks.selected.is_some_and(|(masked, _)| masked == clip.id) {
+            return;
+        }
+        self.motion_box = Some(clip.id);
+        self.masks.selected = None;
+    }
+
+    /// 모션 상자 클립이 재생 헤드에서 보이는 원본 장(효과는 걸지 않은 것). 중첩 시퀀스와 합성 항목은 없다.
+    fn motion_still(&mut self) -> Option<egui::TextureHandle> {
+        let sequence = self.project.sequence()?;
+        let (_, clip) = sequence.clip(self.motion_box?)?;
+        if clip.graphic.is_some() || self.project.sequence_by_id(clip.asset).is_some() {
+            return None;
+        }
+        let asset = self.project.asset(clip.asset)?;
+        let at = clip.source_at(self.project.playhead(), sequence.frame_rate());
+        self.overview.still(asset, asset.info.frame_rate.tick_to_frame(at))
     }
 
     /// 클립의 모션 상자 계산에 쓰는 값: 재생 헤드 자리의 효과(키프레임 반영). 영상이 없는 원본이면 `None`.
@@ -4806,6 +4846,10 @@ fn consume(events: &mut Vec<Event>, modifiers: Modifiers, key: Key, once: bool) 
 }
 
 impl eframe::App for KatarinaApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        file_drop::pointer_events(ctx, raw_input, &mut self.files_hovering);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.follow_appearance(ui.ctx());
         self.pump();
@@ -4826,6 +4870,7 @@ impl eframe::App for KatarinaApp {
             }
         }
         self.pointer = ui.ctx().input(|i| i.pointer.latest_pos());
+        self.timeline.file_target = false;
         // 키보드 단축키 창이 키를 기다리면 패널보다 먼저 받는다.
         self.record_shortcut(ui.ctx());
         self.cinema_keys(ui.ctx());
@@ -4941,12 +4986,21 @@ impl eframe::App for KatarinaApp {
         self.voice_over_dialog(ui.ctx());
         self.voice_over_overlay(ui.ctx());
 
+        // 타임라인이 받지 않은 파일은 프로젝트로 가져온다.
+        if !self.dropped_files().is_empty() && !actions.iter().any(|a| matches!(a, Action::DropFiles(_))) {
+            actions.push(Action::DropFiles(None));
+        }
         for action in actions {
             self.apply(action);
+        }
+        if self.boxed_selection != self.project.selection() {
+            self.boxed_selection = self.project.selection().to_vec();
+            self.box_selected_clip();
         }
         self.follow_playhead();
         self.sync_persistence();
         project_panel::drag_ghost(self, ui.ctx());
+        self.file_hover(ui.ctx());
         effects_panel::drag_ghost(self, ui.ctx());
         templates::drag_ghost(self, ui.ctx());
         #[cfg(target_os = "macos")]

@@ -1,12 +1,13 @@
 //! 프로그램 모니터의 모션 상자(FilmCraft `crates/ui-egui/src/panels/transform_handles.rs`, 프리미어와
 //! 같다).
 //!
-//! 효과 컨트롤에서 모션을 고르거나 프로그램 모니터에서 클립의 화면을 두 번 누르면 그 클립의 화면 둘레에
+//! 영상 클립을 고르면(효과 컨트롤의 모션이나 프로그램 모니터에서 두 번 누르기로도) 그 클립의 화면 둘레에
 //! 상자와 손잡이 여덟 개, 기준점(⊕)을 그린다. 상자 안을 끌면 위치가, 손잡이를 끌면 기준점을 중심으로 비율이,
 //! 상자 바로 바깥을 끌면 회전이 바뀐다. 균일 비율을 끄면 위·아래 손잡이는 비율(세로)만, 왼쪽·오른쪽 손잡이는
 //! 비율 너비만, 모서리는 둘 다 바꾼다. 기준점을 끌면 기준점과 위치가 함께 옮겨져 그림은 그대로 있다. 한 번 끈
 //! 것은 작업 내역 한 단계다. 상자 옆(손잡이·회전 자리가 아닌 곳)을 누르면 상자를 놓는다. 화면 밖으로 나간
-//! 손잡이는 모니터 가장자리에 붙여 잡을 수 있게 둔다.
+//! 손잡이는 모니터 가장자리에 붙여 잡을 수 있게 둔다. 화면 밖으로 잘리는 부분은 흐리게 보이고, 손잡이를 끄는
+//! 동안에는 포인터 옆에 비율과 크기를 쓴다. 재생 중에는 감춘다.
 
 use eframe::egui::{self, Color32, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use katarina_core::Effects;
@@ -137,6 +138,58 @@ pub fn covers(target: &MotionTarget, at: Pos2) -> bool {
         &quad(target, Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))),
         at,
     )
+}
+
+/// 클립 화면이 시퀀스 화면 밖으로 나가 잘리는지.
+pub fn overflows(target: &MotionTarget) -> bool {
+    let (w, h) = (target.sequence.0 as f32, target.sequence.1 as f32);
+    let frame = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+    quad(target, frame).iter().any(|p| !frame.expand(0.5).contains(*p))
+}
+
+/// 잘리는 부분까지 클립 화면 전체를 흐리게 그린다. 시퀀스 화면을 그리기 전에 부르면 화면 밖만 보인다. 아직 읽은 장이
+/// 없으면 자리만 칠한다.
+pub fn draw_beyond(painter: &egui::Painter, picture: Rect, target: &MotionTarget, still: Option<&egui::TextureHandle>) {
+    let quad = quad(target, picture);
+    if !overflows(target) || quad.iter().any(|p| !p.is_finite()) {
+        return;
+    }
+    let (texture, tint) = match still {
+        Some(still) => (still.id(), Color32::from_white_alpha(100)),
+        None => (egui::TextureId::default(), Color32::from_white_alpha(20)),
+    };
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    for (pos, (u, v)) in quad.into_iter().zip(corners) {
+        // 글꼴 그림의 왼쪽 위 점은 흰색이라 자리만 칠할 때 쓴다.
+        let uv = if still.is_some() {
+            pos2(u, v)
+        } else {
+            egui::epaint::WHITE_UV
+        };
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: tint });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(mesh);
+}
+
+/// 크기를 바꾸는 동안 보이는 말: 비율과 클립 화면의 크기(시퀀스 픽셀). 예: `178% · 1920×1080`.
+pub fn size_label(target: &MotionTarget) -> String {
+    let fit = fit(target);
+    let (sx, sy) = target.effects.scale_xy();
+    let size = |source: u32, scale: f64| (f64::from(source) * fit * scale).round() as i64;
+    let (w, h) = (size(target.source.0, sx), size(target.source.1, sy));
+    let percent = |scale: f64| {
+        let tenths = (scale * 1000.0).round() / 10.0;
+        format!("{tenths}%")
+    };
+    let scale = if target.effects.uniform_scale {
+        percent(sy)
+    } else {
+        format!("{} × {}", percent(sx), percent(sy))
+    };
+    format!("{scale} · {w}×{h}")
 }
 
 /// 손잡이 여덟 개의 자리: 모서리 넷, 위·오른쪽·아래·왼쪽 가장자리 가운데.
@@ -348,6 +401,21 @@ fn cursor_for(grab: Grab, quad: &[Pos2; 4]) -> CursorIcon {
     }
 }
 
+/// 포인터 옆의 크기 표시(모니터 칸 `area` 안에 둔다).
+fn draw_size(painter: &egui::Painter, area: Rect, pointer: Pos2, label: &str) {
+    let galley = painter.layout_no_wrap(label.to_string(), theme::ui(12.0), Color32::WHITE);
+    let size = galley.size() + vec2(16.0, 8.0);
+    let room = area.shrink(4.0);
+    let at = pointer + vec2(16.0, 16.0);
+    let min = pos2(
+        at.x.min(room.max.x - size.x).max(room.min.x),
+        at.y.min(room.max.y - size.y).max(room.min.y),
+    );
+    let rect = Rect::from_min_size(min, size);
+    painter.rect_filled(rect, 4.0, Color32::from_black_alpha(210));
+    painter.galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+}
+
 /// 상자를 그리고 누르기·끌기를 받는다. `area`는 모니터에서 화면이 놓이는 칸(손잡이를 붙이는 곳)이다.
 pub fn show(
     ui: &mut Ui,
@@ -404,6 +472,9 @@ pub fn show(
             });
         }
         ui.ctx().set_cursor_icon(cursor_for(d.grab, &d.quad));
+        if matches!(d.grab, Grab::Handle(_)) {
+            draw_size(&painter, area, cur, &size_label(target));
+        }
     } else if let Some(p) = response.hover_pos()
         && let Some(grab) = grab_at(&quad, &handles, anchor, p)
     {
@@ -443,6 +514,25 @@ mod tests {
             source: (1280, 720),
             sequence: (1920, 1080),
         }
+    }
+
+    #[test]
+    fn the_size_label_gives_the_scale_and_the_picture_size_in_the_sequence() {
+        // 1280×720 원본은 1920×1080 시퀀스에 꽉 차게 맞춰진다.
+        let mut t = target(Effects::default());
+        assert_eq!(size_label(&t), "100% · 1920×1080");
+        assert!(!overflows(&t));
+        t.effects.scale = 1555;
+        assert_eq!(size_label(&t), "155.5% · 2986×1679");
+        assert!(overflows(&t));
+        // 작게 줄여도 옆으로 옮기면 잘린다.
+        t.effects.scale = 500;
+        assert!(!overflows(&t));
+        t.effects.position = Some((0, 5400));
+        assert!(overflows(&t));
+        t.effects.uniform_scale = false;
+        t.effects.scale_width = 1000;
+        assert_eq!(size_label(&t), "100% × 50% · 1920×540");
     }
 
     /// 1920×1080 시퀀스를 반 크기(960×540)로 보이는 화면.
